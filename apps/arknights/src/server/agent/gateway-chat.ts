@@ -15,8 +15,11 @@ import type { AgentResourcePolicy } from "./resource-policy.ts";
 import { agentPageContextPrompt, type AgentPageContext } from "../../agent-page-context.ts";
 import { selectAgentModel } from "./model-catalog.ts";
 
+import { restoreAgentScheduleContext } from "./schedule-context-service.ts";
+import { scheduleContextPrompt } from "./schedule-context.ts";
+
 export async function gatewayChat(request: Request, userId: string, requestId: string, body: {
-  messages: UIMessage[]; model?: unknown; images?: unknown; id?: unknown; conversationId?: unknown; attemptId?: unknown; pageContext?: AgentPageContext | null;
+  messages: UIMessage[]; model?: unknown; images?: unknown; planArtifactIds?: unknown; id?: unknown; conversationId?: unknown; attemptId?: unknown; pageContext?: AgentPageContext | null;
 }, personaContent?: string | null, resources?: { id: string; policy: AgentResourcePolicy }, admittedPolicies?: ActiveAgentPolicies) {
   gatewaySettings();
   const conversationId = body.conversationId ?? body.id;
@@ -39,13 +42,14 @@ export async function gatewayChat(request: Request, userId: string, requestId: s
   };
   await check(personaContent ?? "", "persona");
   const messages = await prepareAgentHistory(body.messages, check, { selection, images: body.images });
-  const system = `${await buildAgentSystemPrompt(personaContent, resources?.policy)}${agentPageContextPrompt(body.pageContext ?? null)}`;
+  const scheduleContext = restoreAgentScheduleContext(userId, conversationId, body.planArtifactIds);
+  const system = `${await buildAgentSystemPrompt(personaContent, resources?.policy)}${agentPageContextPrompt(body.pageContext ?? null)}${await scheduleContextPrompt(scheduleContext)}`;
   await check(system, "system");
   const runId = await beginAgentRun({ userId, conversationId, idempotencyKey: attemptId,
-    requestHash: createHash("sha256").update(JSON.stringify({ messages, system, resources: resources?.id, selection, images: body.images ?? "include" })).digest("hex"), rates: policies.rates, filterVersion: policies.filter.id, modelSelection: selection });
+    requestHash: createHash("sha256").update(JSON.stringify({ messages, system, resources: resources?.id, selection, images: body.images ?? "include", planArtifactIds: body.planArtifactIds ?? [] })).digest("hex"), rates: policies.rates, filterVersion: policies.filter.id, modelSelection: selection });
   const run = createGatewayRun({ runId, sessionId: agentSessionId(userId, conversationId), requestId, userId, filterVersion: policies.filter.id, filter, selection });
   try {
-    const tools: ToolSet = buildAgentTools({ request, userId, gatewayBilling: true, resources: resources?.policy });
+    const tools: ToolSet = buildAgentTools({ request, userId, gatewayBilling: true, scheduleContext, resources: resources?.policy });
     for (const [name, tool] of Object.entries(tools)) {
       const execute = tool.execute;
       if (!execute) continue;

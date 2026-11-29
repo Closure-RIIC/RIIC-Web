@@ -867,13 +867,16 @@ for (const [status, message] of [[401, "登录后，与可露希尔开始对话"
 
 test("Agent can retry a failed answer and stop a pending request", async ({ page }) => {
   await mockWorkbench(page);
+  const requestId = "884039c8-a7c2-4bb8-aacb-20fe524b2c19";
   let requests = 0;
   let release!: () => void;
   const gate = new Promise<void>((resolve) => { release = resolve; });
   await page.route("**/api/agent/chat", async (route) => {
     if (route.request().method() === "GET") return route.fulfill({ json: ready });
     requests += 1;
-    if (requests === 1) return route.fulfill({ status: 500, body: "测试：服务暂不可用" });
+    if (requests === 1) return route.fulfill({ status: 500, json: {
+      success: false, error: { code: "AIC-SYS-5000", message: "测试：服务暂不可用", requestId, retryable: true },
+    } });
     if (requests === 3) await gate;
     await route.fulfill({ contentType: "text/event-stream", headers: { "x-vercel-ai-ui-message-stream": "v1" }, body: reply });
   });
@@ -882,7 +885,7 @@ test("Agent can retry a failed answer and stop a pending request", async ({ page
     const input = page.getByRole("textbox", { name: "发给可露希尔的消息" });
     await input.fill("检查账号");
     await input.press("Enter");
-    await expect(page.locator("[data-agent-chat]").getByRole("alert")).toContainText("测试：服务暂不可用");
+    await expect(page.locator("[data-agent-chat]").getByRole("alert")).toContainText(`测试：服务暂不可用 (${requestId})`);
     await page.getByRole("button", { name: "重试回答" }).click();
     await expect(page.getByRole("heading", { name: "账号诊断", exact: true })).toBeVisible();
     await input.fill("继续");
