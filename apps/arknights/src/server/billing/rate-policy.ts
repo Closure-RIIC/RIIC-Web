@@ -2,6 +2,7 @@ import { Decimal } from "decimal.js";
 import { POINT_DECIMAL_PLACES, MIN_POINT_AMOUNT } from "../../billing-points.ts";
 import { POINT_VALUE_RMB, SOLVE_TOOL_POINTS } from "./config.ts";
 import { roundPoints } from "./points.ts";
+import { AGENT_MAX_OUTPUT_TOKENS } from "../agent/execution-limits.ts";
 
 export type LongContextRate = {
   inputTokenThreshold: 272000; input: string; cachedInput: string; cacheWrite?: string; output: string;
@@ -150,7 +151,7 @@ export function budgetPoints(policy: RatePolicy, request: number | ModelCallBudg
   const input = legacy ? request + 8192 : request.inputTokens;
   const maxOutputTokens = legacy ? legacyMaxOutputTokens : request.maxOutputTokens;
   if (!Number.isSafeInteger(input) || input < 0 || (legacy && input > 520_192)
-    || typeof maxOutputTokens !== "number" || !Number.isSafeInteger(maxOutputTokens) || maxOutputTokens < 1 || maxOutputTokens > 4096) throw new Error("Model request exceeds budget limits");
+    || typeof maxOutputTokens !== "number" || !Number.isSafeInteger(maxOutputTokens) || maxOutputTokens < 1 || maxOutputTokens > AGENT_MAX_OUTPUT_TOKENS) throw new Error("Model request exceeds budget limits");
   const rates = legacy ? policy.models : modelBudgetRoutes(request).map(route => findModelRate(policy, route.provider, route.model));
   const worst = rates.map(rate => {
     // A published cached-input price may exceed the ordinary price. Reserve

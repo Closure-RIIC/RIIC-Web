@@ -49,7 +49,7 @@ import { builtinAgentPersona, type AgentPersona, type BuiltinAgentPersona, type 
 import { MAX_PERSONA_LENGTH, removeLocalPersona, saveLocalPersona, setAgentPersonaSelection, updateLocalPersonaAvatar, useAgentPersona } from "./agent-persona-store";
 import { buildAgentDisplayTurns, hasActiveAgentContent, readAgentReplyPersona, snapshotAgentReplyPersona } from "@/agent-response-layout";
 import { agentRequestMessages, createAgentChatTransport } from "@/agent-chat-transport";
-import { agentChatErrorMessage } from "@/agent-chat-errors";
+import { AGENT_INCOMPLETE_ANSWER, agentChatErrorMessage } from "@/agent-chat-errors";
 import { useAgentRuntime } from "./AgentRuntimeProvider";
 import { useAgentHistory } from "@/hooks/use-agent-history";
 import { useAgentViewport } from "@/hooks/use-agent-viewport";
@@ -799,7 +799,7 @@ export function AgentChat({ conversationId, initialMessages, userName, userId, b
                 const animate = !restoredMessageIds.has(message.id);
                 const activeAvatarIndex = active ? message.parts.reduce((last, part, index) =>
                   part.type === "text" && part.state === "streaming" && !!part.text.trim() ? index : last, -1) : -1;
-                return message.parts.map((part, partIndex) => {
+                const parts = message.parts.map((part, partIndex) => {
                 const key = `${message.id}:${partIndex}`;
                 if (part.type === "text") return part.text.trim() ? <ChatBubble key={key} speaker="assistant" name={personaName} label={uiText.text(en, "reply", { value1: personaName })} avatar={<PersonaAvatar name={personaName} src={personaAvatar} mascot={personaMascot} appearance={replyAppearance} active={partIndex === activeAvatarIndex} />}><StreamingText content={INTERNAL_ANSWER_MARKERS.test(part.text) ? (uiText.text(en, "thisSavedReplyContainsInvalidFormattingPleaseAsk")) : part.text} running={active && part.state === "streaming"} animate={animate} previousParts={message.parts.slice(0, partIndex).flatMap((previous) => previous.type === "text" && !INTERNAL_ANSWER_MARKERS.test(previous.text) ? [previous.text] : [])} /></ChatBubble> : null;
                 if (part.type === "reasoning") return part.text.trim() || (active && part.state === "streaming") ? <div key={key} className={dialogueStyles.activity}><ThinkingState label={uiText.text(en, "thinking")} activeLabel={uiText.text(en, "thinking2")} running={active && part.state === "streaming"} animate={animate}>{part.text}</ThinkingState></div> : null;
@@ -818,6 +818,10 @@ export function AgentChat({ conversationId, initialMessages, userName, userId, b
                 }
                 return null;
                 });
+                if (asRecord(message.metadata)?.answerStatus === "incomplete") parts.push(
+                  <p key={`${message.id}:incomplete`} role="status" className="text-xs text-muted-foreground">{agentChatErrorMessage(AGENT_INCOMPLETE_ANSWER, en)}</p>,
+                );
+                return parts;
               })}
               {waiting ? <div key="waiting" className={dialogueStyles.activity}><LoadingState label={uiText.text(en, "workingOnYourRequest")} /></div> : null}
             </div>;

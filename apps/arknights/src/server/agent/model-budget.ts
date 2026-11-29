@@ -1,6 +1,7 @@
 import type { LanguageModelV4CallOptions } from "@ai-sdk/provider";
 import { hasAgentImageBudget, type AgentModelSelection } from "./model-policy.ts";
 import type { ModelCallBudget } from "../billing/rate-policy.ts";
+import { AGENT_MAX_OUTPUT_TOKENS } from "./execution-limits.ts";
 
 /** Reserve text separately from image transport bytes, using the selected budget policy. */
 export function modelCallBudget(selection: AgentModelSelection, params: Pick<LanguageModelV4CallOptions, "prompt" | "tools" | "maxOutputTokens">): ModelCallBudget {
@@ -20,5 +21,5 @@ export function modelCallBudget(selection: AgentModelSelection, params: Pick<Lan
   if (images && (!selection.vision || images > selection.maxImages || !hasAgentImageBudget(selection))) throw new Error("Image budget is not configured");
   const inputTokens = textTokens + images * selection.imageTokensPerImage;
   if (!Number.isSafeInteger(inputTokens)) throw new Error("Invalid model token reservation");
-  return { provider: selection.provider, model: selection.model, ...(selection.routes ? { routes: selection.routes } : {}), inputTokens, maxOutputTokens: params.maxOutputTokens ?? 2048 };
+  return { provider: selection.provider, model: selection.model, ...(selection.routes ? { routes: selection.routes } : {}), inputTokens, maxOutputTokens: params.maxOutputTokens ?? AGENT_MAX_OUTPUT_TOKENS };
 }

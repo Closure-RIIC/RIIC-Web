@@ -1,6 +1,6 @@
 import { wrapLanguageModel, type UIMessageChunk } from "ai";
 import type { LanguageModelV4 } from "@ai-sdk/provider";
-import { AGENT_INTERRUPTED_ERROR, AGENT_TIMEOUT_ERROR, AGENT_UNAVAILABLE_ERROR } from "../../agent-chat-errors.ts";
+import { AGENT_INSUFFICIENT_POINTS, AGENT_INTERRUPTED_ERROR, AGENT_TIMEOUT_ERROR, AGENT_UNAVAILABLE_ERROR } from "../../agent-chat-errors.ts";
 
 export const AGENT_STREAM_TIMEOUT = {
   firstChunkMs: 60_000,
@@ -80,6 +80,7 @@ export function createAgentStreamPolicy(signal: AbortSignal, timeout = AGENT_STR
     errorText(error: unknown) {
       if (isTimeout(error)) return AGENT_TIMEOUT_ERROR;
       if (error instanceof Error && error.message === AGENT_INTERRUPTED_ERROR) return AGENT_INTERRUPTED_ERROR;
+      if (error instanceof Error && error.name === "AgentAccountingError" && "code" in error && error.code === "insufficient_points") return AGENT_INSUFFICIENT_POINTS;
       return AGENT_UNAVAILABLE_ERROR;
     },
     // SDK timeouts are abort chunks, which useChat normally treats as a

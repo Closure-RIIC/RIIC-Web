@@ -127,8 +127,8 @@ test("selected model budgets do not reserve other models and cover every permitt
   assert.throws(() => budgetPoints(twoRoutePolicy(), selected), /Unknown actual model rate/);
   assert.throws(() => budgetPoints(policy, { ...selected, model: "wrong-alias" }), /Unknown actual model rate/);
   for (const inputTokens of [-1, 1.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) assert.throws(() => budgetPoints(policy, { ...selected, inputTokens }));
-  for (const maxOutputTokens of [0, 4097, NaN, 1.5]) assert.throws(() => budgetPoints(policy, { ...selected, maxOutputTokens }));
-  assert.ok(budgetPoints(policy, { ...selected, inputTokens: 262_144, maxOutputTokens: 4096 }) > 0);
+  for (const maxOutputTokens of [0, 20_481, NaN, 1.5]) assert.throws(() => budgetPoints(policy, { ...selected, maxOutputTokens }));
+  assert.ok(budgetPoints(policy, { ...selected, inputTokens: 262_144, maxOutputTokens: 20_480 }) > 0);
 });
 
 test("image and reasoning usage are validated subsets and never charged twice", () => {

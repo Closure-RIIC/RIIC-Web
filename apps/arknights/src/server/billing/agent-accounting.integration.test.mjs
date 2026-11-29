@@ -167,23 +167,37 @@ test("durable reservations, settlement, refunds and policy concurrency", async (
     const { streamText, tool, stepCountIs } = await import("ai");
     const { z } = await import("zod");
     const { createGatewayRun } = await import("../agent/gateway-runtime.ts");
+    const { createGatewayAnswerStream } = await import("../agent/gateway-answer-stream.ts");
+    const { AGENT_MAX_OUTPUT_TOKENS } = await import("../agent/execution-limits.ts");
+    const { tokenPoints } = await import("./rate-policy.ts");
     const { withAgentAnswerBoundary } = await import("../agent/answer-boundary.ts");
     const { compileFilterPolicy } = await import("../agent/filter-policy.ts");
     const { defaultModelPolicy } = await import("../agent/model-policy.ts");
     const selection={...defaultModelPolicy().models.find(row=>row.id==="deepseek"),provider:"riic-deepseek",model:"deepseek-v4.1-flash",vision:false,protocol:"chat",policyVersion:"models:test"};
     let step=0; let route; let corruptAnswer=false; let returnedModel=selection.model; const gatewayRows=[]; const routeBase=Date.now();
+    const continuationRequests=[]; let continuationMode=false;
     const sdkKey=randomUUID();const sdkSession=accounting.agentSessionId(userId,`test-${sdkKey}`);
     const policyDir=await mkdtemp(path.join(tmpdir(),"riic-gateway-test-"));
     const gateway=createServer(async(req,res)=>{
       if(req.url.startsWith("/v1/magpie/usage/requests")){res.setHeader("Content-Type","application/json");res.end(JSON.stringify({rows:gatewayRows,total:gatewayRows.length}));return;}
       if(req.url.startsWith("/v1/magpie/route")){res.setHeader("Content-Type","application/json");res.end(JSON.stringify({route}));return;}
       let raw="";for await(const c of req)raw+=c;const request=JSON.parse(raw);
-      assert.equal(request.model,`${selection.provider}/${selection.model}`);assert.equal(request.max_tokens,2048);
+      assert.equal(request.model,`${selection.provider}/${selection.model}`);
+      assert.equal(request.max_tokens,continuationMode ? 20_480 : 2048);
+      if (continuationMode) continuationRequests.push(request);
       assert.equal(req.headers["x-magpie-response-model"],"member");
       step++;route={id:routeBase+step,time:new Date().toISOString(),model:`${selection.provider}/${returnedModel}`,tries:[{model:`${selection.provider}/${returnedModel}`,status:200,done:true}]};
       gatewayRows.push({t:route.time,route_id:route.id,session:sdkSession,provider:selection.provider,model:returnedModel,response_id:`sdk-${sdkKey}-${step}`,in:5,out:2,cache_read:3,cache_write:2,status:200,priced:false});
       res.writeHead(200,{"Content-Type":"text/event-stream","X-Magpie-Provider":selection.provider,"X-Magpie-Model":`${selection.provider}/${returnedModel}`});
       const chunk=c=>res.write(`data: ${JSON.stringify({id:`sdk-${sdkKey}-${step}`,model:`${selection.provider}/${returnedModel}`,created:1,object:"chat.completion.chunk",...c})}\n\n`);
+      if (continuationMode) {
+        const part=continuationRequests.length;
+        const delta=part===1 ? {tool_calls:[{index:0,id:"continued-tool",type:"function",function:{name:"solve",arguments:'{"ok":true}'}}]} : {content:part===2 ? "Plan A works. Plan B: (" : "verified)."};
+        chunk({choices:[{index:0,delta,finish_reason:null}]});
+        const generated=part===2 ? 3000 : 11;
+        chunk({choices:[{index:0,delta:{},finish_reason:part===1 ? "tool_calls" : part===2 ? "length" : "stop"}],usage:{prompt_tokens:10,completion_tokens:generated,total_tokens:10+generated,prompt_tokens_details:{cached_tokens:3,cache_write_tokens:2}}});
+        res.end("data: [DONE]\n\n"); return;
+      }
       if(step===1)chunk({choices:[{index:0,delta:{tool_calls:[{index:0,id:"sdk-tool",type:"function",function:{name:"solve",arguments:'{"ok":true}'}}]},finish_reason:null}]});
       else for(const content of corruptAnswer ? ["[[sys", "tem]] internal"] : ["safe RIIC_FILTER_","BLOCK_TEST safe"])chunk({choices:[{index:0,delta:{content},finish_reason:null}]});
       chunk({choices:[{index:0,delta:{},finish_reason:step===1?"tool_calls":"stop"}],usage:{prompt_tokens:10,completion_tokens:2,total_tokens:12,prompt_tokens_details:{cached_tokens:3,cache_write_tokens:2}}});res.end("data: [DONE]\n\n");
@@ -254,6 +268,33 @@ test("durable reservations, settlement, refunds and policy concurrency", async (
       assert.equal(unknownDetail.calls[0].details.reason,"identity_failed");
       assert.equal(unknownDetail.run.charged_points,0);
       assert.equal(unknownDetail.run.settlement,"needs_review");
+      assert.equal((await getWallet(userId)).reservedPoints,0);
+
+      continuationMode=true; returnedModel=selection.model;
+      const continuedRun=await begin(); let solverRuns=0;
+      const continued=createGatewayRun({runId:continuedRun,sessionId:sdkSession,requestId:continuedRun,userId,filterVersion:policies.filter.id,filter:compileFilterPolicy(policies.filter.policy),selection});
+      const continuedChunks=await Array.fromAsync(createGatewayAnswerStream({signal:new AbortController().signal,model:continued.model,deliver:continued.deliver,
+        system:"Explain both plans.",messages:[{role:"user",content:"Compare A and B."}],replyModel:continued.replyModel,finalize:continued.finalize,
+        tools:{solve:tool({inputSchema:z.object({ok:z.boolean()}),execute:async(_,options)=>{
+          solverRuns++; const id=await accounting.beginToolCharge(continuedRun,options.toolCallId,"solve_schedule");
+          await accounting.finishToolCharge(id,true); return {verifiedPlan:"only-compute-once"};
+        }})}}));
+      assert.equal(solverRuns,1);
+      assert.equal(continuationRequests.length,3);
+      assert.equal(continuationRequests[2].tools,undefined);
+      assert.ok(continuationRequests[2].messages.some(message=>message.role==="tool" && message.content.includes("only-compute-once")));
+      assert.ok(continuationRequests[2].messages.some(message=>message.role==="assistant" && message.content?.includes("Plan B: (")));
+      assert.equal(continuedChunks.filter(part=>part.type==="text-delta").map(part=>part.delta).join(""),"Plan A works. Plan B: (verified).");
+      assert.equal(continuedChunks.filter(part=>part.type==="text-start").length,1);
+      assert.deepEqual(continuedChunks.filter(part=>part.type==="finish").map(part=>part.finishReason),["stop"]);
+      const detail=await admin.billingRunDetail(continuedRun);
+      assert.equal(detail.run.state,"completed");
+      assert.equal(detail.run.settlement,"settled");
+      assert.deepEqual(detail.calls.map(call=>call.output_tokens),[11,3000,11]);
+      assert.ok(detail.calls.every(call=>call.status==="measured"&&call.details.budget.maxOutputTokens===AGENT_MAX_OUTPUT_TOKENS));
+      const due=tokenPoints(policies.rates.policy,detail.calls.map(call=>String(call.charged_rmb)));
+      assert.equal(detail.run.charged_points,Number((due+1).toFixed(4)));
+      assert.equal((await pool.query("SELECT count(*)::int AS n FROM app.billing_ledger WHERE kind='agent_settlement' AND reference_id=$1",[continuedRun])).rows[0].n,1);
       assert.equal((await getWallet(userId)).reservedPoints,0);
     } finally { await new Promise(resolve=>gateway.close(resolve)); if(path.dirname(policyDir)===path.resolve(tmpdir())&&path.basename(policyDir).startsWith("riic-gateway-test-"))await rm(policyDir,{recursive:true,force:true}); }
     // The direct-provider rollback path must retain fractional fees and refund failed solvers.

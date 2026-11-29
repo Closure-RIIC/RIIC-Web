@@ -14,8 +14,11 @@ or reservation is created.
 - Private environment: `AGENT_LLM_{DEEPSEEK,GLM,GPT}_{BASE_URL,MODEL,API_KEY}`.
   GPT uses an independent credential and the existing supplier's Responses API.
   The application explicitly sends `medium` reasoning effort, matching GPT-6.1 Sol's
-  default. Each call retains a 2048-token output limit shared by reasoning and visible
-  output; reasoning tokens are included in output usage and billed once.
+  default. Each gateway call asks for at most 20,480 output tokens, shared by
+  reasoning and visible output where reported together. The same limit is used for
+  billing reservation; measured output (including reasoning) is billed once.
+  A length-limited reply can continue once automatically within the same run,
+  with no tools enabled for that continuation and no separate user message.
   Legacy `AGENT_LLM_*` values apply only to the legacy default text provider.
 - Gateway: `deploy/setup-agent-gateway.mjs` updates only RIIC-managed routes,
   applies the exact caller allowlist, then synchronizes `AGENT_GATEWAY_MODELS`

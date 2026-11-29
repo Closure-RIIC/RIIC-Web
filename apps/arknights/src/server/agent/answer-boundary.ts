@@ -27,15 +27,31 @@ function safeTextLength(text: string) {
 }
 
 type TextPart = Extract<LanguageModelV4StreamPart, { type: "text-start" | "text-delta" | "text-end" }>;
+type HeldText = { tail: string; stripThinking: ReturnType<typeof createInlineThinkingFilter> };
+
+export function createContinuableAgentAnswerBoundary(model: LanguageModelV4, delivered?: () => Promise<void>) {
+  let held: HeldText | undefined;
+  let seed: HeldText | undefined;
+  const bounded = withAgentAnswerBoundary(model, delivered, {
+    takeSeed() { const value = seed; seed = undefined; held = undefined; return value; },
+    hold(value) { held = value; },
+  });
+  return { model: bounded, continueFromTail() { seed = held; held = undefined; return seed?.tail ?? ""; } };
+}
 
 /** Stream safe text while holding potential protocol markers across deltas. */
-export function withAgentAnswerBoundary(model: LanguageModelV4, delivered?: () => Promise<void>) {
+export function withAgentAnswerBoundary(model: LanguageModelV4, delivered?: () => Promise<void>, continuation?: {
+  takeSeed: () => HeldText | undefined;
+  hold: (text: HeldText) => void;
+}) {
   let deliveryMarked = false;
   return wrapLanguageModel({ model, middleware: {
     specificationVersion: "v4",
     wrapStream: async ({ doStream }) => {
+      const seed = continuation?.takeSeed();
       const result = await doStream();
-      const stripThinking = createInlineThinkingFilter();
+      const stripThinking = seed?.stripThinking ?? createInlineThinkingFilter();
+      let heldTail = seed?.tail ?? "";
       let text: TextPart[] = [];
       let pending = "";
       let length = 0;
@@ -83,7 +99,8 @@ export function withAgentAnswerBoundary(model: LanguageModelV4, delivered?: () =
             if (part.type === "text-delta") {
               const delta = stripThinking(part.delta);
               if (!delta) return;
-              part = { ...part, delta };
+              part = { ...part, delta: heldTail + delta };
+              heldTail = "";
             }
             text.push(part);
             if (part.type === "text-delta") pending += part.delta;
@@ -96,6 +113,7 @@ export function withAgentAnswerBoundary(model: LanguageModelV4, delivered?: () =
           if (part.type === "error") { blocked = true; discard(output); }
           if (part.type === "finish") {
             if (!blocked && !hasTools && part.finishReason.unified === "stop") await emit(pending.length, output);
+            if (!blocked && !hasTools && part.finishReason.unified === "length") continuation?.hold({ tail: pending, stripThinking });
             discard(output);
           }
           output.enqueue(blocked && part.type === "finish" ? { ...part, finishReason: { unified: "error", raw: "answer_rejected" } } : part);

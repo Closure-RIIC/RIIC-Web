@@ -7,6 +7,7 @@ import { DEFAULT_FILTER_POLICY, parseFilterPolicy, type FilterPolicy } from "../
 import { defaultModelPolicy, parseModelPolicy, type AgentModelPolicy } from "../agent/model-policy.ts";
 import { budgetPoints, findModelRate, modelBudgetRoutes, parseRatePolicy, priceModelCall, tokenPoints, validateMeasuredUsage, type MeasuredUsage, type ModelCallBudget, type RatePolicy } from "./rate-policy.ts";
 import { sumPoints, validPoints } from "./points.ts";
+import { AGENT_MAX_MODEL_STEPS, AGENT_MAX_OUTPUT_TOKENS } from "../agent/execution-limits.ts";
 
 type Run = { id: string; user_id: string; state: string; settlement: string; policy: RatePolicy; held_paid: number; held_monthly: number; tool_points: number; rate_version: string; delivered: boolean; monthly_expires_at: Date | null };
 type Wallet = { user_id: string; paid_points: number; monthly_points: number; held_paid_points: number; held_monthly_points: number; monthly_expires_at: Date | null };
@@ -95,12 +96,12 @@ export function agentSessionId(userId: string, conversationId: string) {
   return createHash("sha256").update(`${userId}\0${conversationId}`).digest("hex");
 }
 export async function beginModelCall(runId: string, step: number, request: number | ModelCallBudget, maxOutputTokens?: number) {
-  if (!Number.isInteger(step) || step < 0 || step >= 12) throw new Error("Agent step limit exceeded");
+  if (!Number.isInteger(step) || step < 0 || step >= AGENT_MAX_MODEL_STEPS) throw new Error("Agent step limit exceeded");
   return billingTransaction(async client => {
     const { run, wallet } = await lockRun(client, runId);
     const { rows: calls } = await client.query<{ charged_rmb: string | null; status: string }>("SELECT charged_rmb,status FROM app.agent_model_call WHERE run_id=$1", [runId]);
     if (calls.some(call => call.status !== "measured" && call.status !== "waived")) throw new AgentAccountingError("usage_pending", "本次请求的用量尚未确认，已停止后续调用。");
-    const budget = typeof request === "number" ? budgetPoints(run.policy, request, maxOutputTokens ?? 2048) : budgetPoints(run.policy, request);
+    const budget = typeof request === "number" ? budgetPoints(run.policy, request, maxOutputTokens ?? AGENT_MAX_OUTPUT_TOKENS) : budgetPoints(run.policy, request);
     const target = sumPoints(tokenPoints(run.policy, calls.flatMap(call => call.charged_rmb ? [call.charged_rmb] : [])), run.tool_points, budget);
     await ensureHold(client, run, wallet, target);
     const id = randomUUID();
