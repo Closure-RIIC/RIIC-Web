@@ -28,7 +28,8 @@ test("agent cards group sources, expose only knowledge subjects, and render fail
           export const Link=({to,children,...props})=>createElement("a",{href:to,...props},children);
           export const useChat=()=>({});
           export const Chat=class{};
-          export const DefaultChatTransport=class{};
+          export const createAgentChatTransport=()=>({});
+          export const agentRequestMessages=(messages)=>messages;
           export const convertFileListToFileUIParts=async()=>[];
           export const useAgentRuntime=()=>({});
           export const useAgentHistory=()=>({});

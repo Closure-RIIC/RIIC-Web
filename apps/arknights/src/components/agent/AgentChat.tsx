@@ -19,7 +19,7 @@ import { WorkbenchCard } from "@/components/workbench/WorkbenchCard";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { Chat, useChat } from "@ai-sdk/react";
-import { DefaultChatTransport, convertFileListToFileUIParts, type FileUIPart, type UIMessage } from "ai";
+import { convertFileListToFileUIParts, type FileUIPart, type UIMessage } from "ai";
 import { ArrowDown, ArrowUpRight, Bot, ChevronDown, FileText, Paperclip, Plus, RotateCcw, Settings2, Trash2, Upload, X } from "lucide-react";
 import { Link } from "@tanstack/react-router";
 import { useLocale, useTranslations } from "use-intl";
@@ -48,6 +48,7 @@ import { parsePersonaAvatar } from "@/agent-persona-avatar";
 import { builtinAgentPersona, type AgentPersona, type BuiltinAgentPersona, type UploadedAgentPersona } from "@/agent-personas";
 import { MAX_PERSONA_LENGTH, removeLocalPersona, saveLocalPersona, setAgentPersonaSelection, updateLocalPersonaAvatar, useAgentPersona } from "./agent-persona-store";
 import { buildAgentDisplayTurns, hasActiveAgentContent, readAgentReplyPersona, snapshotAgentReplyPersona } from "@/agent-response-layout";
+import { agentRequestMessages, createAgentChatTransport } from "@/agent-chat-transport";
 import { agentChatErrorMessage } from "@/agent-chat-errors";
 import { useAgentRuntime } from "./AgentRuntimeProvider";
 import { useAgentHistory } from "@/hooks/use-agent-history";
@@ -100,6 +101,7 @@ const TOOL_LABELS: Record<string, keyof typeof RawMessages> = {
   preview_solve_defaults: "tool_preview_solve_defaults",
   diagnose_account: "tool_diagnose_account",
   solve_schedule: "tool_solve_schedule",
+  read_schedule: "tool_read_schedule",
   query_skills: "tool_query_skills",
   kb_route: "tool_kb_route",
   kb_read: "tool_kb_read",
@@ -366,11 +368,7 @@ export function AgentChat({ conversationId, initialMessages, userName, userId, b
   const [restoredMessageIds] = useState(() => new Set(initialMessages.map((message) => message.id)));
   const runtime = useAgentRuntime();
   const [runtimeConversation] = useState(() => runtime.getConversation(userId ?? "anonymous", conversationId, initialMessages, historyStore.save,
-    () => new Chat({ id: conversationId, messages: initialMessages, transport: new DefaultChatTransport({ api: "/api/agent/chat",
-      prepareSendMessagesRequest: ({ id, messages, body, trigger, messageId }) => ({ body: { ...body, id, trigger, messageId,
-        messages: body?.images === "exclude" ? messages.map(message => ({ ...message, parts: message.parts.filter(part => !isImagePart(part)) })).filter(message => message.parts.length > 0) : messages,
-      } }),
-    }) })));
+    () => new Chat({ id: conversationId, messages: initialMessages, transport: createAgentChatTransport() })));
   const { messages, sendMessage, status, error, stop, clearError, regenerate } = useChat({
     chat: runtimeConversation.chat,
     throttle: 50,
@@ -523,8 +521,7 @@ export function AgentChat({ conversationId, initialMessages, userName, userId, b
     if (currentModel?.available === false) { setUploadError(modelAvailabilityText(currentModel, en)); return; }
     if (files.some(isImagePart) && !currentModel?.vision) { setUploadError(uiText.text(en, "newImagesNeedVision")); return; }
     if (historyNeedsDecision && selectedModel) { setPendingModel(selectedModel); return; }
-    const requestMessages = [...messages, { id: "draft", role: "user" as const, parts: [{ type: "text" as const, text: trimmed }, ...files] }]
-      .map(message => ({ ...message, parts: imageMode === "exclude" ? message.parts.filter(part => !isImagePart(part)) : message.parts }));
+    const requestMessages = agentRequestMessages([...messages, { id: "draft", role: "user", parts: [{ type: "text", text: trimmed }, ...files] }], imageMode === "exclude");
     const requestFiles = requestMessages.filter(message => message.role === "user").flatMap(message => message.parts).filter(part => part.type === "file");
     if (requestFiles.filter(isImagePart).length > imageLimits.maxImages) {
       setUploadError(uiText.text(en, "imageHistoryLimit", { count: imageLimits.maxImages })); return;

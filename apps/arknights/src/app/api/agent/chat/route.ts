@@ -1,3 +1,5 @@
+import { restoreAgentScheduleContext } from "@/server/agent/schedule-context-service";
+import { scheduleContextPrompt } from "@/server/agent/schedule-context";
 import { convertToModelMessages, createUIMessageStreamResponse, stepCountIs, streamText, type UIMessage } from "ai";
 import { appendFile } from "node:fs/promises";
 
@@ -144,7 +146,7 @@ export async function POST(request: Request) {
     // Selection-specific counts and decoded sizes are checked by prepareAgentHistory.
     const policies = automatic ? await activeAgentPolicies() : undefined;
     const bodyLimit = Math.max(agentRequestBodyLimit(), ...(policies?.models.policy.models.filter(model => model.enabled).map(agentRequestBodyLimit) ?? []));
-    const body = (await readJsonBody(request, bodyLimit)) as { model?: unknown; images?: unknown; id?: unknown; conversationId?: unknown; attemptId?: unknown; messages?: UIMessage[]; pageContext?: unknown; persona?: { id?: unknown; kind?: unknown; name?: unknown; content?: unknown } };
+    const body = (await readJsonBody(request, bodyLimit)) as { model?: unknown; images?: unknown; planArtifactIds?: unknown; id?: unknown; conversationId?: unknown; attemptId?: unknown; messages?: UIMessage[]; pageContext?: unknown; persona?: { id?: unknown; kind?: unknown; name?: unknown; content?: unknown } };
     if (!Array.isArray(body.messages) || body.messages.length === 0) {
       const response = failureResponse(new Error("缺少对话消息。"), requestId, "/api/agent/chat", startedAt);
       return new Response(response.body, { status: 400, headers: response.headers });
@@ -184,7 +186,12 @@ export async function POST(request: Request) {
       throw new AgentAccountingError("policy_unavailable", "当前模型的计费配置不可用，请联系管理员。");
     }
     const messages = await prepareAgentHistory(body.messages, async () => {}, { images: body.images });
-    const tools = buildAgentTools({ request, userId: session.user.id, resources: resources?.policy });
+    const conversationId = body.conversationId ?? body.id;
+    // Old direct clients omitted the conversation ID and cannot use a saved schedule.
+    const noPlanReferences = body.planArtifactIds === undefined || (Array.isArray(body.planArtifactIds) && body.planArtifactIds.length === 0);
+    const scheduleContext = conversationId == null && noPlanReferences ? undefined
+      : restoreAgentScheduleContext(session.user.id, conversationId, body.planArtifactIds);
+    const tools = buildAgentTools({ request, scheduleContext, userId: session.user.id, resources: resources?.policy });
     // 临时监控：记录本次请求的完整输入（含历史消息与附件元数据）
     await monitorLog({
       event: "agent_request",
@@ -198,7 +205,7 @@ export async function POST(request: Request) {
     const result = streamText({
       ...streamPolicy.options,
       model: withAgentAnswerBoundary(getAgentModel(settings)),
-      system: `${await buildAgentSystemPrompt(personaContent, resources?.policy)}${agentPageContextPrompt(pageContext)}`,
+      system: `${await buildAgentSystemPrompt(personaContent, resources?.policy)}${agentPageContextPrompt(pageContext)}${scheduleContext ? await scheduleContextPrompt(scheduleContext) : ""}`,
       messages: await convertToModelMessages(messages, { tools }),
       tools,
       stopWhen: stepCountIs(12),

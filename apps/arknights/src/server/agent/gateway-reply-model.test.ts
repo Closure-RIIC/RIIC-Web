@@ -26,12 +26,19 @@ test("gateway replies and accounting use verified stream member identity instead
   const traces: Array<Record<string, unknown>> = [];
   const settlements: string[] = [];
   const serverErrors: unknown[] = [];
+  const artifactId = "11111111-2222-4333-8444-555555555555";
+  let upstreamSystem = "";
   let returned = { provider: "riic-glm", model: "glm-5.3-flash" };
   let scenario: { member?: string | null; headers?: "missing"; end?: "complete" | "cancel"; idOnlyPrefix?: boolean; tool?: boolean; usageOnly?: boolean } = {};
   const mocks: Array<[URL, Record<string, unknown>]> = [
     [new URL("../../../../../packages/platform-server/src/api-contract.ts", import.meta.url), { PublicApiError: class extends Error {} }],
     [new URL("./persona.ts", import.meta.url), { buildAgentSystemPrompt: async () => "You are a helpful assistant." }],
     [new URL("./tools.ts", import.meta.url), { buildAgentTools: () => ({}) }],
+    [new URL("./plan-artifact.ts", import.meta.url), {
+      getAgentPlanArtifact: async (id: string, owner: string) => id === artifactId && owner === "user:test" ? {
+        id, conversationId: "conversation:test", createdAt: new Date(0), plan: { diagnosticId: "verified-schedule-fixture" }, meta: { layoutPreset: "243" }, session: null,
+      } : null,
+    }],
     [new URL("./gateway-route.ts", import.meta.url), { recordGatewayRoute: async (input: Record<string, unknown>) => { traces.push(input); } }],
     [new URL("../billing/agent-accounting.ts", import.meta.url), {
       activeAgentPolicies: async () => ({ rates, models: { id: "models:test", policy: defaultModelPolicy() }, filter: { id: "filter:test", policy: { rules: [], allow: [] } } }),
@@ -52,7 +59,9 @@ test("gateway replies and accounting use verified stream member identity instead
   const gateway = createServer((request, response) => {
     void (async () => {
       let body = ""; for await (const chunk of request) body += chunk;
-      assert.equal(JSON.parse(body).model, "group/riic-agent");
+      const upstream = JSON.parse(body);
+      assert.equal(upstream.model, "group/riic-agent");
+      upstreamSystem = upstream.messages.find((message: { role: string }) => message.role === "system")?.content ?? "";
       assert.equal(request.headers["x-magpie-response-model"], "member");
       const actual = { ...returned };
       // These headers were committed for the primary before the final fallback.
@@ -116,7 +125,7 @@ test("gateway replies and accounting use verified stream member identity instead
       scenario = { end: cancelled ? "cancel" : "complete" }; settlements.length = 0; finished.length = 0;
       const abort = new AbortController();
       const response = await gatewayChat(new Request("https://riic.test/api/agent/chat", { signal: abort.signal }), "user:test", "request:test", {
-        model: "deepseek", conversationId: "conversation:test", attemptId: "request-attempt-test", messages: [{ id: "user-message", role: "user", parts: [{ type: "text", text: "Give an answer." }] }],
+        model: "deepseek", conversationId: "conversation:test", attemptId: "request-attempt-test", planArtifactIds: [artifactId], messages: [{ id: "user-message", role: "user", parts: [{ type: "text", text: "Give an answer." }] }],
       });
       const reader = response.body!.getReader(); const decoder = new TextDecoder(); let raw = "";
       try {
@@ -128,6 +137,7 @@ test("gateway replies and accounting use verified stream member identity instead
       } catch (error) { if (!cancelled) throw error; }
       await new Promise<void>(resolve => setImmediate(resolve));
       assert.deepEqual(settlements, [cancelled ? "cancelled" : "completed"]);
+      assert.match(upstreamSystem, /verified-schedule-fixture/);
       assert.ok(finished.length > 0);
       assert.ok(finished.every(call => call.provider === returned.provider && call.model === returned.model));
       if (cancelled) assert.ok(finished.every(call => call.usage === undefined), "abort must not invent usage");
