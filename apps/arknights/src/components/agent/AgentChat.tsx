@@ -47,7 +47,7 @@ import { useAgentAppearance } from "./agent-appearance-store";
 import { parsePersonaAvatar } from "@/agent-persona-avatar";
 import { builtinAgentPersona, type AgentPersona, type BuiltinAgentPersona, type UploadedAgentPersona } from "@/agent-personas";
 import { MAX_PERSONA_LENGTH, removeLocalPersona, saveLocalPersona, setAgentPersonaSelection, updateLocalPersonaAvatar, useAgentPersona } from "./agent-persona-store";
-import { buildAgentDisplayTurns, hasActiveAgentContent, readAgentReplyPersona, snapshotAgentReplyPersona } from "@/agent-response-layout";
+import { buildAgentDisplayTurns, hasActiveAgentContent, hasIncompleteAgentAnswer, readAgentReplyPersona, snapshotAgentReplyPersona } from "@/agent-response-layout";
 import { agentRequestMessages, createAgentChatTransport } from "@/agent-chat-transport";
 import { AGENT_INCOMPLETE_ANSWER, agentChatErrorMessage } from "@/agent-chat-errors";
 import { useAgentRuntime } from "./AgentRuntimeProvider";
@@ -818,7 +818,7 @@ export function AgentChat({ conversationId, initialMessages, userName, userId, b
                 }
                 return null;
                 });
-                if (asRecord(message.metadata)?.answerStatus === "incomplete") parts.push(
+                if (hasIncompleteAgentAnswer(message)) parts.push(
                   <p key={`${message.id}:incomplete`} role="status" className="text-xs text-muted-foreground">{agentChatErrorMessage(AGENT_INCOMPLETE_ANSWER, en)}</p>,
                 );
                 return parts;

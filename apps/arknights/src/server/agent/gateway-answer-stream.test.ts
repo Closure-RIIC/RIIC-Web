@@ -7,16 +7,17 @@ import { restoreAgentMessages } from "../../agent-history.ts";
 import { createGatewayAnswerStream } from "./gateway-answer-stream.ts";
 import { compileFilterPolicy } from "./filter-policy.ts";
 
-type Segment = { reason: "length" | "stop"; text: string } | Error;
+type Segment = { reason: "length" | "stop"; text: string; reasoning?: boolean } | Error;
 
 async function run(segments: Segment[], abort = new AbortController(), onText?: (callCount: number) => void) {
   const calls: number[] = [];
   const prompts: string[] = [];
   const finalized: string[] = [];
   const hits: string[] = [];
+  let deliveries = 0;
   const conversation = createGatewayAnswerStream({
     signal: abort.signal, system: "Answer both plans.", messages: [{ role: "user", content: "Compare two plans." }],
-    tools: {}, replyModel: () => ({ id: "mock" }), finalize: async state => { finalized.push(state); },
+    tools: {}, replyModel: () => ({ id: "mock" }), finalize: async state => { finalized.push(state); }, deliver: async () => { deliveries++; },
     ...(onText ? {} : { outputFilter: { policy: compileFilterPolicy({ rules: [{ id: "split", text: "hidden-word", kind: "word", enabled: true }], allow: [] }), record: async ids => { hits.push(...ids); } } }),
     model: new MockLanguageModelV4({ doStream: async params => {
       calls.push(params.maxOutputTokens!);
@@ -28,11 +29,11 @@ async function run(segments: Segment[], abort = new AbortController(), onText?: 
       return { stream: new ReadableStream({
         async pull(controller) {
           switch (next++) {
-            case 0: controller.enqueue({ type: "text-start", id: "text" }); break;
-            case 1: controller.enqueue({ type: "text-delta", id: "text", delta: segment.text }); break;
+            case 0: controller.enqueue({ type: segment.reasoning ? "reasoning-start" : "text-start", id: "text" }); break;
+            case 1: controller.enqueue({ type: segment.reasoning ? "reasoning-delta" : "text-delta", id: "text", delta: segment.text }); break;
             case 2:
               if (onText) await new Promise<void>(resolve => setImmediate(resolve));
-              controller.enqueue({ type: "text-end", id: "text" }); break;
+              controller.enqueue({ type: segment.reasoning ? "reasoning-end" : "text-end", id: "text" }); break;
             default:
               controller.enqueue({ type: "finish", finishReason: { unified: segment.reason, raw: segment.reason },
                 usage: { inputTokens: { total: 10, noCache: 10, cacheRead: 0, cacheWrite: 0 }, outputTokens: { total: 3, text: 3, reasoning: 0 } } });
@@ -54,8 +55,35 @@ async function run(segments: Segment[], abort = new AbortController(), onText?: 
     for await (const message of readUIMessageStream({ stream: ui, onError: () => {} })) result.push(message);
     return result;
   })()]);
-  return { calls, prompts, chunks, finalized, hits, message: restoreAgentMessages(messages.slice(-1))[0] };
+  return { calls, prompts, chunks, finalized, hits, deliveries, message: restoreAgentMessages(messages.slice(-1))[0] };
 }
+
+test("a stop without visible text never marks delivery or success", async () => {
+  for (const segment of [{ text: "private", reasoning: true }, { text: "<think>private</think>" }, { text: "  " }]) {
+    const result = await run([{ reason: "stop", ...segment }]);
+    assert.deepEqual(result.calls, [20_480]);
+    assert.equal(result.deliveries, 0);
+    assert.deepEqual(result.finalized, ["failed"]);
+    assert.equal(result.chunks.some(part => part.type === "finish"), false);
+    assert.deepEqual(result.message.metadata, { answerStatus: "incomplete", replyModel: { id: "mock" } });
+  }
+});
+
+test("an empty continuation cannot complete the partial answer", async () => {
+  const result = await run([{ reason: "length", text: "First half" }, { reason: "stop", text: "private", reasoning: true }]);
+  assert.deepEqual(result.finalized, ["failed"]);
+  assert.equal(result.deliveries, 1);
+  assert.deepEqual(result.message.parts.filter(part => part.type === "text").map(part => part.text), ["First half"]);
+});
+
+test("a long answer in one delta survives the final filter without another model call", async () => {
+  const text = " hello".repeat(10_920);
+  const result = await run([{ reason: "stop", text }]);
+  assert.deepEqual(result.calls, [20_480]);
+  assert.deepEqual(result.finalized, ["completed"]);
+  assert.equal(result.deliveries, 1);
+  assert.deepEqual(result.message.parts.filter(part => part.type === "text").map(part => part.text), [text]);
+});
 
 test("a regular answer uses the new shared budget and needs no continuation", async () => {
   const { calls, finalized, chunks } = await run([{ reason: "stop", text: "Plans A and B work." }]);
@@ -89,6 +117,28 @@ test("explicit cancellation does not start an automatic continuation", async () 
   assert.deepEqual(calls, [20_480]);
   assert.deepEqual(finalized, ["cancelled"]);
   assert.equal(chunks.some(chunk => chunk.type === "finish"), false);
+});
+
+test("cancellation discards short text still held by the final filter", async () => {
+  const abort = new AbortController();
+  let deliveries = 0;
+  const finalized: string[] = [];
+  const model = new MockLanguageModelV4({ doStream: async () => ({ stream: new ReadableStream({ start(controller) {
+    controller.enqueue({ type: "text-start", id: "t" });
+    controller.enqueue({ type: "text-delta", id: "t", delta: "Hi" });
+    controller.enqueue({ type: "text-end", id: "t" });
+    setImmediate(() => { abort.abort(); controller.close(); });
+  } }) }) });
+  const stream = createGatewayAnswerStream({ model, tools: {}, signal: abort.signal, system: "test",
+    messages: [{ role: "user", content: "question" }], replyModel: () => ({}),
+    outputFilter: { policy: compileFilterPolicy({ rules: [{ id: "hold", text: "hidden-word", kind: "word", enabled: true }], allow: [] }), record: async () => {} },
+    deliver: async () => { deliveries++; }, finalize: async state => { finalized.push(state); },
+  });
+  const chunks: UIMessageChunk[] = [];
+  for await (const chunk of stream) chunks.push(chunk);
+  assert.deepEqual(finalized, ["cancelled"]);
+  assert.equal(deliveries, 0);
+  assert.equal(chunks.some(chunk => chunk.type === "text-delta"), false);
 });
 
 test("output filtering stays active where the two model calls join", async () => {

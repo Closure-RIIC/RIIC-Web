@@ -15,14 +15,14 @@ export function createGatewayAnswerStream(input: {
   system: string;
   messages: ModelMessage[];
   tools: ToolSet;
-  deliver?: () => Promise<void>;
+  deliver?: (toolCallId?: string) => Promise<void>;
   replyModel: () => unknown;
   finalize: (state: Outcome) => Promise<void>;
   outputFilter?: { policy: CompiledFilter; record: (ids: string[]) => Promise<void> };
 }) {
   const policy = createAgentStreamPolicy(input.signal);
   const deadline = performance.now() + AGENT_STREAM_TIMEOUT.totalMs;
-  const boundary = createContinuableAgentAnswerBoundary(input.model, input.deliver);
+  const boundary = createContinuableAgentAnswerBoundary(input.model);
   const stream = createUIMessageStream({
     onError: policy.errorText,
     execute: async ({ writer }) => {
@@ -32,7 +32,22 @@ export function createGatewayAnswerStream(input: {
       const metadata = () => ({ replyModel: input.replyModel() });
       const buffers = new Map<string, ReturnType<typeof createFilteredTextBuffer>>();
       const hits = new Set<string>();
-      const send = (chunk: UIMessageChunk) => {
+      let delivered = false;
+      let stepHasText = false;
+      const write = async (chunk: UIMessageChunk) => {
+        if (input.signal.aborted && (chunk.type === "text-delta" || chunk.type === "tool-output-available")) return;
+        const visibleText = chunk.type === "text-delta" && Boolean(chunk.delta.trim());
+        const toolResult = chunk.type === "tool-output-available" && !chunk.preliminary && chunk.output != null
+          && !(typeof chunk.output === "object" && ("error" in chunk.output || ("ok" in chunk.output && chunk.output.ok === false)));
+        // Mark only content released by the last filter, not buffered or hidden text.
+        writer.write(chunk);
+        if (toolResult || (visibleText && !delivered)) {
+          await input.deliver?.(toolResult ? chunk.toolCallId : undefined);
+          delivered = true;
+        }
+        if (visibleText) stepHasText = true;
+      };
+      const send = async (chunk: UIMessageChunk) => {
         // Provider filters end at a model call. Keep this filter open on the
         // visible text block so a match split across calls is still redacted.
         if (input.outputFilter && chunk.type === "text-start") {
@@ -41,20 +56,21 @@ export function createGatewayAnswerStream(input: {
           const buffer = buffers.get(chunk.id);
           if (buffer) {
             const delta = buffer.push(chunk.delta);
-            if (delta) writer.write({ ...chunk, delta });
+            if (delta) await write({ ...chunk, delta });
             return;
           }
         } else if (chunk.type === "text-end") {
           const delta = buffers.get(chunk.id)?.push("", true);
           buffers.delete(chunk.id);
-          if (delta) writer.write({ type: "text-delta", id: chunk.id, delta });
+          if (delta) await write({ type: "text-delta", id: chunk.id, delta });
         }
-        writer.write(chunk);
+        await write(chunk);
       };
 
-      const closeText = () => {
-        if (pendingEnd) send(pendingEnd);
+      const closeText = async () => {
+        const end = pendingEnd;
         pendingEnd = undefined;
+        if (end) await send(end);
       };
 
       async function generate(continuation: boolean, messages: ModelMessage[]) {
@@ -76,16 +92,17 @@ export function createGatewayAnswerStream(input: {
             // Keep the existing text part open across the length boundary, so
             // split sentences, lists and Markdown all render as one body.
             if (chunk.type === "text-delta") {
-              if (!target) { target = chunk.id; send({ type: "text-start", id: target }); }
-              send({ ...chunk, id: target });
+              if (!target) { target = chunk.id; await send({ type: "text-start", id: target }); }
+              await send({ ...chunk, id: target });
               pendingEnd = { type: "text-end", id: target };
               appendedText ||= Boolean(chunk.delta.trim());
             } else if (chunk.type === "message-metadata") writer.write(chunk);
           } else if (chunk.type === "text-end") {
-            closeText(); pendingEnd = chunk;
+            await closeText(); pendingEnd = chunk;
           } else {
-            if (chunk.type !== "finish-step" && chunk.type !== "message-metadata") closeText();
-            send(chunk);
+            if (chunk.type !== "finish-step" && chunk.type !== "message-metadata") await closeText();
+            if (chunk.type === "start-step") stepHasText = false;
+            await send(chunk);
           }
         }
         return { result, appendedText };
@@ -95,7 +112,10 @@ export function createGatewayAnswerStream(input: {
         const { result } = await generate(false, input.messages);
         if (!terminalError && !input.signal.aborted) {
           const reason = await result.finishReason;
-          if (reason === "stop") outcome = "completed";
+          if (reason === "stop") {
+            await closeText();
+            if (stepHasText) outcome = "completed";
+          }
           else if (reason === "length") {
             const steps = await result.steps;
             if (steps.length < AGENT_MAX_MODEL_STEPS && !steps.at(-1)?.toolCalls.length) {
@@ -110,7 +130,10 @@ export function createGatewayAnswerStream(input: {
                 } else history.push({ role: "assistant", content: tail });
               }
               const continuation = await generate(true, [...input.messages, ...history, CONTINUE]);
-              if (!terminalError && !input.signal.aborted && continuation.appendedText && await continuation.result.finishReason === "stop") outcome = "completed";
+              if (!terminalError && !input.signal.aborted && continuation.appendedText && await continuation.result.finishReason === "stop") {
+                await closeText();
+                if (stepHasText) outcome = "completed";
+              }
             }
           }
         }
@@ -119,11 +142,15 @@ export function createGatewayAnswerStream(input: {
       } finally {
         if (input.signal.aborted) outcome = "cancelled";
         try {
-          closeText();
+          if (input.signal.aborted) for (const buffer of buffers.values()) buffer.discard();
+          await closeText();
           if (hits.size) await input.outputFilter?.record([...hits]);
         } catch (error) {
           if (outcome !== "cancelled") { outcome = "failed"; terminalError ??= { type: "error", errorText: policy.errorText(error) }; }
-        } finally { await input.finalize(outcome); }
+        } finally {
+          if (input.signal.aborted) outcome = "cancelled";
+          await input.finalize(outcome);
+        }
       }
 
       if (outcome === "failed") writer.write({ type: "message-metadata", messageMetadata: { ...metadata(), answerStatus: "incomplete" } });

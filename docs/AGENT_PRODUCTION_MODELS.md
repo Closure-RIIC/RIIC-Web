@@ -19,6 +19,9 @@ or reservation is created.
   billing reservation; measured output (including reasoning) is billed once.
   A length-limited reply can continue once automatically within the same run,
   with no tools enabled for that continuation and no separate user message.
+  A normal stop without visible final text is incomplete. The UI preserves this
+  status even for empty replies. Only delivered text or a successful tool result
+  makes verified usage chargeable; upstream usage is retained independently.
   Legacy `AGENT_LLM_*` values apply only to the legacy default text provider.
 - Gateway: `deploy/setup-agent-gateway.mjs` updates only RIIC-managed routes,
   applies the exact caller allowlist, then synchronizes `AGENT_GATEWAY_MODELS`

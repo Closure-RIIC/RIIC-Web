@@ -49,6 +49,7 @@ export async function gatewayChat(request: Request, userId: string, requestId: s
   const run = createGatewayRun({ runId, sessionId: agentSessionId(userId, conversationId), requestId, userId, filterVersion: policies.filter.id, filter, selection });
   try {
     const tools: ToolSet = buildAgentTools({ request, userId, gatewayBilling: true, scheduleContext, resources: resources?.policy });
+    const toolReservations = new Map<string, string>();
     for (const [name, tool] of Object.entries(tools)) {
       const execute = tool.execute;
       if (!execute) continue;
@@ -60,7 +61,10 @@ export async function gatewayChat(request: Request, userId: string, requestId: s
           // RIIC tools return promises, never async iterators.
           await check(JSON.stringify(output), "tool_output");
           const failed = !!output && typeof output === "object" && "error" in output;
-          if (chargeId) await finishToolCharge(chargeId, !failed);
+          if (chargeId) {
+            if (failed) await finishToolCharge(chargeId, false);
+            else toolReservations.set(options.toolCallId, chargeId);
+          }
           return output;
         } catch (error) {
           if (chargeId) await finishToolCharge(chargeId, false);
@@ -70,7 +74,12 @@ export async function gatewayChat(request: Request, userId: string, requestId: s
       };
     }
     const stream = createGatewayAnswerStream({ signal: request.signal,
-      model: run.model, deliver: run.deliver, system, messages: await convertToModelMessages(messages, { tools }), tools,
+      model: run.model, system, messages: await convertToModelMessages(messages, { tools }), tools,
+      deliver: async toolCallId => {
+        const chargeId = toolCallId && toolReservations.get(toolCallId);
+        if (chargeId) await finishToolCharge(chargeId, true);
+        else await run.deliver();
+      },
       replyModel: run.replyModel, finalize: run.finalize,
       outputFilter: { policy: filter, record: ruleIds => recordFilterEvent({ requestId, userId, version: policies.filter.id, stage: "output", ruleIds }) },
     });

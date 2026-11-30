@@ -102,7 +102,9 @@ export async function beginModelCall(runId: string, step: number, request: numbe
     const { rows: calls } = await client.query<{ charged_rmb: string | null; status: string }>("SELECT charged_rmb,status FROM app.agent_model_call WHERE run_id=$1", [runId]);
     if (calls.some(call => call.status !== "measured" && call.status !== "waived")) throw new AgentAccountingError("usage_pending", "本次请求的用量尚未确认，已停止后续调用。");
     const budget = typeof request === "number" ? budgetPoints(run.policy, request, maxOutputTokens ?? AGENT_MAX_OUTPUT_TOKENS) : budgetPoints(run.policy, request);
-    const target = sumPoints(tokenPoints(run.policy, calls.flatMap(call => call.charged_rmb ? [call.charged_rmb] : [])), run.tool_points, budget);
+    // The SDK may start its next model step before the UI writer emits the previous tool result.
+    const { rows: [pending] } = await client.query("SELECT coalesce(sum(points),0) AS points FROM app.agent_tool_charge WHERE run_id=$1 AND status='reserved'", [runId]);
+    const target = sumPoints(tokenPoints(run.policy, calls.flatMap(call => call.charged_rmb ? [call.charged_rmb] : [])), run.tool_points, Number(pending.points), budget);
     await ensureHold(client, run, wallet, target);
     const id = randomUUID();
     const details = typeof request === "number" ? {} : { budget: request };
@@ -161,6 +163,10 @@ export async function beginToolCharge(runId: string, toolCallId: string, name: s
 }
 export async function finishToolCharge(id: string, success: boolean) {
   await billingTransaction(async client => {
+    // Lock the parent before its charge, in the same order as settlement. Late tool
+    // completions must never change the counters of an already settled run.
+    const { rows: [parent] } = await client.query("SELECT r.settlement FROM app.agent_run r JOIN app.agent_tool_charge t ON t.run_id=r.id WHERE t.id=$1 FOR UPDATE OF r", [id]);
+    if (parent?.settlement !== "reserved") return;
     const { rows: [row] } = await client.query("UPDATE app.agent_tool_charge SET status=$2 WHERE id=$1 AND status='reserved' RETURNING run_id,points", [id, success ? "completed" : "failed"]);
     if (row && success) await client.query("UPDATE app.agent_run SET tool_points=tool_points+$2,delivered=true,heartbeat_at=now() WHERE id=$1", [row.run_id, row.points]);
   });
@@ -172,6 +178,7 @@ export async function settleAgentRun(id: string, state: "completed" | "failed" |
   return billingTransaction(async client => {
     const { run, wallet } = await lockRun(client, id);
     if (run.settlement !== "reserved") return;
+    await client.query("UPDATE app.agent_tool_charge SET status='failed' WHERE run_id=$1 AND status='reserved'", [id]);
     const { rows: calls } = await client.query("SELECT * FROM app.agent_model_call WHERE run_id=$1 ORDER BY step", [id]);
     const incomplete = calls.some(call => !["measured", "waived"].includes(call.status));
     const tokenFields = ["input_tokens", "output_tokens", "cached_input_tokens"] as const;
@@ -182,8 +189,8 @@ export async function settleAgentRun(id: string, state: "completed" | "failed" |
     // Missing write details are independent of the historical input/read/output measurements.
     const cacheWriteTokens = calls.some(call => call.cache_write_tokens == null) || !Number.isSafeInteger(cacheWriteTotal) || cacheWriteTotal > 2_147_483_647 ? null : cacheWriteTotal;
     const unknownCost = calls.some(call => call.upstream_rmb === null);
-    const billTokens = state === "completed" || state === "cancelled" || run.delivered;
-    const amounts = billTokens ? calls.filter(call => call.status === "measured").map(call => String(call.charged_rmb)) : [];
+    // Upstream usage is retained even when no answer or successful tool was delivered.
+    const amounts = run.delivered ? calls.filter(call => call.status === "measured").map(call => String(call.charged_rmb)) : [];
     const due = sumPoints(tokenPoints(run.policy, amounts), run.tool_points);
     const held = sumPoints(run.held_paid, run.held_monthly);
     const charged = Math.min(due, held);

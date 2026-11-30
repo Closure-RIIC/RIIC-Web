@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { mockApis } from "./production-readiness.fixture";
 
-async function prepare(page: Page) {
+async function prepare(page: Page, incompleteFirst = false) {
   await mockApis(page);
   await page.route("**/api/account/data-consent", route => route.fulfill({ json: { success: true, data: { current: false, cloudSyncEnabled: false } } }));
   await page.route("**/api/billing", route => route.fulfill({ json: { data: { wallet: { totalPoints: 1234 } } } }));
@@ -14,7 +14,10 @@ async function prepare(page: Page) {
     if (route.request().method() === "GET") return route.fulfill({ json: { success: true, data: { enabled: true, provider: "deepseek", model: "test" } } });
     requests.push(route.request().postDataJSON());
     const index = requests.length;
-    const chunks = [
+    const chunks = incompleteFirst && index === 1 ? [
+      { type: "start", messageId: "empty-answer" }, { type: "start-step" }, { type: "finish-step" },
+      { type: "message-metadata", messageMetadata: { answerStatus: "incomplete" } },
+    ] : [
       { type: "start", messageId: `answer-${index}` }, { type: "start-step" },
       { type: "text-start", id: `text-${index}` }, { type: "text-delta", id: `text-${index}`, delta: `已回答第 ${index} 次提问。` },
       { type: "text-end", id: `text-${index}` }, { type: "finish-step" }, { type: "finish", finishReason: "stop" },
@@ -36,6 +39,24 @@ async function storedHistory(page: Page, owner = "history-user") {
     };
   }), owner);
 }
+
+test("an incomplete answer without text remains visible after reopening and is not sent as context", async ({ page }) => {
+  const requests = await prepare(page, true);
+  await page.goto("/agent");
+  const input = page.getByRole("textbox", { name: "发给可露希尔的消息" });
+  const notice = page.getByText("回答未完成。", { exact: true });
+  await input.fill("空回复回归");
+  await input.press("Enter");
+  await expect(notice).toBeVisible();
+  await expect.poll(async () => (await storedHistory(page)).conversations[0]?.messages.length).toBe(2);
+  await page.reload();
+  await page.locator("[data-agent-history]").getByRole("link", { name: "空回复回归", exact: true }).click();
+  await expect(notice).toBeVisible();
+  await input.fill("新的问题");
+  await input.press("Enter");
+  await expect(page.getByText("已回答第 2 次提问。", { exact: true })).toBeVisible();
+  expect(requests[1].messages.map(message => message.role)).toEqual(["user", "user"]);
+});
 
 for (const width of [1440, 375]) {
   test(`Agent starts fresh after reload, resumes history and keeps five chats at ${width}px`, async ({ page }) => {
