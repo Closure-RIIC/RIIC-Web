@@ -1,6 +1,7 @@
 import type { UIMessage } from "ai";
 import type { AgentModelId } from "./agent-models.ts";
 import { createInlineThinkingFilter } from "./agent-answer.ts";
+import { hasIncompleteAgentAnswer } from "./agent-response-layout.ts";
 
 export const AGENT_HISTORY_LIMIT = 5;
 
@@ -51,7 +52,7 @@ export function restoreAgentMessages(messages: UIMessage[]): UIMessage[] {
         return [part];
       }),
     };
-  }).filter((message) => message.parts.length > 0);
+  }).filter((message) => message.parts.length > 0 || hasIncompleteAgentAnswer(message));
 }
 
 export function updateAgentConversation(history: AgentHistory, id: string, messages: UIMessage[], now = Date.now(), preferences?: AgentConversationPreferences, preferencesUpdatedAt = now): AgentHistory {

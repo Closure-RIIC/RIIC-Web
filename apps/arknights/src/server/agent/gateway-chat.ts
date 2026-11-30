@@ -1,16 +1,15 @@
 import "@tanstack/react-start/server-only";
 import { createHash } from "node:crypto";
-import { convertToModelMessages, createUIMessageStreamResponse, stepCountIs, streamText, type ToolSet, type UIMessage } from "ai";
+import { convertToModelMessages, createUIMessageStreamResponse, type ToolSet, type UIMessage } from "ai";
 import { PublicApiError } from "@riic/platform-server/api-contract";
 import { activeAgentPolicies, agentSessionId, beginAgentRun, beginToolCharge, finishToolCharge, recordFilterEvent, type ActiveAgentPolicies } from "../billing/agent-accounting.ts";
 import { AgentFilterError, compileFilterPolicy } from "./filter-policy.ts";
 import { createGatewayRun } from "./gateway-runtime.ts";
 import { gatewaySettings } from "./gateway-config.ts";
 import { buildAgentSystemPrompt } from "./persona.ts";
-import { createAgentStreamPolicy } from "./stream-policy.ts";
+import { createGatewayAnswerStream } from "./gateway-answer-stream.ts";
 import { buildAgentTools } from "./tools.ts";
 import { prepareAgentHistory } from "./message-history.ts";
-import { withAgentAnswerBoundary } from "./answer-boundary.ts";
 import type { AgentResourcePolicy } from "./resource-policy.ts";
 import { agentPageContextPrompt, type AgentPageContext } from "../../agent-page-context.ts";
 import { selectAgentModel } from "./model-catalog.ts";
@@ -50,6 +49,7 @@ export async function gatewayChat(request: Request, userId: string, requestId: s
   const run = createGatewayRun({ runId, sessionId: agentSessionId(userId, conversationId), requestId, userId, filterVersion: policies.filter.id, filter, selection });
   try {
     const tools: ToolSet = buildAgentTools({ request, userId, gatewayBilling: true, scheduleContext, resources: resources?.policy });
+    const toolReservations = new Map<string, string>();
     for (const [name, tool] of Object.entries(tools)) {
       const execute = tool.execute;
       if (!execute) continue;
@@ -61,7 +61,10 @@ export async function gatewayChat(request: Request, userId: string, requestId: s
           // RIIC tools return promises, never async iterators.
           await check(JSON.stringify(output), "tool_output");
           const failed = !!output && typeof output === "object" && "error" in output;
-          if (chargeId) await finishToolCharge(chargeId, !failed);
+          if (chargeId) {
+            if (failed) await finishToolCharge(chargeId, false);
+            else toolReservations.set(options.toolCallId, chargeId);
+          }
           return output;
         } catch (error) {
           if (chargeId) await finishToolCharge(chargeId, false);
@@ -70,24 +73,21 @@ export async function gatewayChat(request: Request, userId: string, requestId: s
         }
       };
     }
-    const policy = createAgentStreamPolicy(request.signal);
-    const result = streamText({ ...policy.options, maxRetries: 0, maxOutputTokens: 2048,
-      model: withAgentAnswerBoundary(run.model, run.deliver), system, messages: await convertToModelMessages(messages, { tools }), tools, stopWhen: stepCountIs(12),
-      onFinish: () => run.finalize("completed"),
-      onAbort: async event => { policy.options.onAbort(event); await run.finalize("cancelled"); },
-      onError: () => run.finalize("failed"),
+    const stream = createGatewayAnswerStream({ signal: request.signal,
+      model: run.model, system, messages: await convertToModelMessages(messages, { tools }), tools,
+      deliver: async toolCallId => {
+        const chargeId = toolCallId && toolReservations.get(toolCallId);
+        if (chargeId) await finishToolCharge(chargeId, true);
+        else await run.deliver();
+      },
+      replyModel: run.replyModel, finalize: run.finalize,
+      outputFilter: { policy: filter, record: ruleIds => recordFilterEvent({ requestId, userId, version: policies.filter.id, stage: "output", ruleIds }) },
     });
     // Consume the SDK stream even after a disconnected browser, so cancellation and accounting finish.
     return createUIMessageStreamResponse({ headers: { "X-Request-Id": requestId, "X-Agent-Run-Id": runId, "X-Agent-Resource-Version": resources?.id ?? "configured" },
-      stream: result.toUIMessageStream({ sendReasoning: false,
-        messageMetadata: ({ part }) => part.type === "start" || part.type === "start-step" || part.type === "finish" ? { replyModel: run.replyModel() } : undefined,
-        onError: error => policy.errorText(error) }).pipeThrough(policy.transform),
-      // Native stream failures can bypass the SDK callbacks. The server-side
-      // consumer owns the final fallback; finalize is idempotent across both paths.
-      consumeSseStream: ({ stream }) => stream.pipeTo(new WritableStream()).then(
-        () => run.finalize(request.signal.aborted ? "cancelled" : "completed"),
-        () => run.finalize(request.signal.aborted ? "cancelled" : "failed"),
-      ).catch(error => console.error("Agent stream settlement failed", { runId, error })),
+      stream,
+      consumeSseStream: ({ stream }) => stream.pipeTo(new WritableStream())
+        .catch(error => console.error("Agent stream consumption failed", { runId, error })),
     });
   } catch (error) { await run.finalize(error instanceof AgentFilterError ? "blocked" : "failed"); throw error; }
 }

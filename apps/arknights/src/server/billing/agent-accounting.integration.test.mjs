@@ -50,6 +50,7 @@ test("durable reservations, settlement, refunds and policy concurrency", async (
     delete policies.rates.policy.models[0].peak;
     delete policies.rates.policy.models[2].peak;
     const begin = (key=randomUUID()) => accounting.beginAgentRun({userId,conversationId:`test-${key}`,idempotencyKey:key,requestHash:"test-hash",rates:policies.rates,filterVersion:policies.filter.id});
+    const settleDelivered = async id => { await accounting.markRunDelivered(id); await accounting.settleAgentRun(id,"completed"); };
     const key=randomUUID(); const duplicates=await Promise.allSettled([begin(key),begin(key),begin(key)]);
     assert.equal(duplicates.filter(r=>r.status==="fulfilled").length,1);
     const run=duplicates.find(r=>r.status==="fulfilled").value;
@@ -75,7 +76,7 @@ test("durable reservations, settlement, refunds and policy concurrency", async (
     const supplementalCall = await accounting.beginModelCall(supplementalRun, 0, 2000, 2048);
     await accounting.finishModelCall({ id: supplementalCall.id, provider: "riic-deepseek-official", model: "deepseek-flash",
       usage: { inputTokens: 1000, cachedInputTokens: 100, outputTokens: 100 } });
-    await accounting.settleAgentRun(supplementalRun, "completed");
+    await settleDelivered(supplementalRun);
     const supplementalDetail = await admin.billingRunDetail(supplementalRun);
     assert.equal(supplementalDetail.calls[0].status, "measured");
     assert.equal(supplementalDetail.calls[0].provider, "riic-deepseek-official");
@@ -107,6 +108,13 @@ test("durable reservations, settlement, refunds and policy concurrency", async (
     await accounting.finishToolCharge(failedTool,false); await accounting.settleAgentRun(failed,"completed");
     assert.equal((await getWallet(userId)).paidPoints,1);
 
+    // A solver finishing after cancellation must not mutate the settled run or charge its owner.
+    const cancelled=await begin(); const lateTool=await accounting.beginToolCharge(cancelled,"late-solve","solve_schedule");
+    await accounting.settleAgentRun(cancelled,"cancelled"); await accounting.finishToolCharge(lateTool,true);
+    const late=(await pool.query("SELECT r.delivered,r.tool_points,r.charged_points,t.status FROM app.agent_run r JOIN app.agent_tool_charge t ON t.run_id=r.id WHERE t.id=$1",[lateTool])).rows[0];
+    assert.equal(late.delivered,false); assert.equal(Number(late.tool_points),0); assert.equal(Number(late.charged_points),0); assert.equal(late.status,"failed");
+    assert.equal((await getWallet(userId)).reservedPoints,0);
+
     // A monthly reservation expiring during a run is released as expired, not spendable.
     const expiry=new Date(Date.now()+60_000);
     await pool.query("UPDATE app.billing_wallet SET paid_points=20,monthly_points=10,monthly_expires_at=$2 WHERE user_id=$1",[userId,expiry]);
@@ -117,7 +125,7 @@ test("durable reservations, settlement, refunds and policy concurrency", async (
     await getWallet(userId);
     assert.equal(Number((await pool.query("SELECT monthly_points FROM app.billing_wallet WHERE user_id=$1",[userId])).rows[0].monthly_points),reserved);
     await accounting.finishModelCall({...callUsage,id:monthlyCall.id});
-    await accounting.settleAgentRun(monthly,"completed");
+    await settleDelivered(monthly);
     assert.equal((await getWallet(userId)).monthlyPoints,0); assert.equal((await getWallet(userId)).paidPoints,20);
     assert.equal(Number((await pool.query("SELECT monthly_points FROM app.billing_wallet WHERE user_id=$1",[userId])).rows[0].monthly_points),0);
     const monthlyLedger=(await pool.query("SELECT id FROM app.billing_ledger WHERE reference_id=$1 AND kind='agent_settlement'",[monthly])).rows[0];
@@ -147,14 +155,14 @@ test("durable reservations, settlement, refunds and policy concurrency", async (
     }
     const frozenCall = await accounting.beginModelCall(frozenRun, 0, 2000, 2048);
     await accounting.finishModelCall({ ...callUsage, id: frozenCall.id });
-    await accounting.settleAgentRun(frozenRun, "completed");
+    await settleDelivered(frozenRun);
     assert.equal((await admin.billingRunDetail(frozenRun)).run.charged_points, 0.0156);
     const updatedRates = (await accounting.activeAgentPolicies()).rates;
     assert.equal(updatedRates.policy.markup, "1.75");
     const updatedRun = await accounting.beginAgentRun({ userId, conversationId: `test-${randomUUID()}`, idempotencyKey: randomUUID(), requestHash: "updated-rate-test", rates: updatedRates, filterVersion: policies.filter.id });
     const updatedCall = await accounting.beginModelCall(updatedRun, 0, 2000, 2048);
     await accounting.finishModelCall({ ...callUsage, id: updatedCall.id });
-    await accounting.settleAgentRun(updatedRun, "completed");
+    await settleDelivered(updatedRun);
     assert.equal((await admin.billingRunDetail(updatedRun)).run.charged_points, 0.0228);
     assert.equal((await pool.query("SELECT rate_version FROM app.agent_run WHERE id=$1",[run])).rows[0].rate_version,policies.rates.id);
     assert.equal((await admin.billingRunDetail(run)).run.policy.markup, "1.2");
@@ -167,23 +175,37 @@ test("durable reservations, settlement, refunds and policy concurrency", async (
     const { streamText, tool, stepCountIs } = await import("ai");
     const { z } = await import("zod");
     const { createGatewayRun } = await import("../agent/gateway-runtime.ts");
+    const { createGatewayAnswerStream } = await import("../agent/gateway-answer-stream.ts");
+    const { AGENT_MAX_OUTPUT_TOKENS } = await import("../agent/execution-limits.ts");
+    const { tokenPoints } = await import("./rate-policy.ts");
     const { withAgentAnswerBoundary } = await import("../agent/answer-boundary.ts");
     const { compileFilterPolicy } = await import("../agent/filter-policy.ts");
     const { defaultModelPolicy } = await import("../agent/model-policy.ts");
     const selection={...defaultModelPolicy().models.find(row=>row.id==="deepseek"),provider:"riic-deepseek",model:"deepseek-v4.1-flash",vision:false,protocol:"chat",policyVersion:"models:test"};
     let step=0; let route; let corruptAnswer=false; let returnedModel=selection.model; const gatewayRows=[]; const routeBase=Date.now();
+    const continuationRequests=[]; let continuationMode=false; let emptyMode=false;
     const sdkKey=randomUUID();const sdkSession=accounting.agentSessionId(userId,`test-${sdkKey}`);
     const policyDir=await mkdtemp(path.join(tmpdir(),"riic-gateway-test-"));
     const gateway=createServer(async(req,res)=>{
       if(req.url.startsWith("/v1/magpie/usage/requests")){res.setHeader("Content-Type","application/json");res.end(JSON.stringify({rows:gatewayRows,total:gatewayRows.length}));return;}
       if(req.url.startsWith("/v1/magpie/route")){res.setHeader("Content-Type","application/json");res.end(JSON.stringify({route}));return;}
       let raw="";for await(const c of req)raw+=c;const request=JSON.parse(raw);
-      assert.equal(request.model,`${selection.provider}/${selection.model}`);assert.equal(request.max_tokens,2048);
+      assert.equal(request.model,`${selection.provider}/${selection.model}`);
+      assert.equal(request.max_tokens,continuationMode ? 20_480 : 2048);
+      if (continuationMode) continuationRequests.push(request);
       assert.equal(req.headers["x-magpie-response-model"],"member");
       step++;route={id:routeBase+step,time:new Date().toISOString(),model:`${selection.provider}/${returnedModel}`,tries:[{model:`${selection.provider}/${returnedModel}`,status:200,done:true}]};
       gatewayRows.push({t:route.time,route_id:route.id,session:sdkSession,provider:selection.provider,model:returnedModel,response_id:`sdk-${sdkKey}-${step}`,in:5,out:2,cache_read:3,cache_write:2,status:200,priced:false});
       res.writeHead(200,{"Content-Type":"text/event-stream","X-Magpie-Provider":selection.provider,"X-Magpie-Model":`${selection.provider}/${returnedModel}`});
       const chunk=c=>res.write(`data: ${JSON.stringify({id:`sdk-${sdkKey}-${step}`,model:`${selection.provider}/${returnedModel}`,created:1,object:"chat.completion.chunk",...c})}\n\n`);
+      if (continuationMode) {
+        const part=continuationRequests.length;
+        const delta=emptyMode ? {content:"<think>private</think>"} : part===1 ? {tool_calls:[{index:0,id:"continued-tool",type:"function",function:{name:"solve",arguments:'{"ok":true}'}}]} : {content:part===2 ? "Plan A works. Plan B: (" : "verified)."};
+        chunk({choices:[{index:0,delta,finish_reason:null}]});
+        const generated=part===2 ? 3000 : 11;
+        chunk({choices:[{index:0,delta:{},finish_reason:part===1 ? "tool_calls" : part===2 ? "length" : "stop"}],usage:{prompt_tokens:10,completion_tokens:generated,total_tokens:10+generated,prompt_tokens_details:{cached_tokens:3,cache_write_tokens:2}}});
+        res.end("data: [DONE]\n\n"); return;
+      }
       if(step===1)chunk({choices:[{index:0,delta:{tool_calls:[{index:0,id:"sdk-tool",type:"function",function:{name:"solve",arguments:'{"ok":true}'}}]},finish_reason:null}]});
       else for(const content of corruptAnswer ? ["[[sys", "tem]] internal"] : ["safe RIIC_FILTER_","BLOCK_TEST safe"])chunk({choices:[{index:0,delta:{content},finish_reason:null}]});
       chunk({choices:[{index:0,delta:{},finish_reason:step===1?"tool_calls":"stop"}],usage:{prompt_tokens:10,completion_tokens:2,total_tokens:12,prompt_tokens_details:{cached_tokens:3,cache_write_tokens:2}}});res.end("data: [DONE]\n\n");
@@ -255,6 +277,49 @@ test("durable reservations, settlement, refunds and policy concurrency", async (
       assert.equal(unknownDetail.run.charged_points,0);
       assert.equal(unknownDetail.run.settlement,"needs_review");
       assert.equal((await getWallet(userId)).reservedPoints,0);
+
+      continuationMode=true; returnedModel=selection.model;
+      const continuedRun=await begin(); let solverRuns=0; let toolCharge; let shippedTool;
+      const continued=createGatewayRun({runId:continuedRun,sessionId:sdkSession,requestId:continuedRun,userId,filterVersion:policies.filter.id,filter:compileFilterPolicy(policies.filter.policy),selection});
+      const continuedChunks=await Array.fromAsync(createGatewayAnswerStream({signal:new globalThis.AbortController().signal,model:continued.model,
+        deliver:async toolId=>{ if (toolId) { shippedTool=toolId; await accounting.finishToolCharge(toolCharge,true); } else await continued.deliver(); },
+        system:"Explain both plans.",messages:[{role:"user",content:"Compare A and B."}],replyModel:continued.replyModel,finalize:continued.finalize,
+        tools:{solve:tool({inputSchema:z.object({ok:z.boolean()}),execute:async(_,options)=>{
+          solverRuns++; toolCharge=await accounting.beginToolCharge(continuedRun,options.toolCallId,"solve_schedule");
+          return {verifiedPlan:"only-compute-once"};
+        }})}}));
+      assert.equal(solverRuns,1);
+      assert.equal(shippedTool,"continued-tool");
+      assert.equal(continuationRequests.length,3);
+      assert.equal(continuationRequests[2].tools,undefined);
+      assert.ok(continuationRequests[2].messages.some(message=>message.role==="tool" && message.content.includes("only-compute-once")));
+      assert.ok(continuationRequests[2].messages.some(message=>message.role==="assistant" && message.content?.includes("Plan B: (")));
+      assert.equal(continuedChunks.filter(part=>part.type==="text-delta").map(part=>part.delta).join(""),"Plan A works. Plan B: (verified).");
+      assert.equal(continuedChunks.filter(part=>part.type==="text-start").length,1);
+      assert.deepEqual(continuedChunks.filter(part=>part.type==="finish").map(part=>part.finishReason),["stop"]);
+      const detail=await admin.billingRunDetail(continuedRun);
+      assert.equal(detail.run.state,"completed");
+      assert.equal(detail.run.settlement,"settled");
+      assert.deepEqual(detail.calls.map(call=>call.output_tokens),[11,3000,11]);
+      assert.ok(detail.calls.every(call=>call.status==="measured"&&call.details.budget.maxOutputTokens===AGENT_MAX_OUTPUT_TOKENS));
+      const due=tokenPoints(policies.rates.policy,detail.calls.map(call=>String(call.charged_rmb)));
+      assert.equal(detail.run.charged_points,Number((due+1).toFixed(4)));
+      assert.equal((await pool.query("SELECT count(*)::int AS n FROM app.billing_ledger WHERE kind='agent_settlement' AND reference_id=$1",[continuedRun])).rows[0].n,1);
+      assert.equal((await getWallet(userId)).reservedPoints,0);
+
+      emptyMode=true;
+      const emptyRun=await begin(); const beforeEmpty=await getWallet(userId);
+      const empty=createGatewayRun({runId:emptyRun,sessionId:sdkSession,requestId:emptyRun,userId,filterVersion:policies.filter.id,filter:compileFilterPolicy(policies.filter.policy),selection});
+      const emptyChunks=await Array.fromAsync(createGatewayAnswerStream({signal:new globalThis.AbortController().signal,model:empty.model,deliver:empty.deliver,
+        system:"Answer the question.",messages:[{role:"user",content:"Question"}],tools:{},replyModel:empty.replyModel,finalize:empty.finalize,
+        outputFilter:{policy:compileFilterPolicy(policies.filter.policy),record:async()=>{}}}));
+      assert.equal(emptyChunks.some(c=>c.type==="text-delta" || c.type==="finish"),false);
+      assert.ok(emptyChunks.some(c=>c.type==="message-metadata" && c.messageMetadata.answerStatus==="incomplete"));
+      const emptyDetail=await admin.billingRunDetail(emptyRun);
+      assert.equal(emptyDetail.run.state,"failed"); assert.equal(emptyDetail.run.charged_points,0);
+      assert.equal(emptyDetail.calls.length,1); assert.ok(Number(emptyDetail.calls[0].upstream_rmb)>0);
+      assert.equal((await pool.query("SELECT count(*)::int AS n FROM app.billing_ledger WHERE kind='agent_settlement' AND reference_id=$1",[emptyRun])).rows[0].n,0);
+      assert.equal((await getWallet(userId)).paidPoints,beforeEmpty.paidPoints); assert.equal((await getWallet(userId)).reservedPoints,0);
     } finally { await new Promise(resolve=>gateway.close(resolve)); if(path.dirname(policyDir)===path.resolve(tmpdir())&&path.basename(policyDir).startsWith("riic-gateway-test-"))await rm(policyDir,{recursive:true,force:true}); }
     // The direct-provider rollback path must retain fractional fees and refund failed solvers.
     await pool.query("UPDATE app.billing_wallet SET paid_points=2,monthly_points=0.1234,monthly_expires_at=now()+interval '1 day' WHERE user_id=$1",[userId]);
@@ -309,7 +374,7 @@ test("durable reservations, settlement, refunds and policy concurrency", async (
     assert.deepEqual((await pool.query("SELECT model_selection FROM app.agent_run WHERE id=$1",[selectedRun])).rows[0].model_selection,modelSelection);
     const selectedUsage={id:selectedCall.id,provider:budget.provider,model:budget.model,usage:{inputTokens:1000,cachedInputTokens:100,outputTokens:100,reasoningTokens:60,imageTokens:400}};
     await Promise.all([accounting.finishModelCall(selectedUsage),accounting.finishModelCall(selectedUsage)]);
-    await accounting.settleAgentRun(selectedRun,"completed");
+    await settleDelivered(selectedRun);
     const selectedDetail=await admin.billingRunDetail(selectedRun);
     assert.equal(selectedDetail.run.charged_points,0.0732);
     assert.deepEqual(selectedDetail.calls[0].details,{budget,reason:null,reasoningTokens:60,imageTokens:400});
@@ -326,7 +391,7 @@ test("durable reservations, settlement, refunds and policy concurrency", async (
     const mismatchedCall=await accounting.beginModelCall(mismatched,0,{provider:"riic-deepseek",model:"deepseek-v4.1-flash",inputTokens:1000,maxOutputTokens:100});
     await accounting.finishModelCall({id:mismatchedCall.id,provider:"riic-glm",model:"glm-5.3-flash",usage:{inputTokens:1000,cachedInputTokens:100,outputTokens:100}});
     await assert.rejects(accounting.beginModelCall(mismatched,1,0,100),error=>error.code==="usage_pending");
-    await accounting.settleAgentRun(mismatched,"completed");
+    await settleDelivered(mismatched);
     const mismatchedDetail=await admin.billingRunDetail(mismatched);
     assert.equal(mismatchedDetail.calls[0].status,"unknown_model_or_usage");
     assert.equal(mismatchedDetail.run.settlement,"needs_review");
@@ -348,7 +413,7 @@ test("durable reservations, settlement, refunds and policy concurrency", async (
     ]) {
       const invalidRun=await begin();const invalidCall=await accounting.beginModelCall(invalidRun,0,1000,100);
       await accounting.finishModelCall({id:invalidCall.id,provider:"riic-deepseek",model:"deepseek-v4.1-flash",usage:badUsage});
-      await accounting.settleAgentRun(invalidRun,"completed");
+      await settleDelivered(invalidRun);
       const invalidDetail=await admin.billingRunDetail(invalidRun);
       assert.equal(invalidDetail.calls[0].status,"unknown_model_or_usage");
       assert.equal(invalidDetail.calls[0].input_tokens,null);
@@ -372,7 +437,7 @@ test("durable reservations, settlement, refunds and policy concurrency", async (
       const excessiveCall=await accounting.beginModelCall(excessiveRun,0,{provider:"riic-deepseek",model:"deepseek-v4.1-flash",inputTokens:1000,maxOutputTokens:100});
       await accounting.finishModelCall({id:excessiveCall.id,provider:"riic-deepseek",model:"deepseek-v4.1-flash",usage:excessiveUsage});
       await assert.rejects(accounting.beginModelCall(excessiveRun,1,1000,100),error=>error.code==="usage_pending");
-      await accounting.settleAgentRun(excessiveRun,"completed");
+      await settleDelivered(excessiveRun);
       const excessiveDetail=await admin.billingRunDetail(excessiveRun);
       assert.equal(excessiveDetail.calls[0].status,"unknown_model_or_usage");
       assert.equal(excessiveDetail.calls[0].details.budgetExceeded,true);
@@ -396,7 +461,7 @@ test("durable reservations, settlement, refunds and policy concurrency", async (
       await accounting.finishModelCall({id:overflowCall.id,provider:"riic-deepseek",model:"deepseek-v4.1-flash",usage:{inputTokens:legacyCount,cachedInputTokens:legacyCount,outputTokens:legacyCount}});
     }
     assert.ok((await getWallet(userId)).reservedPoints>0);
-    await accounting.settleAgentRun(overflowRun,"completed");
+    await settleDelivered(overflowRun);
     const overflowDetail=await admin.billingRunDetail(overflowRun);
     assert.equal(overflowDetail.calls.length,2);
     assert.ok(overflowDetail.calls.every(call=>call.status==="measured"&&call.input_tokens===legacyCount&&call.output_tokens===legacyCount&&call.cached_input_tokens===legacyCount));
@@ -417,7 +482,7 @@ test("durable reservations, settlement, refunds and policy concurrency", async (
       const groupedRun = await begin();
       const groupedCall = await accounting.beginModelCall(groupedRun,0,groupedBudget);
       await accounting.finishModelCall({id:groupedCall.id,...route,usage:{inputTokens:500,cachedInputTokens:100,outputTokens:20}});
-      await accounting.settleAgentRun(groupedRun,"completed");
+      await settleDelivered(groupedRun);
       const groupedDetail = await admin.billingRunDetail(groupedRun);
       assert.equal(groupedDetail.calls[0].status,"measured");
       assert.equal(groupedDetail.calls[0].provider,route.provider);
@@ -429,7 +494,7 @@ test("durable reservations, settlement, refunds and policy concurrency", async (
     const balanceBefore = (await getWallet(userId)).paidPoints;
     const outsideGroup = await begin(); const outsideCall = await accounting.beginModelCall(outsideGroup,0,groupedBudget);
     await accounting.finishModelCall({id:outsideCall.id,provider:"riic-gpt",model:"gpt-6.1-sol",usage:{inputTokens:500,cachedInputTokens:100,outputTokens:20}});
-    await accounting.settleAgentRun(outsideGroup,"completed");
+    await settleDelivered(outsideGroup);
     assert.equal((await admin.billingRunDetail(outsideGroup)).run.settlement,"needs_review");
     assert.equal((await getWallet(userId)).paidPoints,balanceBefore);
     assert.equal((await getWallet(userId)).reservedPoints,0);
@@ -445,7 +510,7 @@ test("durable reservations, settlement, refunds and policy concurrency", async (
       if(step===0)assert.equal((await getWallet(userId)).reservedPoints,0.3024,"reservation covers all input becoming a cache write");
       await accounting.finishModelCall({id:call.id,provider:budget.provider,model:budget.model,usage});
     }
-    await accounting.settleAgentRun(writeRun,"completed");
+    await settleDelivered(writeRun);
     const writeDetail=await admin.billingRunDetail(writeRun);
     assert.deepEqual(writeDetail.calls.map(call=>call.cache_write_tokens),[12000,3000]);
     assert.deepEqual(writeDetail.calls.map(call=>Number(call.upstream_rmb)),[0.015,0.00495]);
@@ -457,7 +522,7 @@ test("durable reservations, settlement, refunds and policy concurrency", async (
     const missingRun=await beginWrite();const missingCall=await accounting.beginModelCall(missingRun,0,writeBudget);
     await accounting.finishModelCall({id:missingCall.id,provider:budget.provider,model:budget.model,usage:{inputTokens:1000,cachedInputTokens:200,outputTokens:10}});
     await assert.rejects(accounting.beginModelCall(missingRun,1,writeBudget),error=>error.code==="usage_pending");
-    await accounting.settleAgentRun(missingRun,"completed");
+    await settleDelivered(missingRun);
     const missingDetail=await admin.billingRunDetail(missingRun);
     assert.equal(missingDetail.calls[0].status,"unknown_model_or_usage");assert.equal(missingDetail.calls[0].cache_write_tokens,null);
     assert.equal(missingDetail.calls[0].input_tokens,1000);assert.equal(missingDetail.calls[0].cached_input_tokens,200);
@@ -467,7 +532,7 @@ test("durable reservations, settlement, refunds and policy concurrency", async (
 
     const zeroRun=await beginWrite();const zeroCall=await accounting.beginModelCall(zeroRun,0,writeBudget);
     await accounting.finishModelCall({id:zeroCall.id,provider:budget.provider,model:budget.model,usage:{inputTokens:1000,cachedInputTokens:200,cacheWriteTokens:0,outputTokens:10}});
-    await accounting.settleAgentRun(zeroRun,"completed");
+    await settleDelivered(zeroRun);
     assert.equal((await admin.billingRunDetail(zeroRun)).run.settlement,"settled");
     assert.equal((await pool.query("SELECT cache_write_tokens FROM app.agent_usage WHERE id=$1",[zeroRun])).rows[0].cache_write_tokens,0);
 
@@ -478,7 +543,7 @@ test("durable reservations, settlement, refunds and policy concurrency", async (
       const call=await accounting.beginModelCall(oldRun,step,writeBudget);
       await accounting.finishModelCall({id:call.id,provider:budget.provider,model:budget.model,usage});
     }
-    await accounting.settleAgentRun(oldRun,"completed");
+    await settleDelivered(oldRun);
     const oldDetail=await admin.billingRunDetail(oldRun);
     assert.equal(oldDetail.run.charged_points,0.1944);assert.equal(oldDetail.run.settlement,"settled");
     assert.deepEqual(oldDetail.calls.map(call=>call.cache_write_tokens),[12000,null]);
@@ -499,7 +564,7 @@ test("durable reservations, settlement, refunds and policy concurrency", async (
     const imageCall = await accounting.beginModelCall(imageRun, 0, imageBudget);
     assert.ok((await getWallet(userId)).reservedPoints > 0 && (await getWallet(userId)).reservedPoints < 2);
     await accounting.finishModelCall({ id: imageCall.id, provider: "riic-gpt", model: "gpt-6.1-sol", usage: { inputTokens: 6854, cachedInputTokens: 0, outputTokens: 290 } });
-    await accounting.settleAgentRun(imageRun, "completed");
+    await settleDelivered(imageRun);
     const imageDetail = await admin.billingRunDetail(imageRun);
     assert.equal(imageDetail.run.settlement, "settled");
     assert.equal(imageDetail.run.charged_points, 0.4634); // 0.46344 rounds to four decimal places.
@@ -516,7 +581,7 @@ test("durable reservations, settlement, refunds and policy concurrency", async (
     const longCall = await accounting.beginModelCall(longRun, 0, longBudget);
     assert.ok((await getWallet(userId)).reservedPoints > 36);
     await accounting.finishModelCall({ id: longCall.id, provider: "riic-gpt", model: "gpt-6.1-sol", usage: { inputTokens: 273000, cachedInputTokens: 0, outputTokens: 100 } });
-    await accounting.settleAgentRun(longRun, "completed");
+    await settleDelivered(longRun);
     const longDetail = await admin.billingRunDetail(longRun);
     assert.equal(longDetail.run.settlement, "settled");
     assert.equal(longDetail.run.charged_points, 32.787);
