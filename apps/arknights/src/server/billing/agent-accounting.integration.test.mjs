@@ -281,7 +281,7 @@ test("durable reservations, settlement, refunds and policy concurrency", async (
       continuationMode=true; returnedModel=selection.model;
       const continuedRun=await begin(); let solverRuns=0; let toolCharge; let shippedTool;
       const continued=createGatewayRun({runId:continuedRun,sessionId:sdkSession,requestId:continuedRun,userId,filterVersion:policies.filter.id,filter:compileFilterPolicy(policies.filter.policy),selection});
-      const continuedChunks=await Array.fromAsync(createGatewayAnswerStream({signal:new AbortController().signal,model:continued.model,
+      const continuedChunks=await Array.fromAsync(createGatewayAnswerStream({signal:new globalThis.AbortController().signal,model:continued.model,
         deliver:async toolId=>{ if (toolId) { shippedTool=toolId; await accounting.finishToolCharge(toolCharge,true); } else await continued.deliver(); },
         system:"Explain both plans.",messages:[{role:"user",content:"Compare A and B."}],replyModel:continued.replyModel,finalize:continued.finalize,
         tools:{solve:tool({inputSchema:z.object({ok:z.boolean()}),execute:async(_,options)=>{
@@ -310,7 +310,7 @@ test("durable reservations, settlement, refunds and policy concurrency", async (
       emptyMode=true;
       const emptyRun=await begin(); const beforeEmpty=await getWallet(userId);
       const empty=createGatewayRun({runId:emptyRun,sessionId:sdkSession,requestId:emptyRun,userId,filterVersion:policies.filter.id,filter:compileFilterPolicy(policies.filter.policy),selection});
-      const emptyChunks=await Array.fromAsync(createGatewayAnswerStream({signal:new AbortController().signal,model:empty.model,deliver:empty.deliver,
+      const emptyChunks=await Array.fromAsync(createGatewayAnswerStream({signal:new globalThis.AbortController().signal,model:empty.model,deliver:empty.deliver,
         system:"Answer the question.",messages:[{role:"user",content:"Question"}],tools:{},replyModel:empty.replyModel,finalize:empty.finalize,
         outputFilter:{policy:compileFilterPolicy(policies.filter.policy),record:async()=>{}}}));
       assert.equal(emptyChunks.some(c=>c.type==="text-delta" || c.type==="finish"),false);
