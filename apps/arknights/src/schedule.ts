@@ -20,6 +20,7 @@ export interface RoomRow {
   /** Fixed-position slots used by editors; unlike operatorSlots, empty gaps are preserved. */
   slotAssignments?: Array<RoomOperatorSlot | undefined>;
   unavailableSlotIndices?: number[];
+  lockedSlotIndices?: number[];
   /** Slots explicitly marked as automatic in a manual assignment. */
   autofillSlotIndices?: number[];
   positionSlots?: RoomPositionSlot[];
@@ -192,17 +193,17 @@ function plainOperatorName(value: unknown): string {
 
 function roomOperators(room: MaaRoom): string[] {
   if (!Array.isArray(room.operators)) return [];
-  return room.operators.map(operatorName).filter(Boolean);
+  return (room.operators ?? []).map(operatorName).filter(Boolean);
 }
 
 function roomOperatorSlots(room: MaaRoom): RoomOperatorSlot[] {
   if (!Array.isArray(room.operators)) return [];
-  return room.operators.map(operatorSlot).filter((slot): slot is RoomOperatorSlot => Boolean(slot));
+  return (room.operators ?? []).map(operatorSlot).filter((slot): slot is RoomOperatorSlot => Boolean(slot));
 }
 
 function plainRoomOperators(room: MaaRoom): string[] {
   if (!Array.isArray(room.operators)) return [];
-  return room.operators.map(plainOperatorName).filter(Boolean);
+  return (room.operators ?? []).map(plainOperatorName).filter(Boolean);
 }
 
 function includesAny(operators: string[], names: string[]): boolean {
@@ -228,7 +229,7 @@ function ruleFor(group: RoomGroup, operators: string[]): string {
 
   if (group === "control") return "中枢全局注入";
   if (group === "power") return "发电效率";
-  if (group === "training") return "不参与 MAA 导出";
+  if (group === "training") return "训练位与协助位分别排班";
   return "辅助设施";
 }
 
@@ -379,12 +380,17 @@ export function planToRows(
   const efficiencyMap = efficiencyMapFor(shift);
   const levelMap = levelMapFor(layout);
   const layoutRoomMap = roomMapFor(layout);
+  const recyclingRoom = layout?.rooms.find((room) => room.kind === "recycle");
+  const dormitories = layout?.rooms.filter((room) => room.kind === "dormitory");
   const roomsByGroup = plan.rooms && typeof plan.rooms === "object" ? plan.rooms : {};
   for (const group of GROUP_ORDER) {
     if (group === "training") {
       const layoutRoom = layout?.rooms.find((room) => room.kind === "training_room");
       if (!layoutRoom) continue;
-      const positionSlots = trainingPositionSlots(trainingShift);
+      const training = plan.rooms.training?.[0];
+      const positionSlots = trainingPositionSlots(trainingShift ?? (training ? {
+        trainee: training.operatorsB?.[0] ?? null, trainer: training.operatorsA?.[0] ?? null,
+      } : undefined));
       const operatorSlots = positionSlots.flatMap((positionSlot) => positionSlot.slot ? [positionSlot.slot] : []);
       rows.push({
         key: "training-training_room",
@@ -407,7 +413,8 @@ export function planToRows(
     rooms.forEach((room, index) => {
       const operators = roomOperators(room);
       const sourceOperatorSlots = roomOperatorSlots(room);
-      const roomId = roomIdFor(group, index);
+      const layoutId = group === "dormitory" ? dormitories?.[index]?.id : group === "recycle" ? recyclingRoom?.id : undefined;
+      const roomId = layoutId ?? roomIdFor(group, index);
       const layoutRoom = layoutRoomMap.get(roomId);
       const sourceEfficiency = efficiencyMap.get(roomId);
       const missingLancetPowerEfficiency = group === "power"

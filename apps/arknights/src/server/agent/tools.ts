@@ -10,11 +10,10 @@ import type { TradeOrder } from "@riic/arknights-domain/blueprint";
 import { getSampleOperbox } from "@riic/platform-server/infra";
 import { loadInventorySnapshot, loadStatusSnapshot } from "@riic/platform-server/skland/adapter";
 import { activeSklandAccount, readSklandAccountStore } from "@riic/platform-server/skland/http";
-import { sklandDataOwnerTag } from "@riic/platform-server/skland/session";
 import { getMaaOperboxSnapshot, listSavedPlans } from "@riic/platform-server/workspace";
 import type { BaseBlueprint, OperBoxEntry, RotationProfile } from "@riic/arknights-domain/types";
 import { runAgentQueuedPlan } from "./queued-solve-service.ts";
-import { projectPlanResult } from "./plan-artifact.ts";
+import { projectPlanResult, saveAgentPlanArtifact } from "./plan-artifact.ts";
 import { readKnowledgeDoc, searchKnowledgeBase } from "./knowledge.ts";
 import { readAgentSkill } from "./knowledge-policy.ts";
 import { agentKnowledgeDir } from "./config.ts";
@@ -26,7 +25,10 @@ import { chargeAgentTool, refundFailedAgentTool } from "@/server/billing/service
 import { SOLVE_TOOL_POINTS } from "@/server/billing/config";
 import { resourceSkill, type AgentResourcePolicy } from "./resource-policy.ts";
 
+import { buildScheduleContextTools, scheduleGoldBalance, type AgentScheduleContext } from "./schedule-context.ts";
+
 export interface AgentToolContext {
+  scheduleContext?: AgentScheduleContext;
   request: Request;
   userId: string;
   gatewayBilling?: boolean;
@@ -63,7 +65,6 @@ async function guarded<T>(userId: string, name: string, input: unknown, run: () 
 interface SklandSnapshotForTools {
   masteryEnvironment: MasteryEnvironmentObservation;
   operbox: OperBoxEntry[];
-  dataOwnerTag: string;
   sourceName: string;
   player: {
     nickname: string;
@@ -88,7 +89,6 @@ async function loadSklandSnapshot(ctx: AgentToolContext): Promise<SklandSnapshot
   return {
     masteryEnvironment: observeMasteryEnvironment(snapshot),
     operbox: snapshot.operbox,
-    dataOwnerTag: sklandDataOwnerTag(account.session.userId),
     sourceName: `森空岛·${snapshot.player.nickname}`,
     player: {
       nickname: snapshot.player.nickname,
@@ -290,6 +290,7 @@ export function buildAgentTools(ctx: AgentToolContext) {
   let operatorPool: Promise<AgentOperatorPool> | undefined;
   const loadPool = () => operatorPool ??= loadAgentOperatorPool(ctx);
   return {
+    ...buildScheduleContextTools(ctx.scheduleContext),
     ...buildCalculatorTools(
       loadPool,
       (name, input, run) => guarded(ctx.userId, name, input, run),
@@ -468,7 +469,7 @@ export function buildAgentTools(ctx: AgentToolContext) {
             fiammetta_enable: input.fiammettaEnable ?? false,
           }, signal);
           signal.throwIfAborted();
-          const projected = projectPlanResult(publicResult);
+          const projected = projectPlanResult(publicResult, layout);
           const workbenchSession = {
             presetLabel: preset.label,
             layout,
@@ -480,8 +481,14 @@ export function buildAgentTools(ctx: AgentToolContext) {
             result: publicResult,
             activeShift: 0,
           };
+          const artifactId = await saveAgentPlanArtifact(ctx.userId, projected, {
+            layoutPreset: preset.label, boxSource, factoryRecipes: recipes, tradeOrders, operatorCount: operbox.length,
+          }, workbenchSession, ctx.scheduleContext?.conversationId);
+          ctx.scheduleContext?.remember(artifactId);
           return {
             solved: true,
+            artifactId,
+            goldBalance: scheduleGoldBalance(publicResult),
             defaultsApplied: {
               layoutPreset: preset.label,
               layoutSource: LAYOUT_SOURCE_LABELS[defaults.layoutSource],

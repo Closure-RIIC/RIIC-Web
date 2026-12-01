@@ -2,11 +2,11 @@ import type { BaseBlueprint, OperBoxEntry } from "@riic/arknights-domain/types";
 import type { ManualScheduleDraft } from "../manual-schedule.ts";
 
 export interface FiammettaRule {
-  enabled: boolean;
+  /** Omit when the user has only selected a target mode. */
+  enabled?: boolean;
   mode: "specified" | "previous" | "auto";
-  wait: boolean;
 }
-export interface IdleRule { enabled: boolean; target?: string; dorm?: string }
+export interface IdleRule { enabled: boolean }
 export interface MoodSettings {
   version: 1;
   cycles: number;
@@ -36,12 +36,16 @@ export interface MoodContribution {
 }
 export interface MoodRate { consume: number; recover: number; net: number; items: MoodContribution[] }
 export interface MoodPoint { time: number; moods: Record<string, number> }
+export interface MoodSeriesPoint { time: number; mood: number }
+export interface MoodSeries { names: string[]; points: MoodSeriesPoint[] }
 export interface MoodSegment {
   start: number;
   end: number;
   cycle: number;
   shift: number;
   rooms: Record<string, string[]>;
+  dormSlots?: Record<string, (string | null)[]>;
+  lockedDormSlots?: Record<string, number[]>;
 }
 export interface MoodEvent {
   time: number;
@@ -49,18 +53,18 @@ export interface MoodEvent {
   operator: string;
   target?: string;
   room?: string;
-  reason?: "entry_target_missing" | "dorm_unavailable" | "no_candidate" | "target_not_higher";
+  reason?: "entry_target_missing" | "no_candidate";
 }
 export interface IdleCandidate {
   cycle: number; shift: number; operator: string; mood: number;
-  room: string | null;
-  options: { room: string; operators: { name: string; mood: number }[]; free: boolean }[];
 }
 export interface MoodSimulationResult {
   revision: string;
   names: string[];
   total: number;
   points: MoodPoint[];
+  /** Identical mood trajectories share one breakpoint series; `points` stays for compatibility. */
+  series: MoodSeries[];
   segments: MoodSegment[];
   events: MoodEvent[];
   idleCandidates: IdleCandidate[];

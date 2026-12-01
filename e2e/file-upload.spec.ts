@@ -2,6 +2,7 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 import { utils, write } from "xlsx";
 import layout243 from "@riic/arknights-domain/layouts/243.json" with { type: "json" };
 import { mockApis, now, planData } from "./production-readiness.fixture";
+import { sessionPayload, sessionStorageKey } from "./session";
 
 const operators = [
   { id: "char_002_amiya", name: "阿米娅", elite: 2, level: 80, own: true, potential: 6, rarity: 5 },
@@ -16,6 +17,12 @@ const importedSchedule = {
     rooms: {
       trading: [{ product: "Originium Shard", operators: ["锡兰"] }],
       manufacture: [{ product: "Battle Record", operators: [] }],
+    },
+  }, {
+    name: "夜班",
+    rooms: {
+      trading: [{ product: "Originium Shard", operators: [] }],
+      manufacture: [{ product: "Battle Record", operators: ["锡兰"] }],
     },
   }],
 };
@@ -34,8 +41,8 @@ async function chooseFile(page: Page, upload: Locator, file: ReturnType<typeof j
 }
 
 async function workspaceData(page: Page) {
-  return page.evaluate(() => {
-    const session = JSON.parse(window.localStorage.getItem("arknights-infra-calc-session-v5") ?? "null");
+  return page.evaluate((key) => {
+    const session = JSON.parse(window.localStorage.getItem(key) ?? "null");
     return {
       operbox: session?.operbox,
       sourceName: session?.sourceName,
@@ -46,7 +53,7 @@ async function workspaceData(page: Page) {
       result: session?.result,
       manual: JSON.parse(window.localStorage.getItem("arknights-infra-manual-schedule-v1") ?? "null"),
     };
-  });
+  }, sessionStorageKey);
 }
 
 async function openSetup(page: Page) {
@@ -88,22 +95,17 @@ test.beforeEach(async ({ page }) => {
       },
     },
   }));
-  await page.addInitScript(({ layout, operbox, result, savedAt, expiresAt }) => {
+  const seededSession = sessionPayload({
+    layout: layout243, operbox: operators, result: planData, sourceName: "上传前的测试 Box",
+  });
+  await page.addInitScript(([key, payload]) => {
     window.localStorage.setItem("arknights-infra-calc-beta-onboarding-v1", "1");
-    window.localStorage.setItem("arknights-infra-calc-session-v5", JSON.stringify({
-      version: 5, savedAt, expiresAt, presetLabel: "243", layout, operbox,
-      sourceName: "上传前的测试 Box", boxSource: "sample", layoutDirty: false,
-      layoutSource: "local", localLayoutBackup: null, rotationProfile: "abc_12_6_6",
-      fiammettaEnabled: false, result, activeShift: 0,
-    }));
+    window.localStorage.setItem(key, JSON.stringify(payload));
     window.localStorage.setItem("arknights-infra-manual-schedule-v1", JSON.stringify({
       version: 2, activeShift: 0, fiammettaEnabled: false,
       shifts: [{ durationHours: 24, fiammettaTarget: null, rooms: { trade_1: { operators: ["阿米娅", null, null] } } }],
     }));
-  }, {
-    layout: layout243, operbox: operators, result: planData,
-    savedAt: new Date(now).toISOString(), expiresAt: new Date(now + 30 * 24 * 60 * 60 * 1000).toISOString(),
-  });
+  }, [sessionStorageKey, seededSession] as const);
 });
 
 test("Box first opens the upload dialog, then choosing uppercase JSON with no MIME imports automatically", async ({ page }) => {
@@ -362,6 +364,13 @@ test("manual upload enforces the 5 MiB boundary and preserves the draft and layo
   await expect(upload.getByRole("alert")).toBeVisible();
   expect(await workspaceData(page)).toEqual(before);
 
+  await chooseFile(page, upload, jsonFile("single-shift.json", {
+    ...importedSchedule, plans: importedSchedule.plans.slice(0, 1),
+  }));
+  await expect(upload.getByRole("alert")).toContainText("至少需要 2 个班次");
+  await expect(page.getByRole("dialog", { name: "导入这个 MAA 排班？" })).toHaveCount(0);
+  expect(await workspaceData(page)).toEqual(before);
+
   const buffer = Buffer.alloc(5 * 1024 * 1024, " ");
   Buffer.from(JSON.stringify(importedSchedule)).copy(buffer);
   await chooseFile(page, upload, { name: "schedule.json", mimeType: "application/json", buffer: Buffer.concat([buffer, Buffer.from(" ")]) });
@@ -449,7 +458,7 @@ test("mobile English upload supports the chooser, long filename errors and keybo
   await expect(upload).toBeVisible();
   await expect(upload.getByRole("alert")).toHaveCount(0);
   expect(await workspaceData(page)).toEqual(before);
-  await chooseFile(page, upload, jsonFile(`${"long-file-name-".repeat(12)}.txt`, importedSchedule), true);
+  await chooseFile(page, upload, jsonFile(`${"long-file-name-".repeat(12)}.csv`, importedSchedule), true);
   await expect(upload.getByRole("alert")).toContainText("not supported");
   const bounds = await upload.boundingBox();
   expect(bounds).not.toBeNull();

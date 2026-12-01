@@ -2,6 +2,9 @@ import "./i18n/test-setup.ts";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { downloadManualMaa, rememberMaaImport } from "./maa-import-export.ts";
+import { prepareMaaForExport } from "@riic/arknights-domain/maa-safety";
+import { applyDormLocks, dormLocksAt } from "./manual-dorm-locks.ts";
 
 import {
   assignManualOperator,
@@ -27,6 +30,7 @@ import {
   setManualDroneTarget,
   setManualRoomProduct,
   swapManualOperators,
+  toggleManualDormLock,
 } from "./manual-schedule.ts";
 import type { BaseBlueprint, OperBoxEntry } from "@riic/arknights-domain/types";
 
@@ -46,6 +50,64 @@ const layout: BaseBlueprint = {
 const box: OperBoxEntry[] = ["菲亚梅塔", "但书", "巫恋"].map((name, index) => ({
   id: String(index), name, own: true, elite: 2, level: 80, potential: 1, rarity: 6,
 }));
+
+test("dorm locks preserve empty and occupied beds in later shifts, through edits and reload", () => {
+  let draft = createManualScheduleDraft();
+  const effectiveShift = (source = draft) => applyDormLocks(source.shifts[2]!, dormLocksAt(source, 2));
+  const assign = (shiftIndex: number, roomId: string, slotIndex: number, operator: string) =>
+    assignManualOperator({draft,layout,shiftIndex,roomId,slotIndex,operator,moveExisting:true}).draft;
+  draft = assign(1,"dorm_1",2,"菲亚梅塔");
+  draft = assign(2,"dorm_1",0,"巫恋");
+  draft = assign(2,"trade_1",0,"菲亚梅塔");
+  draft = toggleManualDormLock(draft,layout,1,"dorm_1",0);
+  draft = toggleManualDormLock(draft,layout,1,"dorm_1",2);
+  assert.equal(draft.shifts[0]!.rooms.dorm_1,undefined);
+  assert.deepEqual(effectiveShift().rooms.dorm_1!.operators.slice(0,3),[null,null,"菲亚梅塔"]);
+  assert.equal(effectiveShift().rooms.trade_1!.operators[0],null);
+  assert.equal(assign(2,"dorm_1",0,"巫恋"),draft);
+  assert.equal(assign(2,"trade_1",0,"菲亚梅塔"),draft);
+  assert.equal(swapManualOperators(draft,layout,2,"dorm_1",2,3),draft);
+  assert.equal(effectiveShift(clearManualShift(draft,layout,2)).rooms.dorm_1!.operators[2],"菲亚梅塔");
+
+  const loaded = loadManualScheduleDraft({getItem: () => JSON.stringify(draft),setItem: () => {}})!;
+  draft = reconcileManualScheduleDraft(loaded,layout,box);
+  assert.equal(draft.dormLocks?.length,2);
+  assert.equal(effectiveShift().rooms.dorm_1!.operators[2],"菲亚梅塔");
+  draft = toggleManualDormLock(draft,layout,2,"dorm_1",2);
+  assert.equal(effectiveShift().rooms.trade_1!.operators[0],"菲亚梅塔");
+  assert.equal(draft.dormLocks?.length,1);
+});
+
+test("unlocking beds restores the scheduled positions hidden by the locks after a reload", () => {
+  let draft = createManualScheduleDraft();
+  for (const [shiftIndex, roomId, slotIndex, operator] of [
+    [0, "dorm_1", 0, "菲亚梅塔"],
+    [1, "dorm_1", 0, "巫恋"],
+    [1, "dorm_1", 1, "但书"],
+    [1, "trade_1", 0, "菲亚梅塔"],
+  ] as const) {
+    draft = assignManualOperator({ draft, layout, shiftIndex, roomId, slotIndex, operator }).draft;
+  }
+  const planned = draft.shifts[1]!;
+  draft = toggleManualDormLock(draft, layout, 0, "dorm_1", 0);
+  draft = toggleManualDormLock(draft, layout, 0, "dorm_1", 1);
+  const locked = applyDormLocks(draft.shifts[1]!, dormLocksAt(draft, 1));
+  assert.deepEqual(locked.rooms.dorm_1!.operators.slice(0, 2), ["菲亚梅塔", null]);
+  assert.equal(locked.rooms.trade_1!.operators[0], null);
+  const lockedPlan = manualScheduleToMaa(draft, layout, false).plans[1]!;
+  assert.deepEqual(lockedPlan.rooms.dormitory?.[0]?.operators, ["菲亚梅塔"]);
+  assert.deepEqual(lockedPlan.rooms.trading?.[0]?.operators, []);
+
+  const saved = loadManualScheduleDraft({ getItem: () => JSON.stringify(draft), setItem: () => {} })!;
+  draft = reconcileManualScheduleDraft(saved, layout, box);
+  draft = toggleManualDormLock(draft, layout, 1, "dorm_1", 0);
+  draft = toggleManualDormLock(draft, layout, 1, "dorm_1", 1);
+  assert.deepEqual(draft.shifts[1]!.rooms.dorm_1!.operators, planned.rooms.dorm_1!.operators);
+  assert.deepEqual(draft.shifts[1]!.rooms.trade_1!.operators, planned.rooms.trade_1!.operators);
+  const unlockedPlan = manualScheduleToMaa(draft, layout, false).plans[1]!;
+  assert.deepEqual(unlockedPlan.rooms.dormitory?.[0]?.operators, ["巫恋", "但书"]);
+  assert.deepEqual(unlockedPlan.rooms.trading?.[0]?.operators, ["菲亚梅塔"]);
+});
 
 test("manual sorting swaps one room in one shift without mutating the source draft", () => {
   let draft = createManualScheduleDraft();
@@ -132,18 +194,28 @@ test("hourly timeline boundaries snap, cannot cross and retain a complete day", 
   ]);
 });
 
-test("legacy manual drafts below the two-shift minimum fall back to null", () => {
-  const storage = {
-    getItem: () => JSON.stringify({
-      version: 2,
+test("saved one-shift drafts retain their assignments below the new setup minimum", () => {
+  for (const version of [2, 3]) {
+    const saved = JSON.stringify({
+      version,
       activeShift: 0,
       fiammettaEnabled: false,
-      shifts: [{ durationHours: 9, rooms: {}, fiammettaTarget: null }],
-    }),
-    setItem: () => undefined,
-  };
-  // 两班起步后，只有一班的旧草稿不再符合当前下限。
-  assert.equal(loadManualScheduleDraft(storage), null);
+      shifts: [{
+        durationHours: 9,
+        rooms: { trade_1: { operators: ["阿米娅", null, null] } },
+        fiammettaTarget: null,
+      }],
+    });
+    const restored = loadManualScheduleDraft({
+      getItem: () => saved,
+      setItem: () => assert.fail("loading must not replace a saved draft"),
+    });
+    assert.equal(restored?.version, 3);
+    assert.equal(restored?.shifts.length, 1);
+    assert.equal(restored?.shifts[0]?.durationHours, 24);
+    assert.deepEqual(restored?.shifts[0]?.rooms.trade_1?.operators, ["阿米娅", null, null]);
+  }
+  assert.equal(loadManualScheduleDraft({ getItem: () => JSON.stringify({ shifts: [] }), setItem: () => undefined }), null);
 });
 
 test("manual assignment reports a same-shift conflict and moves only after confirmation", () => {
@@ -517,6 +589,28 @@ test("sequential MAA imports preserve multi-day durations and plan order", () =>
   assert.notEqual(normalized, source);
 });
 
+test("legacy MAA export text restores sequential shift lengths and yields to explicit timing", () => {
+  const source = parseMaaScheduleText(JSON.stringify({ plans: [
+    { name: "Shift 1 · 12h · α+β", rooms: {} },
+    { name: "Shift 2 · 6h · β+γ", rooms: {} },
+    { name: "休息班", description: "本班 6 小时；下次在 6 小时后执行下一计划", rooms: {} },
+  ] }));
+  const importWithTiming = () => createManualScheduleDraftFromCalculator({
+    layout, maa: normalizeMaaScheduleForManualImport(source), fallbackDurations: [],
+    fiammettaEnabled: false, preferMaaTiming: true,
+  });
+  const imported = importWithTiming();
+  assert.equal(imported.scheduleMode, "sequential");
+  assert.deepEqual(imported.shifts.map(shift => shift.durationHours), [12, 6, 6]);
+  assert.deepEqual(loadManualScheduleDraft({
+    getItem: () => JSON.stringify(imported), setItem() {},
+  })?.shifts.map(shift => shift.durationHours), [12, 6, 6]);
+
+  source.plans[1]!.duration = 450;
+  source.plans[2]!.description = "下次在 6 小时后执行下一计划";
+  assert.deepEqual(importWithTiming().shifts.map(shift => shift.durationHours), [12, 7.5, 12]);
+});
+
 test("MAA layout import overrides specified room counts and imports room products", () => {
   const imported = layoutFromMaaSchedule(parseMaaScheduleText(JSON.stringify({
     plans: [{ rooms: {
@@ -560,4 +654,152 @@ test("MAA layout import preserves current products when the file omits or does n
 test("MAA schedule import rejects JSON without valid plans and rooms", () => {
   assert.throws(() => parseMaaScheduleText("{}"), /plans/);
   assert.throws(() => parseMaaScheduleText(JSON.stringify({ plans: [{}] })), /rooms/);
+});
+
+test("all ten MAA facilities survive import, local reload and download across three shifts", () => {
+  const plans = [0, 1, 2].map(i => ({
+    name: String(i), duration: 480,
+    groups: [{ name: "回收组", operators: [`回收甲${i}`, `回收乙${i}`] }],
+    rooms: {
+      ...Object.fromEntries(["control", "trading", "manufacture", "power", "dormitory", "meeting", "hire", "processing"]
+        .map(kind => [kind, [{ operators: [kind + i] }]])),
+      dormitory: [{ operators: ["dormitory" + i], candidates: ["备用宿舍"], skip: true }],
+      training: [{ operatorsA: [`协助${i}`, "备用协助"], operatorsB: i ? [`受训${i}`, "备用受训"] : [], skip: false }],
+      recycle: [{ operators: ["回收组"], use_operator_groups: true, candidates: ["备用回收"] }],
+    },
+  }));
+  const maa = parseMaaScheduleText(JSON.stringify({ plans }));
+  const importedLayout = layoutFromMaaSchedule(maa, layout);
+  const draft = createManualScheduleDraftFromCalculator({
+    maa, layout: importedLayout, fiammettaEnabled: false, fallbackDurations: [],
+    preferMaaTiming: true, preserveExternalOperators: true,
+  });
+  const stored = loadManualScheduleDraft({ getItem: () => JSON.stringify(draft), setItem() {} });
+  assert.ok(stored);
+  const restored = reconcileManualScheduleDraft(stored, importedLayout, []);
+  const downloaded = prepareMaaForExport(manualScheduleToMaa(restored, importedLayout, false), true, false, true);
+  downloaded.plans.forEach((plan, i) => {
+    assert.deepEqual(restored.shifts[i]?.rooms.recycling_station?.operators, [`回收甲${i}`, `回收乙${i}`]);
+    assert.deepEqual(restored.shifts[i]?.rooms.training_room?.operators, [i ? `受训${i}` : null, `协助${i}`]);
+    assert.deepEqual(plan.rooms.training, plans[i]!.rooms.training);
+    assert.deepEqual(plan.rooms.recycle?.[0]?.operators, ["回收组"]);
+    assert.equal(plan.rooms.recycle?.[0]?.use_operator_groups, true);
+    assert.deepEqual(plan.rooms.recycle?.[0]?.candidates, ["备用回收"]);
+    assert.deepEqual(plan.groups, plans[i]!.groups);
+    assert.deepEqual(plan.rooms.dormitory?.[0]?.candidates, ["备用宿舍"]);
+    assert.equal(plan.rooms.dormitory?.[0]?.skip, true);
+    for (const kind of ["control", "trading", "manufacture", "power", "dormitory", "meeting", "hire", "processing"] as const) {
+      assert.deepEqual(plan.rooms[kind]?.[0]?.operators, [kind + i]);
+    }
+  });
+});
+
+test("annotated MAA documents preserve original intent on download and apply edits only to changed fields", () => {
+  const source = parseMaaScheduleText(`{
+    // A URL inside a string is not a comment.
+    "title":"https://example.test/base","description":"夜班",
+    "plans":[{"name":"早班","description":"交接","description_post":"结束","duration":360,
+      "period":[["22:00","23:59"],["00:00","06:00"]],
+      "Fiammetta":{"target":["银灰","巫恋"],"order":"post"},
+      "drones":{"room":"trading","index":1,"order":"post","rule":"all"},
+      "rooms":{"power":[],"trading":[{"product":"LMD","sort":false}],
+        "manufacture":[{"operators":["芬"],"product":"Dualchip","sort":false}],
+        "dormitory":[{}],"recycle":[{"operators":["芬","克洛丝"]}],
+        "training":[{"operatorsA":["杜宾","备用"],"operatorsB":["银灰"]}]}},
+      {"name":"晚班" /* example omits its rooms */}]
+  }`);
+  const indexes: number[] = [];
+  const normalized = normalizeMaaScheduleForManualImport(source, indexes);
+  const importedLayout = layoutFromMaaSchedule(normalized, layout);
+  const converted = createManualScheduleDraftFromCalculator({
+    maa: normalized, layout: importedLayout, fiammettaEnabled: true, fallbackDurations: [],
+    preferMaaTiming: true, preserveExternalOperators: true,
+  });
+  const draft = reconcileManualScheduleDraft(converted, importedLayout, [], true);
+  const baseline = manualScheduleToMaa(draft, importedLayout, true);
+  draft.maaImport = rememberMaaImport(source, baseline, indexes);
+  const restored = loadManualScheduleDraft({ getItem: () => JSON.stringify(draft), setItem() {} })!;
+  assert.deepEqual(restored.shifts[0]!.rooms.recycling_station!.operators, ["芬","克洛丝"]);
+  assert.deepEqual(downloadManualMaa(restored, manualScheduleToMaa(restored, importedLayout, true)), source);
+  const edited = assignManualOperator({ draft: restored, layout: importedLayout, shiftIndex: 0,
+    roomId: "trade_1", slotIndex: 0, operator: "但书" }).draft;
+  const expected = structuredClone(source);
+  expected.plans[0]!.rooms.trading![0]!.operators = ["但书"];
+  assert.deepEqual(downloadManualMaa(edited, manualScheduleToMaa(edited, importedLayout, true)), expected);
+});
+
+test("MAA recycle rooms use the blueprint identity once and keep its configured level", () => {
+  for (const id of ["recycling_station", "custom_recycle"]) {
+    const current: BaseBlueprint = {
+      ...structuredClone(layout),
+      rooms: [...structuredClone(layout.rooms), { id, kind: "recycle", level: 2 }],
+    };
+    const source = parseMaaScheduleText(JSON.stringify({ plans: [{ name: "test", duration: 720, rooms: {
+      recycle: [{ operators: ["红云", "稀音"], candidates: ["备用回收"], product: "ignored" }],
+    } }] }));
+    const imported = layoutFromMaaSchedule(source, current);
+    assert.deepEqual(imported.rooms.filter(room => room.kind === "recycle"), [{ id, kind: "recycle", level: 2 }]);
+    const draft = createManualScheduleDraftFromCalculator({
+      maa: source, layout: imported, fallbackDurations: [], fiammettaEnabled: false,
+      preferMaaTiming: true, preserveExternalOperators: true,
+    });
+    const restored = reconcileManualScheduleDraft(loadManualScheduleDraft({
+      getItem: () => JSON.stringify(draft), setItem() {},
+    })!, imported);
+    assert.deepEqual(restored.shifts[0]!.rooms[id]!.operators, ["红云", "稀音"]);
+    const rooms = prepareMaaForExport(manualScheduleToMaa(restored, imported, false)).plans[0]!.rooms.recycle!;
+    assert.equal(rooms.length, 1);
+    assert.deepEqual(rooms[0]!.operators, ["红云", "稀音"]);
+    assert.deepEqual(rooms[0]!.candidates, ["备用回收"]);
+    assert.equal("product" in rooms[0]!, false);
+    assert.deepEqual(current.rooms.at(-1), { id, kind: "recycle", level: 2 });
+  }
+});
+
+test("MAA special rooms preserve single training roles and omit untouched empty assignments", () => {
+  const current: BaseBlueprint = {
+    ...structuredClone(layout),
+    rooms: [...structuredClone(layout.rooms), { id: "recycling_station", kind: "recycle", level: 3 }],
+  };
+  let draft = reconcileManualScheduleDraft(createManualScheduleDraft([12, 12]), current);
+  const empty = manualScheduleToMaa(draft, current, false);
+  assert.equal(empty.plans[0]!.rooms.training, undefined);
+  assert.equal(empty.plans[0]!.rooms.recycle, undefined);
+  draft = assignManualOperator({ draft, layout: current, shiftIndex: 0, roomId: "training_room", slotIndex: 0, operator: "银灰" }).draft;
+  draft = assignManualOperator({ draft, layout: current, shiftIndex: 1, roomId: "training_room", slotIndex: 1, operator: "杜宾" }).draft;
+  const before = structuredClone(draft);
+  const maa = prepareMaaForExport(manualScheduleToMaa(draft, current, false));
+  assert.deepEqual(maa.plans[0]!.rooms.training, [{ operatorsB: ["银灰"], operatorsA: [] }]);
+  assert.deepEqual(maa.plans[1]!.rooms.training, [{ operatorsB: [], operatorsA: ["杜宾"] }]);
+  assert.deepEqual(draft, before);
+  const imported = createManualScheduleDraftFromCalculator({
+    layout: current, maa, fallbackDurations: [], fiammettaEnabled: false,
+    preferMaaTiming: true, preserveExternalOperators: true,
+  });
+  assert.deepEqual(imported.shifts[0]!.rooms.training_room!.operators, ["银灰", null]);
+  assert.deepEqual(imported.shifts[1]!.rooms.training_room!.operators, [null, "杜宾"]);
+});
+
+test("MAA downloads omit unedited padding shifts and export a padding shift once edited", () => {
+  const source = parseMaaScheduleText(JSON.stringify({ plans: [{ name: "only", duration: 720, rooms: {
+    training: [{ operatorsA: ["杜宾"], operatorsB: [] }],
+    recycle: [{ operators: ["红云"] }],
+  } }] }));
+  const indexes: number[] = [];
+  const normalized = normalizeMaaScheduleForManualImport(source, indexes);
+  const importedLayout = layoutFromMaaSchedule(normalized, layout);
+  const draft = createManualScheduleDraftFromCalculator({
+    layout: importedLayout, maa: normalized, fallbackDurations: [], fiammettaEnabled: false,
+    preferMaaTiming: true, preserveExternalOperators: true,
+  });
+  const baseline = manualScheduleToMaa(draft, importedLayout, false);
+  assert.equal(draft.shifts.length, 2);
+  draft.maaImport = rememberMaaImport(source, baseline, indexes);
+  assert.deepEqual(downloadManualMaa(draft, baseline), source);
+  const changed = assignManualOperator({ draft, layout: importedLayout, shiftIndex: 1,
+    roomId: "training_room", slotIndex: 0, operator: "银灰" }).draft;
+  const exported = downloadManualMaa(changed, manualScheduleToMaa(changed, importedLayout, false));
+  assert.equal(exported.plans.length, 2);
+  assert.deepEqual(exported.plans[0]!.rooms, source.plans[0]!.rooms);
+  assert.deepEqual(exported.plans[1]!.rooms.training, [{ operatorsB: ["银灰"], operatorsA: [] }]);
 });

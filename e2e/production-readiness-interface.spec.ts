@@ -1,8 +1,10 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { switchWorkbenchLanguage } from "./workbench-language";
+import { PRIVACY_EFFECTIVE_DATE } from "@riic/platform/legal-policy";
 import arkntoolsSource from "@riic/arknights-domain/generated/arkntools/source.json" with { type: "json" };
 import { twoShiftPlanData } from "./production-readiness.fixture";
 import { requestId, diagnosticId, waitForOwnAnimations, gotoStable, expectVisibleNumbersUseNumberFont, profile, planData, scheduleVisualPlanData, sampleData, authenticatedSklandSnapshot, mockApis, openSklandOverview, seedPreferences, seedV4Session } from "./production-readiness.fixture";
+import { sessionStorageKey } from "./session";
 
 const fullOperatorCount = arkntoolsSource.counts.operators;
 
@@ -393,10 +395,10 @@ test("progression adjustments sync back to the schedule settings manual BOX", as
   await expect(lmdCalligraph).toHaveAttribute("data-animation-sentinel", "stable");
   await expect(lmdProduction).toHaveAttribute("aria-label", "-35,600");
 
-  await expect.poll(() => page.evaluate(() => {
-    const session = JSON.parse(window.localStorage.getItem("arknights-infra-calc-session-v5") ?? "{}");
+  await expect.poll(() => page.evaluate((key) => {
+    const session = JSON.parse(window.localStorage.getItem(key) ?? "{}");
     return session.operbox?.find((operator: { name?: string }) => operator.name === "阿米娅")?.elite;
-  })).toBe(1);
+  }, sessionStorageKey)).toBe(1);
 
   await page.getByRole("button", { name: "配置Box与布局" }).first().click();
   const setupDialog = page.getByRole("dialog");
@@ -629,16 +631,16 @@ test("setup exposes and persists only worker-supported rotation profiles", async
   await expect(dialog.locator('[data-slot="select-trigger"]')).toHaveCount(0);
   await expect(page.getByRole("option", { name: /自动轮换/ })).toHaveCount(0);
   await expect(page.getByRole("option", { name: /一天两换/ })).toHaveCount(1);
-  await expect(page.getByRole("option", { name: /自定义/ })).toHaveCount(0);
-  await expect(page.getByRole("option")).toHaveCount(3);
+  await expect(page.getByRole("option", { name: /自定义/ })).toHaveCount(1);
+  await expect(page.getByRole("option")).toHaveCount(5);
   await expect(rotationTrigger).toHaveJSProperty("readOnly", true);
   await page.getByRole("option", { name: /一天两换/ }).click();
-  await expect(rotationTrigger).toHaveValue("一天两换 · 12/12/12");
+  await expect(rotationTrigger).toHaveValue("一天两换三班倒 12/12/12");
   await rotationTrigger.click();
   await expect(page.locator('[data-slot="combobox-content"]')).toBeVisible();
-  await expect(page.getByRole("option")).toHaveCount(3);
+  await expect(page.getByRole("option")).toHaveCount(5);
   await rotationTrigger.press("Escape");
-  await expect(rotationTrigger).toHaveValue("一天两换 · 12/12/12");
+  await expect(rotationTrigger).toHaveValue("一天两换三班倒 12/12/12");
   await expect(dialog.getByText("完整循环 24 小时")).toHaveCount(0);
   await expect(dialog.getByText("第 4 班 4h")).toHaveCount(0);
   await dialog.getByRole("button", { name: "检查设施", exact: true }).click();
@@ -653,9 +655,9 @@ test("setup exposes and persists only worker-supported rotation profiles", async
   expect(requestedOperbox).toHaveLength(fullOperatorCount);
   expect(new Set((requestedOperbox as Array<{ id: string }>).map((operator) => operator.id)).size).toBe(fullOperatorCount);
   expect((requestedOperbox as Array<{ own: boolean }>).every((operator) => operator.own)).toBe(true);
-  const persisted = await page.evaluate(() => JSON.parse(
-    window.localStorage.getItem("arknights-infra-calc-session-v5") ?? "{}"
-  ));
+  const persisted = await page.evaluate((key) => JSON.parse(
+    window.localStorage.getItem(key) ?? "{}"
+  ), sessionStorageKey);
   expect(persisted.rotationProfile).toBe("abc_12_12_12");
   expect(persisted.sourceName).toBe("手动选择的 Box");
   expect(persisted.boxSource).toBe("maa");
@@ -702,7 +704,10 @@ test("layout level steppers respect bounds and keep recycling power at zero", as
   expect(await dialog.locator('[data-setup-footer] [role="status"]').innerText()).toBe(initialPowerStatus);
   for (let count = 0; count < 2; count++) await dialog.getByRole("button", { name: "recycling_station 等级加一" }).click();
   await expect(recyclingLevel).toHaveText("3");
-  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem("riic-web-user-settings") ?? "{}").recyclingRoomLevel)).toBe(3);
+  await expect.poll(() => page.evaluate((key) => {
+    const session = JSON.parse(localStorage.getItem(key) ?? "{}");
+    return session.layout?.rooms?.find((room: { kind: string }) => room.kind === "recycle")?.level;
+  }, sessionStorageKey)).toBe(3);
   expect(await dialog.locator('[data-setup-footer] [role="status"]').innerText()).toBe(initialPowerStatus);
   const controlLevel = dialog.locator('output[aria-label="control 等级"]');
   await expect(controlLevel).toHaveText("5");
@@ -740,7 +745,7 @@ test("layout facilities expose power-safe 342 defaults and responsive controls",
   await expect(dialog.locator('output[aria-label="dorm_1 等级"]')).toHaveText("2");
   const normalPowerStatus = dialog.getByText("电力正常 · 540/540", { exact: true });
   await expect(normalPowerStatus).toBeVisible();
-  await expect(normalPowerStatus).toHaveClass(/text-emerald-700/);
+  await expect(dialog.locator('[data-setup-footer] [role="status"]')).toHaveClass(/text-emerald-700/);
 
   const lowerFactoryRecipe = dialog.getByRole("group", { name: "制造站 3 配方" });
   await lowerFactoryRecipe.getByRole("button", { name: "源石碎片" }).click();
@@ -1095,7 +1100,7 @@ test("publishes the site terms and privacy policy with upstream policy links", a
   await page.setViewportSize({ width: 390, height: 844 });
   await gotoStable(page, "/privacy");
   await expect(page.getByRole("heading", { name: "隐私政策", level: 1 })).toBeVisible();
-  await expect(page.getByText("版本与生效日期：2026-09-06")).toBeVisible();
+  await expect(page.getByText(`版本与生效日期：${PRIVACY_EFFECTIVE_DATE}`)).toBeVisible();
   await expect(page.getByText(/服务端 CLI 运行记录和主动反馈的私有复现快照最多保存 30 天/)).toBeVisible();
   await expect(page.getByText(/提交的干员 Box、轮换设置、轮换次数、菲亚梅塔启用状态/)).toBeVisible();
   await expect(page.getByText(/第一方体验分析会自动记录/)).toBeVisible();
