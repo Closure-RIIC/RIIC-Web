@@ -147,6 +147,7 @@ jobs:
         run: |
           arguments=(--source .tmp/arkntools-data --source-sha "${{ steps.upstream.outputs.sha }}")
           arguments+=(--portraits-source .tmp/arknights-game-resource --portraits-source-sha "${{ steps.upstream.outputs.avatars_sha }}")
+          arguments+=(--building-data .tmp/arknights-game-data/zh_CN/gamedata/excel/building_data.json)
           recruitment_arguments=(--source .tmp/arkntools-data)
           if [[ "${{ github.event_name }}" == "workflow_dispatch" && "${{ inputs.allow_removals }}" == "true" ]]; then
             arguments+=(--allow-removals)

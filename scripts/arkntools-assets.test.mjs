@@ -256,18 +256,32 @@ test("new upstream operator reaches frontend consumers and remains pending for m
   // The new identity and effect are synthetic; the unlock comes from Amiya's Violin Solo.
   const liveCatalog = JSON.parse(await readFile(new URL("../packages/arknights-domain/src/generated/arkntools/operator-catalog.json", import.meta.url), "utf8"));
   const { elite, level } = liveCatalog.find(op => op.id === "char_002_amiya").buildingSkills.find(ref => ref.id === "dorm_rec_all_010");
+  const groupText = "进驻宿舍时，该宿舍内所有干员的心情每小时恢复<@cc.vup>+0.15</>（同种效果取最高）";
+  const specialText = "进驻时，产生无法识别的心情效果。";
+  const gamePath = path.join(source, "building_data.json");
+  await writeFile(gamePath, JSON.stringify({
+    chars:{char_999_synthetic:{buffChar:[{buffData:[
+      {buffId:"dorm_new[000]",cond:{phase:"PHASE_0",level:1}},
+      {buffId:"synthetic_mood[001]",cond:{phase:`PHASE_${elite}`,level}},
+    ]}]}},
+    buffs:{"dorm_new[000]":{description:groupText,roomType:"DORMITORY"},"synthetic_mood[001]":{description:specialText,roomType:"DORMITORY"}},
+  }));
   await updateJson("assets/data/building.json", (data) => {
-    data.char["999_synthetic"] = [{ id: "synthetic_mood_001", unlock: `${elite}_${level}` }];
+    data.char["999_synthetic"] = [{ id: "synthetic_mood_001", unlock: `${elite}_${level}` },{id:"dorm_new_000",unlock:"0_1"}];
+    data.buff.data.dorm_new_000 = {icon:"icon_shared",desc:"desc_group"};
+    data.buff.info.desc_group = {building:"DORMITORY",num:{},is:{}};
     data.buff.data.synthetic_mood_001 = { icon: "icon_synthetic", desc: "desc_synthetic" };
-    data.buff.info.desc_synthetic = { building: "MANUFACTURE", num: {}, is: {} };
+    data.buff.info.desc_synthetic = { building: "DORMITORY", num: {}, is: {} };
   });
   await updateJson("assets/locales/cn/building.json", (data) => {
     data.buff.name.synthetic_mood_001 = "合成未知技能";
-    data.buff.description.desc_synthetic = "进驻时，产生无法识别的心情效果。";
+    data.buff.description.desc_synthetic = specialText;
+    data.buff.name.dorm_new_000 = "合成宿舍恢复";
+    data.buff.description.desc_group = groupText;
   });
   await png(path.join(source, "portraits/avatar/char_999_synthetic.png"), 180, 180, { r: 90, g: 120, b: 150, alpha: 1 });
   await png(path.join(source, "assets/img/building_skill/icon_synthetic.png"), 36, 36, { r: 70, g: 80, b: 90, alpha: 1 });
-  await generateAssets(options);
+  await generateAssets({...options, buildingDataPath:gamePath});
   await checkGeneratedAssets(outputRoot);
 
   // Bundle the real consumer modules while redirecting only their generated JSON imports
@@ -312,7 +326,7 @@ test("new upstream operator reaches frontend consumers and remains pending for m
   });
   const worker = await import(`data:text/javascript;base64,${Buffer.from(workerBundle.outputFiles[0].contents).toString("base64")}`);
   const input = {
-    layout: { rooms: [{ id: "factory", kind: "factory", level: 3 }], scenario: {} },
+    layout: { rooms: [{ id: "factory", kind: "factory", level: 3 },{id:"dorm",kind:"dormitory",level:1}], scenario: {} },
     operbox: [{ id: selected.id, name: selected.name, own: true, rarity: 6, elite, level, potential: 1 }],
     draft: { shifts: [{ durationHours: 24, fiammettaTarget: null, droneTargetRoomId: null, rooms: { factory: { operators: [] } } }] },
     settings: { version: 1, cycles: 1, idleEnabled: false, fiammetta: {}, idle: {} },
@@ -329,20 +343,29 @@ test("new upstream operator reaches frontend consumers and remains pending for m
   assert.equal(poolOnly.type, "result", poolOnly.message);
   assert.ok(poolOnly.result.names.includes(selected.name));
   input.draft.shifts[0].rooms.factory.operators = [selected.name];
+  input.draft.shifts[0].durationHours = 12;
+  input.draft.shifts.push({...input.draft.shifts[0],rooms:{dorm:{operators:[selected.name]}}});
   Object.assign(input.operbox[0], { elite: 1, level: 80 });
   const locked = send(2);
   assert.equal(locked.type, "result", locked.message);
   assert.deepEqual(locked.result.segments[0].rooms.factory, [selected.name]);
+  worker.self.onmessage({data:{id:20,type:"detail",name:selected.name,time:13}});
+  const detail = worker.messages.shift();
+  assert.equal(detail.type,"detail");
+  assert.equal(detail.rate.recover,2.15); // level-1 dorm base (2) plus the newly compiled clause
+  assert.ok(detail.rate.items.some(i => i.skill === "dorm_new_000#1" && i.value === 0.15 && i.applied));
   Object.assign(input.operbox[0], { elite: 2, level: 1 });
   const unlocked = send(3);
   assert.equal(unlocked.type, "error");
   assert.deepEqual(unlocked.pendingMoodSkills, [{ name: selected.name, skillId: "synthetic_mood_001", skillName: "合成未知技能" }]);
 
   const coverage = JSON.parse(await readFile(path.join(generatedRoot, "mood-coverage.json"), "utf8"));
-  assert.deepEqual(Object.keys(coverage).sort(), ["names", "pending"]);
+  assert.deepEqual(Object.keys(coverage).sort(), ["generated", "names", "pending", "sourceSlots"]);
   assert.ok(Array.isArray(coverage.names));
   assert.ok(coverage.names.includes(selected.name));
   assert.ok(Array.isArray(coverage.pending));
+  assert.deepEqual(coverage.generated.map(({skillId,slot,kind,value})=>[skillId,slot,kind,value]),
+    [["dorm_new_000",1,"dorm_group","0.15"],["synthetic_mood_001",1,"pending",null]]);
   const pending = coverage.pending.filter((item) => item.operatorId === selected.id && item.skillId === "synthetic_mood_001");
   assert.equal(pending.length, 1);
   assert.deepEqual(Object.keys(pending[0]).sort(), ["elite", "level", "name", "operatorId", "reason", "skillId", "skillName"].sort());

@@ -18,9 +18,28 @@
 
 解锁条件按干员与技能的实际绑定读取。例如阿米娅的「小提琴独奏」在精二 1 级解锁，Lancet-2 的「医疗服务」在精零 30 级解锁。解锁不一定代表替换：凛冬精二后「冬将军」替换「领袖」，回放只使用升级后的效果；若只有已被替换的「领袖」待适配，不阻断精二凛冬的回放。
 
-资源同步同时生成受管的 `mood-coverage.json`；逐人比较技能绑定、解锁条件和原文 SHA-256。`coverage-baseline.json` 是开发者维护的独立对照：初始 438 人继承 `c15c3aa8` 的既有模拟行为，不代表逐技能实测。新增干员复用别人的技能不会自动复制其规则；只有明确登记在 `neutral` 且原文哈希相同的无心情效果才可跨干员复用。解绑但旧规则可能仍然生效时按旧解锁门槛提示复核。素材、名称翻译或展示序号单独变化不改变数值规则。
+资源同步把可执行规则写入 `packages/arknights-domain/src/generated/arkntools/mood-coverage.json`。`sourceSlots` 保存新干员在游戏 `building_data.json` 中的真实技能槽、练度、房间和原文指纹；`generated` 给回放使用，`pending` 给待复核提示使用。干员 ID、技能集、精英阶段和等级必须与 arkntools 目录一致；两份技能原文也须一致才自动启用效果。显示顺序不用于推断升级。
 
-资源 PR 的影响摘要给出受影响的人和技能。开发者先对照原文处理子句、替换关系、阵营及变量，并补足规则或确认无心情效果，添加定向用例。`node scripts/mood-coverage.mjs --inspect char_id` 打印当前该干员的绑定与指纹；**只更新已逐项复核的绑定**，不要批量接受或删除待办。运行 `node scripts/mood-coverage.mjs` 重建派生清单，再运行 `npm run assets:check` 和 `npm run test:mood-simulation`。本流程不修改 WASM 或服务端求解器。
+例如把凛冬按新干员演练：「进驻宿舍时，该宿舍内所有干员的心情每小时恢复 +0.15（同种效果取最高）」匹配宿舍全体恢复的**完整句式**，取出十进制 `0.15`。游戏原表给出两个阶段都在第一个槽，输出关键字段如下：
+
+```json
+[
+  {"skillName":"领袖", "slot":1, "elite":0, "level":1, "kind":"dorm_group", "value":"0.15"},
+  {"skillName":"冬将军", "slot":1, "elite":2, "level":1, "kind":"dorm_group", "value":"0.2"}
+]
+```
+
+同槽取最高已解锁阶段，故精二只算 `0.2`；不同干员提供这类恢复时，`dorm_group` 在回放中按同类取最高。工作设施自身消耗的规则另外记录 `facility`；消耗增量保留正负号。当前模板覆盖宿舍自身、单体、全体恢复，部分工作设施自身消耗，以及可完整证明只影响生产、训练等指标的句式。前后多出限定条件、联动、变量或额外子句时，不截取局部数字：标为待复核，确定槽位时保留 `kind: "pending", value: null` 参与升级替换，但不做数值运算。`neutral` 专指已确定对心情无直接影响的效果。阵营身份和特殊事件不会由这些模板推断。
+
+只读查看任何在册干员**按新干员输入**会生成什么（包含原文、规则和待办原因，不修改文件）：
+
+```sh
+node scripts/mood-coverage.mjs --preview char_115_headbr --building-data /path/to/zh_CN/gamedata/excel/building_data.json
+```
+
+`coverage-baseline.json` 的 `inheritedOperatorIds` 固定 `c15c3aa8` 的原有 438 人，其既有行为不是逐技能实测。后续干员不加入这份历史名单；只登记绑定指纹不代表实现了机制，也不会让已生成的规则消失。新干员的复杂效果需要补充完整的解析模板、引擎行为与数值测试，或按确切指纹登记无心情效果。历史干员已有人工规则的升级槽仍由人工整槽维护；与它独立的新槽可单独解析。解绑但旧规则可能仍生效时按旧门槛提示复核。
+
+资源 PR 的影响摘要同时列出自动解析和待复核的技能。`node scripts/mood-coverage.mjs --inspect char_id` 打印绑定与指纹；`node scripts/mood-coverage.mjs` 根据已保存的原表槽位证据离线重建，再运行 `npm run assets:check` 和 `npm run test:mood-simulation`。本流程不修改 WASM 或服务端求解器。
 
 开发时可用 Python 重新生成数据及对照样例；生产环境不需要 Python：
 

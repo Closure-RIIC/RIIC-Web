@@ -3,7 +3,7 @@ import Decimal from "decimal.js";
 import raw from "./catalog.json" with { type: "json" };
 import type { MoodRate } from "./types.ts";
 import { moodCatalogAdditions } from "./catalog-additions.ts";
-import { publicMoodCoverage } from "./coverage.ts";
+import { publicMoodCoverage, type ExecutableGeneratedMoodSkill, type GeneratedMoodSkill } from "./coverage.ts";
 
 export const D = Decimal.clone({ precision: 28, rounding: Decimal.ROUND_HALF_UP });
 export const zero = () => new D(0);
@@ -39,6 +39,15 @@ export const occupants = (w: World) => w.rooms.flatMap(r => r.ops);
 export const working = (r: Room) => !["dormitory", "workshop", "training"].includes(r.type);
 const workingCount = (room: Room) => room.ops.filter(op => op.mood.gt(0)).length;
 export const workplace = ["power", "manufacturing", "trading", "office", "reception"];
+const unlockedAt = (elite: number, level: number, requiredElite: number, requiredLevel: number) =>
+  elite > requiredElite || (elite === requiredElite && level >= requiredLevel);
+function generatedSkill(row: ExecutableGeneratedMoodSkill): Skill {
+  return { id: `${row.skillId}#1`, name: row.skillName, kind: row.kind, value: row.value,
+    facility_types: row.facility ? [row.facility] : [], target_faction: null, condition: null,
+    exclusive: false, pool: false, untranslated: false, count_faction: null, template_id: "",
+    max_group: null, spread_whitelist: false, var_name: null, var_per: null, var_min: null,
+    basis: null, self_only: false, boost_provider: null, boost_group: null };
+}
 export function operator(name: string, elite = 2, level = 30, coverage = publicMoodCoverage): Op {
   if (!coverage.names.has(name)) throw new Error(`Unknown operator: ${name}`);
   const pending = coverage.byName.get(name);
@@ -48,7 +57,20 @@ export function operator(name: string, elite = 2, level = 30, coverage = publicM
     return !suppressed?.has(baseId(id)) && !catalog.skills[id]!.untranslated && (!e || (elite >= e.unlock_elite && level >= e.unlock_level));
   });
   const replaced = new Set(unlocked.map(id => catalog.equips[name]?.[id]?.replaces).filter(Boolean).map(id => baseId(id!)));
-  return { name, elite, level, mood: new D(24), skills: unlocked.filter(id => !replaced.has(baseId(id))).map(id => catalog.skills[id]!), ...(suppressed && {suppressed, replaced}) };
+  const manualSkills = unlocked.filter(id => !replaced.has(baseId(id))).map(id => catalog.skills[id]!);
+  const generated = coverage.generatedByName.get(name) ?? [];
+  const slots = new Map<number, GeneratedMoodSkill>();
+  for (const row of generated) {
+    if (!unlockedAt(elite, level, row.elite, row.level)) continue;
+    const previous = slots.get(row.slot);
+    if (!previous || row.elite > previous.elite || (row.elite === previous.elite && row.level > previous.level)) slots.set(row.slot, row);
+  }
+  for (const row of generated) {
+    const selected = slots.get(row.slot);
+    if (selected && (selected.elite > row.elite || (selected.elite === row.elite && selected.level > row.level))) replaced.add(row.skillId);
+  }
+  const generatedSkills = [...slots.values()].filter((row): row is ExecutableGeneratedMoodSkill => row.kind !== "neutral" && row.kind !== "pending" && !suppressed?.has(row.skillId)).map(generatedSkill);
+  return { name, elite, level, mood: new D(24), skills: [...manualSkills, ...generatedSkills], ...(suppressed && {suppressed}), ...(replaced.size > 0 && {replaced}) };
 }
 const skills = (o: Op, kind: string) => o.mood.gt(0) ? o.skills.filter(s => s.kind === kind) : [];
 const cc = (w: World) => w.rooms.find(r => r.type === "control_center");
