@@ -120,3 +120,48 @@ for (const width of [390, 1440]) {
     await expect(page.locator("[data-cloud-sync-error], [data-cloud-consent-dialog]")).toHaveCount(0);
   });
 }
+
+test("progression recalculations sync the updated Box without its previous baseline", async ({ page }) => {
+  await mockApis(page);
+  await seedV4Session(page, planData, { boxSource: "maa" });
+  await page.route("**/api/account/data-consent", route => route.fulfill({
+    json: { success: true, requestId, data: { current: true, cloudSyncEnabled: true, termsVersion: TERMS_VERSION, privacyVersion: PRIVACY_VERSION, acceptedAt: new Date().toISOString(), revokedAt: null } },
+  }));
+
+  let workspace: { state: unknown; operbox: { id: string; elite: number }[] | null; result: unknown; revision: number } = {
+    state: null, operbox: null, result: null, revision: 0,
+  };
+  await page.route("**/api/workspace", async route => {
+    if (route.request().method() === "PUT") {
+      workspace = { ...route.request().postDataJSON(), revision: workspace.revision + 1 };
+    }
+    await route.fulfill({ json: {
+      success: true, requestId,
+      data: { ...workspace, exists: workspace.revision > 0, updatedAt: null, syncedAt: null, revisions: [] },
+    } });
+  });
+
+  let runs = 0;
+  await page.route("**/api/plan", route => route.fulfill({ json: {
+    success: true, requestId, data: { ...planData, diagnosticId: `trial-${++runs}` },
+  } }));
+  await page.goto("/");
+  await expect.poll(() => workspace.revision).toBeGreaterThan(0);
+  expect(workspace.result).not.toBeNull();
+
+  for (const [stage, elite] of [["精1", 1], ["精2", 2]] as const) {
+    await page.getByRole("button", { name: "修改练度并重算", exact: true }).click();
+    const dialog = page.locator("[data-upgrade-simulation-dialog]");
+    await dialog.getByRole("textbox", { name: "搜索干员" }).fill("阿米娅");
+    await dialog.getByRole("radiogroup", { name: "阿米娅持有与精英阶段" })
+      .getByRole("radio", { name: stage, exact: true }).click();
+    await dialog.getByRole("button", { name: "保存练度并重新计算", exact: true }).click();
+    await expect(dialog).toBeHidden();
+    await expect.poll(() => workspace.operbox?.find(row => row.id === "char_002_amiya")?.elite).toBe(elite);
+    expect(workspace.result).toBeNull();
+  }
+
+  const local = await page.evaluate(key => JSON.parse(localStorage.getItem(key)!), sessionStorageKey);
+  expect(local.result).toBeNull();
+  expect(local.operbox.find((row: { id: string }) => row.id === "char_002_amiya").elite).toBe(2);
+});
