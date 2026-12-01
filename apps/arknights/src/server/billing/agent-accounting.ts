@@ -5,7 +5,7 @@ import type { PoolClient } from "pg";
 import { getDatabasePool } from "@riic/platform-server/db";
 import { DEFAULT_FILTER_POLICY, parseFilterPolicy, type FilterPolicy } from "../agent/filter-policy.ts";
 import { defaultModelPolicy, parseModelPolicy, type AgentModelPolicy } from "../agent/model-policy.ts";
-import { budgetPoints, findModelRate, modelBudgetRoutes, parseRatePolicy, priceModelCall, tokenPoints, validateMeasuredUsage, type MeasuredUsage, type ModelCallBudget, type RatePolicy } from "./rate-policy.ts";
+import { budgetPoints, findModelRate, fitModelCallBudget, modelBudgetRoutes, parseRatePolicy, priceModelCall, tokenPoints, validateMeasuredUsage, type MeasuredUsage, type ModelCallBudget, type RatePolicy } from "./rate-policy.ts";
 import { sumPoints, validPoints } from "./points.ts";
 import { AGENT_MAX_MODEL_STEPS, AGENT_MAX_OUTPUT_TOKENS } from "../agent/execution-limits.ts";
 
@@ -95,21 +95,43 @@ export async function beginAgentRun(input: { userId: string; conversationId: str
 export function agentSessionId(userId: string, conversationId: string) {
   return createHash("sha256").update(`${userId}\0${conversationId}`).digest("hex");
 }
-export async function beginModelCall(runId: string, step: number, request: number | ModelCallBudget, maxOutputTokens?: number) {
+type ModelCallReservation = { id: string; policy: RatePolicy; outputTokenOverride?: number };
+export async function beginModelCall(runId: string, step: number, request: number, maxOutputTokens?: number): Promise<ModelCallReservation>;
+export async function beginModelCall(runId: string, step: number, request: ModelCallBudget, options?: { continuation: boolean }): Promise<ModelCallReservation>;
+export async function beginModelCall(runId: string, step: number, request: number | ModelCallBudget, options?: number | { continuation: boolean }) {
   if (!Number.isInteger(step) || step < 0 || step >= AGENT_MAX_MODEL_STEPS) throw new Error("Agent step limit exceeded");
   return billingTransaction(async client => {
     const { run, wallet } = await lockRun(client, runId);
-    const { rows: calls } = await client.query<{ charged_rmb: string | null; status: string }>("SELECT charged_rmb,status FROM app.agent_model_call WHERE run_id=$1", [runId]);
-    if (calls.some(call => call.status !== "measured" && call.status !== "waived")) throw new AgentAccountingError("usage_pending", "本次请求的用量尚未确认，已停止后续调用。");
-    const budget = typeof request === "number" ? budgetPoints(run.policy, request, maxOutputTokens ?? AGENT_MAX_OUTPUT_TOKENS) : budgetPoints(run.policy, request);
+    const { rows: calls } = await client.query<{ charged_rmb: string | null; status: string; continuation_limit_points: number | null }>(
+      "SELECT charged_rmb,status,details->'continuationLimitPoints' AS continuation_limit_points FROM app.agent_model_call WHERE run_id=$1", [runId]);
+    if (calls.some(call => call.status !== "waived" && (call.status !== "measured" || call.charged_rmb === null))) throw new AgentAccountingError("usage_pending", "本次请求的用量尚未确认，已停止后续调用。");
     // The SDK may start its next model step before the UI writer emits the previous tool result.
     const { rows: [pending] } = await client.query("SELECT coalesce(sum(points),0) AS points FROM app.agent_tool_charge WHERE run_id=$1 AND status='reserved'", [runId]);
-    const target = sumPoints(tokenPoints(run.policy, calls.flatMap(call => call.charged_rmb ? [call.charged_rmb] : [])), run.tool_points, Number(pending.points), budget);
+    const spent = sumPoints(tokenPoints(run.policy, calls.flatMap(call => call.charged_rmb ? [call.charged_rmb] : [])), run.tool_points, Number(pending.points));
+    // Store the first continuation's additive reservation target, not its
+    // actual wallet hold (which can still include earlier worst-case calls).
+    const limit = calls.find(call => call.continuation_limit_points !== null)?.continuation_limit_points;
+    const firstContinuation = limit === undefined && typeof options === "object" && options.continuation;
+    let budget: number;
+    let outputTokenOverride: number | undefined;
+    if (limit !== undefined) {
+      if (!validPoints(limit) || typeof request === "number") throw new Error("Invalid continuation reservation");
+      const fitted = fitModelCallBudget(run.policy, request, sumPoints(limit, -spent));
+      if (!fitted) throw new AgentAccountingError("continuation_budget", "本次回复的续写预算已用尽。");
+      budget = fitted.points;
+      if (fitted.maxOutputTokens !== request.maxOutputTokens) outputTokenOverride = fitted.maxOutputTokens;
+    } else {
+      budget = typeof request === "number" ? budgetPoints(run.policy, request, typeof options === "number" ? options : AGENT_MAX_OUTPUT_TOKENS) : budgetPoints(run.policy, request);
+    }
+    const target = sumPoints(spent, budget);
     await ensureHold(client, run, wallet, target);
     const id = randomUUID();
-    const details = typeof request === "number" ? {} : { budget: request };
+    const details = typeof request === "number" ? {} : {
+      budget: { ...request, maxOutputTokens: outputTokenOverride ?? request.maxOutputTokens },
+      ...(firstContinuation ? { continuationLimitPoints: target } : {}),
+    };
     await client.query("INSERT INTO app.agent_model_call (id,run_id,step,budget_points,rate_version,details) VALUES ($1,$2,$3,$4,$5,$6)", [id, runId, step, budget, run.rate_version, JSON.stringify(details)]);
-    return { id, policy: run.policy };
+    return { id, policy: run.policy, outputTokenOverride };
   });
 }
 export async function finishModelCall(input: { id: string; provider?: string; model?: string; gatewayRequestId?: string; usage?: MeasuredUsage; error?: string }) {

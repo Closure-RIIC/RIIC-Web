@@ -23,6 +23,7 @@ jobs:
     outputs:
       run_core: ${{ steps.scope.outputs.run_core }}
       scope: ${{ steps.scope.outputs.scope }}
+      check_arknights: ${{ steps.apps.outputs.check_arknights }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -46,6 +47,28 @@ jobs:
             git diff --name-only --no-renames -z "$range" > "$RUNNER_TEMP/changed-paths"
             node scripts/ci-change-scope.mjs --input "$RUNNER_TEMP/changed-paths" "${options[@]}"
           fi
+      - name: Identify affected applications
+        id: apps
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          node --input-type=module <<'NODE'
+          import { execFileSync } from 'node:child_process';
+          import { appendFileSync } from 'node:fs';
+          import { classifyAppChanges, gitRepository } from './scripts/app-release-plan.mjs';
+          let required = true;
+          try {
+            if (process.env.EVENT_NAME === 'workflow_dispatch' || !/^[a-f0-9]{40}$/.test(process.env.BASE_SHA) || /^0+$/.test(process.env.BASE_SHA)) throw new Error('No usable base');
+            const git = (...args) => execFileSync('git', args, { encoding: 'utf8' }).trim();
+            const base = process.env.EVENT_NAME === 'pull_request' ? git('merge-base', process.env.BASE_SHA, 'HEAD') : process.env.BASE_SHA;
+            const head = git('rev-parse', 'HEAD');
+            const repo = gitRepository();
+            const before = repo.snapshot(base), after = repo.snapshot(head);
+            required = classifyAppChanges(repo.diff(base, head), { beforeManifests: before.manifests, afterManifests: after.manifests, beforeLock: before.lock, afterLock: after.lock }).checkApps.includes('arknights');
+          } catch (error) { console.warn('Application scope unavailable; running Arknights tests:', error.message); }
+          appendFileSync(process.env.GITHUB_OUTPUT, `check_arknights=${required}\n`);
+          NODE
 
   checks:
     name: PR checks (${{ matrix.suite }})
@@ -75,6 +98,9 @@ jobs:
       - name: Workspace, platform and Endfield logic
         if: matrix.suite == 'logic'
         run: npm run test:workspace && npm run test:platform && npm run test:endfield && npm run test:endfield:skland
+      - name: Arknights logic and gateway stream
+        if: matrix.suite == 'logic' && needs.changes.outputs.check_arknights == 'true'
+        run: npm test && node --test --experimental-strip-types --experimental-test-module-mocks apps/arknights/src/server/agent/gateway-answer-stream.test.ts
       - name: Deployment and automation contracts
         if: matrix.suite == 'logic'
         run: |

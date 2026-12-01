@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { budgetPoints, createRatePolicyDraft, defaultRatePolicy, supplementalModelRate, parseRatePolicy, priceModelCall, tokenPoints, modelBudgetRoutes, type LongContextRate, type ModelRate } from "./rate-policy.ts";
+import { budgetPoints, fitModelCallBudget, createRatePolicyDraft, defaultRatePolicy, supplementalModelRate, parseRatePolicy, priceModelCall, tokenPoints, modelBudgetRoutes, type LongContextRate, type ModelRate } from "./rate-policy.ts";
+import { sumPoints } from "./points.ts";
 test("rate drafts require an explicitly published multiplier", () => {
   const draft = createRatePolicyDraft();
   assert.equal(draft.markup, "");
@@ -256,6 +257,18 @@ test("route-group reservations cover every allowed fallback but exclude unrelate
   for (const invalid of [[], [routes[1]], [routes[0], routes[0]], [...routes, { provider: "unknown", model: "unknown" }]]) {
     assert.throws(() => budgetPoints(policy, { ...request, routes: invalid }));
   }
+});
+
+test("continuation fitting reserves grown input at the worst applicable tier and keeps the largest safe output", () => {
+  const policy = defaultRatePolicy("1.2");
+  policy.models.push({ ...gptRate, longContext: gptLongContext });
+  const routes = [policy.models[0], gptRate].map(({ provider, model }) => ({ provider, model }));
+  const request = { ...routes[0], routes, inputTokens: 272_001, maxOutputTokens: 1_000 };
+  const costAt = (maxOutputTokens: number) => budgetPoints(policy, { ...request, maxOutputTokens });
+  assert.deepEqual(fitModelCallBudget(policy, request, costAt(1000)), { maxOutputTokens: 1000, points: costAt(1000) });
+  assert.deepEqual(fitModelCallBudget(policy, request, costAt(613)), { maxOutputTokens: 613, points: costAt(613) });
+  assert.deepEqual(fitModelCallBudget(policy, request, costAt(1)), { maxOutputTokens: 1, points: costAt(1) });
+  assert.equal(fitModelCallBudget(policy, request, sumPoints(costAt(1), -0.0001)), undefined);
 });
 
 test("cache-write prices are explicit and consistent across every configured tier", () => {
