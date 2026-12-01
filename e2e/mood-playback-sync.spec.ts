@@ -5,7 +5,7 @@ import { sessionPayload, sessionStorageKey } from "./session";
 
 declare global {
   interface Window {
-    moodWorkerTest: { count: number; detailTimes: number[]; hold: boolean; failNext: boolean; held: Array<() => void> };
+    moodWorkerTest: { count: number; detailTimes: number[]; hold: boolean; failNext: boolean; pendingNext: boolean; held: Array<() => void> };
   }
 }
 
@@ -22,7 +22,7 @@ test.beforeEach(async ({ page }) => {
     sourceName: "Mood sync test", fiammettaEnabled: true,
   });
   await page.addInitScript(({ key, seededSession }) => {
-    const control = window.moodWorkerTest = { count: 0, detailTimes: [] as number[], hold: false, failNext: false, held: [] as Array<() => void> };
+    const control = window.moodWorkerTest = { count: 0, detailTimes: [] as number[], hold: false, failNext: false, pendingNext: false, held: [] as Array<() => void> };
     const NativeWorker = window.Worker;
     window.Worker = class extends NativeWorker {
       constructor(url: string | URL, options?: WorkerOptions) {
@@ -39,10 +39,14 @@ test.beforeEach(async ({ page }) => {
         if (message.type === "detail" && message.time !== undefined) control.detailTimes.push(message.time);
         if (message.type === "simulate") {
           control.count++;
-          if (control.failNext) {
+          if (control.failNext || control.pendingNext) {
+            const pending = control.pendingNext;
+            control.pendingNext = false;
             control.failNext = false;
             queueMicrotask(() => this.onmessage?.call(this, new MessageEvent("message", {
-              data: { type: "error", id: message.id, message: "Injected simulation failure" },
+              data: { type: "error", id: message.id, message: "Injected simulation failure", ...(pending && {
+                pendingMoodSkills: [{name:"阿米娅",skillId:"synthetic_mood_001",skillName:"合成未知技能"}],
+              }) },
             })));
             return;
           }
@@ -78,6 +82,24 @@ async function choose(page: Page, label: string, value: string) {
   await page.getByRole("combobox", { name: label, exact: true }).click();
   await page.getByRole("option", { name: value, exact: true }).click();
 }
+
+test("pending skill feedback identifies the affected operator and only disables playback", async ({ page }) => {
+  test.setTimeout(120_000);
+  await page.goto("/manual");
+  await expect(play(page)).toBeEnabled({ timeout: 60_000 });
+  await page.evaluate(() => { window.moodWorkerTest.pendingNext = true; });
+  await choose(page, "周期数", "2");
+  const alert = panel(page).getByRole("alert");
+  await expect(alert).toContainText("暂不支持心情回放");
+  await expect(alert).toContainText("阿米娅");
+  await expect(alert).toContainText("合成未知技能");
+  await expect(play(page)).toBeDisabled();
+  await edit(page);
+  await expect(board(page)).toBeVisible();
+  await choose(page, "周期数", "1");
+  await expect(play(page)).toBeEnabled();
+  await expect(alert).toHaveCount(0);
+});
 
 test("rapid timeline input keeps the final seek and coalesces Worker detail requests", async ({ page }) => {
   test.setTimeout(120_000);

@@ -8,26 +8,39 @@ import { roomCapacity } from "./rooms.ts";
 import { resolveFiammettaRule } from "./settings.ts";
 import { FIAMMETTA_OPERATOR, MONSTER_CUISINE } from "./constants.ts";
 import { applyDormLocks, dormLocksAt, type ManualDormLock } from "../manual-dorm-locks.ts";
+import { activePending, PendingMoodSkillsError, publicMoodCoverage } from "./coverage.ts";
 
 const roomTypes: Record<string,string> = {factory:"manufacturing",trade_post:"trading",power_plant:"power",meeting_room:"reception",training_room:"training"};
 const minGap = new D("0.000001");
 const compareNames = (a: string,b: string) => a < b ? -1 : a > b ? 1 : 0;
-export function prepare(input: MoodSimulationInput) {
+export function prepare(input: MoodSimulationInput, coverage = publicMoodCoverage) {
   const warnings: string[] = [];
   const roster = new Map(input.operbox.filter(o => o.own).map(o => [o.name,o]));
   // Preserve the reference engine's first-assignment order. Decimal event ties
   // can resolve one operator before another at the final precision digit.
   const names = new Set<string>();
-  for (const shift of input.draft.shifts) for (const room of input.layout.rooms) for (const name of shift.rooms[room.id]?.operators ?? []) if (name) names.add(name);
-  for (const lock of input.draft.dormLocks ?? []) if (lock.operator) names.add(lock.operator);
+  // From the second cycle every dorm lock is active; later cycles repeat it.
+  for (let cycle = 0; cycle < Math.min(2, input.settings.cycles); cycle++) {
+    for (const [index, shift] of input.draft.shifts.entries()) {
+      const actual = applyDormLocks(shift, dormLocksAt(input.draft, index, cycle));
+      for (const room of input.layout.rooms) for (const name of actual.rooms[room.id]?.operators ?? []) if (name) names.add(name);
+    }
+  }
+  const assigned = new Set(names);
   // Unassigned, fully rested operators cannot enter the idle-recovery queue.
   // A newer BOX must not abort an otherwise supported schedule.
-  for (const name of roster.keys()) if (catalog.knownOperators.includes(name)) names.add(name);
+  for (const name of roster.keys()) if (coverage.names.has(name)) names.add(name);
   const ops = new Map([...names].map(name => {
     const e = roster.get(name);
     if (!e) warnings.push(name);
-    return [name,operator(name,e?.elite,e?.level)] as const;
+    return [name,operator(name,e?.elite,e?.level,coverage)] as const;
   }));
+  const blocked = [...assigned].flatMap(name => {
+    const progress = roster.get(name);
+    const replaced = progress && ops.get(name)?.replaced;
+    return activePending(coverage.byName.get(name) ?? [], progress).filter(row => !replaced?.has(row.skillId));
+  });
+  if (blocked.length) throw new PendingMoodSkillsError(blocked);
   return {ops,warnings};
 }
 type SimulationRoom = Room & { slots: (Op | null)[] };
@@ -50,14 +63,14 @@ function worldFor(input: MoodSimulationInput, shift: number, ops: Map<string,Op>
   });
   return {rooms,initial:{[MONSTER_CUISINE]:new D(input.layout.scenario.initial_global?.monster_cuisine ?? 0)}};
 }
-export function simulate(input: MoodSimulationInput): MoodSimulationResult {
+export function simulate(input: MoodSimulationInput, coverage = publicMoodCoverage): MoodSimulationResult {
   if (!Number.isInteger(input.settings.cycles) || input.settings.cycles < 1 || input.settings.cycles > 7) throw new Error("Invalid cycle count");
   if (!input.draft.shifts.length || input.draft.shifts.some(s => !Number.isFinite(s.durationHours) || s.durationHours <= 0)) throw new Error("Invalid shift duration");
   const cycleHours = input.draft.shifts.reduce((n,s) => n.add(s.durationHours),zero());
   if (!ALLOWED_CYCLE_HOURS.some(hours => cycleHours.sub(hours).abs().lte(minGap))) {
     throw new Error(`Shift durations must total ${ALLOWED_CYCLE_HOURS.join(" / ")} hours`);
   }
-  const {ops,warnings} = prepare(input);
+  const {ops,warnings} = prepare(input,coverage);
   const result: MoodSimulationResult = {
     revision:catalog.revision,names:[...ops.keys()],total:cycleHours.mul(input.settings.cycles).toNumber(),
     points:[],series:[],segments:[],events:[],idleCandidates:[],warnings,cycleEnds:[],
@@ -86,7 +99,7 @@ export function simulate(input: MoodSimulationInput): MoodSimulationResult {
       const fiammetta = input.fiammettaEnabled && rule.enabled ? ops.get(FIAMMETTA_OPERATOR) : undefined;
       let swapped = false;
       const swap = () => {
-        if (swapped || !fiammetta?.mood.eq(24)) return false;
+        if (swapped || !fiammetta?.mood.eq(24) || !fiammetta.skills.some(s => s.id === "dorm_exchangeAp_000#1")) return false;
         swapped = true;
         const dorm = w.rooms.find(room => room.type === "dormitory" && room.slots.includes(fiammetta));
         const previous = dorm ? dorm.slots[dorm.slots.indexOf(fiammetta) - 1] : undefined;

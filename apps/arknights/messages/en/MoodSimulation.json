@@ -17,6 +17,7 @@
   "calculating": "Calculating morale trajectories…",
   "storageWarning": "Settings could not be saved; they remain available for this visit.",
   "error": "Simulation failed: {message}",
+  "pendingSkills": "Morale playback does not yet support these unlocked base skills on scheduled operators: {skills}",
   "position": "Cycle {cycle} · Shift {shift}",
   "needCycles": "Select at least 2 cycles to check stability",
   "stable": "Morale at the last two cycle ends is stable",

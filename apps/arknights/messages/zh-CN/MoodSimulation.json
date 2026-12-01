@@ -17,6 +17,7 @@
   "calculating": "正在计算心情轨迹…",
   "storageWarning": "设置暂未保存，将在本次访问中保留。",
   "error": "模拟无法完成：{message}",
+  "pendingSkills": "排班中以下已解锁的基建技能暂不支持心情回放：{skills}",
   "position": "第 {cycle} 周期 · 第 {shift} 班",
   "needCycles": "选择至少 2 个周期查看稳定性",
   "stable": "最后两个周期末心情已稳定",

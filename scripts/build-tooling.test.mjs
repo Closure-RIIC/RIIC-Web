@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import process from "node:process";
 import test from "node:test";
 import { URL } from "node:url";
+import "./arkntools-impact.test.mjs";
 
 const repoRoot = new URL("../", import.meta.url);
 
@@ -641,7 +642,7 @@ test("asset synchronization isolates untrusted generation from repository write 
   const generate = workflow.slice(workflow.indexOf("  generate:"), workflow.indexOf("  publish:"));
   const publish = workflow.slice(workflow.indexOf("  publish:"));
 
-  assert.match(workflow, /schedule:\n {4}# 00:00 UTC = 08:00 Asia\/Shanghai \(UTC\+8\)\.\n {4}- cron: "0 0 \* \* \*"/);
+  assert.match(workflow, /schedule:\n {4}# 02:00 UTC = 10:00 Asia\/Shanghai \(UTC\+8\)\.\n {4}- cron: "0 2 \* \* \*"/);
   assert.match(workflow, /^permissions:\n {2}contents: read$/m);
   assert.match(generate, /persist-credentials: false/);
   assert.doesNotMatch(generate, /contents: write|pull-requests: write|actions: write|GH_TOKEN:/);
@@ -659,6 +660,25 @@ test("asset synchronization isolates untrusted generation from repository write 
   assert.match(publish, /Resource pull request changed a forbidden path/);
   assert.match(publish, /git restore --source "refs\/remotes\/origin\/\$SOURCE_BRANCH" --staged --worktree --/);
   assert.doesNotMatch(publish, /npm (?:ci|run)|node scripts\//);
+});
+
+test("Endfield sync verifies a pinned data candidate before a develop-only PR", async () => {
+  const workflow = await readRepoFile(".github/workflows/sync-endfield-data.yml");
+  const [generate, publish] = workflow.split(/^ {2}publish:$/m);
+  assert.ok(publish);
+  assert.match(generate, /schedule:\n[^\n]*12:00 Asia\/Shanghai[^\n]*\n\s+- cron: "0 4 \* \* \*"/);
+  assert.match(generate, /publish:[\s\S]+?type: boolean\n\s+default: false/);
+  assert.match(generate, /contents: read\n\s+deployments: read/);
+  assert.match(generate, /ref: develop\n\s+fetch-depth: 0\n\s+persist-credentials: false/);
+  assert.doesNotMatch(generate, /secrets\.|permission-contents: write|create-github-app-token/);
+  assert.match(generate, /ENDFIELD_DATA_REVISION: \$\{\{ steps\.detect\.outputs\.revision \}\}/);
+  assert.match(generate, /steps\.candidate\.outputs\.review == 'false'[\s\S]+?git switch --detach "\$CANDIDATE_SHA"/);
+  assert.match(generate, /steps\.plan\.outputs\.ready == 'true'[\s\S]+?npm run test:endfield[\s\S]+?npm run build:ci:endfield[\s\S]+?pack-endfield-release\.sh/);
+  assert.match(publish, /needs\.generate\.result == 'success' && needs\.generate\.outputs\.ready == 'true'/);
+  assert.match(publish, /github\.event_name == 'schedule' \|\| inputs\.publish/);
+  assert.match(publish, /git apply --check --index[\s\S]+?git ls-files -s[\s\S]+?test "\$commit" = "\$CANDIDATE_SHA"[\s\S]+?create-github-app-token/);
+  assert.match(publish, /Existing Endfield data PR:[\s\S]+?git\/ref\/heads\/develop[\s\S]+?gh pr create --repo "\$GITHUB_REPOSITORY" --base develop/);
+  assert.doesNotMatch(publish, /npm (?:ci|run)|node scripts\/|gh pr (?:merge|edit)|--base main/);
 });
 
 test("resource publication waits for native gates and parity starts only after a trusted merge", async () => {

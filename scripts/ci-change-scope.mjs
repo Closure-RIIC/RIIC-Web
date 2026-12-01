@@ -22,6 +22,7 @@ const CI_ONLY_SCRIPTS = new Set([
 
 const OPERATOR_DATA_FILES = new Set([
   "packages/arknights-domain/src/generated/arkntools/operator-catalog.json",
+  "packages/arknights-domain/src/generated/arkntools/mood-coverage.json",
   "packages/arknights-domain/src/generated/arkntools/operator-pinyin.json",
   "packages/arknights-domain/src/generated/arkntools/operator-rarities.json",
   "packages/arknights-domain/src/generated/arkntools/building-skill-catalog.json",
