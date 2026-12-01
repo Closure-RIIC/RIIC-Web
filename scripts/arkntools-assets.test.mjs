@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import process from "node:process";
+import { URL } from "node:url";
 
 import { build } from "esbuild";
 import sharp from "sharp";
