@@ -5,8 +5,8 @@ on:
     branches: [main]
     types: [closed]
   schedule:
-    # 00:00 UTC = 08:00 Asia/Shanghai (UTC+8).
-    - cron: "0 0 * * *"
+    # 02:00 UTC = 10:00 Asia/Shanghai (UTC+8).
+    - cron: "0 2 * * *"
   workflow_dispatch:
     inputs:
       allow_removals:
