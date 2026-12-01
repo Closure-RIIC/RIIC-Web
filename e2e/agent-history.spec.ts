@@ -40,6 +40,51 @@ async function storedHistory(page: Page, owner = "history-user") {
   }), owner);
 }
 
+for (const incomplete of [false, true]) {
+  test(`segmented ${incomplete ? "incomplete" : "complete"} answer survives reopening`, async ({ page }) => {
+    await prepare(page);
+    await page.addInitScript(() => {
+      const originalFetch = window.fetch.bind(window);
+      const target = window as typeof window & { emitHistoryStream?: (parts: unknown[], done: boolean) => void };
+      window.fetch = async (input, init) => {
+        if (!String(input).includes("/api/agent/chat") || init?.method !== "POST") return originalFetch(input, init);
+        const encoder = new TextEncoder();
+        const body = new ReadableStream<Uint8Array>({ start(controller) {
+          target.emitHistoryStream = (parts, done) => {
+            for (const part of parts) controller.enqueue(encoder.encode(`data: ${JSON.stringify(part)}\n\n`));
+            if (done) { controller.enqueue(encoder.encode("data: [DONE]\n\n")); controller.close(); }
+          };
+        } });
+        return new Response(body, { headers: { "Content-Type": "text/event-stream", "x-vercel-ai-ui-message-stream": "v1" } });
+      };
+    });
+    await page.goto("/agent");
+    const input = page.getByRole("textbox", { name: "发给可露希尔的消息" });
+    const title = incomplete ? "分段失败" : "分段完成";
+    const notice = page.getByText("回答未完成。", { exact: true });
+    await input.fill(title);
+    await input.press("Enter");
+    await expect.poll(() => page.evaluate(() => typeof (window as typeof window & { emitHistoryStream?: unknown }).emitHistoryStream)).toBe("function");
+    const emit = (parts: unknown[], done = false) => page.evaluate(({ parts, done }) => {
+      (window as typeof window & { emitHistoryStream: (parts: unknown[], done: boolean) => void }).emitHistoryStream(parts, done);
+    }, { parts, done });
+    await emit([{ type: "start", messageId: "segmented-answer" }, { type: "start-step" }, { type: "text-start", id: "text" }, { type: "text-delta", id: "text", delta: "第一段正文。" }]);
+    await expect(page.getByText("第一段正文。", { exact: true })).toBeVisible();
+    await expect(notice).toHaveCount(0);
+    await emit([{ type: "text-delta", id: "text", delta: "第二段正文。" }]);
+    await expect(page.getByText("第一段正文。第二段正文。", { exact: true })).toBeVisible();
+    await emit([{ type: "text-end", id: "text" }, { type: "finish-step" }, ...(incomplete
+      ? [{ type: "message-metadata", messageMetadata: { answerStatus: "incomplete" } }]
+      : [{ type: "finish", finishReason: "stop" }])], true);
+    await expect(notice).toHaveCount(incomplete ? 1 : 0);
+    await expect.poll(async () => (await storedHistory(page)).conversations[0]?.messages.length).toBe(2);
+    await page.reload();
+    await page.locator("[data-agent-history]").getByRole("link", { name: title, exact: true }).click();
+    await expect(page.getByText("第一段正文。第二段正文。", { exact: true })).toBeVisible();
+    await expect(notice).toHaveCount(incomplete ? 1 : 0);
+  });
+}
+
 test("an incomplete answer without text remains visible after reopening and is not sent as context", async ({ page }) => {
   const requests = await prepare(page, true);
   await page.goto("/agent");
