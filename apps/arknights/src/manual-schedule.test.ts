@@ -574,6 +574,11 @@ test("timed MAA imports collapse fully shadowed plans but still reject invalid t
   })));
   assert.equal(normalized.plans.length, 1);
   assert.equal(normalized.plans[0]?.duration, 1440);
+  const imported = createManualScheduleDraftFromCalculator({
+    layout, maa: normalized, fallbackDurations: [],
+    fiammettaEnabled: false, preferMaaTiming: true,
+  });
+  assert.deepEqual(imported.shifts.map(shift => shift.durationHours), [24]);
   assert.deepEqual(normalized.plans[0]?.rooms.control?.[0]?.operators, ["但书"]);
   assert.throws(() => normalizeMaaScheduleForManualImport(parseMaaScheduleText(JSON.stringify({
     plans: [{ period: [["25:00", "12:00"]], rooms: {} }],

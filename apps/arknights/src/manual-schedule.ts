@@ -597,8 +597,12 @@ export function createManualScheduleDraftFromCalculator(input: {
   preserveExternalOperators?: boolean;
 }): ManualScheduleDraft {
   const planCount = input.maa?.plans.length ?? 0;
+  // A timed MAA import can resolve to one full-day plan when it shadows all others.
+  const hasSingleFullDayPlan = input.preferMaaTiming && planCount === 1
+    && maaPeriodDurationMinutes(input.maa?.plans[0]?.period) === MINUTES_PER_DAY;
+  const minimumShiftCount = hasSingleFullDayPlan ? 1 : MIN_MANUAL_SHIFT_COUNT;
   const durations = Array.from(
-    { length: Math.max(planCount, input.fallbackDurations.length, MIN_MANUAL_SHIFT_COUNT) },
+    { length: Math.max(planCount, input.fallbackDurations.length, minimumShiftCount) },
     (_, index) => {
       const plan = input.maa?.plans[index];
       const periodMinutes = maaPeriodDurationMinutes(plan?.period);
