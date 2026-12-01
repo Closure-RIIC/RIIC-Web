@@ -8148,7 +8148,7 @@ export const references = [
   {
     "key": "AK_Raw_components_manual_mood_MoodSimulationPanel.schedulePoster",
     "prefix": false,
-    "source": "apps/arknights/src/components/manual-mood/MoodSimulationPanel.tsx:503"
+    "source": "apps/arknights/src/components/manual-mood/MoodSimulationPanel.tsx:509"
   },
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.5OperatorsInThisSegment",
@@ -18413,17 +18413,17 @@ export const references = [
   {
     "key": "MoodSimulation.all",
     "prefix": false,
-    "source": "apps/arknights/src/components/manual-mood/MoodSimulationPanel.tsx:578"
+    "source": "apps/arknights/src/components/manual-mood/MoodSimulationPanel.tsx:584"
   },
   {
     "key": "MoodSimulation.assumptions",
     "prefix": false,
-    "source": "apps/arknights/src/components/manual-mood/MoodSimulationPanel.tsx:548"
+    "source": "apps/arknights/src/components/manual-mood/MoodSimulationPanel.tsx:554"
   },
   {
     "key": "MoodSimulation.autoTarget",
     "prefix": false,
-    "source": "apps/arknights/src/components/manual-mood/MoodSimulationPanel.tsx:563"
+    "source": "apps/arknights/src/components/manual-mood/MoodSimulationPanel.tsx:569"
   },
   {
     "key": "MoodSimulation.base",
@@ -18433,17 +18433,17 @@ export const references = [
   {
     "key": "MoodSimulation.boardMode",
     "prefix": false,
-    "source": "apps/arknights/src/components/manual-mood/MoodSimulationPanel.tsx:503"
+    "source": "apps/arknights/src/components/manual-mood/MoodSimulationPanel.tsx:509"
   },
   {
     "key": "MoodSimulation.bottleneck",
     "prefix": false,
-    "source": "apps/arknights/src/components/manual-mood/MoodSimulationPanel.tsx:530"
+    "source": "apps/arknights/src/components/manual-mood/MoodSimulationPanel.tsx:536"
   },
   {
     "key": "MoodSimulation.calculating",
     "prefix": false,
-    "source": "apps/arknights/src/components/manual-mood/MoodSimulationPanel.tsx:520"
+    "source": "apps/arknights/src/components/manual-mood/MoodSimulationPanel.tsx:526"
   },
   {
     "key": "MoodSimulation.consume",
@@ -18458,7 +18458,7 @@ export const references = [
   {
     "key": "MoodSimulation.editMode",
     "prefix": false,
-    "source": "apps/arknights/src/components/manual-mood/MoodSimulationPanel.tsx:503"
+    "source": "apps/arknights/src/components/manual-mood/MoodSimulationPanel.tsx:509"
   },
   {
     "key": "MoodSimulation.effect",
@@ -18478,7 +18478,7 @@ export const references = [
   {
     "key": "MoodSimulation.error",
     "prefix": false,
-    "source": "apps/arknights/src/components/manual-mood/MoodSimulationPanel.tsx:521"
+    "source": "apps/arknights/src/components/manual-mood/MoodSimulationPanel.tsx:527"
   },
   {
     "key": "MoodSimulation.events",
@@ -18488,12 +18488,12 @@ export const references = [
   {
     "key": "MoodSimulation.fiammetta",
     "prefix": false,
-    "source": "apps/arknights/src/components/manual-mood/MoodSimulationPanel.tsx:552"
+    "source": "apps/arknights/src/components/manual-mood/MoodSimulationPanel.tsx:558"
   },
   {
     "key": "MoodSimulation.fiammettaEnabled",
     "prefix": false,
-    "source": "apps/arknights/src/components/manual-mood/MoodSimulationPanel.tsx:553"
+    "source": "apps/arknights/src/components/manual-mood/MoodSimulationPanel.tsx:559"
   },
   {
     "key": "MoodSimulation.idle",
@@ -18503,12 +18503,12 @@ export const references = [
   {
     "key": "MoodSimulation.idleEnabled",
     "prefix": false,
-    "source": "apps/arknights/src/components/manual-mood/MoodSimulationPanel.tsx:570"
+    "source": "apps/arknights/src/components/manual-mood/MoodSimulationPanel.tsx:576"
   },
   {
     "key": "MoodSimulation.idleRules",
     "prefix": false,
-    "source": "apps/arknights/src/components/manual-mood/MoodSimulationPanel.tsx:571"
+    "source": "apps/arknights/src/components/manual-mood/MoodSimulationPanel.tsx:577"
   },
   {
     "key": "MoodSimulation.ledger",
@@ -18528,17 +18528,17 @@ export const references = [
   {
     "key": "MoodSimulation.missingTraining",
     "prefix": false,
-    "source": "apps/arknights/src/components/manual-mood/MoodSimulationPanel.tsx:548"
+    "source": "apps/arknights/src/components/manual-mood/MoodSimulationPanel.tsx:554"
   },
   {
     "key": "MoodSimulation.mood",
     "prefix": false,
-    "source": "apps/arknights/src/components/manual-mood/MoodSimulationPanel.tsx:539"
+    "source": "apps/arknights/src/components/manual-mood/MoodSimulationPanel.tsx:545"
   },
   {
     "key": "MoodSimulation.needCycles",
     "prefix": false,
-    "source": "apps/arknights/src/components/manual-mood/MoodSimulationPanel.tsx:529"
+    "source": "apps/arknights/src/components/manual-mood/MoodSimulationPanel.tsx:535"
   },
   {
     "key": "MoodSimulation.no_candidate",
@@ -18548,27 +18548,27 @@ export const references = [
   {
     "key": "MoodSimulation.noIdle",
     "prefix": false,
-    "source": "apps/arknights/src/components/manual-mood/MoodSimulationPanel.tsx:587"
+    "source": "apps/arknights/src/components/manual-mood/MoodSimulationPanel.tsx:593"
   },
   {
     "key": "MoodSimulation.noNamedTarget",
     "prefix": false,
-    "source": "apps/arknights/src/components/manual-mood/MoodSimulationPanel.tsx:564"
+    "source": "apps/arknights/src/components/manual-mood/MoodSimulationPanel.tsx:570"
   },
   {
     "key": "MoodSimulation.none",
     "prefix": false,
-    "source": "apps/arknights/src/components/manual-mood/MoodSimulationPanel.tsx:578"
+    "source": "apps/arknights/src/components/manual-mood/MoodSimulationPanel.tsx:584"
   },
   {
     "key": "MoodSimulation.noRed",
     "prefix": false,
-    "source": "apps/arknights/src/components/manual-mood/MoodSimulationPanel.tsx:530"
+    "source": "apps/arknights/src/components/manual-mood/MoodSimulationPanel.tsx:536"
   },
   {
     "key": "MoodSimulation.notStable",
     "prefix": false,
-    "source": "apps/arknights/src/components/manual-mood/MoodSimulationPanel.tsx:529"
+    "source": "apps/arknights/src/components/manual-mood/MoodSimulationPanel.tsx:535"
   },
   {
     "key": "MoodSimulation.operators",
@@ -18579,6 +18579,11 @@ export const references = [
     "key": "MoodSimulation.pause",
     "prefix": false,
     "source": "apps/arknights/src/components/manual-mood/MoodSimulationPanel.tsx:187"
+  },
+  {
+    "key": "MoodSimulation.pendingSkills",
+    "prefix": false,
+    "source": "apps/arknights/src/components/manual-mood/MoodSimulationPanel.tsx:527"
   },
   {
     "key": "MoodSimulation.play",
@@ -18593,7 +18598,7 @@ export const references = [
   {
     "key": "MoodSimulation.previous",
     "prefix": false,
-    "source": "apps/arknights/src/components/manual-mood/MoodSimulationPanel.tsx:563"
+    "source": "apps/arknights/src/components/manual-mood/MoodSimulationPanel.tsx:569"
   },
   {
     "key": "MoodSimulation.rates",
@@ -18618,17 +18623,17 @@ export const references = [
   {
     "key": "MoodSimulation.settings",
     "prefix": false,
-    "source": "apps/arknights/src/components/manual-mood/MoodSimulationPanel.tsx:551"
+    "source": "apps/arknights/src/components/manual-mood/MoodSimulationPanel.tsx:557"
   },
   {
     "key": "MoodSimulation.settingsDescription",
     "prefix": false,
-    "source": "apps/arknights/src/components/manual-mood/MoodSimulationPanel.tsx:551"
+    "source": "apps/arknights/src/components/manual-mood/MoodSimulationPanel.tsx:557"
   },
   {
     "key": "MoodSimulation.shift",
     "prefix": false,
-    "source": "apps/arknights/src/components/manual-mood/MoodSimulationPanel.tsx:561"
+    "source": "apps/arknights/src/components/manual-mood/MoodSimulationPanel.tsx:567"
   },
   {
     "key": "MoodSimulation.shiftLabel",
@@ -18643,12 +18648,12 @@ export const references = [
   {
     "key": "MoodSimulation.simulationMode",
     "prefix": false,
-    "source": "apps/arknights/src/components/manual-mood/MoodSimulationPanel.tsx:503"
+    "source": "apps/arknights/src/components/manual-mood/MoodSimulationPanel.tsx:509"
   },
   {
     "key": "MoodSimulation.simulationOnly",
     "prefix": false,
-    "source": "apps/arknights/src/components/manual-mood/MoodSimulationPanel.tsx:554"
+    "source": "apps/arknights/src/components/manual-mood/MoodSimulationPanel.tsx:560"
   },
   {
     "key": "MoodSimulation.skipped",
@@ -18663,7 +18668,7 @@ export const references = [
   {
     "key": "MoodSimulation.specified",
     "prefix": false,
-    "source": "apps/arknights/src/components/manual-mood/MoodSimulationPanel.tsx:563"
+    "source": "apps/arknights/src/components/manual-mood/MoodSimulationPanel.tsx:569"
   },
   {
     "key": "MoodSimulation.speed",
@@ -18673,27 +18678,27 @@ export const references = [
   {
     "key": "MoodSimulation.stable",
     "prefix": false,
-    "source": "apps/arknights/src/components/manual-mood/MoodSimulationPanel.tsx:529"
+    "source": "apps/arknights/src/components/manual-mood/MoodSimulationPanel.tsx:535"
   },
   {
     "key": "MoodSimulation.storageWarning",
     "prefix": false,
-    "source": "apps/arknights/src/components/manual-mood/MoodSimulationPanel.tsx:519"
+    "source": "apps/arknights/src/components/manual-mood/MoodSimulationPanel.tsx:525"
   },
   {
     "key": "MoodSimulation.summary",
     "prefix": false,
-    "source": "apps/arknights/src/components/manual-mood/MoodSimulationPanel.tsx:542"
+    "source": "apps/arknights/src/components/manual-mood/MoodSimulationPanel.tsx:548"
   },
   {
     "key": "MoodSimulation.target",
     "prefix": false,
-    "source": "apps/arknights/src/components/manual-mood/MoodSimulationPanel.tsx:564"
+    "source": "apps/arknights/src/components/manual-mood/MoodSimulationPanel.tsx:570"
   },
   {
     "key": "MoodSimulation.targetMode",
     "prefix": false,
-    "source": "apps/arknights/src/components/manual-mood/MoodSimulationPanel.tsx:563"
+    "source": "apps/arknights/src/components/manual-mood/MoodSimulationPanel.tsx:569"
   },
   {
     "key": "MoodSimulation.timeline",
@@ -18703,12 +18708,12 @@ export const references = [
   {
     "key": "MoodSimulation.title",
     "prefix": false,
-    "source": "apps/arknights/src/components/manual-mood/MoodSimulationPanel.tsx:500"
+    "source": "apps/arknights/src/components/manual-mood/MoodSimulationPanel.tsx:506"
   },
   {
     "key": "MoodSimulation.unassigned",
     "prefix": false,
-    "source": "apps/arknights/src/components/manual-mood/MoodSimulationPanel.tsx:537"
+    "source": "apps/arknights/src/components/manual-mood/MoodSimulationPanel.tsx:543"
   },
   {
     "key": "MoodSimulation.value",

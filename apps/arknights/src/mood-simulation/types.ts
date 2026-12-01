@@ -77,4 +77,4 @@ export type MoodWorkerRequest =
 export type MoodWorkerResponse =
   | { id: number; type: "result"; result: MoodSimulationResult }
   | { id: number; type: "detail"; name: string; time: number; rate: MoodRate }
-  | { id: number; type: "error"; message: string };
+  | { id: number; type: "error"; message: string; pendingMoodSkills?: readonly { name: string; skillId: string; skillName: string }[] };

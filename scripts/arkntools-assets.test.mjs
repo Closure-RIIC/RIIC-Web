@@ -8,6 +8,7 @@ import path from "node:path";
 import test from "node:test";
 import process from "node:process";
 
+import { build } from "esbuild";
 import sharp from "sharp";
 
 import {
@@ -235,9 +236,123 @@ async function createSource(root, operatorIds = ["001_alpha", "002_beta"]) {
   ]);
 }
 
+test("new upstream operator reaches frontend consumers and remains pending for mood coverage", async (t) => {
+  const root = await makeTemp(t);
+  const source = path.join(root, "source");
+  const outputRoot = path.join(root, "output");
+  await createSource(source);
+  const options = { sourceRoot: source, sourceSha: SOURCE_SHA, portraitsRoot: path.join(source, "portraits"), portraitsSha: PORTRAITS_SHA, outputRoot };
+  await generateAssets(options);
+
+  const updateJson = async (relative, update) => {
+    const file = path.join(source, relative);
+    const value = JSON.parse(await readFile(file, "utf8"));
+    update(value);
+    await writeFile(file, JSON.stringify(value));
+  };
+  await updateJson("assets/data/character.json", (data) => { data["999_synthetic"] = { star: 6, profession: 1, position: 10 }; });
+  await updateJson("assets/locales/cn/character.json", (data) => { data["999_synthetic"] = "合成新干员"; });
+  // The new identity and effect are synthetic; the unlock comes from Amiya's Violin Solo.
+  const liveCatalog = JSON.parse(await readFile(new URL("../packages/arknights-domain/src/generated/arkntools/operator-catalog.json", import.meta.url), "utf8"));
+  const { elite, level } = liveCatalog.find(op => op.id === "char_002_amiya").buildingSkills.find(ref => ref.id === "dorm_rec_all_010");
+  await updateJson("assets/data/building.json", (data) => {
+    data.char["999_synthetic"] = [{ id: "synthetic_mood_001", unlock: `${elite}_${level}` }];
+    data.buff.data.synthetic_mood_001 = { icon: "icon_synthetic", desc: "desc_synthetic" };
+    data.buff.info.desc_synthetic = { building: "MANUFACTURE", num: {}, is: {} };
+  });
+  await updateJson("assets/locales/cn/building.json", (data) => {
+    data.buff.name.synthetic_mood_001 = "合成未知技能";
+    data.buff.description.desc_synthetic = "进驻时，产生无法识别的心情效果。";
+  });
+  await png(path.join(source, "portraits/avatar/char_999_synthetic.png"), 180, 180, { r: 90, g: 120, b: 150, alpha: 1 });
+  await png(path.join(source, "assets/img/building_skill/icon_synthetic.png"), 36, 36, { r: 70, g: 80, b: 90, alpha: 1 });
+  await generateAssets(options);
+  await checkGeneratedAssets(outputRoot);
+
+  // Bundle the real consumer modules while redirecting only their generated JSON imports
+  // to this test's output. No application catalog or persistent file is changed.
+  const projectRoot = path.resolve(import.meta.dirname, "..");
+  const generatedRoot = path.join(outputRoot, "packages/arknights-domain/src/generated/arkntools");
+  const result = await build({
+    stdin: {
+      contents: 'export * from "./apps/arknights/src/operatorPortraits.ts"; export * from "./apps/arknights/src/schedule-poster-operators.ts";',
+      resolveDir: projectRoot,
+      sourcefile: "fixture-entry.ts",
+    },
+    bundle: true, platform: "node", format: "esm", write: false,
+    plugins: [{ name: "generated-fixture", setup(plugin) {
+      plugin.onResolve({ filter: /^@riic\/arknights-domain\/generated\/arkntools\// }, (args) => ({ path: path.join(generatedRoot, path.basename(args.path)) }));
+    } }],
+  });
+  const consumer = await import(`data:text/javascript;base64,${Buffer.from(result.outputFiles[0].contents).toString("base64")}`);
+  const selected = consumer.OPERATOR_CATALOG.find(({ id }) => id === "char_999_synthetic");
+  assert.equal(selected?.name, "合成新干员");
+  const portrait = await contentPortraitPath(outputRoot, "999_synthetic");
+  assert.equal(selected.portrait, portrait);
+  const presentation = consumer.operatorPresentationFor({ name: selected.name, id: selected.id, skill: 1 });
+  assert.equal(presentation.portrait, portrait);
+  assert.equal(presentation.buildingSkill?.name, "合成未知技能");
+  assert.equal(presentation.buildingSkill?.id, "synthetic_mood_001");
+  assert.deepEqual([presentation.buildingSkill.elite, presentation.buildingSkill.level], [elite, level]);
+  assert.equal(consumer.operatorBuildingSkillList(selected.name)[0].name, "合成未知技能");
+  assert.equal(consumer.defaultPosterOperator(selected.name)?.id, selected.id);
+  assert.equal(consumer.operatorPresentationFor({ name: selected.name }).portrait, portrait);
+
+  // Execute the actual worker in a private module scope, with its manifest
+  // resolved to the same generated fixture used by the frontend consumers.
+  const workerBundle = await build({
+    entryPoints: [path.join(projectRoot, "apps/arknights/src/mood-simulation/worker.ts")],
+    bundle: true, platform: "node", format: "esm", write: false,
+    banner: { js: "const messages = []; const self = { postMessage: message => messages.push(message) };" },
+    footer: { js: "export { self, messages };" },
+    plugins: [{ name: "worker-generated-fixture", setup(plugin) {
+      plugin.onResolve({ filter: /^@riic\/arknights-domain\/generated\/arkntools\// }, (args) => ({ path: path.join(generatedRoot, path.basename(args.path)) }));
+    } }],
+  });
+  const worker = await import(`data:text/javascript;base64,${Buffer.from(workerBundle.outputFiles[0].contents).toString("base64")}`);
+  const input = {
+    layout: { rooms: [{ id: "factory", kind: "factory", level: 3 }], scenario: {} },
+    operbox: [{ id: selected.id, name: selected.name, own: true, rarity: 6, elite, level, potential: 1 }],
+    draft: { shifts: [{ durationHours: 24, fiammettaTarget: null, droneTargetRoomId: null, rooms: { factory: { operators: [] } } }] },
+    settings: { version: 1, cycles: 1, idleEnabled: false, fiammetta: {}, idle: {} },
+    fiammettaEnabled: false,
+  };
+  const send = (id) => {
+    worker.self.onmessage({ data: { id, type: "simulate", input: globalThis.structuredClone(input) } });
+    const response = worker.messages.shift();
+    assert.equal(response?.id, id);
+    assert.equal(worker.messages.length, 0);
+    return response;
+  };
+  const poolOnly = send(1);
+  assert.equal(poolOnly.type, "result", poolOnly.message);
+  assert.ok(poolOnly.result.names.includes(selected.name));
+  input.draft.shifts[0].rooms.factory.operators = [selected.name];
+  Object.assign(input.operbox[0], { elite: 1, level: 80 });
+  const locked = send(2);
+  assert.equal(locked.type, "result", locked.message);
+  assert.deepEqual(locked.result.segments[0].rooms.factory, [selected.name]);
+  Object.assign(input.operbox[0], { elite: 2, level: 1 });
+  const unlocked = send(3);
+  assert.equal(unlocked.type, "error");
+  assert.deepEqual(unlocked.pendingMoodSkills, [{ name: selected.name, skillId: "synthetic_mood_001", skillName: "合成未知技能" }]);
+
+  const coverage = JSON.parse(await readFile(path.join(generatedRoot, "mood-coverage.json"), "utf8"));
+  assert.deepEqual(Object.keys(coverage).sort(), ["names", "pending"]);
+  assert.ok(Array.isArray(coverage.names));
+  assert.ok(coverage.names.includes(selected.name));
+  assert.ok(Array.isArray(coverage.pending));
+  const pending = coverage.pending.filter((item) => item.operatorId === selected.id && item.skillId === "synthetic_mood_001");
+  assert.equal(pending.length, 1);
+  assert.deepEqual(Object.keys(pending[0]).sort(), ["elite", "level", "name", "operatorId", "reason", "skillId", "skillName"].sort());
+  assert.deepEqual({ ...pending[0], reason: undefined }, { operatorId: selected.id, name: selected.name, skillId: "synthetic_mood_001", skillName: "合成未知技能", elite, level, reason: undefined });
+  assert.ok(typeof pending[0].reason === "string" && pending[0].reason.trim());
+});
+
 test("strips game markup and parses unlock requirements", () => {
   assert.equal(stripGameMarkup("进驻<$cc.test><@cc.kw>制造站</></> &amp; 生效"), "进驻制造站 & 生效");
-  assert.deepEqual(parseUnlock("2_30"), { elite: 2, level: 30 });
+  assert.deepEqual(parseUnlock("2_1"), { elite: 2, level: 1 });
+  assert.deepEqual(parseUnlock("0_30"), { elite: 0, level: 30 });
   assert.throws(() => parseUnlock("3_1"), /非法精英阶段/);
   assert.throws(() => parseUnlock("bad"), /无法解析/);
 });

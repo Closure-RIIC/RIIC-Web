@@ -5,8 +5,10 @@ import { D, catalog, ledger, operator, type Skill, type World } from "./rules.ts
 import { detailAt, pointAt, segmentAt, simulate, prepare } from "./engine.ts";
 import { roomCapacity } from "./rooms.ts";
 import { moodCatalogAdditions } from "./catalog-additions.ts";
+import { indexMoodCoverage, PendingMoodSkillsError } from "./coverage.ts";
 import { defaultMoodSettings, type MoodSimulationInput } from "./types.ts";
 import type { RoomKind } from "@riic/arknights-domain/types";
+import publicOperators from "@riic/arknights-domain/generated/arkntools/operator-catalog.json" with { type: "json" };
 type FixtureRoom = { type: string; level: number; operators: {name: string; elite: number; level: number; mood: number}[] };
 type TrajectoryFixture = {shifts: {type: string;level: number;operators: string[]}[][];cycles: number;idle: boolean;target: string;points: {time: number;moods: Record<string,number>}[];layouts:{time:number;rooms:Record<string,string[]>}[]};
 const fixtures = JSON.parse(readFileSync(new URL("./reference-fixtures.json",import.meta.url),"utf8")) as {
@@ -358,9 +360,69 @@ test("冻河 restores the dorm flat and per-underfull amounts", () => {
   assert.deepEqual(entries.map(entry => entry.value.toNumber()), [0.1, 0.01]);
 });
 
-test("every operator in the project catalog has a mood rule entry", () => {
+test("mood identity follows the public roster (not a claim of skill support)", () => {
   const project = JSON.parse(readFileSync(new URL("../../../../packages/arknights-domain/src/generated/arkntools/operator-catalog.json", import.meta.url), "utf8")) as { name: string }[];
   assert.deepEqual(project.filter(entry => !catalog.knownOperators.includes(entry.name)).map(entry => entry.name), []);
+});
+
+test("Lancet-2's Medical Service unlocks at E0 level 30, including in a locked dorm bed", () => {
+  const {id, name, rarity, buildingSkills} = publicOperators.find(op => op.name === "Lancet-2")!;
+  const skillId = "dorm_rec_single_000";
+  const {elite, level} = buildingSkills.find(ref => ref.id === skillId)!;
+  const row = { name, skillId, skillName: "医疗服务", elite, level };
+  const coverage = indexMoodCoverage({ names: catalog.knownOperators, pending: [row] });
+  const input = lockedDormInput();
+  const member = { id, name, elite: 0, level: 30, potential: 1, rarity, own: true };
+  input.operbox.push(member);
+  const firstDorm = input.draft.shifts[0]!.rooms.dorm!;
+  firstDorm.operators = [name];
+  input.draft.dormLocks = [{roomId:"dorm",slotIndex:0,fromShift:0,operator:"阿米娅"}];
+  assert.doesNotThrow(() => simulate(input,coverage)); // raw assignment was overwritten
+  input.draft.dormLocks[0]!.operator = name;
+  firstDorm.operators = [];
+  const blocked = (e: unknown) => e instanceof PendingMoodSkillsError && e.entries.length === 1 && e.entries[0]?.skillId === row.skillId;
+  assert.throws(() => simulate(input,coverage), blocked);
+  const hasMedicalService = () => prepare(input).ops.get(name)!.skills.some(s => s.id === `${skillId}#1`);
+  assert.ok(hasMedicalService());
+  member.level = 29;
+  assert.ok(!hasMedicalService());
+  assert.doesNotThrow(() => simulate(input,coverage));
+  input.operbox.pop(); // an imported unknown progression is not proof of a locked skill
+  assert.throws(() => simulate(input,coverage), blocked);
+});
+
+test("a previously active local clause is not applied below its changed public unlock", () => {
+  // Simulate an upstream change from the current E0 unlock to promotion at E2.
+  const row = {name:"冻河", skillId:"dorm_rec_all&unfull_100",skillName:"微小的帮助",elite:2,level:1};
+  const coverage = indexMoodCoverage({names:catalog.knownOperators, pending:[row]});
+  const input = roomInput("dormitory",5,[row.name],1);
+  Object.assign(input.operbox[0]!, {elite:1, level:80});
+  const frost = prepare(input,coverage).ops.get(row.name)!;
+  assert.ok(!frost.skills.some(s => s.id.startsWith(`${row.skillId}#`)));
+  Object.assign(input.operbox[0]!, {elite:2, level:1});
+  assert.throws(() => prepare(input,coverage), PendingMoodSkillsError);
+});
+
+test("a superseded pending clause only blocks progression using the lower skill", () => {
+  const row = {name:"凛冬",skillId:"dorm_rec_all_013",skillName:"领袖",elite:0,level:1};
+  const coverage = indexMoodCoverage({names:catalog.knownOperators,pending:[row]});
+  const input = roomInput("dormitory",5,[row.name],1);
+  Object.assign(input.operbox[0]!, {elite:1, level:70});
+  const activeSkills = () => prepare(input).ops.get(row.name)!.skills.map(s => s.id);
+  assert.deepEqual(activeSkills(), ["dorm_rec_all_013#1"]);
+  assert.throws(() => prepare(input,coverage),PendingMoodSkillsError);
+  Object.assign(input.operbox[0]!, {elite:2, level:1});
+  assert.deepEqual(activeSkills(), ["dorm_rec_all_020#1"]);
+  assert.deepEqual(prepare(input,coverage).ops.get(row.name)!.skills.map(s => s.id), activeSkills());
+});
+
+test("Fiammetta's swap event requires the actual unlocked exchange skill", () => {
+  const row = {name:"菲亚梅塔",skillId:"dorm_exchangeAp_000",skillName:"测试",elite:2,level:1};
+  const coverage = indexMoodCoverage({names:catalog.knownOperators,pending:[row]});
+  const input = fiammettaLockInput();
+  input.operbox.find(op => op.name === row.name)!.elite = 0;
+  assert.ok(simulate(input).events.some(e => e.kind === "entry"));
+  assert.ok(!simulate(input,coverage).events.some(e => e.kind === "entry"));
 });
 
 function referenceCatalog() {

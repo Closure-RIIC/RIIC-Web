@@ -7,6 +7,7 @@ import path from "node:path";
 
 import sharp from "sharp";
 import { pinyin } from "pinyin-pro";
+import { buildMoodCoverage } from "./mood-coverage.mjs";
 
 export function generateOperatorPinyin(operators) {
   return Object.fromEntries(operators.map(({ name }) => [name, [
@@ -533,6 +534,7 @@ async function writeStage(stageRoot, generated) {
     writeFile(path.join(dataTarget, "operator-rarities.json"), json(Object.fromEntries(generated.operators.map(({ id, rarity }) => [id, rarity]))), "utf8"),
     writeFile(path.join(dataTarget, "building-skill-catalog.json"), json(generated.skills), "utf8"),
     writeFile(path.join(dataTarget, "term-catalog.json"), json(generated.terms), "utf8"),
+    writeFile(path.join(dataTarget, "mood-coverage.json"), json(buildMoodCoverage(generated.operators, generated.skills)), "utf8"),
     writeFile(path.join(dataTarget, "source.json"), json(generated.manifest), "utf8"),
     writeFile(path.join(stageRoot, MANAGED_PATHS[4]), json(generateFullOperatorFixture(generated.operators)), "utf8"),
   ]);
@@ -643,6 +645,8 @@ export async function checkGeneratedAssets(root) {
     referencedIcons.add(`${icon}.png`);
   }
 
+  const mood = await readJson(path.join(dataRoot, "mood-coverage.json"), "心情适配清单");
+  assert(JSON.stringify(mood) === JSON.stringify(buildMoodCoverage(operators, skills)), "心情适配清单与公共目录或已审基线不一致。");
   for (const [termId, term] of Object.entries(terms)) {
     assert(isObject(term) && term.id === termId, `已生成词条 ${termId} 无效。`);
     assert(typeof term.name === "string" && term.name.trim(), `已生成词条 ${termId} 缺少名称。`);

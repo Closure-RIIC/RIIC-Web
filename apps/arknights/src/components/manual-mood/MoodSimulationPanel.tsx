@@ -323,6 +323,7 @@ export default function MoodSimulationPanel({layout,operbox,draft,fiammettaEnabl
   const setMode=useCallback((value: string) => {setLocalMode(value);onViewChange?.(value);},[onViewChange]);
   const [storageWarning,setStorageWarning]=useState(false),[speed,setSpeed]=useState(1);
   const [selected,setSelected]=useState("");
+  const [pendingSkills,setPendingSkills]=useState<{calculationKey:string;entries:readonly {name:string;skillId:string;skillName:string}[]}|null>(null);
   const [playback]=useState(() => new MoodPlaybackStore());
   const [moodStore]=useState(() => new MoodViewStore(setSelected));
   const [detailStore]=useState(() => new MoodDetailStore());
@@ -381,18 +382,23 @@ export default function MoodSimulationPanel({layout,operbox,draft,fiammettaEnabl
           if (id!==requestId.current || worker.current!==next) return;
           const response=event.data;
           if (response.type==="result" && response.id===id) {
+            setPendingSkills(null);
             dispatchPlayback({type:"result",calculationKey,result:response.result});
             setSelected(current => response.result.names.includes(current) ? current : response.result.names[0] ?? "");
           } else if (response.type==="detail" && response.id===detailId.current) detailStore.set({name:response.name,time:response.time,rate:response.rate});
-          else if (response.type==="error") dispatchPlayback({type:"error",calculationKey,message:response.message});
+          else if (response.type==="error") {
+            setPendingSkills(response.pendingMoodSkills ? {calculationKey,entries:response.pendingMoodSkills} : null);
+            dispatchPlayback({type:"error",calculationKey,message:response.message});
+          }
         };
         next.onerror=(event) => {
           // Terminating an obsolete worker can report aborted chunk loads later.
           if (id!==requestId.current || worker.current!==next) return;
+          setPendingSkills(null);
           dispatchPlayback({type:"error",calculationKey,message:event.message || "Worker failed"});
         };
         next.postMessage({id,type:"simulate",input:JSON.parse(calculationKey)});
-      } catch (cause) {dispatchPlayback({type:"error",calculationKey,message:String(cause)});}
+      } catch (cause) {setPendingSkills(null);dispatchPlayback({type:"error",calculationKey,message:String(cause)});}
     },250);
     return () => {
       clearTimeout(timer);
@@ -518,7 +524,7 @@ export default function MoodSimulationPanel({layout,operbox,draft,fiammettaEnabl
     {/* Recalculation messages stay below the editor so its controls do not move under the pointer. */}
     {storageWarning && <p role="status" className="text-sm text-amber-700">{t("storageWarning")}</p>}
     {pending && <div role="status"><p className="text-sm text-muted-foreground">{t("calculating")}</p>{mode==="simulation" && <Skeleton className="mt-3 h-40 w-full"/>}</div>}
-    {error && <p role="alert" className="rounded-md border border-destructive/40 p-3 text-sm text-destructive">{t("error",{message:error})}</p>}
+    {error && <p role="alert" className="rounded-md border border-destructive/40 p-3 text-sm text-destructive">{t("error",{message:pendingSkills?.calculationKey===calculationKey ? t("pendingSkills",{skills:pendingSkills.entries.map(entry => `${name(entry.name)} · ${localizedBuildingSkill(entry.skillId,locale,{name:entry.skillName,description:""},gameCatalog).name}`).join(", ")}) : error})}</p>}
     <MoodFrameWriter playback={playback} result={result} store={moodStore} selected={selected}/>
     <MoodDetailRequester playback={playback} result={result} selected={selected} pending={!valid || mode!=="simulation"} requestDetail={requestDetail}/>
     <MoodPlaybackToolbar playback={playback} total={total} valid={valid} settings={settings} setSettings={setSettings} playing={playing} togglePlay={togglePlay} setTime={setTime} speed={speed} setSpeed={setSpeed} clock={clock}/>

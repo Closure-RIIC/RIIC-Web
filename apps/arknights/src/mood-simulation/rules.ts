@@ -3,6 +3,7 @@ import Decimal from "decimal.js";
 import raw from "./catalog.json" with { type: "json" };
 import type { MoodRate } from "./types.ts";
 import { moodCatalogAdditions } from "./catalog-additions.ts";
+import { publicMoodCoverage } from "./coverage.ts";
 
 export const D = Decimal.clone({ precision: 28, rounding: Decimal.ROUND_HALF_UP });
 export const zero = () => new D(0);
@@ -27,9 +28,9 @@ export const catalog: typeof referenceCatalog = {
   skills: { ...referenceCatalog.skills, ...additions.skills },
   operators: { ...referenceCatalog.operators, ...additions.operators },
   equips: { ...referenceCatalog.equips, ...additions.equips },
-  knownOperators: [...new Set([...referenceCatalog.knownOperators, ...Object.keys(additions.operators)])],
+  knownOperators: [...publicMoodCoverage.names],
 };
-export interface Op { name: string; elite: number; level: number; mood: Decimal; skills: Skill[] }
+export interface Op { name: string; elite: number; level: number; mood: Decimal; skills: Skill[]; suppressed?: ReadonlySet<string>; replaced?: ReadonlySet<string> }
 export interface Room { id: string; type: string; level: number; capacity: number; ops: Op[] }
 export interface World { rooms: Room[]; initial: Record<string, Decimal> }
 export const baseId = (id: string) => id.split("#")[0]!;
@@ -38,14 +39,16 @@ export const occupants = (w: World) => w.rooms.flatMap(r => r.ops);
 export const working = (r: Room) => !["dormitory", "workshop", "training"].includes(r.type);
 const workingCount = (room: Room) => room.ops.filter(op => op.mood.gt(0)).length;
 export const workplace = ["power", "manufacturing", "trading", "office", "reception"];
-export function operator(name: string, elite = 2, level = 30): Op {
-  if (!catalog.knownOperators.includes(name)) throw new Error(`Unknown operator: ${name}`);
+export function operator(name: string, elite = 2, level = 30, coverage = publicMoodCoverage): Op {
+  if (!coverage.names.has(name)) throw new Error(`Unknown operator: ${name}`);
+  const pending = coverage.byName.get(name);
+  const suppressed = pending && new Set(pending.map(row => row.skillId));
   const unlocked = (catalog.operators[name] ?? []).filter(id => {
     const e = catalog.equips[name]?.[id];
-    return !catalog.skills[id]!.untranslated && (!e || (elite >= e.unlock_elite && level >= e.unlock_level));
+    return !suppressed?.has(baseId(id)) && !catalog.skills[id]!.untranslated && (!e || (elite >= e.unlock_elite && level >= e.unlock_level));
   });
   const replaced = new Set(unlocked.map(id => catalog.equips[name]?.[id]?.replaces).filter(Boolean).map(id => baseId(id!)));
-  return { name, elite, level, mood: new D(24), skills: unlocked.filter(id => !replaced.has(baseId(id))).map(id => catalog.skills[id]!) };
+  return { name, elite, level, mood: new D(24), skills: unlocked.filter(id => !replaced.has(baseId(id))).map(id => catalog.skills[id]!), ...(suppressed && {suppressed, replaced}) };
 }
 const skills = (o: Op, kind: string) => o.mood.gt(0) ? o.skills.filter(s => s.kind === kind) : [];
 const cc = (w: World) => w.rooms.find(r => r.type === "control_center");
@@ -65,10 +68,10 @@ export function basis(w: World, key: string | null, room?: Room, op?: Op): Decim
 }
 export function variables(w: World): Record<string, Decimal> {
   const out = { ...w.initial }, byName = new Map(occupants(w).map(o => [o.name,o]));
-  for (const [,,name,value,count,condition,,holders] of catalog.producers) {
+  for (const [skillId,,name,value,count,condition,,holders] of catalog.producers) {
     for (const [who,elite,level] of holders) {
       const op = byName.get(who);
-      if (!op || op.elite < elite || op.level < level || op.mood.lte(0)) continue;
+      if (!op || op.suppressed?.has(skillId) || op.elite < elite || op.level < level || op.mood.lte(0)) continue;
       if (condition === "mood_below_12" && !op.mood.lt(12)) continue;
       if (condition === "mood_above_12" && !op.mood.gt(12)) continue;
       out[name] = (out[name] ?? zero()).add(new D(value).mul(basis(w,count)));
