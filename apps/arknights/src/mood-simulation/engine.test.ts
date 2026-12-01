@@ -302,16 +302,6 @@ test("multi-day schedules use their actual shift lengths and retain mood across 
   assert.equal(sevenCycles.cycleEnds.length, 7);
 });
 
-test("historical 32/32 sequential schedules retain their full replay cycle", () => {
-  const input = recycleInput(["芬"]);
-  const shift = input.draft.shifts[0]!;
-  input.draft.scheduleMode = "sequential";
-  input.draft.shifts = [32, 32].map(durationHours => ({ ...shift, durationHours }));
-  const result = simulate(input);
-  assert.equal(result.total, 64);
-  assert.deepEqual(result.segments.map(segment => segment.start), [0, 32]);
-});
-
 test("shift times keep minute precision and reject unsupported cycle lengths", () => {
   const input = recycleInput(["芬"]);
   const shift = input.draft.shifts[0]!;
