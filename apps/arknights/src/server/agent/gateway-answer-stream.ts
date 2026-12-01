@@ -1,5 +1,6 @@
 import { createUIMessageStream, stepCountIs, streamText, type ModelMessage, type ToolSet, type UIMessageChunk } from "ai";
 import type { LanguageModelV4 } from "@ai-sdk/provider";
+import { AGENT_STEP_LIMIT } from "../../agent-chat-errors.ts";
 import { AGENT_MAX_MODEL_STEPS, AGENT_MAX_OUTPUT_TOKENS } from "./execution-limits.ts";
 import { AGENT_STREAM_TIMEOUT, createAgentStreamPolicy } from "./stream-policy.ts";
 import { createFilteredTextBuffer, type CompiledFilter } from "./filter-policy.ts";
@@ -9,12 +10,20 @@ type Outcome = "completed" | "failed" | "cancelled";
 type EndChunk = Extract<UIMessageChunk, { type: "text-end" }>;
 const CONTINUE: ModelMessage = { role: "user", content: "Continue the incomplete answer to the previous user request from where it stopped. Answer in the same language, use the tool results already present, and write only the missing continuation. Do not repeat the existing text or describe this instruction." };
 
+function appendAnswer(history: ModelMessage[], text: string): ModelMessage[] {
+  if (!text) return history;
+  const last = history.at(-1);
+  if (last?.role !== "assistant") return [...history, { role: "assistant", content: text }];
+  return [...history.slice(0, -1), { ...last, content: typeof last.content === "string" ? last.content + text : [...last.content, { type: "text", text }] }];
+}
+
 export function createGatewayAnswerStream(input: {
   signal: AbortSignal;
   model: LanguageModelV4;
   system: string;
   messages: ModelMessage[];
   tools: ToolSet;
+  enterContinuation?: () => void;
   deliver?: (toolCallId?: string) => Promise<void>;
   replyModel: () => unknown;
   finalize: (state: Outcome) => Promise<void>;
@@ -81,7 +90,6 @@ export function createGatewayAnswerStream(input: {
           maxOutputTokens: AGENT_MAX_OUTPUT_TOKENS, model: boundary.model, system: input.system, messages,
           ...(continuation ? {} : { tools: input.tools }), stopWhen: stepCountIs(continuation ? 1 : AGENT_MAX_MODEL_STEPS),
         });
-        let appendedText = false;
         let target = continuation ? pendingEnd?.id : undefined;
         for await (const chunk of result.toUIMessageStream({ sendStart: !continuation, sendFinish: false, sendReasoning: false,
           messageMetadata: ({ part }) => part.type === "start" || part.type === "start-step" ? metadata() : undefined,
@@ -95,7 +103,6 @@ export function createGatewayAnswerStream(input: {
               if (!target) { target = chunk.id; await send({ type: "text-start", id: target }); }
               await send({ ...chunk, id: target });
               pendingEnd = { type: "text-end", id: target };
-              appendedText ||= Boolean(chunk.delta.trim());
             } else if (chunk.type === "message-metadata") writer.write(chunk);
           } else if (chunk.type === "text-end") {
             await closeText(); pendingEnd = chunk;
@@ -105,37 +112,40 @@ export function createGatewayAnswerStream(input: {
             await send(chunk);
           }
         }
-        return { result, appendedText };
+        return result;
       }
 
       try {
-        const { result } = await generate(false, input.messages);
-        if (!terminalError && !input.signal.aborted) {
-          const reason = await result.finishReason;
+        let result = await generate(false, input.messages);
+        let history: ModelMessage[] | undefined;
+        let stepsUsed = 0;
+        let previousTail = "";
+        while (!terminalError && !input.signal.aborted) {
+          const steps = await result.steps;
+          const last = steps.at(-1);
+          if (!last || last.toolCalls.length) break;
+          stepsUsed += steps.length;
+          const reason = last.finishReason;
+          // A prefix held from the previous call belongs in the transcript only
+          // when released; it does not count as progress made by this call.
+          const newText = last.text.startsWith(previousTail) ? last.text.slice(previousTail.length) : last.text;
           if (reason === "stop") {
             await closeText();
-            if (stepHasText) outcome = "completed";
+            if (newText.trim() && stepHasText) outcome = "completed";
+            break;
           }
-          else if (reason === "length") {
-            const steps = await result.steps;
-            if (steps.length < AGENT_MAX_MODEL_STEPS && !steps.at(-1)?.toolCalls.length) {
-              // Use the SDK's executed tool messages, never replay the tools.
-              // beginModelCall checks prior usage and holds credit before sending.
-              const history = steps.flatMap(step => step.response.messages);
-              const tail = boundary.continueFromTail();
-              if (tail) {
-                const last = history.at(-1);
-                if (last?.role === "assistant") {
-                  history[history.length - 1] = { ...last, content: typeof last.content === "string" ? last.content + tail : [...last.content, { type: "text", text: tail }] };
-                } else history.push({ role: "assistant", content: tail });
-              }
-              const continuation = await generate(true, [...input.messages, ...history, CONTINUE]);
-              if (!terminalError && !input.signal.aborted && continuation.appendedText && await continuation.result.finishReason === "stop") {
-                await closeText();
-                if (stepHasText) outcome = "completed";
-              }
-            }
+          if (reason !== "length" || !newText.trim()) break;
+          if (stepsUsed >= AGENT_MAX_MODEL_STEPS) {
+            terminalError = { type: "error", errorText: AGENT_STEP_LIMIT };
+            break;
           }
+          if (!history) {
+            input.enterContinuation?.();
+            history = [...input.messages, ...steps.flatMap(step => step.response.messages)];
+          } else history = appendAnswer(history, last.text);
+          // Preview the held prefix for the next call without storing it twice.
+          previousTail = boundary.continueFromTail();
+          result = await generate(true, [...appendAnswer(history, previousTail), CONTINUE]);
         }
       } catch (error) {
         if (!input.signal.aborted) terminalError ??= { type: "error", errorText: policy.errorText(error) };

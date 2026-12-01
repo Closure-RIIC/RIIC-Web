@@ -80,7 +80,7 @@ export async function gatewayChat(request: Request, userId: string, requestId: s
         if (chargeId) await finishToolCharge(chargeId, true);
         else await run.deliver();
       },
-      replyModel: run.replyModel, finalize: run.finalize,
+      replyModel: run.replyModel, finalize: run.finalize, enterContinuation: run.enterContinuation,
       outputFilter: { policy: filter, record: ruleIds => recordFilterEvent({ requestId, userId, version: policies.filter.id, stage: "output", ruleIds }) },
     });
     // Consume the SDK stream even after a disconnected browser, so cancellation and accounting finish.

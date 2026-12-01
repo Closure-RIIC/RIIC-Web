@@ -17,6 +17,7 @@ export function createGatewayRun(input: { runId: string; sessionId: string; requ
   const routes = (input.selection.routes ?? [{ provider: input.selection.provider, model: input.selection.model }]).map(route => ({ ...route }));
   let replyModel = { id: input.selection.id as string, label: input.selection.label };
   let step = 0; let delivered = false; let terminal: Promise<void> | undefined;
+  let continuation = false;
   const active = new Set<Promise<void>>();
   async function finalize(state: "completed" | "failed" | "cancelled" | "blocked") {
     terminal ??= (async () => { await Promise.all([...active]); await settleAgentRun(input.runId, state); })();
@@ -28,7 +29,7 @@ export function createGatewayRun(input: { runId: string; sessionId: string; requ
     headers: { "X-Magpie-Session": input.sessionId, "X-Magpie-Response-Model": "member", "User-Agent": "RIIC-Agent/1" } });
   const model = wrapLanguageModel({ model: withAgentModelTimeout(provider.chatModel(settings.model)), middleware: {
     specificationVersion: "v4",
-    wrapStream: async ({ doStream, params }) => {
+    wrapStream: async ({ model: upstream, params }) => {
       if (terminal) throw new Error("Agent run is already closing");
       let done!: () => void;
       const completion = new Promise<void>(resolve => { done = resolve; }); active.add(completion);
@@ -56,8 +57,9 @@ export function createGatewayRun(input: { runId: string; sessionId: string; requ
       };
       const end = () => { done(); active.delete(completion); };
       try {
-        call = await beginModelCall(input.runId, step++, modelCallBudget(input.selection, params));
-        const response = await doStream();
+        const budget = modelCallBudget(input.selection, params);
+        call = await beginModelCall(input.runId, step++, budget, { continuation });
+        const response = await upstream.doStream({ ...params, maxOutputTokens: call.outputTokenOverride ?? budget.maxOutputTokens });
         responseStarted = true;
         const headers = response.response?.headers ?? {};
         gatewayRequestId = headers["x-request-id"] ?? headers["x-magpie-request-id"];
@@ -153,7 +155,7 @@ export function createGatewayRun(input: { runId: string; sessionId: string; requ
       }
     },
   } });
-  return { model, finalize, replyModel: () => replyModel, async deliver() {
+  return { model, finalize, replyModel: () => replyModel, enterContinuation() { continuation = true; }, async deliver() {
     if (!delivered) { await markRunDelivered(input.runId); delivered = true; }
   } };
 }

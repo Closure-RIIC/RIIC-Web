@@ -3238,25 +3238,40 @@ export const references = [
   {
     "key": "AK_agent_chat_errors.answerIncomplete",
     "prefix": false,
-    "source": "apps/arknights/src/agent-chat-errors.ts:12"
+    "source": "apps/arknights/src/agent-chat-errors.ts:15"
+  },
+  {
+    "key": "AK_agent_chat_errors.continuationBudget",
+    "prefix": false,
+    "source": "apps/arknights/src/agent-chat-errors.ts:17"
   },
   {
     "key": "AK_agent_chat_errors.insufficientPointsForReply",
     "prefix": false,
-    "source": "apps/arknights/src/agent-chat-errors.ts:13"
+    "source": "apps/arknights/src/agent-chat-errors.ts:16"
+  },
+  {
+    "key": "AK_agent_chat_errors.stepLimit",
+    "prefix": false,
+    "source": "apps/arknights/src/agent-chat-errors.ts:19"
   },
   {
     "key": "AK_agent_chat_errors.theAssistantIsTemporarilyUnavailablePleaseTryAgain",
     "prefix": false,
-    "source": "apps/arknights/src/agent-chat-errors.ts:21"
+    "source": "apps/arknights/src/agent-chat-errors.ts:27"
   },
   {
     "key": "AK_agent_chat_errors.theModelResponseTimedOutYouCanRetry",
     "prefix": false,
-    "source": "apps/arknights/src/agent-chat-errors.ts:15"
+    "source": "apps/arknights/src/agent-chat-errors.ts:21"
   },
   {
     "key": "AK_agent_chat_errors.theReplyWasInterruptedTheReceivedTextIs",
+    "prefix": false,
+    "source": "apps/arknights/src/agent-chat-errors.ts:24"
+  },
+  {
+    "key": "AK_agent_chat_errors.usagePending",
     "prefix": false,
     "source": "apps/arknights/src/agent-chat-errors.ts:18"
   },
