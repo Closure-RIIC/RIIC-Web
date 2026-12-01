@@ -54,7 +54,11 @@ export function simulate(input: MoodSimulationInput): MoodSimulationResult {
   if (!Number.isInteger(input.settings.cycles) || input.settings.cycles < 1 || input.settings.cycles > 7) throw new Error("Invalid cycle count");
   if (!input.draft.shifts.length || input.draft.shifts.some(s => !Number.isFinite(s.durationHours) || s.durationHours <= 0)) throw new Error("Invalid shift duration");
   const cycleHours = input.draft.shifts.reduce((n,s) => n.add(s.durationHours),zero());
-  if (!ALLOWED_CYCLE_HOURS.some(hours => cycleHours.sub(hours).abs().lte(minGap))) {
+  // Older automatic rotations exported two 32-hour shifts as a sequential MAA schedule.
+  const legacyAutomaticCycle = input.draft.scheduleMode === "sequential"
+    && input.draft.shifts.length === 2
+    && input.draft.shifts.every(shift => shift.durationHours === 32);
+  if (!legacyAutomaticCycle && !ALLOWED_CYCLE_HOURS.some(hours => cycleHours.sub(hours).abs().lte(minGap))) {
     throw new Error(`Shift durations must total ${ALLOWED_CYCLE_HOURS.join(" / ")} hours`);
   }
   const {ops,warnings} = prepare(input);
