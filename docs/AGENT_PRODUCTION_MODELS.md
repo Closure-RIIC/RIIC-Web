@@ -17,8 +17,10 @@ or reservation is created.
   default. Each gateway call asks for at most 20,480 output tokens, shared by
   reasoning and visible output where reported together. The same limit is used for
   billing reservation; measured output (including reasoning) is billed once.
-  A length-limited reply can continue once automatically within the same run,
-  with no tools enabled for that continuation and no separate user message.
+  A length-limited reply that made progress can continue within the same run.
+  All continuations share the spending ceiling set by the first continuation's
+  reservation, the run's 12-step limit and its original 10-minute deadline.
+  Continuations cannot execute tools and do not create separate user messages.
   A normal stop without visible final text is incomplete. The UI preserves this
   status even for empty replies. Only delivered text or a successful tool result
   makes verified usage chargeable; upstream usage is retained independently.

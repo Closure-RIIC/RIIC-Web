@@ -169,3 +169,20 @@ export function budgetPoints(policy: RatePolicy, request: number | ModelCallBudg
   });
   return Math.max(MIN_POINT_AMOUNT, Decimal.max(...worst).div(policy.pointValueRmb).toDecimalPlaces(POINT_DECIMAL_PLACES, Decimal.ROUND_CEIL).toNumber());
 }
+
+/** Fit the whole call, including its current input, on the same grid as the hold. */
+export function fitModelCallBudget(policy: RatePolicy, request: ModelCallBudget, availablePoints: number) {
+  const full = budgetPoints(policy, request);
+  if (full <= availablePoints) return { maxOutputTokens: request.maxOutputTokens, points: full };
+
+  // Reservation is monotonic in output tokens for a fixed input and route set.
+  let low = 1; let high = request.maxOutputTokens - 1;
+  let best: { maxOutputTokens: number; points: number } | undefined;
+  while (low <= high) {
+    const maxOutputTokens = Math.floor((low + high) / 2);
+    const points = budgetPoints(policy, { ...request, maxOutputTokens });
+    if (points <= availablePoints) { best = { maxOutputTokens, points }; low = maxOutputTokens + 1; }
+    else high = maxOutputTokens - 1;
+  }
+  return best;
+}

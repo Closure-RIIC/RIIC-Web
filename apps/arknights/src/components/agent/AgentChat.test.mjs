@@ -21,6 +21,8 @@ test("agent cards group sources, expose only knowledge subjects, and render fail
         builder.onResolve({ filter: /^react$/, namespace: "stub" }, (args) => ({ path: args.path, external: true }));
         builder.onResolve({ filter: /^@\/agent-answer$/ }, () => ({ path: path.join(root, "src/agent-answer.ts") }));
         builder.onResolve({ filter: /^@\/agent-image-limits$/ }, () => ({ path: path.join(root, "src/agent-image-limits.ts") }));
+        builder.onResolve({ filter: /^@\/agent-(response-layout|chat-errors)$/ }, (args) => ({ path: path.join(root, `src/${args.path.slice(2)}.ts`) }));
+        builder.onResolve({ filter: /^\.\/agent-persona-avatar\.ts$/ }, (args) => args.importer.endsWith("agent-response-layout.ts") ? { path: path.join(root, "src/agent-persona-avatar.ts") } : undefined);
         builder.onResolve({ filter: /^(@ai-sdk\/react|ai$|@tanstack\/react-router$|@\/|\.\/)/ }, (args) => ({ path: args.path, namespace: "stub" }));
         builder.onLoad({ filter: /.*/, namespace: "stub" }, () => ({ contents: `
           import { createElement } from "react";
@@ -52,11 +54,6 @@ test("agent cards group sources, expose only knowledge subjects, and render fail
           export const accountOrbColor=()=>"";
           export const parsePersonaAvatar=()=>undefined;
           export const readPersonaAvatar=()=>undefined;
-          export const buildAgentDisplayTurns=()=>[];
-          export const hasActiveAgentContent=()=>false;
-          export const snapshotAgentReplyPersona=()=>({});
-          export const readAgentReplyPersona=()=>({});
-          export const agentChatErrorMessage=()=>"";
           export const Combobox=({children})=>children ?? null;
           export const ComboboxContent=({children})=>children ?? null;
           export const ComboboxInput=()=>null;
