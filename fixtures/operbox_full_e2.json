@@ -450,6 +450,15 @@
     "rarity": 5
   },
   {
+    "id": "char_4241_renatu",
+    "name": "初旬",
+    "elite": 2,
+    "level": 80,
+    "own": true,
+    "potential": 6,
+    "rarity": 5
+  },
+  {
     "id": "char_174_slbell",
     "name": "初雪",
     "elite": 2,
@@ -2790,6 +2799,15 @@
     "rarity": 6
   },
   {
+    "id": "char_4240_roland",
+    "name": "罗兰",
+    "elite": 2,
+    "level": 80,
+    "own": true,
+    "potential": 6,
+    "rarity": 5
+  },
+  {
     "id": "char_451_robin",
     "name": "罗宾",
     "elite": 2,
@@ -3035,6 +3053,15 @@
   {
     "id": "char_213_mostma",
     "name": "莫斯提马",
+    "elite": 2,
+    "level": 90,
+    "own": true,
+    "potential": 6,
+    "rarity": 6
+  },
+  {
+    "id": "char_4152_morphs",
+    "name": "莫菲丝",
     "elite": 2,
     "level": 90,
     "own": true,
