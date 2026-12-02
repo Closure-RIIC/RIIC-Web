@@ -1,5 +1,10 @@
 {
   "theModelResponseTimedOutYouCanRetry": "The model response timed out. You can retry your last question; your question and attachments are still here.",
   "theReplyWasInterruptedTheReceivedTextIs": "The reply was interrupted. The received text is preserved; you can retry your question.",
-  "theAssistantIsTemporarilyUnavailablePleaseTryAgain": "The assistant is temporarily unavailable. Please try again shortly or choose another model."
+  "theAssistantIsTemporarilyUnavailablePleaseTryAgain": "The assistant is temporarily unavailable. Please try again shortly or choose another model.",
+  "answerIncomplete": "Incomplete reply.",
+  "insufficientPointsForReply": "Not enough available credits to continue generating.",
+  "continuationBudget": "The remaining budget for this reply cannot cover another continuation.",
+  "usagePending": "Generation stopped because usage for the previous step is unconfirmed.",
+  "stepLimit": "This reply reached its maximum number of model steps."
 }
