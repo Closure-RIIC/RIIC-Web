@@ -10,7 +10,11 @@ import {
   isPrivateStorageChild,
   isSafePrivateStorageRoot,
 } from "@riic/platform-server/private-storage";
-import { REQUIRED_RUNTIME_DATA_FILES, resolveRuntimeDataDir } from "@riic/platform-server/runtime-data";
+import {
+  resolveInfraCoreRoot,
+  resolveRuntimeDataDir,
+  selectCliCandidates,
+} from "@riic/platform-server/runtime-data";
 
 register("../../../../scripts/ts-path-loader.mjs", import.meta.url);
 
@@ -38,19 +42,74 @@ test("private record deletion refuses filesystem and explicitly disallowed broad
   assert.equal(isSafePrivateStorageRoot(storage, [workspace]), true);
 });
 
-test("runtime data override is used only when the solver data set is complete", async (context) => {
+test("runtime data resolver passes explicit ARKNIGHTS_INFRA_DATA_DIR through and falls back only to non-empty sibling data", async (context) => {
   const root = await mkdtemp(path.join(tmpdir(), "arkinfra-runtime-data-"));
-  context.after(() => rm(root, { recursive: true, force: true }));
+  const previousDataDir = process.env.ARKNIGHTS_INFRA_DATA_DIR;
+  context.after(async () => {
+    if (previousDataDir === undefined) delete process.env.ARKNIGHTS_INFRA_DATA_DIR;
+    else process.env.ARKNIGHTS_INFRA_DATA_DIR = previousDataDir;
+    await rm(root, { recursive: true, force: true });
+  });
+  delete process.env.ARKNIGHTS_INFRA_DATA_DIR;
+
   const cliPath = path.join(root, "bin", "infra-cli");
-  const configuredDataDir = path.join(root, "shared-data");
-  await mkdir(configuredDataDir, { recursive: true });
+  const siblingDataDir = path.join(root, "bin", "data");
+  const configuredDataDir = path.join(root, "custom-data");
 
-  for (const fileName of REQUIRED_RUNTIME_DATA_FILES.slice(0, -1)) {
-    await writeFile(path.join(configuredDataDir, fileName), "{}", "utf-8");
-  }
-  assert.equal(resolveRuntimeDataDir(cliPath, configuredDataDir), null);
+  // Unset override with missing or empty sibling data directory yields null so the solver uses its own default/embedded data.
+  assert.equal(resolveRuntimeDataDir(cliPath), null);
+  await mkdir(siblingDataDir, { recursive: true });
+  assert.equal(resolveRuntimeDataDir(cliPath), null);
 
-  await writeFile(path.join(configuredDataDir, REQUIRED_RUNTIME_DATA_FILES.at(-1)!), "{}", "utf-8");
-  assert.equal(resolveRuntimeDataDir(cliPath, configuredDataDir), path.resolve(configuredDataDir));
+  // Explicit ARKNIGHTS_INFRA_DATA_DIR is forwarded verbatim instead of silently dropped when upstream filenames change.
+  assert.equal(resolveRuntimeDataDir(cliPath, `  ${configuredDataDir}  `), path.resolve(configuredDataDir));
+
+  // Blank override uses a non-empty sibling data directory when present.
+  await writeFile(path.join(siblingDataDir, "catalog.json"), "{}", "utf-8");
+  assert.equal(resolveRuntimeDataDir(cliPath, "   "), path.resolve(siblingDataDir));
+  assert.equal(resolveRuntimeDataDir(cliPath), path.resolve(siblingDataDir));
+});
+
+test("solver path resolution defaults to sibling ArkInfraCalc and pins explicit INFRA_CLI_PATH without fallback", (context) => {
+  const previousCoreRoot = process.env.INFRA_CORE_ROOT;
+  context.after(() => {
+    if (previousCoreRoot === undefined) delete process.env.INFRA_CORE_ROOT;
+    else process.env.INFRA_CORE_ROOT = previousCoreRoot;
+  });
+
+  const repoRoot = path.resolve("workspace", "RIIC-Web");
+  delete process.env.INFRA_CORE_ROOT;
+  assert.equal(resolveInfraCoreRoot(repoRoot), path.resolve(repoRoot, "..", "ArkInfraCalc"));
+  assert.equal(resolveInfraCoreRoot(repoRoot, "   "), path.resolve(repoRoot, "..", "ArkInfraCalc"));
+
+  const envRoot = path.resolve("env-configured", "ArkInfraCalc");
+  process.env.INFRA_CORE_ROOT = `  ${envRoot}  `;
+  assert.equal(resolveInfraCoreRoot(repoRoot), envRoot);
+
+  const customRoot = path.resolve("custom", "solver-checkout");
+  assert.equal(resolveInfraCoreRoot(repoRoot, `  ${customRoot}  `), customRoot);
+
+  const explicitCli = path.resolve("explicit", "infra-cli.exe");
+  assert.deepEqual(
+    selectCliCandidates({
+      configuredCliPath: `  ${explicitCli}  `,
+      activeCliPath: path.resolve("active", "infra-cli.exe"),
+      repoRoot,
+      bundledCliRoot: path.join(repoRoot, "bin"),
+      coreRoot: customRoot,
+      platform: "win32",
+    }),
+    [explicitCli],
+  );
+
+  const discovered = selectCliCandidates({
+    configuredCliPath: "   ",
+    repoRoot,
+    bundledCliRoot: path.join(repoRoot, "bin"),
+    coreRoot: customRoot,
+    platform: "win32",
+  });
+  assert.equal(discovered[0], path.resolve(repoRoot, "bin", "infra-cli.exe"));
+  assert.ok(discovered.includes(path.resolve(customRoot, "target", "release", "infra-cli.exe")));
 });
 
