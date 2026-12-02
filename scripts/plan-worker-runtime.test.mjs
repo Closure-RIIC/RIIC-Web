@@ -23,6 +23,9 @@ function claimedTask(id = "11111111-1111-4111-8111-111111111111") {
     result: null,
     error: null,
     attempts: 1,
+    leaseOwner: "worker-1:pid-1:boot",
+    leaseExpiresAt: new Date("2026-09-02T00:01:30.000Z"),
+    heartbeatAt: now,
     createdAt: now,
     startedAt: now,
     solverStartedAt: null,
@@ -37,6 +40,7 @@ function claimedTask(id = "11111111-1111-4111-8111-111111111111") {
       sourceType: "maa",
       rotation: "abc_12_6_6",
       fiammettaEnable: false,
+      supportCombinationsEnable: false,
       layoutTemplate: "243",
       roomCount: 1,
       operatorCount: 1,
@@ -52,17 +56,39 @@ function claimedTask(id = "11111111-1111-4111-8111-111111111111") {
 function executionHarness(overrides = {}) {
   const calls = [];
   const result = { diagnosticId: "public-result", durationMs: 25 };
+  const recordedRuns = [];
+  const finalizations = [];
   const dependencies = {
     getCacheSolverIdentity: async () => null,
     resolveCache: async () => ({ kind: "bypass" }),
-    markExecutionStarted: async (_id, source) => { calls.push(`start:${source}`); },
+    markExecutionStarted: async (_id, source) => {
+      calls.push(`start:${source}`);
+      return true;
+    },
     normalizePersisted: (value) => value,
     resolveCalculationContext: () => ({}),
     publicResultSha256: () => "a".repeat(64),
-    recordRun: async (input) => { calls.push(`record:${input.status}`); return true; },
-    recordCacheReference: async () => { calls.push("cache-reference"); return true; },
-    evictCacheKeys: async () => { calls.push("cache-evict"); },
-    completeTask: async (_id, input) => { calls.push(`task:${input.status}`); return true; },
+    finalizeAttempt: async (input) => {
+      finalizations.push(input);
+      if (input.runRecord) {
+        recordedRuns.push(input.runRecord);
+        calls.push(`record:${input.runRecord.status}`);
+      }
+      if (input.cacheAction?.kind === "hit") {
+        calls.push("cache-reference");
+      } else if (input.cacheAction?.kind === "lease") {
+        if (input.cacheAction.fallbackUsed) {
+          calls.push("lease-release");
+        } else {
+          calls.push("cache-reference");
+          calls.push("cache-complete");
+        }
+      }
+      calls.push(`task:${input.outcome.status}`);
+      return { committed: true, runStored: true, referenceStored: true };
+    },
+    renewLease: async () => ({ renewed: true, leaseExpiresAt: new Date("2026-09-02T00:02:00.000Z") }),
+    cancelBackendJob: async (jobId) => { calls.push(`cancel-job:${jobId}`); },
     runPlan: async () => ({
       success: true,
       runId: "22222222-2222-4222-8222-222222222222",
@@ -75,14 +101,15 @@ function executionHarness(overrides = {}) {
     markSolverFinished: async () => { calls.push("solver-finished"); return true; },
     toPublicPlanData: () => result,
     describeArtifact: async () => ({ key: "artifact", bytes: 1, sha256: "b".repeat(64) }),
+    promoteStagedArtifact: async () => { calls.push("artifact-promote"); },
+    discardStagedArtifact: async () => { calls.push("artifact-discard"); },
     saveFailureArtifact: async () => { calls.push("failure-artifact"); return null; },
     releaseCacheLease: async () => { calls.push("lease-release"); },
-    completeCache: async () => { calls.push("cache-complete"); },
-    updateRunExecution: async () => { calls.push("timing"); return true; },
     enqueueArtifact: () => { calls.push("artifact-enqueue"); return true; },
+    leaseRenewIntervalMs: 10_000,
     ...overrides,
   };
-  return { calls, dependencies, result };
+  return { calls, dependencies, result, recordedRuns, finalizations };
 }
 
 test("the worker wake signal latches notifications that arrive before wait", async () => {
@@ -100,7 +127,7 @@ for (const sourceType of ["maa", "skland"]) test(`${sourceType}: a cache hit rec
   task.payload.sourceType = sourceType;
   task.payload.dataOwnerTag = sourceType === "skland" ? "current-skland-owner" : null;
   const cacheResult = { diagnosticId: "cache-result", durationMs: 3 };
-  const { calls, dependencies } = executionHarness({
+  const { calls, dependencies, recordedRuns } = executionHarness({
     getCacheSolverIdentity: async () => ({
       protocol_version: 1,
       plan_schema_version: 3,
@@ -111,28 +138,23 @@ for (const sourceType of ["maa", "skland"]) test(`${sourceType}: a cache hit rec
       assert.equal(input.sourceType, sourceType);
       return { kind: "hit", keyHmac: "cache-key", result: cacheResult, lookupDurationMs: 1 };
     },
-    recordRun: async (input) => {
-      assert.equal(input.userId, task.userId);
-      assert.equal(input.dataOwnerTag, task.payload.dataOwnerTag);
-      assert.equal(input.diagnosticId, cacheResult.diagnosticId);
-      calls.push(`record:${input.status}`);
-      return true;
-    },
     runPlan: async () => assert.fail("A cache hit must not invoke the solver"),
   });
 
   assert.equal(await executePlanTask(task, 0, dependencies), null);
   assert.equal(await waitForPlanExecutionUpdates(1_000), true);
+  assert.equal(recordedRuns[0].userId, task.userId);
+  assert.equal(recordedRuns[0].dataOwnerTag, task.payload.dataOwnerTag);
+  assert.equal(recordedRuns[0].diagnosticId, cacheResult.diagnosticId);
   assert.deepEqual(calls, [
     "start:cache",
     "record:success",
     "cache-reference",
     "task:done",
-    "timing",
   ]);
 });
 
-test("a solver lease is cached and the artifact is queued only after task publication", async () => {
+test("a solver lease is cached and the artifact is promoted/queued only after atomic task publication", async () => {
   const lease = { kind: "lease", keyHmac: "cache-key", leaseOwner: "lease-owner" };
   const { calls, dependencies } = executionHarness({
     getCacheSolverIdentity: async () => ({
@@ -153,8 +175,8 @@ test("a solver lease is cached and the artifact is queued only after task public
     "cache-reference",
     "cache-complete",
     "task:done",
+    "artifact-promote",
     "artifact-enqueue",
-    "timing",
   ]);
 });
 
@@ -182,9 +204,8 @@ test("a failed solver releases its cache lease before recording the terminal tas
     { id: "unowned", name: "Unowned", own: false, level: 1, elite: 0, potential: 1, rarity: 5 },
   ];
   const expectedFailureOperbox = task.payload.operbox.map((operator) => ({ ...operator }));
-  const recorded = [];
   const failureArtifacts = [];
-  const { calls, dependencies } = executionHarness({
+  const { calls, dependencies, recordedRuns } = executionHarness({
     getCacheSolverIdentity: async () => ({
       protocol_version: 1,
       plan_schema_version: 3,
@@ -201,7 +222,6 @@ test("a failed solver releases its cache lease before recording the terminal tas
       failureArtifacts.push(input);
       return { key: input.diagnosticId, bytes: 1, sha256: "d".repeat(64) };
     },
-    recordRun: async (input) => { recorded.push(input); calls.push(`record:${input.status}`); return true; },
   });
 
   assert.equal(await executePlanTask(task, 1, dependencies), null);
@@ -218,20 +238,18 @@ test("a failed solver releases its cache lease before recording the terminal tas
     diagnosticReason: "solver unavailable",
   }]);
   assert.deepEqual(task.payload.operbox, expectedFailureOperbox);
-  assert.equal(recorded[0].artifact.key, task.id);
-  assert.equal(recorded[0].artifactStatus, "complete");
+  assert.equal(recordedRuns[0].artifact.key, task.id);
+  assert.equal(recordedRuns[0].artifactStatus, "complete");
   assert.deepEqual(calls, [
     "start:solver",
     "lease-release",
     "failure-artifact",
     "record:failed",
     "task:failed",
-    "timing",
   ]);
 });
 
 test("an unsuccessful solver response preserves its public error and queues the failure artifact", async () => {
-  const recorded = [];
   const unsuccessfulResult = {
     success: false,
     runId: "33333333-3333-4333-8333-333333333333",
@@ -262,27 +280,26 @@ test("an unsuccessful solver response preserves its public error and queues the 
     { layoutLabel: "243", sourceName: "fixture" },
     "task-id",
   ));
-  const { calls, dependencies } = executionHarness({
+  const { calls, dependencies, recordedRuns } = executionHarness({
     runPlan: async () => unsuccessfulResult,
     toPublicPlanData,
-    recordRun: async (input) => { recorded.push(input); calls.push(`record:${input.status}`); return true; },
   });
 
   assert.equal(await executePlanTask(claimedTask(), 1, dependencies), 25);
   assert.equal(await waitForPlanExecutionUpdates(1_000), true);
-  assert.equal(recorded[0].status, "failed");
-  assert.equal(recorded[0].errorCode, "AIC-PLAN-3004");
-  assert.equal(recorded[0].artifactStatus, "pending");
-  assert.equal(recorded[0].durationMs, 30);
-  assert.deepEqual(recorded[0].solver, unsuccessfulResult.solver);
+  assert.equal(recordedRuns[0].status, "failed");
+  assert.equal(recordedRuns[0].errorCode, "AIC-PLAN-3004");
+  assert.equal(recordedRuns[0].artifactStatus, "pending");
+  assert.equal(recordedRuns[0].durationMs, 30);
+  assert.deepEqual(recordedRuns[0].solver, unsuccessfulResult.solver);
   assert.deepEqual(calls, [
     "start:solver",
     "solver-finished",
     "failure-artifact",
     "record:failed",
     "task:failed",
+    "artifact-promote",
     "artifact-enqueue",
-    "timing",
   ]);
 });
 
@@ -305,7 +322,7 @@ test("failed artifact writes still publish terminal tasks and log redacted diagn
   assert.doesNotMatch(JSON.stringify(logs), /private-test-value|private-test-password|\/private\/server/);
 });
 
-test("a missing run record releases the solver lease instead of caching an unowned result", async () => {
+test("rejected finalizeAttempt drops staged artifacts without promoting or caching", async () => {
   const lease = { kind: "lease", keyHmac: "cache-key", leaseOwner: "lease-owner" };
   const { calls, dependencies } = executionHarness({
     getCacheSolverIdentity: async () => ({
@@ -315,33 +332,104 @@ test("a missing run record releases the solver lease instead of caching an unown
       observed_at: "2026-09-02T00:00:00.000Z",
     }),
     resolveCache: async () => lease,
-    recordRun: async (input) => { calls.push(`record:${input.status}`); return false; },
+    finalizeAttempt: async () => {
+      calls.push("finalize:rejected");
+      return { committed: false, runStored: false, referenceStored: false };
+    },
   });
 
-  assert.equal(await executePlanTask(claimedTask(), 3, dependencies), 25);
-  assert.equal(await waitForPlanExecutionUpdates(1_000), true);
+  assert.equal(await executePlanTask(claimedTask(), 3, dependencies), null);
   assert.deepEqual(calls, [
     "start:solver",
     "solver-finished",
-    "record:success",
+    "finalize:rejected",
+    "artifact-discard",
     "lease-release",
-    "task:done",
-    "artifact-enqueue",
-    "timing",
   ]);
+  assert.ok(!calls.includes("artifact-promote"));
+  assert.ok(!calls.includes("artifact-enqueue"));
 });
 
-test("slow best-effort timing updates do not retain a dispatcher execution slot", async () => {
-  let releaseTiming;
+test("lease loss during execution cancels backend job and never writes run or cache", async () => {
+  const lease = { kind: "lease", keyHmac: "cache-key", leaseOwner: "lease-owner" };
   const { calls, dependencies } = executionHarness({
-    updateRunExecution: () => new Promise((resolve) => { releaseTiming = resolve; }),
+    leaseRenewIntervalMs: 10,
+    getCacheSolverIdentity: async () => ({
+      protocol_version: 1,
+      plan_schema_version: 3,
+      solver_executable_sha256: "c".repeat(64),
+      observed_at: "2026-09-02T00:00:00.000Z",
+    }),
+    resolveCache: async () => lease,
+    renewLease: async () => ({ renewed: false, leaseExpiresAt: null }),
+    runPlan: async (_input, options) => {
+      options.onJobSubmitted?.("backend-job-42");
+      await new Promise((resolve) => {
+        if (options.signal?.aborted) {
+          resolve();
+          return;
+        }
+        options.signal?.addEventListener("abort", resolve, { once: true });
+      });
+      return {
+        success: true,
+        runId: "22222222-2222-4222-8222-222222222222",
+        durationMs: 30,
+        solverDurationMs: 25,
+      };
+    },
+  });
+
+  assert.equal(await executePlanTask(claimedTask(), 0, dependencies), null);
+  assert.ok(calls.includes("cancel-job:backend-job-42"));
+  assert.ok(calls.includes("artifact-discard"));
+  assert.ok(calls.includes("lease-release"));
+  assert.ok(!calls.some((call) => call.startsWith("record:") || call.startsWith("task:") || call === "artifact-promote"));
+});
+
+test("supportCombinationsEnable and explicit invalid rotation reject silently falling back to abc_12_6_6", async () => {
+  const task = claimedTask();
+  task.payload.supportCombinationsEnable = true;
+  let receivedSupport = null;
+  let cacheSupport = null;
+  const validDeps = executionHarness({
+    getCacheSolverIdentity: async () => ({
+      protocol_version: 1,
+      plan_schema_version: 3,
+      solver_executable_sha256: "c".repeat(64),
+      observed_at: "2026-09-02T00:00:00.000Z",
+    }),
+    resolveCache: async (input) => {
+      cacheSupport = input.supportCombinationsEnable;
+      return { kind: "bypass" };
+    },
+    runPlan: async (input) => {
+      receivedSupport = input.supportCombinationsEnable;
+      return { success: true, runId: "r-1", durationMs: 10, solverDurationMs: 8 };
+    },
+  });
+  await executePlanTask(task, 0, validDeps.dependencies);
+  assert.equal(cacheSupport, true);
+  assert.equal(receivedSupport, true);
+
+  const invalidTask = claimedTask("99999999-9999-4999-8999-999999999999");
+  invalidTask.payload.rotation = "invalid_rotation_key";
+  let ranSolver = false;
+  const invalidDeps = executionHarness({
+    runPlan: async () => { ranSolver = true; throw new Error("should not run"); },
+  });
+  await executePlanTask(invalidTask, 0, invalidDeps.dependencies);
+  assert.equal(ranSolver, false);
+  assert.equal(invalidDeps.recordedRuns[0].errorCode, "AIC-PLAN-3001");
+  assert.ok(invalidDeps.calls.includes("task:failed"));
+});
+
+test("dispatcher passes claimed task to execution cleanly", async () => {
+  const { dependencies } = executionHarness({
+    runPlan: async () => ({ success: true, runId: "2222", durationMs: 30, solverDurationMs: 25 }),
   });
 
   assert.equal(await executePlanTask(claimedTask(), 0, dependencies), 25);
-  assert.ok(calls.includes("artifact-enqueue"));
-  assert.equal(await waitForPlanExecutionUpdates(0), false);
-  releaseTiming();
-  assert.equal(await waitForPlanExecutionUpdates(1_000), true);
 });
 
 test("the dispatcher fills two bounded slots on each of four least-loaded lanes", async () => {

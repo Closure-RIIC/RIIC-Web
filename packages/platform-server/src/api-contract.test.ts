@@ -618,25 +618,33 @@ test("task queue keeps only the trusted sample on the bounded synchronous endpoi
   assert.equal(queueGuard < solverCall, true);
 });
 
-test("worker finalization records saved-plan bindings and cache ownership before publication", async () => {
-  const source = await readFile(new URL("../../../scripts/plan-worker-runtime.mts", import.meta.url), "utf8");
-  const runRecord = source.indexOf("await dependencies.recordRun");
-  const cacheReference = source.indexOf("await dependencies.recordCacheReference", runRecord);
-  const cachePublication = source.indexOf("await dependencies.completeCache", cacheReference);
-  const deferredRun = source.indexOf("deferArtifacts: true");
-  const solverRunRecord = source.indexOf("await dependencies.recordRun", deferredRun);
-  const taskPublication = source.indexOf('await dependencies.completeTask(id, { status: "done"', solverRunRecord);
-  const artifactPublication = source.indexOf("dependencies.enqueueArtifact", taskPublication);
-  assert.equal(source.includes("calculationContext: savedPlanContext"), true);
-  assert.equal(source.includes("publicResultSha256"), true);
-  assert.equal(source.includes("operboxContentHmac"), true);
-  assert.equal(runRecord > 0, true);
-  assert.equal(cacheReference > runRecord, true);
-  assert.equal(cachePublication > cacheReference, true);
+test("worker finalization records saved-plan bindings and cache ownership atomically before artifact promotion", async () => {
+  const [workerSource, taskSource] = await Promise.all([
+    readFile(new URL("../../../scripts/plan-worker-runtime.mts", import.meta.url), "utf8"),
+    readFile(new URL("../../../apps/arknights/src/server/plan-task.ts", import.meta.url), "utf8"),
+  ]);
+  const cacheHitFinalize = workerSource.indexOf("await dependencies.finalizeAttempt");
+  const deferredRun = workerSource.indexOf("deferArtifacts: true");
+  const solverFinalize = workerSource.indexOf("await dependencies.finalizeAttempt", deferredRun);
+  const artifactPromote = workerSource.indexOf("await dependencies.promoteStagedArtifact", solverFinalize);
+  const artifactPublication = workerSource.indexOf("dependencies.enqueueArtifact", artifactPromote);
+  assert.equal(workerSource.includes("calculationContext: savedPlanContext"), true);
+  assert.equal(workerSource.includes("publicResultSha256"), true);
+  assert.equal(workerSource.includes("operboxContentHmac"), true);
+  assert.equal(cacheHitFinalize > 0, true);
   assert.equal(deferredRun > 0, true);
-  assert.equal(solverRunRecord > deferredRun, true);
-  assert.equal(taskPublication > solverRunRecord, true);
-  assert.equal(artifactPublication > taskPublication, true);
+  assert.equal(solverFinalize > deferredRun, true);
+  assert.equal(artifactPromote > solverFinalize, true);
+  assert.equal(artifactPublication > artifactPromote, true);
+
+  const txFence = taskSource.indexOf("eq(planTask.leaseOwner, input.leaseOwner)");
+  const runWrite = taskSource.indexOf("await recordPlanRunInTx(tx", txFence);
+  const cacheRef = taskSource.indexOf("await recordPlanCacheReferenceInTx(tx", runWrite);
+  const cacheComplete = taskSource.indexOf("await completePlanCacheInTx(tx", cacheRef);
+  assert.equal(txFence > 0, true);
+  assert.equal(runWrite > txFence, true);
+  assert.equal(cacheRef > runWrite, true);
+  assert.equal(cacheComplete > cacheRef, true);
 });
 
 test("worker loads the sealed release environment before evaluating runtime modules", async () => {

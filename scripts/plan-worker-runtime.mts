@@ -1,18 +1,17 @@
 import { normalizePersistedPlanData } from "@riic/arknights-domain/persistence";
-import { DEFAULT_ROTATION_PROFILE, decodeRotationKey } from "@riic/arknights-domain/rotation-settings";
+import { decodeRotationKey } from "@riic/arknights-domain/rotation-settings";
 import { PublicApiError } from "@riic/platform-server/api-contract";
 import { diagnosticText } from "@riic/platform-server/diagnostic-text";
 import { makeDiagnostic, persistDiagnostic } from "@riic/platform-server/request-diagnostics";
-import {
-  recordPlanRunBestEffort,
-  updatePlanRunExecutionBestEffort,
-} from "@riic/platform-server/business-records";
 import { getDatabase } from "@riic/platform-server/db";
 import {
   assertPlanArtifactStorageReady,
+  cancelSolverBackendJob,
   describePlanArtifact,
+  discardStagedPlanArtifact,
   enqueuePlanArtifactFinalization,
   getPlanCacheSolverIdentity,
+  promoteStagedPlanArtifact,
   resumePendingPlanArtifactFinalizations,
   runPlan,
   savePlanFailureArtifact,
@@ -21,9 +20,6 @@ import {
   warmPlanServeLane,
 } from "@riic/platform-server/infra";
 import {
-  completePlanCache,
-  evictPlanCacheKeys,
-  recordPlanCacheReferenceBestEffort,
   releasePlanCacheLease,
   resolvePlanCache,
   type PlanCacheResolution,
@@ -32,12 +28,15 @@ import { publicPlanSha256, resolveSavedPlanCalculationContext } from "@riic/plat
 import {
   claimNextPlanTask,
   cleanupExpiredPlanTasks,
-  completePlanTask,
+  createWorkerInstanceId,
+  finalizePlanTaskAttempt,
   listenForPlanTaskAvailability,
   markPlanTaskExecutionStarted,
   markPlanTaskSolverFinished,
   recordPlanWorkerHeartbeat,
   recoverStaleRunningTasks,
+  renewPlanTaskLease,
+  PLAN_TASK_LEASE_RENEW_INTERVAL_MS,
   PLAN_TASK_WORKER_CONCURRENCY,
   type ClaimedPlanTask,
 } from "../apps/arknights/src/server/plan-task.ts";
@@ -45,14 +44,17 @@ import { toPublicPlanData } from "@riic/platform-server/public-plan";
 
 const HEARTBEAT_INTERVAL_MS = 5_000;
 const CLEANUP_INTERVAL_MS = 60_000;
+const LEASE_RECOVERY_INTERVAL_MS = 15_000;
 // Keep one task computing while the sibling task for the same persistent solver lane
 // performs cache/database/artifact work. The serve client still serializes plan.compute.
 const PLAN_TASK_PIPELINE_DEPTH = 2;
-const PLAN_EXECUTION_UPDATE_LIMIT = PLAN_TASK_WORKER_CONCURRENCY * PLAN_TASK_PIPELINE_DEPTH;
-const pendingPlanExecutionUpdates = new Set<Promise<void>>();
 
 function errorCodeOf(error: unknown) {
   return error instanceof PublicApiError ? error.code : "AIC-SYS-5000";
+}
+
+async function cancelBackendJobBestEffort(jobId: string): Promise<void> {
+  await cancelSolverBackendJob(jobId);
 }
 
 type PlanTaskExecutionDependencies = {
@@ -62,19 +64,19 @@ type PlanTaskExecutionDependencies = {
   normalizePersisted: typeof normalizePersistedPlanData;
   resolveCalculationContext: typeof resolveSavedPlanCalculationContext;
   publicResultSha256: typeof publicPlanSha256;
-  recordRun: typeof recordPlanRunBestEffort;
-  recordCacheReference: typeof recordPlanCacheReferenceBestEffort;
-  evictCacheKeys: typeof evictPlanCacheKeys;
-  completeTask: typeof completePlanTask;
+  finalizeAttempt: typeof finalizePlanTaskAttempt;
+  renewLease: typeof renewPlanTaskLease;
+  cancelBackendJob: (jobId: string) => Promise<void>;
   runPlan: typeof runPlan;
   markSolverFinished: typeof markPlanTaskSolverFinished;
   toPublicPlanData: typeof toPublicPlanData;
   describeArtifact: typeof describePlanArtifact;
+  promoteStagedArtifact: typeof promoteStagedPlanArtifact;
+  discardStagedArtifact: typeof discardStagedPlanArtifact;
   saveFailureArtifact: typeof savePlanFailureArtifact;
   releaseCacheLease: typeof releasePlanCacheLease;
-  completeCache: typeof completePlanCache;
-  updateRunExecution: typeof updatePlanRunExecutionBestEffort;
   enqueueArtifact: typeof enqueuePlanArtifactFinalization;
+  leaseRenewIntervalMs: number;
 };
 
 const productionTaskExecutionDependencies: PlanTaskExecutionDependencies = {
@@ -84,54 +86,24 @@ const productionTaskExecutionDependencies: PlanTaskExecutionDependencies = {
   normalizePersisted: normalizePersistedPlanData,
   resolveCalculationContext: resolveSavedPlanCalculationContext,
   publicResultSha256: publicPlanSha256,
-  recordRun: recordPlanRunBestEffort,
-  recordCacheReference: recordPlanCacheReferenceBestEffort,
-  evictCacheKeys: evictPlanCacheKeys,
-  completeTask: completePlanTask,
+  finalizeAttempt: finalizePlanTaskAttempt,
+  renewLease: renewPlanTaskLease,
+  cancelBackendJob: cancelBackendJobBestEffort,
   runPlan,
   markSolverFinished: markPlanTaskSolverFinished,
   toPublicPlanData,
   describeArtifact: describePlanArtifact,
+  promoteStagedArtifact: promoteStagedPlanArtifact,
+  discardStagedArtifact: discardStagedPlanArtifact,
   saveFailureArtifact: savePlanFailureArtifact,
   releaseCacheLease: releasePlanCacheLease,
-  completeCache: completePlanCache,
-  updateRunExecution: updatePlanRunExecutionBestEffort,
   enqueueArtifact: enqueuePlanArtifactFinalization,
+  leaseRenewIntervalMs: PLAN_TASK_LEASE_RENEW_INTERVAL_MS,
 };
 
-function enqueuePlanExecutionUpdate(update: () => Promise<void>, diagnosticId: string): boolean {
-  if (pendingPlanExecutionUpdates.size >= PLAN_EXECUTION_UPDATE_LIMIT) {
-    console.warn(JSON.stringify({
-      level: "warn",
-      event: "plan_run_timing_update_dropped",
-      diagnosticId,
-      pending: pendingPlanExecutionUpdates.size,
-    }));
-    return false;
-  }
-  const pending = Promise.resolve()
-    .then(update)
-    .catch((error) => console.error(JSON.stringify({
-      level: "error",
-      event: "plan_run_timing_update_failed",
-      diagnosticId,
-      message: error instanceof Error ? error.message : String(error),
-    })))
-    .finally(() => pendingPlanExecutionUpdates.delete(pending));
-  pendingPlanExecutionUpdates.add(pending);
-  return true;
-}
-
 export async function waitForPlanExecutionUpdates(timeoutMs: number): Promise<boolean> {
-  if (pendingPlanExecutionUpdates.size === 0) return true;
-  let timeout: ReturnType<typeof setTimeout> | undefined;
-  const expired = new Promise<false>((resolve) => {
-    timeout = setTimeout(() => resolve(false), Math.max(0, timeoutMs));
-  });
-  const settled = Promise.allSettled([...pendingPlanExecutionUpdates]).then(() => true as const);
-  const result = await Promise.race([settled, expired]);
-  if (timeout) clearTimeout(timeout);
-  return result;
+  // Timing metrics and plan_run writes now commit inside the same DB transaction as task finalization.
+  return Number.isFinite(timeoutMs) && timeoutMs >= 0;
 }
 
 export async function executePlanTask(
@@ -139,13 +111,37 @@ export async function executePlanTask(
   serveLane: number,
   dependencies: PlanTaskExecutionDependencies = productionTaskExecutionDependencies,
 ): Promise<number | null> {
-  const { id, payload } = task;
+  const { id, attempts, payload } = task;
+  const leaseOwner = task.leaseOwner || "unknown-worker";
   const workerStartedAt = performance.now();
   let diagnosticId = id;
   let taskSource: "cache" | "solver" | "failed" = "failed";
   let solverDurationMs: number | null = null;
   let artifactResult: Awaited<ReturnType<typeof runPlan>> | null = null;
   let lease: Extract<PlanCacheResolution, { kind: "lease" }> | null = null;
+  let leaseLost = false;
+  let activeJobId: string | null = null;
+  let renewTimer: ReturnType<typeof setInterval> | null = null;
+  let renewalInFlight = false;
+  const abortController = new AbortController();
+
+  const stopRenewLoop = () => {
+    if (renewTimer) {
+      clearInterval(renewTimer);
+      renewTimer = null;
+    }
+  };
+
+  const triggerLeaseLoss = () => {
+    if (leaseLost) return;
+    leaseLost = true;
+    stopRenewLoop();
+    abortController.abort(new Error("Task lease expired or reassigned."));
+    if (activeJobId) {
+      void dependencies.cancelBackendJob(activeJobId).catch(() => undefined);
+    }
+  };
+
   try {
     const cacheSolver = await dependencies.getCacheSolverIdentity();
     if (cacheSolver) {
@@ -156,76 +152,147 @@ export async function executePlanTask(
         sourceName: payload.sourceName ?? "",
         rotation: payload.rotation,
         fiammettaEnable: payload.fiammettaEnable,
+        supportCombinationsEnable: payload.supportCombinationsEnable === true,
         solver: cacheSolver,
       });
       if (cache.kind === "hit") {
         taskSource = "cache";
         diagnosticId = cache.result.diagnosticId;
-        await dependencies.markExecutionStarted(id, "cache");
+        const started = await dependencies.markExecutionStarted(id, "cache", { leaseOwner, attempts });
+        if (!started) {
+          leaseLost = true;
+          return null;
+        }
         const persistedResult = dependencies.normalizePersisted(cache.result, payload.rotation);
         if (!persistedResult) throw new PublicApiError("AIC-SYS-5000");
         const savedPlanContext = payload.operboxContentHmac && payload.operboxHmacKeyVersion
           ? dependencies.resolveCalculationContext(payload.calculationContext, persistedResult)
           : null;
-        const runStored = await dependencies.recordRun({
-          diagnosticId: cache.result.diagnosticId,
-          userId: task.userId,
-          dataOwnerTag: payload.dataOwnerTag,
-          sourceType: payload.sourceType,
-          status: "success",
-          layoutTemplate: payload.layoutTemplate,
-          roomCount: payload.roomCount,
-          operatorCount: payload.operatorCount,
-          rotation: payload.rotation,
-          fiammettaEnable: payload.fiammettaEnable,
-          durationMs: cache.result.durationMs,
-          executionSource: "cache",
-          solver: cacheSolver,
-          artifact: null,
-          calculationContext: savedPlanContext,
-          publicResultSha256: savedPlanContext ? dependencies.publicResultSha256(persistedResult) : null,
-          operboxContentHmac: savedPlanContext ? payload.operboxContentHmac : null,
-          operboxHmacKeyVersion: savedPlanContext ? payload.operboxHmacKeyVersion : null,
+        const commit = await dependencies.finalizeAttempt({
+          taskId: id,
+          leaseOwner,
+          attempts,
+          outcome: { status: "done", result: cache.result },
+          runRecord: {
+            diagnosticId: cache.result.diagnosticId,
+            userId: task.userId,
+            dataOwnerTag: payload.dataOwnerTag,
+            sourceType: payload.sourceType,
+            status: "success",
+            layoutTemplate: payload.layoutTemplate,
+            roomCount: payload.roomCount,
+            operatorCount: payload.operatorCount,
+            rotation: payload.rotation,
+            fiammettaEnable: payload.fiammettaEnable,
+            durationMs: cache.result.durationMs,
+            workerDurationMs: Math.round(performance.now() - workerStartedAt),
+            executionSource: "cache",
+            solver: cacheSolver,
+            artifact: null,
+            calculationContext: savedPlanContext,
+            publicResultSha256: savedPlanContext ? dependencies.publicResultSha256(persistedResult) : null,
+            operboxContentHmac: savedPlanContext ? payload.operboxContentHmac : null,
+            operboxHmacKeyVersion: savedPlanContext ? payload.operboxHmacKeyVersion : null,
+          },
+          cacheAction: {
+            kind: "hit",
+            cacheKeyHmac: cache.keyHmac,
+            diagnosticId: cache.result.diagnosticId,
+            cacheReferenceUserId: payload.cacheReferenceUserId,
+          },
         });
-        const referenceStored = runStored && await dependencies.recordCacheReference({
-          cacheKeyHmac: cache.keyHmac,
-          diagnosticId: cache.result.diagnosticId,
-          userId: payload.cacheReferenceUserId,
-        });
-        if (!referenceStored) await dependencies.evictCacheKeys([cache.keyHmac]).catch(() => undefined);
-        await dependencies.completeTask(id, { status: "done", result: cache.result });
+        if (!commit.committed) {
+          leaseLost = true;
+        }
         return null;
       }
       if (cache.kind === "lease") lease = cache;
     }
 
+    const decodedRotation = decodeRotationKey(payload.rotation);
+    if (!decodedRotation) {
+      throw new PublicApiError("AIC-PLAN-3001", { message: `不支持的换班方式：${payload.rotation}` });
+    }
+
     taskSource = "solver";
-    await dependencies.markExecutionStarted(id, "solver");
+    const started = await dependencies.markExecutionStarted(id, "solver", { leaseOwner, attempts });
+    if (!started) {
+      leaseLost = true;
+      if (lease) {
+        await dependencies.releaseCacheLease(lease).catch(() => undefined);
+        lease = null;
+      }
+      return null;
+    }
+
+    renewTimer = setInterval(() => {
+      if (leaseLost || renewalInFlight) return;
+      renewalInFlight = true;
+      void dependencies.renewLease({ id, leaseOwner, attempts })
+        .then((res) => {
+          if (!res.renewed) triggerLeaseLoss();
+        })
+        .catch(() => undefined)
+        .finally(() => { renewalInFlight = false; });
+    }, dependencies.leaseRenewIntervalMs);
+    renewTimer.unref?.();
+
+    const clientJobKey = `task:${id}:attempt:${attempts}`;
     artifactResult = await dependencies.runPlan({
       // runPlan normalizes its input in place. Keep the encrypted task payload intact
       // so a later failure snapshot still contains the user's complete reproduction.
       layout: structuredClone(payload.layout),
       operbox: structuredClone(payload.operbox),
       sourceName: payload.sourceName,
-      // 任务里存的是编码后的字符串，发给求解器前还原成对象/已知 profile。
-      rotation: decodeRotationKey(payload.rotation) ?? DEFAULT_ROTATION_PROFILE,
+      rotation: decodedRotation,
       fiammettaEnable: payload.fiammettaEnable,
-      supportCombinationsEnable: payload.supportCombinationsEnable,
+      supportCombinationsEnable: payload.supportCombinationsEnable === true,
       dataOwnerTag: payload.dataOwnerTag,
-    }, { serveLane, deferArtifacts: true });
+    }, Object.assign({ serveLane, deferArtifacts: true }, {
+      stageForCommit: true,
+      clientJobKey,
+      signal: abortController.signal,
+      onJobSubmitted: (jobId: string) => {
+        activeJobId = jobId;
+        if (leaseLost) {
+          void dependencies.cancelBackendJob(jobId).catch(() => undefined);
+        }
+      },
+    }));
+
+    stopRenewLoop();
+    if (leaseLost || abortController.signal.aborted) {
+      await dependencies.discardStagedArtifact({
+        diagnosticId: artifactResult.runId ?? id,
+        runPath: artifactResult.runPath,
+      }).catch(() => undefined);
+      if (lease) {
+        await dependencies.releaseCacheLease(lease).catch(() => undefined);
+        lease = null;
+      }
+      return null;
+    }
+
     await dependencies.markSolverFinished(id, {
       startedAt: artifactResult.solverStartedAt,
       finishedAt: artifactResult.solverFinishedAt,
-    }).catch(() => undefined);
+    }, { leaseOwner, attempts }).catch(() => undefined);
+
     const result = artifactResult;
     diagnosticId = result.runId ?? id;
     solverDurationMs = result.solverDurationMs ?? null;
+    if (!result.success) {
+      throw new PublicApiError("AIC-PLAN-3004", {
+        cause: result.error ? new Error(result.error) : undefined,
+      });
+    }
     const publicResult = dependencies.toPublicPlanData(
       result,
       {
         layoutLabel: payload.layoutTemplate,
         sourceName: payload.sourceName ?? "已导入的干员数据",
         layout: payload.layout,
+        rotationKey: payload.rotation,
       },
       id,
     );
@@ -234,49 +301,74 @@ export async function executePlanTask(
       ? dependencies.resolveCalculationContext(payload.calculationContext, persistedResult)
       : null;
     const artifact = await dependencies.describeArtifact(result);
-    const runStored = await dependencies.recordRun({
-      diagnosticId: result.runId ?? id,
-      userId: task.userId,
-      dataOwnerTag: payload.dataOwnerTag,
-      sourceType: payload.sourceType,
-      status: result.success ? "success" : "failed",
-      layoutTemplate: payload.layoutTemplate,
-      roomCount: payload.roomCount,
-      operatorCount: payload.operatorCount,
-      rotation: payload.rotation,
-      fiammettaEnable: payload.fiammettaEnable,
-      durationMs: result.durationMs,
-      executionSource: "solver",
-      solverDurationMs,
-      errorCode: result.success ? null : "AIC-PLAN-3004",
-      solver: result.solver,
-      artifact,
-      artifactStatus: result.artifactEnvelopePath ? "pending" : artifact ? "complete" : "none",
-      calculationContext: savedPlanContext,
-      publicResultSha256: savedPlanContext && persistedResult ? dependencies.publicResultSha256(persistedResult) : null,
-      operboxContentHmac: savedPlanContext ? payload.operboxContentHmac : null,
-      operboxHmacKeyVersion: savedPlanContext ? payload.operboxHmacKeyVersion : null,
-      createdAt: result.startedAt ? new Date(result.startedAt) : new Date(),
+    const workerDurationMs = Math.round(performance.now() - workerStartedAt);
+    const activeLease = lease;
+    lease = null;
+    const commit = await dependencies.finalizeAttempt({
+      taskId: id,
+      leaseOwner,
+      attempts,
+      outcome: { status: "done", result: publicResult },
+      runRecord: {
+        diagnosticId,
+        userId: task.userId,
+        dataOwnerTag: payload.dataOwnerTag,
+        sourceType: payload.sourceType,
+        status: result.success ? "success" : "failed",
+        layoutTemplate: payload.layoutTemplate,
+        roomCount: payload.roomCount,
+        operatorCount: payload.operatorCount,
+        rotation: payload.rotation,
+        fiammettaEnable: payload.fiammettaEnable,
+        durationMs: result.durationMs,
+        executionSource: "solver",
+        solverDurationMs,
+        workerDurationMs,
+        errorCode: result.success ? null : "AIC-PLAN-3004",
+        solver: result.solver,
+        artifact,
+        artifactStatus: result.artifactEnvelopePath ? "pending" : artifact ? "complete" : "none",
+        calculationContext: savedPlanContext,
+        publicResultSha256: savedPlanContext && persistedResult ? dependencies.publicResultSha256(persistedResult) : null,
+        operboxContentHmac: savedPlanContext ? payload.operboxContentHmac : null,
+        operboxHmacKeyVersion: savedPlanContext ? payload.operboxHmacKeyVersion : null,
+        createdAt: result.startedAt ? new Date(result.startedAt) : new Date(),
+      },
+      cacheAction: activeLease
+        ? {
+            kind: "lease",
+            lease: activeLease,
+            diagnosticId: publicResult.diagnosticId,
+            cacheReferenceUserId: payload.cacheReferenceUserId,
+            result: publicResult,
+            fallbackUsed: result.fallbackUsed,
+          }
+        : null,
     });
-    if (lease) {
-      const activeLease = lease;
-      if (!runStored || result.fallbackUsed) {
-        await dependencies.releaseCacheLease(activeLease);
-      } else {
-        const referenceStored = await dependencies.recordCacheReference({
-          cacheKeyHmac: activeLease.keyHmac,
-          diagnosticId: publicResult.diagnosticId,
-          userId: payload.cacheReferenceUserId,
-        });
-        if (referenceStored) await dependencies.completeCache(activeLease, publicResult);
-        else await dependencies.releaseCacheLease(activeLease);
-      }
-      lease = null;
+
+    if (!commit.committed) {
+      leaseLost = true;
+      await dependencies.discardStagedArtifact({ diagnosticId, runPath: result.runPath }).catch(() => undefined);
+      if (activeLease) await dependencies.releaseCacheLease(activeLease).catch(() => undefined);
+      return null;
     }
-    await dependencies.completeTask(id, { status: "done", result: publicResult });
+
+    await dependencies.promoteStagedArtifact(result).catch(() => undefined);
+    dependencies.enqueueArtifact(result);
     return solverDurationMs === null ? null : Math.max(1, solverDurationMs);
   } catch (error) {
-    if (lease) await dependencies.releaseCacheLease(lease).catch(() => undefined);
+    stopRenewLoop();
+    if (lease) {
+      await dependencies.releaseCacheLease(lease).catch(() => undefined);
+    }
+    if (leaseLost || abortController.signal.aborted) {
+      await dependencies.discardStagedArtifact({
+        diagnosticId: artifactResult?.runId ?? id,
+        runPath: artifactResult?.runPath,
+      }).catch(() => undefined);
+      return null;
+    }
+
     const errorCode = errorCodeOf(error);
     const diagnosticReason = diagnosticText(artifactResult?.error)
       ?? diagnosticText(error instanceof Error ? error.message : String(error));
@@ -304,32 +396,62 @@ export async function executePlanTask(
       return null;
     });
     const artifact = fallbackArtifact ?? deferredArtifact;
-    await dependencies.recordRun({
-      diagnosticId,
-      userId: task.userId,
-      dataOwnerTag: payload.dataOwnerTag,
-      sourceType: payload.sourceType,
-      status: "failed",
-      layoutTemplate: payload.layoutTemplate,
-      roomCount: payload.roomCount,
-      operatorCount: payload.operatorCount,
-      rotation: payload.rotation,
-      fiammettaEnable: payload.fiammettaEnable,
-      errorCode,
-      executionSource: taskSource === "failed" ? null : taskSource,
-      durationMs: artifactResult?.durationMs ?? Math.round(performance.now() - workerStartedAt),
-      solver: artifactResult?.solver,
-      solverDurationMs,
-      artifact,
-      artifactStatus: deferredArtifact && artifactResult?.artifactEnvelopePath
-        ? "pending"
-        : artifact ? "complete" : "none",
-      createdAt: new Date(),
+    const workerDurationMs = Math.round(performance.now() - workerStartedAt);
+    const commit = await dependencies.finalizeAttempt({
+      taskId: id,
+      leaseOwner,
+      attempts,
+      outcome: {
+        status: "failed",
+        error: error instanceof PublicApiError ? error.message : "排班失败，请重试。",
+      },
+      runRecord: {
+        diagnosticId,
+        userId: task.userId,
+        dataOwnerTag: payload.dataOwnerTag,
+        sourceType: payload.sourceType,
+        status: "failed",
+        layoutTemplate: payload.layoutTemplate,
+        roomCount: payload.roomCount,
+        operatorCount: payload.operatorCount,
+        rotation: payload.rotation,
+        fiammettaEnable: payload.fiammettaEnable,
+        errorCode,
+        executionSource: taskSource === "failed" ? null : taskSource,
+        durationMs: artifactResult?.durationMs ?? workerDurationMs,
+        solver: artifactResult?.solver,
+        solverDurationMs,
+        workerDurationMs,
+        artifact,
+        artifactStatus: deferredArtifact && artifactResult?.artifactEnvelopePath
+          ? "pending"
+          : artifact ? "complete" : "none",
+        createdAt: new Date(),
+      },
+      cacheAction: null,
     });
-    await dependencies.completeTask(id, { status: "failed", error: "排班失败，请重试。" });
-    const diagnostic = makeDiagnostic({code:errorCode,status:error instanceof PublicApiError ? error.status : 500,
-      route:"worker/plan",requestId:diagnosticId,reason:diagnosticReason,
-      diagnosticId,error,durationMs:Math.round(performance.now()-workerStartedAt)});
+
+    if (!commit.committed) {
+      leaseLost = true;
+      await dependencies.discardStagedArtifact({ diagnosticId, runPath: artifactResult?.runPath }).catch(() => undefined);
+      return null;
+    }
+
+    if (artifactResult) {
+      await dependencies.promoteStagedArtifact(artifactResult).catch(() => undefined);
+      dependencies.enqueueArtifact(artifactResult);
+    }
+
+    const diagnostic = makeDiagnostic({
+      code: errorCode,
+      status: error instanceof PublicApiError ? error.status : 500,
+      route: "worker/plan",
+      requestId: diagnosticId,
+      reason: diagnosticReason,
+      diagnosticId,
+      error,
+      durationMs: workerDurationMs,
+    });
     persistDiagnostic(diagnostic);
     console.error(JSON.stringify({
       ...diagnostic,
@@ -344,18 +466,14 @@ export async function executePlanTask(
     }));
     return solverDurationMs === null ? null : Math.max(1, solverDurationMs);
   } finally {
+    stopRenewLoop();
     const workerDurationMs = Math.round(performance.now() - workerStartedAt);
-    if (artifactResult) dependencies.enqueueArtifact(artifactResult);
-    enqueuePlanExecutionUpdate(() => dependencies.updateRunExecution({
-      diagnosticId,
-      executionSource: taskSource,
-      solverDurationMs,
-      workerDurationMs,
-    }), diagnosticId);
     console.log(JSON.stringify({
       level: "info",
       event: "plan_task_timing",
       taskId: id,
+      attempt: attempts,
+      leaseLost,
       serveLane,
       source: taskSource,
       solverDurationMs,
@@ -404,6 +522,7 @@ type PlanWorkerDispatcherDependencies = {
   claim: typeof claimNextPlanTask;
   execute: typeof executePlanTask;
   idlePollMs: number;
+  workerId?: string;
 };
 
 export async function runPlanWorkerDispatcher(input: {
@@ -429,7 +548,7 @@ export async function runPlanWorkerDispatcher(input: {
       if (serveLane < 0) break;
       let task: ClaimedPlanTask | null;
       try {
-        task = await dependencies.claim();
+        task = await dependencies.claim(dependencies.workerId);
       } catch (error) {
         console.error("[plan-worker] dispatcher claim failed:", error);
         break;
@@ -465,6 +584,7 @@ export async function runPlanWorker(): Promise<void> {
   if (!/^[0-9a-f]{40}$/.test(releaseSha)) throw new Error("APP_RELEASE_SHA must be a full lowercase Git commit SHA.");
   await assertPlanArtifactStorageReady();
 
+  const workerId = createWorkerInstanceId();
   const startedAt = new Date();
   await Promise.all(Array.from(
     { length: PLAN_TASK_WORKER_CONCURRENCY },
@@ -475,21 +595,24 @@ export async function runPlanWorker(): Promise<void> {
   const dispatcherState: DispatcherState = { inFlight: 0, serviceTimeEwmaMs: null };
   const wake = createPlanWorkerWakeSignal();
   await recordPlanWorkerHeartbeat({
+    workerId,
     releaseSha,
     startedAt,
     solverLanes: PLAN_TASK_WORKER_CONCURRENCY,
     pipelineDepth: PLAN_TASK_PIPELINE_DEPTH,
     inFlight: 0,
   });
-  console.log(`[plan-worker] started release=${releaseSha} solverLanes=${PLAN_TASK_WORKER_CONCURRENCY} pipelineDepth=${PLAN_TASK_PIPELINE_DEPTH} capacity=${PLAN_TASK_WORKER_CONCURRENCY * PLAN_TASK_PIPELINE_DEPTH} recovered=${recovery.recovered} failed=${recovery.failed}`);
+  console.log(`[plan-worker] started worker=${workerId} release=${releaseSha} solverLanes=${PLAN_TASK_WORKER_CONCURRENCY} pipelineDepth=${PLAN_TASK_PIPELINE_DEPTH} capacity=${PLAN_TASK_WORKER_CONCURRENCY * PLAN_TASK_PIPELINE_DEPTH} recovered=${recovery.recovered} failed=${recovery.failed}`);
 
   let shuttingDown = false;
   let heartbeatInFlight = false;
   let cleanupInFlight = false;
+  let recoveryInFlight = false;
   const heartbeatTimer = setInterval(() => {
     if (heartbeatInFlight) return;
     heartbeatInFlight = true;
     void recordPlanWorkerHeartbeat({
+      workerId,
       releaseSha,
       startedAt,
       solverLanes: PLAN_TASK_WORKER_CONCURRENCY,
@@ -507,8 +630,19 @@ export async function runPlanWorker(): Promise<void> {
       .catch((error) => console.error("[plan-worker] cleanup failed:", error))
       .finally(() => { cleanupInFlight = false; });
   }, CLEANUP_INTERVAL_MS);
+  const recoveryTimer = setInterval(() => {
+    if (recoveryInFlight) return;
+    recoveryInFlight = true;
+    void recoverStaleRunningTasks()
+      .then((res) => {
+        if (res.recovered > 0) wake.notify();
+      })
+      .catch((error) => console.error("[plan-worker] lease recovery failed:", error))
+      .finally(() => { recoveryInFlight = false; });
+  }, LEASE_RECOVERY_INTERVAL_MS);
   heartbeatTimer.unref();
   cleanupTimer.unref();
+  recoveryTimer.unref();
 
   void resumePendingPlanArtifactFinalizations()
     .then((resumedArtifacts) => console.log(`[plan-worker] artifact recovery queued=${resumedArtifacts}`))
@@ -529,10 +663,16 @@ export async function runPlanWorker(): Promise<void> {
     isShuttingDown: () => shuttingDown,
     state: dispatcherState,
     wake,
+  }, {
+    claim: claimNextPlanTask,
+    execute: executePlanTask,
+    idlePollMs: 2_000,
+    workerId,
   });
 
   clearInterval(heartbeatTimer);
   clearInterval(cleanupTimer);
+  clearInterval(recoveryTimer);
   await stopListening?.();
   process.off("SIGINT", beginShutdown);
   process.off("SIGTERM", beginShutdown);

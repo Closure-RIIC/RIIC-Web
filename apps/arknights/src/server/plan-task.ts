@@ -1,8 +1,10 @@
 import { createHmac, randomUUID } from "node:crypto";
+import { hostname } from "node:os";
 
-import { and, count, eq, gt, gte, inArray, lt, or, sql } from "drizzle-orm";
+import { and, count, desc, eq, gt, gte, inArray, isNull, lt, lte, or, sql } from "drizzle-orm";
 import type { Notification, PoolClient } from "pg";
 
+import { PRIVACY_VERSION, TERMS_VERSION } from "@riic/arknights-domain/legal-policy";
 import type { BaseBlueprint, OperBoxEntry, PublicPlanData, SavedPlanCalculationContext } from "@riic/arknights-domain/types";
 
 import {
@@ -15,9 +17,16 @@ import {
   PublicApiError,
   type PlanAccountAdmissionClass,
 } from "@riic/platform-server/api-contract";
-import { workspaceMasterKeys } from "@riic/platform-server/business-config";
+import { BUSINESS_DATA_TTL_MS, workspaceMasterKeys } from "@riic/platform-server/business-config";
+import type { PlanRunSummaryInput } from "@riic/platform-server/business-records";
 import { getDatabase, getDatabasePool } from "@riic/platform-server/db";
-import { planTask, planWorkerHeartbeat } from "@riic/platform-server/db/schema";
+import { planRun, planTask, planWorkerHeartbeat, policyConsent } from "@riic/platform-server/db/schema";
+import {
+  completePlanCacheInTx,
+  evictPlanCacheKeysInTx,
+  recordPlanCacheReferenceInTx,
+  releasePlanCacheLeaseInTx,
+} from "@riic/platform-server/plan-cache";
 import {
   decryptPlanTaskPayload,
   encryptPlanTaskPayload,
@@ -31,7 +40,7 @@ export type PlanTaskPayload = {
   operbox: OperBoxEntry[];
   sourceName: string | null;
   sourceType: "sample" | "maa" | "skland";
-  /** 换班方式的字符串形式：named profile 或 custom_zb_16_8 一类的编码。 */
+  /** 换班方式的字符串形式：named profile、auto / auto_16_8 或 custom_zb_16_8 一类的编码。 */
   rotation: string;
   fiammettaEnable: boolean;
   /** 受控组合主动补挂件；旧任务没有该字段时按关闭处理。 */
@@ -62,7 +71,10 @@ export type PlanTaskRow = {
   expiresAt: Date;
 };
 
-export type ClaimedPlanTask = PlanTaskRow & { payload: PlanTaskPayload };
+export type ClaimedPlanTask = PlanTaskRow & {
+  payload: PlanTaskPayload;
+  leaseOwner: string;
+};
 
 export const PLAN_TASK_TTL_MS = 24 * 60 * 60 * 1000;
 export const MAX_BUFFERED_PLAN_TASKS = 2_000;
@@ -70,14 +82,23 @@ export const PLAN_TASK_ETA_PER_TASK_SECONDS = 3;
 export const PLAN_TASK_MAX_ATTEMPTS = 3;
 export const PLAN_TASK_WORKER_CONCURRENCY = 4;
 export const PLAN_WORKER_HEARTBEAT_MAX_AGE_MS = 20_000;
+export const PLAN_TASK_LEASE_TTL_MS = 30_000;
+export const PLAN_TASK_LEASE_RENEW_INTERVAL_MS = 5_000;
 
 const ACTIVE_STATUSES: PlanTaskStatus[] = ["pending", "running"];
 const RESERVED_STATUSES: PlanTaskStatus[] = ["buffered", ...ACTIVE_STATUSES];
-const WORKER_HEARTBEAT_ID = "plan-worker";
 const PLAN_TASK_NOTIFY_CHANNEL = "plan_task_available";
+const WORKER_HEARTBEAT_RETENTION_MS = 60 * 60 * 1000;
+
+export function createWorkerInstanceId(): string {
+  return `${hostname()}:${process.pid}:${randomUUID()}`;
+}
+
+const DEFAULT_WORKER_ID = createWorkerInstanceId();
+
 let cachedWorkerEstimate: {
   expiresAt: number;
-  value: { solverLanes: number; inFlight: number; serviceTimeEwmaMs: number | null; heartbeatAt: Date } | null;
+  value: { solverLanes: number; inFlight: number; serviceTimeEwmaMs: number | null } | null;
 } | null = null;
 
 const publicPlanTaskColumns = {
@@ -116,6 +137,34 @@ function mapPlanTaskRow(row: PublicPlanTaskRecord): PlanTaskRow {
     finishedAt: row.finishedAt,
     expiresAt: row.expiresAt,
   };
+}
+
+function dbNow() {
+  return sql`now()`;
+}
+
+function dbNowPlusMs(ms: number) {
+  const safeMs = Math.trunc(ms);
+  return sql`now() + (${safeMs}::bigint * interval '1 millisecond')`;
+}
+
+function dbNowMinusMs(ms: number) {
+  const safeMs = Math.trunc(ms);
+  return sql`now() - (${safeMs}::bigint * interval '1 millisecond')`;
+}
+
+function hasActiveLeaseCondition() {
+  return and(
+    eq(planTask.status, "running"),
+    gt(planTask.leaseExpiresAt, dbNow()),
+  );
+}
+
+function staleOrUnleasedCondition() {
+  return or(
+    isNull(planTask.leaseExpiresAt),
+    lte(planTask.leaseExpiresAt, dbNow()),
+  );
 }
 
 function encryptedEnvelope(row: typeof planTask.$inferSelect): PlanTaskEnvelope {
@@ -173,8 +222,8 @@ function clearedPayloadColumns() {
   };
 }
 
-function expiredAtOrBefore(now: Date) {
-  return sql`${planTask.expiresAt} <= ${now}`;
+function expiredAtOrBeforeNow() {
+  return sql`${planTask.expiresAt} <= now()`;
 }
 
 export function planTaskIpHmac(ip: string, key: Buffer): string {
@@ -211,25 +260,45 @@ export function planTaskEtaSeconds(queuePosition: number, worker?: {
 
 export async function currentPlanTaskEtaSeconds(queuePosition: number, includeInFlight = true): Promise<number> {
   const now = Date.now();
-  let worker = cachedWorkerEstimate?.expiresAt && cachedWorkerEstimate.expiresAt > now
+  let aggregate = cachedWorkerEstimate?.expiresAt && cachedWorkerEstimate.expiresAt > now
     ? cachedWorkerEstimate.value
     : null;
   if (!cachedWorkerEstimate || cachedWorkerEstimate.expiresAt <= now) {
-    [worker] = await getDatabase().select({
+    const expectedReleaseSha = process.env.APP_RELEASE_SHA?.trim() ?? "";
+    const releaseFilter = /^[0-9a-f]{40}$/.test(expectedReleaseSha)
+      ? eq(planWorkerHeartbeat.releaseSha, expectedReleaseSha)
+      : undefined;
+    const rows = await getDatabase().select({
       solverLanes: planWorkerHeartbeat.solverLanes,
       inFlight: planWorkerHeartbeat.inFlight,
       serviceTimeEwmaMs: planWorkerHeartbeat.serviceTimeEwmaMs,
-      heartbeatAt: planWorkerHeartbeat.heartbeatAt,
-    }).from(planWorkerHeartbeat).where(eq(planWorkerHeartbeat.id, WORKER_HEARTBEAT_ID)).limit(1);
-    cachedWorkerEstimate = { expiresAt: now + 5_000, value: worker ?? null };
+    }).from(planWorkerHeartbeat).where(and(
+      gt(planWorkerHeartbeat.heartbeatAt, dbNowMinusMs(PLAN_WORKER_HEARTBEAT_MAX_AGE_MS)),
+      releaseFilter,
+    ));
+    if (rows.length > 0) {
+      const ewmaSamples = rows
+        .map((row) => row.serviceTimeEwmaMs)
+        .filter((value): value is number => typeof value === "number" && Number.isFinite(value));
+      aggregate = {
+        solverLanes: rows.reduce((sum, row) => sum + Math.max(1, row.solverLanes), 0),
+        inFlight: rows.reduce((sum, row) => sum + Math.max(0, row.inFlight), 0),
+        serviceTimeEwmaMs: ewmaSamples.length > 0
+          ? Math.round(ewmaSamples.reduce((sum, value) => sum + value, 0) / ewmaSamples.length)
+          : null,
+      };
+    } else {
+      aggregate = null;
+    }
+    cachedWorkerEstimate = { expiresAt: now + 5_000, value: aggregate };
   }
-  if (!worker || Date.now() - worker.heartbeatAt.getTime() > PLAN_WORKER_HEARTBEAT_MAX_AGE_MS) {
+  if (!aggregate) {
     return planTaskEtaSeconds(queuePosition);
   }
   return planTaskEtaSeconds(queuePosition, {
-    solverLanes: worker.solverLanes,
-    inFlight: includeInFlight ? worker.inFlight : 0,
-    serviceTimeEwmaMs: worker.serviceTimeEwmaMs,
+    solverLanes: aggregate.solverLanes,
+    inFlight: includeInFlight ? aggregate.inFlight : 0,
+    serviceTimeEwmaMs: aggregate.serviceTimeEwmaMs,
   });
 }
 
@@ -237,9 +306,9 @@ export function planTaskBufferIsFull(bufferedCount: number): boolean {
   return bufferedCount >= MAX_BUFFERED_PLAN_TASKS;
 }
 
-function startWindowRetryAfter(oldest: Date | null, now: Date): number {
+function startWindowRetryAfter(oldest: Date | null, dbCurrentMs: number): number {
   if (!oldest) return 1;
-  return Math.max(1, Math.ceil((oldest.getTime() + PLAN_START_WINDOW_MS - now.getTime()) / 1_000));
+  return Math.max(1, Math.ceil((oldest.getTime() + PLAN_START_WINDOW_MS - dbCurrentMs) / 1_000));
 }
 
 export async function createPlanTask(input: {
@@ -248,7 +317,6 @@ export async function createPlanTask(input: {
   requestIpHmac: string;
   payload: PlanTaskPayload;
 }): Promise<PlanTaskRow> {
-  const now = new Date();
   const taskId = randomUUID();
   const { activeVersion, keys } = workspaceMasterKeys();
   const activeKey = keys.get(activeVersion);
@@ -260,8 +328,6 @@ export async function createPlanTask(input: {
     activeVersion,
     masterKey: activeKey,
   });
-  const expiresAt = new Date(now.getTime() + PLAN_TASK_TTL_MS);
-  const startsSince = new Date(now.getTime() - PLAN_START_WINDOW_MS);
 
   const transactionStartedAt = performance.now();
   let lockWaitMs = 0;
@@ -269,20 +335,36 @@ export async function createPlanTask(input: {
     const lockStartedAt = performance.now();
     await tx.execute(sql`select pg_advisory_xact_lock(hashtext('plan-task-admission-v1'))`);
     lockWaitMs = performance.now() - lockStartedAt;
-    // Release only this account's expired reservation. Global retention cleanup is
-    // owned by the worker and no longer runs on every submission.
+    const nowRow = await tx.execute<{ now_ms: string }>(sql`select (extract(epoch from now()) * 1000)::bigint::text as now_ms`);
+    const dbCurrentMs = Number(nowRow.rows[0]?.now_ms ?? Date.now());
+
+    // 仅释放该账号已过期且未持有效租约的旧保留行；租约仍有效的 running 行严禁被覆盖或强杀。
     await tx.update(planTask).set({
       status: "failed",
       error: "任务已过期，请重新提交。",
-      finishedAt: now,
+      finishedAt: dbNow(),
+      leaseOwner: null,
+      leaseExpiresAt: null,
+      heartbeatAt: null,
       ...clearedPayloadColumns(),
     }).where(and(
       eq(planTask.userId, input.userId),
       inArray(planTask.status, RESERVED_STATUSES),
-      expiredAtOrBefore(now),
+      expiredAtOrBeforeNow(),
+      or(
+        sql`${planTask.status} <> 'running'`,
+        staleOrUnleasedCondition(),
+      ),
     ));
-    const active = and(inArray(planTask.status, ACTIVE_STATUSES), gt(planTask.expiresAt, now));
-    const reserved = and(inArray(planTask.status, RESERVED_STATUSES), gt(planTask.expiresAt, now));
+
+    const active = and(
+      inArray(planTask.status, ACTIVE_STATUSES),
+      or(gt(planTask.expiresAt, dbNow()), hasActiveLeaseCondition()),
+    );
+    const reserved = and(
+      inArray(planTask.status, RESERVED_STATUSES),
+      or(gt(planTask.expiresAt, dbNow()), hasActiveLeaseCondition()),
+    );
     const [existing] = await tx.select({ id: planTask.id }).from(planTask).where(and(
       reserved,
       eq(planTask.userId, input.userId),
@@ -303,7 +385,7 @@ export async function createPlanTask(input: {
       ipOldest: sql<Date | null>`min(${planTask.createdAt}) filter (where ${ipMatch})`.mapWith(planTask.createdAt),
     }).from(planTask).where(and(
       or(accountMatch, ipMatch),
-      gte(planTask.createdAt, startsSince),
+      gte(planTask.createdAt, dbNowMinusMs(PLAN_START_WINDOW_MS)),
     ));
 
     if ((activeCounts?.ip ?? 0) >= MAX_CONCURRENT_PLAN_ACCOUNTS_PER_IP) {
@@ -311,12 +393,12 @@ export async function createPlanTask(input: {
     }
     if ((starts?.account ?? 0) >= MAX_PLAN_STARTS_PER_ACCOUNT) {
       throw new PublicApiError("AIC-PLAN-3006", {
-        retryAfter: startWindowRetryAfter(starts?.accountOldest ?? null, now),
+        retryAfter: startWindowRetryAfter(starts?.accountOldest ?? null, dbCurrentMs),
       });
     }
     if ((starts?.ip ?? 0) >= MAX_PLAN_STARTS_PER_IP) {
       throw new PublicApiError("AIC-PLAN-3007", {
-        retryAfter: startWindowRetryAfter(starts?.ipOldest ?? null, now),
+        retryAfter: startWindowRetryAfter(starts?.ipOldest ?? null, dbCurrentMs),
       });
     }
 
@@ -328,7 +410,7 @@ export async function createPlanTask(input: {
     if (status === "buffered") {
       const [bufferedCount] = await tx.select({ value: count() }).from(planTask).where(and(
         eq(planTask.status, "buffered"),
-        gt(planTask.expiresAt, now),
+        gt(planTask.expiresAt, dbNow()),
       ));
       if (planTaskBufferIsFull(bufferedCount?.value ?? 0)) {
         throw new PublicApiError("AIC-PLAN-3008", { retryAfter: 30 });
@@ -343,8 +425,8 @@ export async function createPlanTask(input: {
       status,
       ...envelope,
       attempts: 0,
-      createdAt: now,
-      expiresAt,
+      createdAt: dbNow(),
+      expiresAt: dbNowPlusMs(PLAN_TASK_TTL_MS),
     }).returning();
     if (!inserted) throw new Error("Plan task insert did not return a row.");
     if (status === "pending") await tx.execute(sql`select pg_notify(${PLAN_TASK_NOTIFY_CHANNEL}, ${taskId})`);
@@ -365,16 +447,25 @@ export async function createPlanTask(input: {
 export async function getPlanTask(id: string): Promise<PlanTaskRow | null> {
   const [row] = await getDatabase().select(publicPlanTaskColumns).from(planTask).where(and(
     eq(planTask.id, id),
-    gt(planTask.expiresAt, new Date()),
+    or(gt(planTask.expiresAt, dbNow()), hasActiveLeaseCondition()),
   )).limit(1);
   return row ? mapPlanTaskRow(row) : null;
 }
 
-async function claimPendingPlanTask(): Promise<typeof planTask.$inferSelect | null> {
+async function claimPendingPlanTask(
+  workerId: string,
+  leaseTtlMs = PLAN_TASK_LEASE_TTL_MS,
+): Promise<typeof planTask.$inferSelect | null> {
+  const safeLeaseTtlMs = Math.max(1_000, Math.trunc(leaseTtlMs));
   return getDatabase().transaction(async (tx) => {
     const result = await tx.execute<{ id: string }>(sql`
       UPDATE ${planTask}
-      SET status = 'running', started_at = now(), attempts = attempts + 1
+      SET status = 'running',
+          started_at = now(),
+          attempts = attempts + 1,
+          lease_owner = ${workerId},
+          lease_expires_at = now() + (${safeLeaseTtlMs}::bigint * interval '1 millisecond'),
+          heartbeat_at = now()
       WHERE id = (
         SELECT id FROM ${planTask}
         WHERE status = 'pending' AND expires_at > now() AND attempts < ${PLAN_TASK_MAX_ATTEMPTS}
@@ -394,14 +485,16 @@ async function claimPendingPlanTask(): Promise<typeof planTask.$inferSelect | nu
 async function promoteBufferedPlanTask(): Promise<boolean> {
   const [waiting] = await getDatabase().select({ id: planTask.id }).from(planTask).where(and(
     eq(planTask.status, "buffered"),
-    gt(planTask.expiresAt, new Date()),
+    gt(planTask.expiresAt, dbNow()),
   )).limit(1);
   if (!waiting) return false;
 
   return getDatabase().transaction(async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock(hashtext('plan-task-admission-v1'))`);
-    const now = new Date();
-    const active = and(inArray(planTask.status, ACTIVE_STATUSES), gt(planTask.expiresAt, now));
+    const active = and(
+      inArray(planTask.status, ACTIVE_STATUSES),
+      or(gt(planTask.expiresAt, dbNow()), hasActiveLeaseCondition()),
+    );
     const [globalCount] = await tx.select({ value: count() }).from(planTask).where(active);
     const [newAccountCount] = await tx.select({ value: count() }).from(planTask).where(and(
       active,
@@ -424,7 +517,10 @@ async function promoteBufferedPlanTask(): Promise<boolean> {
             AND (
               SELECT count(*) FROM ${planTask} AS active_for_ip
               WHERE active_for_ip.status IN ('pending', 'running')
-                AND active_for_ip.expires_at > now()
+                AND (
+                  active_for_ip.expires_at > now()
+                  OR (active_for_ip.status = 'running' AND active_for_ip.lease_expires_at > now())
+                )
                 AND active_for_ip.request_ip_hmac = candidate.request_ip_hmac
             ) < ${MAX_CONCURRENT_PLAN_ACCOUNTS_PER_IP}
           ORDER BY random()
@@ -452,14 +548,17 @@ async function promoteBufferedPlanTaskBestEffort(): Promise<boolean> {
   }
 }
 
-export async function claimNextPlanTask(): Promise<ClaimedPlanTask | null> {
-  let row = await claimPendingPlanTask();
+export async function claimNextPlanTask(
+  workerId = DEFAULT_WORKER_ID,
+  options: { leaseTtlMs?: number } = {},
+): Promise<ClaimedPlanTask | null> {
+  let row = await claimPendingPlanTask(workerId, options.leaseTtlMs);
   if (row) {
     // Claiming does not consume another admission slot. If a previous completion
     // opened one, refill it from the randomized buffer without serializing the claim.
     await promoteBufferedPlanTaskBestEffort();
   } else if (await promoteBufferedPlanTaskBestEffort()) {
-    row = await claimPendingPlanTask();
+    row = await claimPendingPlanTask(workerId, options.leaseTtlMs);
   }
   if (!row) return null;
   try {
@@ -470,9 +569,18 @@ export async function claimNextPlanTask(): Promise<ClaimedPlanTask | null> {
       envelope: encryptedEnvelope(row),
       keys,
     });
-    return { ...mapPlanTaskRow(row), payload: parsePlanTaskPayload(plaintext) };
+    return {
+      ...mapPlanTaskRow(row),
+      payload: parsePlanTaskPayload(plaintext),
+      leaseOwner: row.leaseOwner ?? workerId,
+    };
   } catch (error) {
-    await completePlanTask(row.id, { status: "failed", error: "任务数据无法读取，请重新提交。" });
+    await completePlanTask(row.id, {
+      status: "failed",
+      error: "任务数据无法读取，请重新提交。",
+      leaseOwner: row.leaseOwner ?? workerId,
+      attempts: row.attempts,
+    });
     console.error(JSON.stringify({
       level: "error",
       event: "plan_task_payload_decrypt_failed",
@@ -483,51 +591,301 @@ export async function claimNextPlanTask(): Promise<ClaimedPlanTask | null> {
   }
 }
 
-export async function markPlanTaskExecutionStarted(id: string, source: "cache" | "solver"): Promise<void> {
-  const now = new Date();
-  await getDatabase().update(planTask).set({
-    executionSource: source,
-    solverStartedAt: source === "solver" ? now : null,
-    solverFinishedAt: null,
-  }).where(and(eq(planTask.id, id), eq(planTask.status, "running")));
+export async function renewPlanTaskLease(input: {
+  id: string;
+  leaseOwner: string;
+  attempts: number;
+  leaseTtlMs?: number;
+}): Promise<{ renewed: boolean; leaseExpiresAt: Date | null }> {
+  const safeLeaseTtlMs = Math.max(1_000, Math.trunc(input.leaseTtlMs ?? PLAN_TASK_LEASE_TTL_MS));
+  const updated = await getDatabase()
+    .update(planTask)
+    .set({
+      leaseExpiresAt: dbNowPlusMs(safeLeaseTtlMs),
+      heartbeatAt: dbNow(),
+    })
+    .where(and(
+      eq(planTask.id, input.id),
+      eq(planTask.status, "running"),
+      eq(planTask.leaseOwner, input.leaseOwner),
+      eq(planTask.attempts, input.attempts),
+      gt(planTask.leaseExpiresAt, dbNow()),
+    ))
+    .returning({ leaseExpiresAt: planTask.leaseExpiresAt });
+  return {
+    renewed: updated.length === 1,
+    leaseExpiresAt: updated[0]?.leaseExpiresAt ?? null,
+  };
 }
 
-export async function markPlanTaskSolverFinished(id: string, timing?: {
-  startedAt?: string;
-  finishedAt?: string;
-}): Promise<void> {
+export async function markPlanTaskExecutionStarted(
+  id: string,
+  source: "cache" | "solver",
+  lease?: { leaseOwner: string; attempts: number },
+): Promise<boolean> {
+  const conditions = [
+    eq(planTask.id, id),
+    eq(planTask.status, "running"),
+    ...(lease
+      ? [
+          eq(planTask.leaseOwner, lease.leaseOwner),
+          eq(planTask.attempts, lease.attempts),
+          gt(planTask.leaseExpiresAt, dbNow()),
+        ]
+      : []),
+  ];
+  const updated = await getDatabase().update(planTask).set({
+    executionSource: source,
+    solverStartedAt: source === "solver" ? dbNow() : null,
+    solverFinishedAt: null,
+  }).where(and(...conditions)).returning({ id: planTask.id });
+  return updated.length === 1;
+}
+
+export async function markPlanTaskSolverFinished(
+  id: string,
+  timing?: {
+    startedAt?: string;
+    finishedAt?: string;
+  },
+  lease?: { leaseOwner: string; attempts: number },
+): Promise<boolean> {
   const startedAt = timing?.startedAt ? new Date(timing.startedAt) : null;
-  const finishedAt = timing?.finishedAt ? new Date(timing.finishedAt) : new Date();
-  await getDatabase().update(planTask).set({
+  const finishedAt = timing?.finishedAt ? new Date(timing.finishedAt) : null;
+  const conditions = [
+    eq(planTask.id, id),
+    eq(planTask.status, "running"),
+    ...(lease
+      ? [
+          eq(planTask.leaseOwner, lease.leaseOwner),
+          eq(planTask.attempts, lease.attempts),
+          gt(planTask.leaseExpiresAt, dbNow()),
+        ]
+      : []),
+  ];
+  const updated = await getDatabase().update(planTask).set({
     ...(startedAt && Number.isFinite(startedAt.getTime()) ? { solverStartedAt: startedAt } : {}),
-    solverFinishedAt: Number.isFinite(finishedAt.getTime()) ? finishedAt : new Date(),
+    solverFinishedAt: finishedAt && Number.isFinite(finishedAt.getTime()) ? finishedAt : dbNow(),
   })
-    .where(and(eq(planTask.id, id), eq(planTask.status, "running")));
+    .where(and(...conditions))
+    .returning({ id: planTask.id });
+  return updated.length === 1;
+}
+
+type DatabaseTransaction = Parameters<Parameters<ReturnType<typeof getDatabase>["transaction"]>[0]>[0];
+
+function hasSavedPlanBindingForTx(input: PlanRunSummaryInput): boolean {
+  return input.status === "success"
+    && Boolean(input.userId)
+    && Boolean(input.calculationContext)
+    && /^[a-f0-9]{64}$/.test(input.publicResultSha256 ?? "")
+    && /^[a-f0-9]{64}$/.test(input.operboxContentHmac ?? "")
+    && Boolean(input.operboxHmacKeyVersion);
+}
+
+function buildPlanRunValues(input: PlanRunSummaryInput, allowSavedPlanBinding: boolean) {
+  const createdAt = input.createdAt ?? new Date();
+  const expiresAt = new Date(createdAt.getTime() + BUSINESS_DATA_TTL_MS);
+  const includeSavedPlanBinding = allowSavedPlanBinding && hasSavedPlanBindingForTx(input);
+  const artifactStatus = input.artifactStatus ?? (input.artifact ? "complete" : "none");
+  return {
+    diagnosticId: input.diagnosticId,
+    userId: input.userId ?? null,
+    dataOwnerTag: input.dataOwnerTag ?? null,
+    sourceType: input.sourceType,
+    status: input.status,
+    layoutTemplate: input.layoutTemplate.slice(0, 120),
+    roomCount: input.roomCount,
+    operatorCount: input.operatorCount,
+    rotation: input.rotation.slice(0, 80),
+    fiammettaEnable: input.fiammettaEnable,
+    durationMs: input.durationMs == null ? null : Math.max(0, Math.round(input.durationMs)),
+    executionSource: input.executionSource ?? null,
+    solverDurationMs: input.solverDurationMs == null ? null : Math.max(0, Math.round(input.solverDurationMs)),
+    workerDurationMs: input.workerDurationMs == null ? null : Math.max(0, Math.round(input.workerDurationMs)),
+    errorCode: input.errorCode ?? null,
+    solverExecutableSha256: input.solver?.solver_executable_sha256 ?? null,
+    protocolVersion: input.solver?.protocol_version ?? null,
+    planSchemaVersion: input.solver?.plan_schema_version ?? null,
+    artifactKey: input.artifact?.key ?? null,
+    artifactBytes: input.artifact?.bytes ?? null,
+    artifactSha256: input.artifact?.sha256 ?? null,
+    artifactStatus,
+    artifactFinalizedAt: input.artifactFinalizedAt ?? (artifactStatus === "complete" ? createdAt : null),
+    calculationContext: includeSavedPlanBinding ? input.calculationContext ?? null : null,
+    publicResultSha256: includeSavedPlanBinding ? input.publicResultSha256 ?? null : null,
+    operboxContentHmac: includeSavedPlanBinding ? input.operboxContentHmac ?? null : null,
+    operboxHmacKeyVersion: includeSavedPlanBinding ? input.operboxHmacKeyVersion ?? null : null,
+    createdAt,
+    expiresAt,
+  };
+}
+
+async function recordPlanRunInTx(tx: DatabaseTransaction, input: PlanRunSummaryInput): Promise<boolean> {
+  if (!hasSavedPlanBindingForTx(input) || !input.userId) {
+    await tx
+      .insert(planRun)
+      .values(buildPlanRunValues(input, true))
+      .onConflictDoNothing({ target: planRun.diagnosticId });
+    return true;
+  }
+  const userId = input.userId;
+  await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${userId}))`);
+  const [consent] = await tx.select({ revokedAt: policyConsent.revokedAt })
+    .from(policyConsent)
+    .where(and(
+      eq(policyConsent.userId, userId),
+      eq(policyConsent.termsVersion, TERMS_VERSION),
+      eq(policyConsent.privacyVersion, PRIVACY_VERSION),
+    ))
+    .limit(1);
+  await tx
+    .insert(planRun)
+    .values(buildPlanRunValues(input, Boolean(consent && !consent.revokedAt)))
+    .onConflictDoNothing({ target: planRun.diagnosticId });
+  return true;
+}
+
+export type PlanTaskCacheCommitAction =
+  | {
+      kind: "hit";
+      cacheKeyHmac: string;
+      diagnosticId: string;
+      cacheReferenceUserId: string | null;
+    }
+  | {
+      kind: "lease";
+      lease: { kind: "lease"; keyHmac: string; leaseOwner: string; rotation: string };
+      diagnosticId: string;
+      cacheReferenceUserId: string | null;
+      result: PublicPlanData;
+      fallbackUsed?: boolean;
+    };
+
+export async function finalizePlanTaskAttempt(input: {
+  taskId: string;
+  leaseOwner: string;
+  attempts: number;
+  outcome:
+    | { status: "done"; result: PublicPlanData }
+    | { status: "failed"; error?: string | null };
+  runRecord?: PlanRunSummaryInput | null;
+  cacheAction?: PlanTaskCacheCommitAction | null;
+}): Promise<{ committed: boolean; runStored: boolean; referenceStored: boolean }> {
+  return getDatabase().transaction(async (tx) => {
+    const updated = await tx
+      .update(planTask)
+      .set({
+        status: input.outcome.status,
+        result: input.outcome.status === "done" ? input.outcome.result : null,
+        error: input.outcome.status === "failed" ? input.outcome.error?.slice(0, 500) ?? null : null,
+        finishedAt: dbNow(),
+        leaseOwner: null,
+        leaseExpiresAt: null,
+        heartbeatAt: null,
+        ...clearedPayloadColumns(),
+      })
+      .where(and(
+        eq(planTask.id, input.taskId),
+        eq(planTask.status, "running"),
+        eq(planTask.leaseOwner, input.leaseOwner),
+        eq(planTask.attempts, input.attempts),
+        gt(planTask.leaseExpiresAt, dbNow()),
+      ))
+      .returning({ id: planTask.id });
+
+    if (updated.length !== 1) {
+      return { committed: false, runStored: false, referenceStored: false };
+    }
+
+    let runStored = false;
+    if (input.runRecord) {
+      runStored = await recordPlanRunInTx(tx, input.runRecord);
+    }
+
+    let referenceStored = false;
+    if (input.cacheAction) {
+      if (input.cacheAction.kind === "hit") {
+        referenceStored = runStored && await recordPlanCacheReferenceInTx(tx, {
+          cacheKeyHmac: input.cacheAction.cacheKeyHmac,
+          diagnosticId: input.cacheAction.diagnosticId,
+          userId: input.cacheAction.cacheReferenceUserId,
+        });
+        if (!referenceStored) {
+          await evictPlanCacheKeysInTx(tx, [input.cacheAction.cacheKeyHmac]);
+        }
+      } else {
+        const { lease, diagnosticId, cacheReferenceUserId, result, fallbackUsed } = input.cacheAction;
+        if (!runStored || fallbackUsed) {
+          await releasePlanCacheLeaseInTx(tx, lease);
+        } else {
+          referenceStored = await recordPlanCacheReferenceInTx(tx, {
+            cacheKeyHmac: lease.keyHmac,
+            diagnosticId,
+            userId: cacheReferenceUserId,
+          });
+          if (referenceStored) {
+            await completePlanCacheInTx(tx, lease, result);
+          } else {
+            await releasePlanCacheLeaseInTx(tx, lease);
+          }
+        }
+      }
+    }
+
+    await tx.execute(sql`select pg_notify(${PLAN_TASK_NOTIFY_CHANNEL}, ${input.taskId})`);
+    return { committed: true, runStored, referenceStored };
+  });
 }
 
 export async function completePlanTask(
   id: string,
   input:
-    | { status: "done"; result: PublicPlanData }
-    | { status: "failed"; error?: string | null },
-): Promise<void> {
-  await getDatabase()
-    .update(planTask)
-    .set({
-      status: input.status,
-      result: input.status === "done" ? input.result : null,
-      error: input.status === "failed" ? input.error?.slice(0, 500) ?? null : null,
-      finishedAt: new Date(),
-      ...clearedPayloadColumns(),
-    })
-    .where(eq(planTask.id, id));
-  await getDatabase().execute(sql`select pg_notify(${PLAN_TASK_NOTIFY_CHANNEL}, ${id})`);
+    | { status: "done"; result: PublicPlanData; leaseOwner?: string; attempts?: number }
+    | { status: "failed"; error?: string | null; leaseOwner?: string; attempts?: number },
+): Promise<boolean> {
+  return getDatabase().transaction(async (tx) => {
+    const hasFence = input.leaseOwner !== undefined && input.attempts !== undefined;
+    const conditions = hasFence
+      ? [
+          eq(planTask.id, id),
+          eq(planTask.status, "running"),
+          eq(planTask.leaseOwner, input.leaseOwner!),
+          eq(planTask.attempts, input.attempts!),
+          gt(planTask.leaseExpiresAt, dbNow()),
+        ]
+      : [eq(planTask.id, id)];
+    const updated = await tx
+      .update(planTask)
+      .set({
+        status: input.status,
+        result: input.status === "done" ? input.result : null,
+        error: input.status === "failed" ? input.error?.slice(0, 500) ?? null : null,
+        finishedAt: dbNow(),
+        leaseOwner: null,
+        leaseExpiresAt: null,
+        heartbeatAt: null,
+        ...clearedPayloadColumns(),
+      })
+      .where(and(...conditions))
+      .returning({ id: planTask.id });
+    if (updated.length !== 1) return false;
+    await tx.execute(sql`select pg_notify(${PLAN_TASK_NOTIFY_CHANNEL}, ${id})`);
+    return true;
+  });
 }
 
 export async function cancelPlanTask(id: string): Promise<"cancelled" | "running" | "unavailable"> {
   const updated = await getDatabase()
     .update(planTask)
-    .set({ status: "cancelled", finishedAt: new Date(), ...clearedPayloadColumns() })
+    .set({
+      status: "cancelled",
+      finishedAt: dbNow(),
+      leaseOwner: null,
+      leaseExpiresAt: null,
+      heartbeatAt: null,
+      ...clearedPayloadColumns(),
+    })
     .where(and(eq(planTask.id, id), inArray(planTask.status, ["buffered", "pending"])))
     .returning({ id: planTask.id });
   if (updated.length > 0) {
@@ -537,7 +895,10 @@ export async function cancelPlanTask(id: string): Promise<"cancelled" | "running
   const [row] = await getDatabase()
     .select({ status: planTask.status })
     .from(planTask)
-    .where(and(eq(planTask.id, id), gt(planTask.expiresAt, new Date())))
+    .where(and(
+      eq(planTask.id, id),
+      or(gt(planTask.expiresAt, dbNow()), hasActiveLeaseCondition()),
+    ))
     .limit(1);
   if (!row) return "unavailable";
   return row.status === "running" ? "running" : "unavailable";
@@ -547,7 +908,7 @@ export async function planQueuePosition(id: string): Promise<number> {
   const [task] = await getDatabase()
     .select({ id: planTask.id, createdAt: planTask.createdAt })
     .from(planTask)
-    .where(and(eq(planTask.id, id), gt(planTask.expiresAt, new Date())))
+    .where(and(eq(planTask.id, id), gt(planTask.expiresAt, dbNow())))
     .limit(1);
   if (!task) return 1;
   const [row] = await getDatabase()
@@ -559,7 +920,7 @@ export async function planQueuePosition(id: string): Promise<number> {
         lt(planTask.createdAt, task.createdAt),
         and(eq(planTask.createdAt, task.createdAt), lt(planTask.id, task.id)),
       ),
-      gt(planTask.expiresAt, new Date()),
+      gt(planTask.expiresAt, dbNow()),
     ));
   return (row?.value ?? 0) + 1;
 }
@@ -568,35 +929,62 @@ export async function planSelectionPoolSize(): Promise<number> {
   const [row] = await getDatabase()
     .select({ value: count() })
     .from(planTask)
-    .where(and(eq(planTask.status, "buffered"), gt(planTask.expiresAt, new Date())));
+    .where(and(eq(planTask.status, "buffered"), gt(planTask.expiresAt, dbNow())));
   return row?.value ?? 0;
 }
 
-export async function cleanupExpiredPlanTasks(now = new Date()): Promise<number> {
+export async function cleanupExpiredPlanTasks(ignoredNow?: Date): Promise<number> {
+  if (ignoredNow !== undefined && !(ignoredNow instanceof Date)) {
+    throw new TypeError("ignoredNow must be a Date when provided.");
+  }
   return getDatabase().transaction(async (tx) => {
+    // 严禁在 lease_expires_at > now() 期间因任务 TTL 到期而修改或删除 status = 'running' 行。
     await tx.update(planTask).set({
       status: "failed",
       error: "任务已过期，请重新提交。",
-      finishedAt: now,
+      finishedAt: dbNow(),
+      leaseOwner: null,
+      leaseExpiresAt: null,
+      heartbeatAt: null,
       ...clearedPayloadColumns(),
-    }).where(and(expiredAtOrBefore(now), eq(planTask.status, "running")));
+    }).where(and(
+      expiredAtOrBeforeNow(),
+      eq(planTask.status, "running"),
+      staleOrUnleasedCondition(),
+    ));
     const deleted = await tx.delete(planTask)
-      .where(expiredAtOrBefore(now))
+      .where(and(
+        expiredAtOrBeforeNow(),
+        or(
+          sql`${planTask.status} <> 'running'`,
+          staleOrUnleasedCondition(),
+        ),
+      ))
       .returning({ id: planTask.id });
+    await tx.delete(planWorkerHeartbeat)
+      .where(lte(planWorkerHeartbeat.heartbeatAt, dbNowMinusMs(WORKER_HEARTBEAT_RETENTION_MS)));
     return deleted.length;
   });
 }
 
-export async function recoverStaleRunningTasks(now = new Date()): Promise<{ recovered: number; failed: number }> {
+export async function recoverStaleRunningTasks(ignoredNow?: Date): Promise<{ recovered: number; failed: number }> {
+  if (ignoredNow !== undefined && !(ignoredNow instanceof Date)) {
+    throw new TypeError("ignoredNow must be a Date when provided.");
+  }
   return getDatabase().transaction(async (tx) => {
+    // 仅回收无租约（兼容迁移期 NULL）或租约已过期的 running 行，绝不抢占存活 Worker 的任务。
     const failed = await tx.update(planTask).set({
       status: "failed",
       error: "任务执行中断，请重新提交。",
-      finishedAt: now,
+      finishedAt: dbNow(),
+      leaseOwner: null,
+      leaseExpiresAt: null,
+      heartbeatAt: null,
       ...clearedPayloadColumns(),
     }).where(and(
       eq(planTask.status, "running"),
-      or(expiredAtOrBefore(now), gte(planTask.attempts, PLAN_TASK_MAX_ATTEMPTS)),
+      staleOrUnleasedCondition(),
+      or(expiredAtOrBeforeNow(), gte(planTask.attempts, PLAN_TASK_MAX_ATTEMPTS)),
     )).returning({ id: planTask.id });
     const recovered = await tx.update(planTask).set({
       status: "pending",
@@ -604,9 +992,13 @@ export async function recoverStaleRunningTasks(now = new Date()): Promise<{ reco
       solverStartedAt: null,
       solverFinishedAt: null,
       executionSource: null,
+      leaseOwner: null,
+      leaseExpiresAt: null,
+      heartbeatAt: null,
     }).where(and(
       eq(planTask.status, "running"),
-      gt(planTask.expiresAt, now),
+      staleOrUnleasedCondition(),
+      gt(planTask.expiresAt, dbNow()),
       lt(planTask.attempts, PLAN_TASK_MAX_ATTEMPTS),
     )).returning({ id: planTask.id });
     if (recovered.length > 0) await tx.execute(sql`select pg_notify(${PLAN_TASK_NOTIFY_CHANNEL}, 'recovery')`);
@@ -615,6 +1007,7 @@ export async function recoverStaleRunningTasks(now = new Date()): Promise<{ reco
 }
 
 export async function recordPlanWorkerHeartbeat(input: {
+  workerId?: string;
   releaseSha: string;
   startedAt: Date;
   heartbeatAt?: Date;
@@ -623,12 +1016,13 @@ export async function recordPlanWorkerHeartbeat(input: {
   inFlight?: number;
   serviceTimeEwmaMs?: number | null;
 }): Promise<void> {
-  const heartbeatAt = input.heartbeatAt ?? new Date();
+  const workerId = input.workerId?.trim() || DEFAULT_WORKER_ID;
+  const heartbeatAtValue = input.heartbeatAt ?? dbNow();
   await getDatabase().insert(planWorkerHeartbeat).values({
-    id: WORKER_HEARTBEAT_ID,
+    id: workerId,
     releaseSha: input.releaseSha,
     startedAt: input.startedAt,
-    heartbeatAt,
+    heartbeatAt: heartbeatAtValue,
     solverLanes: input.solverLanes ?? PLAN_TASK_WORKER_CONCURRENCY,
     pipelineDepth: input.pipelineDepth ?? 2,
     inFlight: input.inFlight ?? 0,
@@ -638,7 +1032,7 @@ export async function recordPlanWorkerHeartbeat(input: {
     set: {
       releaseSha: input.releaseSha,
       startedAt: input.startedAt,
-      heartbeatAt,
+      heartbeatAt: heartbeatAtValue,
       solverLanes: input.solverLanes ?? PLAN_TASK_WORKER_CONCURRENCY,
       pipelineDepth: input.pipelineDepth ?? 2,
       inFlight: input.inFlight ?? 0,
@@ -761,15 +1155,22 @@ export async function getPlanWorkerHealth(input: {
   expectedReleaseSha: string;
   now?: Date;
 }): Promise<{ ready: boolean; releaseSha: string | null; heartbeatAt: Date | null }> {
-  const [row] = await getDatabase().select().from(planWorkerHeartbeat)
-    .where(eq(planWorkerHeartbeat.id, WORKER_HEARTBEAT_ID))
-    .limit(1);
-  const now = input.now ?? new Date();
-  const ready = Boolean(
-    row
-    && /^[0-9a-f]{40}$/.test(input.expectedReleaseSha)
-    && row.releaseSha === input.expectedReleaseSha
-    && now.getTime() - row.heartbeatAt.getTime() <= PLAN_WORKER_HEARTBEAT_MAX_AGE_MS,
-  );
-  return { ready, releaseSha: row?.releaseSha ?? null, heartbeatAt: row?.heartbeatAt ?? null };
+  const validExpected = /^[0-9a-f]{40}$/.test(input.expectedReleaseSha);
+  const freshnessCondition = input.now
+    ? gte(planWorkerHeartbeat.heartbeatAt, new Date(input.now.getTime() - PLAN_WORKER_HEARTBEAT_MAX_AGE_MS))
+    : gte(planWorkerHeartbeat.heartbeatAt, dbNowMinusMs(PLAN_WORKER_HEARTBEAT_MAX_AGE_MS));
+  const rows = await getDatabase()
+    .select()
+    .from(planWorkerHeartbeat)
+    .where(freshnessCondition)
+    .orderBy(desc(planWorkerHeartbeat.heartbeatAt));
+  const matched = validExpected
+    ? rows.find((row) => row.releaseSha === input.expectedReleaseSha)
+    : undefined;
+  const latest = matched ?? rows[0];
+  return {
+    ready: Boolean(matched),
+    releaseSha: latest?.releaseSha ?? null,
+    heartbeatAt: latest?.heartbeatAt ?? null,
+  };
 }
