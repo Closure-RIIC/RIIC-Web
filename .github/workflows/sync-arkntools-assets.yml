@@ -20,47 +20,66 @@ permissions:
   pull-requests: read
 
 concurrency:
-  group: sync-arkntools-assets
+  group: sync-arkntools-assets${{ github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && '-preview' || '' }}
   cancel-in-progress: false
 
 jobs:
-  pending:
-    if: github.repository == 'Closure-RIIC/RIIC-Web' && github.event_name != 'pull_request'
+  prepare:
+    if: github.repository == 'Closure-RIIC/RIIC-Web' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
-      ready: ${{ steps.check.outputs.ready }}
+      mode: ${{ steps.check.outputs.mode }}
     steps:
-      - name: Retain resource PRs already waiting for review
+      - name: Select sync mode and retain pending resource PRs
         id: check
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
+          case "$GITHUB_EVENT_NAME:$GITHUB_REF" in
+            workflow_dispatch:refs/heads/develop)
+              echo 'mode=preview' >> "$GITHUB_OUTPUT"
+              exit 0
+              ;;
+            schedule:refs/heads/main|workflow_dispatch:refs/heads/main) ;;
+            *)
+              echo "Unsupported resource sync ref: $GITHUB_REF. Schedule requires main; manual runs require main or develop." >&2
+              exit 1
+              ;;
+          esac
           pending="$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls?state=open&base=main&per_page=100" \
             --jq '.[] | select(.head.repo.full_name == .base.repo.full_name and (.head.ref | startswith("release/automation/arkntools-assets"))) | .number')"
           if [[ -n "$pending" ]]; then
-            echo 'ready=false' >> "$GITHUB_OUTPUT"
             echo "Resource PRs already awaiting checks/review: $pending. Their commits are unchanged." >> "$GITHUB_STEP_SUMMARY"
           else
-            echo 'ready=true' >> "$GITHUB_OUTPUT"
+            echo 'mode=publish' >> "$GITHUB_OUTPUT"
           fi
 
   generate:
-    needs: pending
-    if: needs.pending.outputs.ready == 'true' && github.repository == 'Closure-RIIC/RIIC-Web'
+    needs: prepare
+    if: needs.prepare.outputs.mode == 'publish' || needs.prepare.outputs.mode == 'preview'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     outputs:
       changed: ${{ steps.changes.outputs.changed }}
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+    env:
+      SYNC_MODE: ${{ needs.prepare.outputs.mode }}
     steps:
       - name: Checkout frontend without credentials
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          ref: main
+          ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
+
+      - name: Verify and report the frontend snapshot
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          printf 'Frontend snapshot: `%s` at `%s` (%s mode).\n' "$GITHUB_REF" "$GITHUB_SHA" "$SYNC_MODE" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Select newest compatible toolbox mirror
         id: toolbox
@@ -189,9 +208,28 @@ jobs:
 
       - name: Detect generated changes
         id: changes
-        run: node scripts/arkntools-sync-changes.mjs
+        shell: bash
+        run: |
+          if [[ "$SYNC_MODE" == 'preview' ]]; then
+            GITHUB_STEP_SUMMARY= node scripts/arkntools-sync-changes.mjs
+          else
+            node scripts/arkntools-sync-changes.mjs
+          fi
 
-      - name: Build reviewed publication artifact
+      - name: Report preview result
+        if: env.SYNC_MODE == 'preview'
+        env:
+          CHANGED: ${{ steps.changes.outputs.changed }}
+        shell: bash
+        run: |
+          echo 'Develop preview only: no branch, PR, or deployment will be created.' >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$CHANGED" == 'true' ]]; then
+            echo 'See the summary below and download the arkntools-preview artifact for the full managed diff.' >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo 'No managed content changed; provenance-only updates do not produce a patch.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Build managed diff artifact
         if: steps.changes.outputs.changed == 'true'
         shell: bash
         run: |
@@ -216,13 +254,15 @@ jobs:
           patch_bytes="$(stat -c '%s' "$publication/managed.patch")"
           (( patch_bytes <= 104857600 ))
           printf '%s\n' "${{ steps.upstream.outputs.sha }}" > "$publication/upstream-sha"
+          git rev-parse HEAD > "$publication/base-sha"
           cat "$publication/pull-request-body.md" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload publication artifact
+      - name: Upload managed diff artifact
+        id: upload
         if: steps.changes.outputs.changed == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: arkntools-publication-${{ github.run_id }}
+          name: arkntools-${{ env.SYNC_MODE }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/arkntools-publication
           if-no-files-found: error
           retention-days: 1
@@ -235,8 +275,10 @@ jobs:
           echo "写权限未授予本 job，未创建或更新任何远端分支。" >> "$GITHUB_STEP_SUMMARY"
 
   publish:
-    needs: generate
-    if: needs.generate.result == 'success' && needs.generate.outputs.changed == 'true' && github.repository == 'Closure-RIIC/RIIC-Web'
+    needs: [prepare, generate]
+    if: >-
+      github.ref == 'refs/heads/main' && needs.prepare.outputs.mode == 'publish' &&
+      needs.generate.result == 'success' && needs.generate.outputs.changed == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -259,13 +301,14 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           token: ${{ steps.app.outputs.token }}
-          ref: main
+          ref: ${{ github.sha }}
           fetch-depth: 0
 
       - name: Download reviewed publication artifact
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: arkntools-publication-${{ github.run_id }}
+          artifact-ids: ${{ needs.generate.outputs.artifact_id || '0' }}
+          merge-multiple: true
           path: ${{ runner.temp }}/arkntools-publication
 
       - name: Apply and validate managed patch without executing repository code
@@ -275,12 +318,16 @@ jobs:
           publication="$RUNNER_TEMP/arkntools-publication"
           test -d "$publication"
           test ! -L "$publication"
-          for artifact in managed.patch pull-request-body.md upstream-sha; do
+          for artifact in managed.patch pull-request-body.md upstream-sha base-sha; do
             test -f "$publication/$artifact"
             test ! -L "$publication/$artifact"
           done
-          test "$(find "$publication" -mindepth 1 -maxdepth 1 -type f | wc -l)" -eq 3
+          test "$(find "$publication" -mindepth 1 -maxdepth 1 -type f | wc -l)" -eq 4
           test -z "$(find "$publication" -mindepth 1 -maxdepth 1 ! -type f -print -quit)"
+          if [[ "$(git rev-parse HEAD)" != "$GITHUB_SHA" || "$(cat "$publication/base-sha")" != "$GITHUB_SHA" ]]; then
+            echo "Publication checkout and artifact must both match the triggering SHA: $GITHUB_SHA." >&2
+            exit 1
+          fi
           patch_bytes="$(stat -c '%s' "$publication/managed.patch")"
           (( patch_bytes > 0 && patch_bytes <= 104857600 ))
           git apply --check --index "$publication/managed.patch"
@@ -307,10 +354,13 @@ jobs:
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git fetch origin "$BASE_BRANCH:refs/remotes/origin/$BASE_BRANCH"
-          test "$(git rev-parse HEAD)" = "$(git rev-parse "refs/remotes/origin/$BASE_BRANCH")"
           git switch -c "$UPDATE_BRANCH"
           git commit -m "chore: 同步 arkntools 干员资源"
+          git fetch --no-tags origin "refs/heads/$BASE_BRANCH"
+          if [[ "$(git rev-parse FETCH_HEAD)" != "$GITHUB_SHA" ]]; then
+            echo "$BASE_BRANCH moved after this run started; trigger a new resource sync." >&2
+            exit 1
+          fi
           git push origin "HEAD:$UPDATE_BRANCH"
           echo "head_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
@@ -321,6 +371,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          remote_base_sha="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$BASE_BRANCH" --jq '.object.sha')"
+          test "$remote_base_sha" = "$GITHUB_SHA"
           body="$RUNNER_TEMP/arkntools-publication/pull-request-body.md"
           number="$(gh pr list --base "$BASE_BRANCH" --head "$UPDATE_BRANCH" --state open --json number --jq '.[0].number // empty')"
           if [[ -z "$number" ]]; then
@@ -375,8 +427,10 @@ jobs:
 
           pull_request_base_sha="$(jq -r '.base.sha' <<< "$pr_json")"
           remote_base_sha="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$BASE_BRANCH" --jq '.object.sha')"
-          test "$pull_request_base_sha" = "$remote_base_sha"
-
+          if [[ "$pull_request_base_sha" != "$GITHUB_SHA" || "$remote_base_sha" != "$GITHUB_SHA" ]]; then
+            echo "Resource PR no longer targets the triggering $BASE_BRANCH snapshot; refusing to queue it." >&2
+            exit 1
+          fi
 
           if [[ "$PR_AUTOMATION_ENABLED" == '1' ]]; then
             gh pr merge "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --auto --merge --match-head-commit "$EXPECTED_HEAD_SHA"

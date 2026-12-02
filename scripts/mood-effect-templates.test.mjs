@@ -44,6 +44,21 @@ test("accepts complete production/training-only descriptions as neutral", () => 
   ]) assert.deepEqual(compileMoodEffect(skills[id]), {kind: "neutral", value: "0"}, id);
 });
 
+test("accepts only missing-clue bias and read-only dream-to-order efficiency", () => {
+  const neutral = {kind: "neutral", value: "0"};
+  for (const suffix of ["000", "001", "002", "003", "004", "005"]) {
+    assert.deepEqual(compileMoodEffect(skills[`meet_spd_notOwned_${suffix}`]), neutral);
+  }
+  const dream = skills["trade_ord_spd&limit&bd_002"].descriptionRich;
+  assert.deepEqual(compile(dream), neutral);
+  assert.deepEqual(compile(dream.replace("+3%", "+4.5%")), neutral);
+  for (const text of [skills["meet_spd&bd_010"].descriptionRich, skills["control_clue_cost&faction_990"].descriptionRich,
+    skills.dorm_rec_bd_n1_n2_000.descriptionRich, dream.replace("每有", "每消耗"),
+    dream.replace("梦境", "无声共鸣"), dream.replace("bd_a1_a2", "bd_a1"),
+    `${dream}，自身心情每小时消耗<@cc.vdown>+1</>`,
+  ]) assert.equal(compile(text), null, text);
+});
+
 test("does not infer from IDs or names and preserves decimal text without rounding", () => {
   const skill = skills.dorm_rec_all_000;
   const descriptionRich = skill.descriptionRich.replace("+0.1", "+0.1234567890123456789");
