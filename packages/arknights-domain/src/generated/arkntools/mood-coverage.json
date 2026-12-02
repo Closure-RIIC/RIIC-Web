@@ -50,6 +50,7 @@
     "凯尔希",
     "凯尔希·思衡托",
     "凯瑟琳",
+    "初旬",
     "初雪",
     "刺玫",
     "刻俄柏",
@@ -310,6 +311,7 @@
     "缇缇",
     "缠丸",
     "缪尔赛思",
+    "罗兰",
     "罗宾",
     "罗小黑",
     "罗德岛隐秘队",
@@ -338,6 +340,7 @@
     "荒芜拉普兰德",
     "莎草",
     "莫斯提马",
+    "莫菲丝",
     "莱伊",
     "莱恩哈特",
     "莱欧斯",
@@ -439,7 +442,169 @@
     "齐尔查克",
     "龙舌兰"
   ],
-  "pending": [],
-  "sourceSlots": {},
-  "generated": []
+  "pending": [
+    {
+      "operatorId": "char_4152_morphs",
+      "name": "莫菲丝",
+      "skillId": "trade_ord_spd&limit&bd_002",
+      "skillName": "去吧！卡尔顿们",
+      "elite": 2,
+      "level": 1,
+      "reason": "unsupported-effect"
+    },
+    {
+      "operatorId": "char_4240_roland",
+      "name": "罗兰",
+      "skillId": "meet_spd_notOwned_005",
+      "skillName": "茶会邀约",
+      "elite": 2,
+      "level": 1,
+      "reason": "unsupported-effect"
+    }
+  ],
+  "sourceSlots": {
+    "char_4152_morphs": [
+      {
+        "skillId": "trade_ord_spd&limit&bd_001",
+        "slot": 1,
+        "elite": 0,
+        "level": 1,
+        "room": "TRADING",
+        "textHash": "a6382d1e92faf04a56d931b1074bc8f3ef6480452f9df3b59f94db25d2f511f8"
+      },
+      {
+        "skillId": "trade_ord_spd&limit&bd_002",
+        "slot": 1,
+        "elite": 2,
+        "level": 1,
+        "room": "TRADING",
+        "textHash": "bb56f8edc26b52c1a84107eac14d3a30f9b5795885d1ba0458c5d8e4d269d055"
+      }
+    ],
+    "char_4240_roland": [
+      {
+        "skillId": "dorm_rec_all_015",
+        "slot": 1,
+        "elite": 0,
+        "level": 1,
+        "room": "DORMITORY",
+        "textHash": "9be4262205aaca90ea0eb8167ff4d463b8d132eea7f41e9217565527e668483a"
+      },
+      {
+        "skillId": "dorm_rec_all_031",
+        "slot": 1,
+        "elite": 2,
+        "level": 1,
+        "room": "DORMITORY",
+        "textHash": "347dcbff135522f5f93b6402c32735d3eaae40d08f6acbffeda0183cb6236bc7"
+      },
+      {
+        "skillId": "meet_spd_notOwned_005",
+        "slot": 2,
+        "elite": 2,
+        "level": 1,
+        "room": "MEETING",
+        "textHash": "e80fecb99bff70cc18fca65c70d73bdbe74824b78f338cea6c40551ef61645ef"
+      }
+    ],
+    "char_4241_renatu": [
+      {
+        "skillId": "hire_spd_cost_240",
+        "slot": 1,
+        "elite": 0,
+        "level": 1,
+        "room": "HIRE",
+        "textHash": "9aedcdd65846ddab2cc4d2f108d1e73ebcedb5dd9a7000377a5113fc50969631"
+      },
+      {
+        "skillId": "hire_spd_cost_250",
+        "slot": 1,
+        "elite": 2,
+        "level": 1,
+        "room": "HIRE",
+        "textHash": "012a8b0fb388ed339026cb3568b0cc416a0cf472c1aa72719e5ef70c6bc2d57b"
+      }
+    ]
+  },
+  "generated": [
+    {
+      "operatorId": "char_4152_morphs",
+      "name": "莫菲丝",
+      "skillId": "trade_ord_spd&limit&bd_001",
+      "skillName": "去吧！卡尔顿",
+      "elite": 0,
+      "level": 1,
+      "slot": 1,
+      "kind": "neutral",
+      "value": "0"
+    },
+    {
+      "operatorId": "char_4152_morphs",
+      "name": "莫菲丝",
+      "skillId": "trade_ord_spd&limit&bd_002",
+      "skillName": "去吧！卡尔顿们",
+      "elite": 2,
+      "level": 1,
+      "slot": 1,
+      "kind": "pending",
+      "value": null
+    },
+    {
+      "operatorId": "char_4240_roland",
+      "name": "罗兰",
+      "skillId": "dorm_rec_all_015",
+      "skillName": "面面俱到",
+      "elite": 0,
+      "level": 1,
+      "slot": 1,
+      "kind": "dorm_group",
+      "value": "0.15"
+    },
+    {
+      "operatorId": "char_4240_roland",
+      "name": "罗兰",
+      "skillId": "dorm_rec_all_031",
+      "skillName": "无微不至",
+      "elite": 2,
+      "level": 1,
+      "slot": 1,
+      "kind": "dorm_group",
+      "value": "0.2"
+    },
+    {
+      "operatorId": "char_4240_roland",
+      "name": "罗兰",
+      "skillId": "meet_spd_notOwned_005",
+      "skillName": "茶会邀约",
+      "elite": 2,
+      "level": 1,
+      "slot": 2,
+      "kind": "pending",
+      "value": null
+    },
+    {
+      "operatorId": "char_4241_renatu",
+      "name": "初旬",
+      "skillId": "hire_spd_cost_240",
+      "skillName": "社会化训练·α",
+      "elite": 0,
+      "level": 1,
+      "slot": 1,
+      "kind": "self_consume",
+      "value": "1",
+      "facility": "office"
+    },
+    {
+      "operatorId": "char_4241_renatu",
+      "name": "初旬",
+      "skillId": "hire_spd_cost_250",
+      "skillName": "社会化训练·β",
+      "elite": 2,
+      "level": 1,
+      "slot": 1,
+      "kind": "self_consume",
+      "value": "1",
+      "facility": "office"
+    }
+  ]
 }

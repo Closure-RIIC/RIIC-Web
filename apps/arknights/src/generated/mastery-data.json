@@ -1,8 +1,8 @@
 {
   "source": {
     "rules": {
-      "repository": "https://github.com/arkntools/arknights-toolbox-data",
-      "commit": "e8236e81d6e5b1f4b0773729db00d63e76db659a"
+      "repository": "https://gitlab.com/arkntools/arknights-toolbox-data",
+      "commit": "ccf98d792bf18282743d7affc171656a01c29d8b"
     },
     "branches": {
       "repository": "https://github.com/Kengxxiao/ArknightsGameData",
@@ -335,6 +335,7 @@
     "char_4148_philae": "primprotector",
     "char_415_flint": "fighter",
     "char_4151_tinman": "alchemist",
+    "char_4152_morphs": "soulcaster",
     "char_4155_talr": "merchant",
     "char_416_zumama": "duelist",
     "char_4162_cathy": "craftsman",
@@ -398,6 +399,8 @@
     "char_4235_thumpy": "primprotector",
     "char_4236_tmslot": "funnel",
     "char_4237_jcinta": "bearer",
+    "char_4240_roland": "mechanizedrifleman",
+    "char_4241_renatu": "incantationmedic",
     "char_4244_tocka": "supportiveranger",
     "char_4245_alga": "instructor",
     "char_4246_dminon": "stalker",
