@@ -1,9 +1,8 @@
 {
   "data": {
-    "repository": "https://github.com/nagiyume/akedatabase",
-    "revision": "1.6.4@11529267-11",
-    "manifest": "https://data.akedata.wiki/manifest.json",
-    "tableCfgUrl": "https://data.akedata.wiki/public/1.6.4/11529267-11/TableCfg",
+    "repository": "https://github.com/rmxlinux/EndfieldData",
+    "revision": "d847759f71d4549aba4727b3b0ac1a1ad0e37742",
+    "tableCfgUrl": "https://raw.githubusercontent.com/rmxlinux/EndfieldData/d847759f71d4549aba4727b3b0ac1a1ad0e37742/TableCfg",
     "tables": [
       "CharacterTable",
       "CharGrowthTable",
@@ -16,15 +15,15 @@
       "I18nTextTable_TC"
     ],
     "inputs": {
-      "CharacterTable": "f94bf917af3f4d3d059f8fb0c92a6f05c91955daa5755441b42ecbf4d200d32e",
-      "CharGrowthTable": "b9c1a7bd2d390824e82feced74becbafbdfef6d419bf55c803d76818373d5abc",
-      "WeaponBasicTable": "6568ebe085d2554e22618fab2372e27bca50f34c24d8112e917151930bd41170",
-      "ItemTable": "c3c33acdfc73046f3c73b9d7da3fc205122e2b5622b46a47f1686e0e192a5f7e",
-      "SpaceshipCharSkillTable": "4028ddad487c1cf3dbe85ae0f12e2f68ed32cdd56f0b8c9ac08fce2617995c2c",
-      "SpaceshipSkillTable": "1db58cfd4b067800d6d64bf840a0e2e28a9a8497aa58e383dc47c9b356ec7b0d",
-      "I18nTextTable_CN": "2a92b375d44eae019fa119ca71df67b5779372e109ea513c060549b62adf9643",
-      "I18nTextTable_EN": "d4fbf19c1b767151a99ce3c8d8793138dc41733bf8e02b9f816ac0b6b353f2f4",
-      "I18nTextTable_TC": "6aff2186f50cd18e43c88b93f01fba798f9f777c228be4fb29207f5e79182d7b"
+      "CharacterTable": "f3aa682dd7e4ec8c5ec780295b10d76c4cb2c4630679a7283b97c5b2d58332e5",
+      "CharGrowthTable": "c8348dae187e58467485290e7e1f8805d3e121b348b9bf5b1ed5b360bff40538",
+      "WeaponBasicTable": "499614680ca6d77f3165eeec92633f5da6cf739f3654fcb20abc5721fdd53df6",
+      "ItemTable": "47bcdaa7b96f21884ad730c05256e5234b4445160d31a7854fdaf558594b8834",
+      "SpaceshipCharSkillTable": "f7f9a38c2992f8ac92d39634d64ca0e6491b994c58b72cbbd04ee292bb5b3ed0",
+      "SpaceshipSkillTable": "682225c4afc9c7471452ee4268b37d4bf48e97789991b5ef3bc4536ad469fe1a",
+      "I18nTextTable_CN": "b5f46f38d5a1c60a8d097fa597bfb54c7cd0b80d2ad7360ef6785203bc09e2e9",
+      "I18nTextTable_EN": "2ed63262d266f9aa1994b00029c87860b933fed9dba8640fcd5c110edc506233",
+      "I18nTextTable_TC": "bbbbdc888900cdc816d20d715a6a820e7c70c7c29446469653388913d75ef4b0"
     }
   },
   "translations": {
