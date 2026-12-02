@@ -185,6 +185,7 @@ const KEY_TOPOLOGIES: Record<string, RotationTopology> = { zb: "main_backup", ab
  */
 export function encodeRotationKey(timing: RotationTiming): string {
   if (typeof timing === "string") return timing;
+  if (timing.topology === "auto") return `auto_${timing.shift_hours.join("_")}`;
   return `${CUSTOM_ROTATION_PREFIX}${TOPOLOGY_KEYS[timing.topology]}_${timing.shift_hours.join("_")}`;
 }
 

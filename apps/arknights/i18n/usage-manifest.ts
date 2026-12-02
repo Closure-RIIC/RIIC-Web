@@ -20036,6 +20036,11 @@ export const references = [
     "source": "apps/arknights/src/components/RotationSettings.tsx:75"
   },
   {
+    "key": "RotationLabels.auto",
+    "prefix": false,
+    "source": "packages/arknights-domain/src/rotation-settings.ts:79"
+  },
+  {
     "key": "RotationLabels.fiammetta_8_8_4_4",
     "prefix": false,
     "source": "apps/arknights/src/components/RotationSettings.tsx:75"

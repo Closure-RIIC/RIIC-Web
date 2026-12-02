@@ -1,3 +1,5 @@
+import type { ContractAutoRotationMetadata, ContractRotationMode } from "@riic/contracts/solver-http";
+
 export interface TradeProduct {
   trade: { order: "gold" | "originium" };
 }
@@ -203,6 +205,9 @@ export interface RotationShift {
 
 export interface RotationJson {
   profile: RotationProfile;
+  rotation_mode?: ContractRotationMode;
+  auto_rotation?: ContractAutoRotationMetadata | null;
+  warnings?: string[];
   shifts: RotationShift[];
   daily: {
     trade: number | null;
@@ -502,7 +507,8 @@ export type SklandInfrastructureGroup =
   | "meeting"
   | "hire"
   | "processing"
-  | "training";
+  | "training"
+  | "recycle";
 
 export interface SklandInfrastructureOperator {
   id: string;
@@ -1003,6 +1009,7 @@ export type RotationProfile =
   | "main_backup_24_24"
   | "fiammetta_8_8_4_4"
   | "abyssal_7_5_7_5"
+  | "auto"
   /** 求解器对自定义二班的归一化名字：只知道两班，时长看 `shifts[].duration_hours`。 */
   | "generic_main_backup"
   /** 求解器对自定义三班的归一化名字：只知道三班，时长看 `shifts[].duration_hours`。 */
@@ -1013,12 +1020,13 @@ export type RotationTopology = "main_backup" | "abc";
 
 /**
  * `plan.compute` 的 `options.rotation`：
- * named profile 字符串，或 v7 的 `{ topology, shift_hours }` 自定义时长。
+ * named profile 字符串，或 `{ topology, shift_hours }` 自定义时长。
  */
 export type RotationTiming =
   | RotationProfile
   | { topology: "main_backup"; shift_hours: [number, number] }
-  | { topology: "abc"; shift_hours: [number, number, number] };
+  | { topology: "abc"; shift_hours: [number, number, number] }
+  | { topology: "auto"; shift_hours: [number, number] };
 
 export interface PlanApiResponse {
   success: boolean;

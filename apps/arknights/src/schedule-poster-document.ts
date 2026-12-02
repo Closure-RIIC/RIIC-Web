@@ -33,7 +33,7 @@ const schema = z.object({
       elite_facility_count: z.number().min(0).max(30).optional(),
       sui_facility_count: z.number().min(0).max(30).optional(),
       dorm_occupant_count: z.number().min(0).max(20).optional(),
-      base_workforce: z.array(text(80)).max(200).optional(),
+      base_workforce: z.array(text(80)).max(1000).optional(),
       initial_global: z.object({ monster_cuisine: z.number().min(0).max(100).optional() }).optional(),
     }),
     rooms: z.array(z.object({ id: text(60), kind: z.enum(["control_center", "trade_post", "factory", "power_plant", "dormitory", "office", "meeting_room", "workshop", "training_room", "recycle"]), level: z.number().int().min(1).max(5), product: product.optional(), dorm_beds: z.number().int().min(1).max(5).optional() })).min(1).max(25),
@@ -41,8 +41,9 @@ const schema = z.object({
   draft: z.object({
     version: z.literal(3), scheduleMode: z.enum(["sequential", "period"]),
     maaImport: z.string().optional(),
-    externalOperatorNames: z.array(text(80)).max(200), startTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).or(z.literal("")),
+    externalOperatorNames: z.array(text(80)).max(1000), startTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).or(z.literal("")),
     activeShift: z.number().int().min(0).max(3), fiammettaEnabled: z.boolean(),
+    dormLocks: z.array(z.string()).optional(),
     shifts: z.array(z.object({
       maaGroups: z.array(z.object({ name: text(80), operators: z.array(text(80)) })).optional(),
       maaTraining: z.array(z.object({ operatorsA: z.array(text(80)).optional(), operatorsB: z.array(text(80)).optional(), skip: z.boolean().optional() })).max(1).optional(),
@@ -51,7 +52,18 @@ const schema = z.object({
       fiammettaTarget: text(80).nullable(), droneTargetRoomId: text(60).nullable(),
     })).min(1).max(4),
   }),
-  operators: z.array(z.object({ id: text(80), name: text(80), elite: z.number().int().min(0).max(2), level: z.number().int().min(1).max(90), own: z.boolean(), potential: z.number().int().min(1).max(6), rarity: z.number().int().min(1).max(6) })).max(200),
+  operators: z.array(z.object({
+    id: text(80),
+    name: text(80),
+    elite: z.number().int().min(-1).max(2),
+    level: z.number().int().min(0).max(90),
+    own: z.boolean(),
+    potential: z.number().int().min(0).max(6),
+    rarity: z.number().int().min(1).max(6),
+  }).refine(
+    (entry) => !entry.own || (entry.elite >= 0 && entry.level >= 1 && entry.potential >= 1),
+    { message: "Owned operators must have valid elite, level and potential." },
+  )).max(1000),
   presentation: z.object({
     hiddenFacilities: z.array(text(60)).max(25),
     backgroundColor: z.string().regex(/^#[\da-fA-F]{6}$/),
@@ -66,7 +78,7 @@ export interface SchedulePosterDocument {
   meta: { title: string; author: string; instructions: string; notes: string };
   efficiencyMode: "native" | "manual";
   layout: BaseBlueprint;
-  draft: ManualScheduleDraft;
+  draft: ManualScheduleDraft & { dormLocks?: string[] };
   operators: OperBoxEntry[];
   presentation: { hiddenFacilities: string[]; backgroundColor: string; showInstructions: boolean; dormHangerOperators: (string | null)[] };
 }

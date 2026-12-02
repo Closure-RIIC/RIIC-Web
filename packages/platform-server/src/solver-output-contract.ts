@@ -10,7 +10,9 @@ export function assertCompleteSolverOutput(payload: {
   // 自定义时长时求解器返回 generic_* profile，班次数由请求拓扑决定；
   // named profile 仍按原口径校验。
   const custom = typeof requested === "string" ? null : requested;
-  const count = custom ? ROTATION_TOPOLOGY_SHIFTS[custom.topology] : rotationShiftCount(requested as RotationProfile);
+  const count = custom
+    ? (custom.topology === "auto" ? custom.shift_hours.length : ROTATION_TOPOLOGY_SHIFTS[custom.topology])
+    : rotationShiftCount(requested as RotationProfile);
   const expectedProfile = custom ? null : (requested as RotationProfile);
   const {maa,rotation}=payload;
   if (payload.profile.schema_version!==4 || !Array.isArray(payload.profile.domains) || payload.profile.domains.length===0

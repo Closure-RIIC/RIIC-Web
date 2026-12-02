@@ -23,6 +23,12 @@ import type {
   SklandInventoryData,
 } from "@riic/arknights-domain/types";
 import type { RotationTiming } from "@riic/arknights-domain/types";
+import type {
+  ManualEvaluateRequest,
+  ManualEvaluateResponse,
+  MoodSimulateRequest,
+  MoodSimulateResponse,
+} from "@riic/contracts/solver-http";
 import type { SklandPolicyConsentRequest } from "@riic/platform/legal-policy";
 import type { GameReportRecord, GameReportSource } from "@riic/arknights-domain/game-report";
 
@@ -229,6 +235,35 @@ export function cancelPlanTask(taskId: string): Promise<{
   reason: "running" | "unavailable" | null;
 }> {
   return requestData(`/api/tasks/${encodeURIComponent(taskId)}`, { method: "DELETE" });
+}
+
+export type ManualEvaluateApiRequest = ManualEvaluateRequest;
+export type ManualEvaluateApiResponse = ManualEvaluateResponse;
+export type MoodSimulateApiRequest = MoodSimulateRequest;
+export type MoodSimulateApiResponse = MoodSimulateResponse;
+
+export function evaluateManualSchedule(
+  payload: ManualEvaluateApiRequest,
+  options: PlanRequestOptions = {},
+): Promise<ManualEvaluateApiResponse> {
+  return requestData("/api/manual/evaluate", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+    signal: options.signal,
+  });
+}
+
+export function simulateMood(
+  payload: MoodSimulateApiRequest,
+  options: PlanRequestOptions = {},
+): Promise<MoodSimulateApiResponse> {
+  return requestData("/api/mood/simulate", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+    signal: options.signal,
+  });
 }
 
 export function getHealth(): Promise<PublicHealthData> {
