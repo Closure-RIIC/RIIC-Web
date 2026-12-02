@@ -27,6 +27,8 @@ Operator portraits under `apps/arknights/public/images/operator-portraits` come 
 
 `packages/arknights-domain/src/generated/arkntools/source.json` records the exact data and portrait commits and resource counts used by the current checkout. This project does not claim ownership of the game assets.
 
+The CN recruitment pool and localized recruitment tags in `apps/arknights/src/generated/recruitment-data.json` are derived from the same pinned arkntools revision (`assets/data/character.json` and `assets/locales/{cn,us}/tag.json`). Its `source` field records that revision; the daily resource sync regenerates and publishes it alongside the operator catalog.
+
 The frontend consumes only public JSON and PNG artifacts. It does not execute private downloader or unpacking workflows, does not require access to private repositories, and never opens pull requests or writes to either upstream repository.
 
 ## Rainyun partner mark
@@ -52,21 +54,23 @@ Run `npm run assets:site-icon` after updating the source PNG. CI regenerates the
 
 ## Updating
 
-The `Sync arkntools assets` GitHub Actions workflow performs shallow sparse checkouts of both public sources once per day at 10:17 Asia/Shanghai and opens or refreshes a pull request in this frontend repository when generated content changes. It uses the repository-scoped `GITHUB_TOKEN`; maintainers must enable **Allow GitHub Actions to create and approve pull requests** in the repository Actions settings. The workflow creates pull requests but never approves or merges them.
+The `Sync arkntools assets` workflow is scheduled daily at 10:00 Asia/Shanghai (02:00 UTC) on `main`. A scheduled run or a manual run on `main` generates and validates resources at the triggering commit. If a resource PR is already open, its commits are retained and the run skips generation. Otherwise, a managed content change can open a new PR to `main`. The publication job applies the patch to the same commit and stops if it sees `main` move before pushing the update branch, opening the PR, or queueing it. In that case, start a new run from the current `main` after resolving any open resource PR.
 
-For a local, explicitly reviewed update:
+To test generator or validation changes before release, select `develop` in **Run workflow**. The preview uses that run's exact `develop` commit, even when a `main` resource PR is pending. Review the run summary and, when managed content changed, download the `arkntools-preview-*` artifact for the full managed patch (`managed.patch`) and its base commit (`base-sha`). Provenance-only changes do not produce a patch. Preview uses no publication credentials and creates no branch, PR, or deployment. Other branches and tags are rejected.
+
+Publication uses the existing repository-scoped GitHub App. Native auto-merge, when enabled, still waits for required checks and `main` administrator approval. A verified resource PR merge to `main` starts the separate `develop` parity PR. See the [auto-merge runbook](docs/AUTO_MERGE_AGENT_RUNBOOK.md#2-核对门禁再开启仓库原生-auto-merge) for the release gates.
+
+For a local, explicitly reviewed update, use the same pinned toolbox, portrait and game-data checkouts and sparse paths as the [sync workflow](.github/workflows/sync-arkntools-assets.yml). From the frontend checkout, regenerate the core arkntools catalogs with:
 
 ```powershell
-git clone --depth 1 --filter=blob:none --sparse https://github.com/arkntools/arknights-toolbox-data.git .tmp/arkntools-data
-git -C .tmp/arkntools-data sparse-checkout set --no-cone /assets/data/character.json /assets/data/building.json /assets/locales/cn/character.json /assets/locales/cn/building.json /assets/locales/cn/term.json /assets/img/building_skill /LICENSE /package.json
-git clone --depth 1 --filter=blob:none --sparse https://github.com/yuanyan3060/ArknightsGameResource.git .tmp/arknights-game-resource
-git -C .tmp/arknights-game-resource sparse-checkout set --no-cone /avatar/char_*.png
 $sourceSha = git -C .tmp/arkntools-data rev-parse HEAD
+$sourceRepository = (git -C .tmp/arkntools-data remote get-url origin) -replace '\.git$', ''
 $portraitsSha = git -C .tmp/arknights-game-resource rev-parse HEAD
-npm run assets:sync:arkntools -- --source .tmp/arkntools-data --source-sha $sourceSha --portraits-source .tmp/arknights-game-resource --portraits-source-sha $portraitsSha
+$buildingData = '.tmp/arknights-game-data/zh_CN/gamedata/excel/building_data.json'
+npm run assets:sync:arkntools -- --source .tmp/arkntools-data --source-sha $sourceSha --source-repository $sourceRepository --portraits-source .tmp/arknights-game-resource --portraits-source-sha $portraitsSha --building-data $buildingData
 ```
 
-Scheduled updates fail closed when upstream removes a managed file or reduces the operator count. After reviewing a legitimate removal, rerun the manual workflow with `allow_removals` enabled. The generator stages and validates the complete result before replacing managed directories.
+Scheduled updates fail closed when upstream removes a managed file or reduces the operator count. After reviewing a legitimate removal, enable `allow_removals` when manually running on `develop` to preview it or on `main` to propose it for publication. The generator stages and validates the complete result before replacing managed directories.
 
 No runtime page or API route fetches data from either upstream. Production builds always use the reviewed, Git-tracked snapshot in this repository.
 

@@ -46,7 +46,7 @@ result = {
     "spread": encode(sorted(data.SPREAD_SKILL_IDS)),
     "knownOperators": sorted({row["operator_name"] for row in csv.DictReader((root / "data/operators.txt").open(encoding="utf-8-sig"))}),
 }
-out = Path(__file__).resolve().parents[1] / "src/mood-simulation/catalog.json"
+out = Path(__file__).resolve().parents[1] / "apps/arknights/src/mood-simulation/catalog.json"
 out.parent.mkdir(parents=True, exist_ok=True)
 out.write_text(json.dumps(result, ensure_ascii=False, separators=(",", ":")) + "\n", encoding="utf-8")
 print(f"Exported {len(result['skills'])} clauses / {len(result['operators'])} operators from {REVISION}")
