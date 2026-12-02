@@ -126,25 +126,45 @@ export function readPosterFile(content: string): SchedulePosterDocument {
 }
 
 export function createPosterDocument(layout: BaseBlueprint, draft = createManualScheduleDraft([8, 8, 8]), operators: readonly OperBoxEntry[] = []): SchedulePosterDocument {
-  const used = new Set(draft.shifts.flatMap(shift => Object.values(shift.rooms).flatMap(room => room.operators).concat(shift.fiammettaTarget)));
-  if (draft.fiammettaEnabled) used.add("菲亚梅塔");
   return {
     format: "riic-schedule-poster", version: 1,
     meta: { title: `${layout.template} ${draft.shifts.length}班轮换`, author: "", instructions: "", notes: "" },
-    layout: structuredClone(layout), draft: structuredClone(draft), operators: structuredClone(operators.filter(operator => used.has(operator.name))),
+    layout: structuredClone(layout), draft: structuredClone(draft), operators: structuredClone([...operators]),
     efficiencyMode: "native", presentation: { hiddenFacilities: [], backgroundColor: "#eff0ec", showInstructions: true, dormHangerOperators: Array.from({ length: draft.shifts.length }, () => null) },
   };
 }
 
 export function posterDataOnly(doc: SchedulePosterDocument): SchedulePosterDocument {
-  const used = new Set(doc.draft.shifts.flatMap(shift => Object.values(shift.rooms).flatMap(room => room.operators).concat(shift.fiammettaTarget)).concat(doc.presentation.dormHangerOperators));
-  if (doc.draft.fiammettaEnabled) used.add("菲亚梅塔");
-  return parsePosterDocument({ ...doc, operators: doc.operators.filter(operator => used.has(operator.name)) });
+  return parsePosterDocument(doc);
 }
 
 /** Retain the site's complete dorm assignments; the poster chooses which occupants to show. */
-export function posterDraftForManual(doc: SchedulePosterDocument): ManualScheduleDraft {
+export function posterDraftForManual(doc: SchedulePosterDocument): ManualScheduleDraft & { dormLocks?: string[] } {
   const draft = structuredClone(doc.draft);
   draft.externalOperatorNames = [...new Set(draft.shifts.flatMap(shift => Object.values(shift.rooms).flatMap(room => room.operators.filter((name): name is string => Boolean(name)))))];
-  return reconcileManualScheduleDraft(draft, doc.layout);
+  const reconciled = reconcileManualScheduleDraft(draft, doc.layout);
+  return doc.draft.dormLocks !== undefined
+    ? { ...reconciled, dormLocks: [...doc.draft.dormLocks] }
+    : reconciled;
+}
+
+export function posterDraftForPersonalBox(
+  doc: SchedulePosterDocument,
+  personalBox: readonly OperBoxEntry[],
+  layout: BaseBlueprint = doc.layout,
+): ManualScheduleDraft & { dormLocks?: string[] } {
+  const ownedInPersonal = new Set(personalBox.filter(entry => entry.own).map(entry => entry.name));
+  const scheduledInDraft = new Set(
+    doc.draft.shifts.flatMap(shift => Object.values(shift.rooms).flatMap(room => room.operators).concat(shift.fiammettaTarget))
+      .filter((name): name is string => Boolean(name)),
+  );
+  const externalOperatorNames = [...scheduledInDraft].filter(name => !ownedInPersonal.has(name));
+  const reconciled = reconcileManualScheduleDraft(
+    { ...structuredClone(doc.draft), externalOperatorNames },
+    layout,
+    [...personalBox],
+  );
+  return doc.draft.dormLocks !== undefined
+    ? { ...reconciled, dormLocks: [...doc.draft.dormLocks] }
+    : reconciled;
 }

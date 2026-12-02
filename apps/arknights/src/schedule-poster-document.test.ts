@@ -1,10 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { createPosterDocument, readPosterFile, posterDataOnly, posterDraftForManual } from "./schedule-poster-document.ts";
+import { createPosterDocument, posterDraftForPersonalBox, readPosterFile, posterDataOnly, posterDraftForManual } from "./schedule-poster-document.ts";
 import { assignManualOperator, createManualScheduleDraft, createManualScheduleDraftFromCalculator, manualScheduleToMaa, reconcileManualScheduleDraft, loadManualScheduleDraft } from "./manual-schedule.ts";
-import type { BaseBlueprint } from "@riic/arknights-domain/types";
-import { defaultPosterOperator, posterOperators } from "./schedule-poster-operators.ts";
+import type { BaseBlueprint, OperBoxEntry } from "@riic/arknights-domain/types";
+import { defaultPosterOperator, mergePosterOperatorsWithPersonalBox, posterOperators, posterScheduledOperatorNames } from "./schedule-poster-operators.ts";
 import { OPERATOR_CATALOG } from "./operatorPortraits.ts";
 
 const layout = JSON.parse(readFileSync(new URL("../../../packages/arknights-domain/src/layouts/252.json", import.meta.url), "utf8")) as BaseBlueprint;
@@ -49,18 +49,59 @@ test("editable work file preserves shift products, efficiency, training roles an
   const persisted = loadManualScheduleDraft({ getItem: () => JSON.stringify(edited), setItem: () => {} });
   assert.deepEqual(persisted?.shifts[1]!.rooms.trade_1?.product, draft.shifts[1]!.rooms.trade_1?.product);
 });
-test("downloaded schedule files retain exact training for assigned operators only", () => {
-  const draft = createManualScheduleDraft([24]);
+test("downloaded schedule files retain the full operator pool, unowned entries and dormLocks", () => {
+  const draft = {
+    ...createManualScheduleDraft([24]),
+    dormLocks: ["0:阿米娅"],
+  };
   draft.shifts[0]!.rooms.trade_1 = { operators: ["阿米娅", "巫恋", null] };
-  const training = [
+  const training: OperBoxEntry[] = [
     { id: "char_002_amiya", name: "阿米娅", elite: 2, level: 73, own: true, potential: 4, rarity: 5 },
-    { id: "char_254_vodfox", name: "巫恋", elite: 1, level: 42, own: true, potential: 2, rarity: 5 },
+    { id: "char_254_vodfox", name: "巫恋", elite: 0, level: 1, own: false, potential: 0, rarity: 5 },
     { id: "char_348_ceylon", name: "锡兰", elite: 2, level: 60, own: true, potential: 1, rarity: 5 },
+    { id: "char_172_svrash", name: "银灰", elite: -1, level: 0, own: false, potential: 0, rarity: 6 },
   ];
   const downloaded = readPosterFile(JSON.stringify(posterDataOnly(createPosterDocument(layout, draft, training))));
-  assert.deepEqual(downloaded.operators, training.slice(0, 2));
-  assert.deepEqual(posterOperators(downloaded), training.slice(0, 2));
-  assert.equal(training.length, 3);
+  assert.deepEqual(downloaded.operators, training);
+  assert.deepEqual(downloaded.draft.dormLocks, ["0:阿米娅"]);
+  assert.deepEqual(posterDraftForManual(downloaded).dormLocks, ["0:阿米娅"]);
+  assert.deepEqual(posterOperators(downloaded), training);
+  assert.deepEqual(posterScheduledOperatorNames(downloaded), ["阿米娅", "巫恋"]);
+});
+
+test("personal box inheritance updates operator training while preserving schedule and dormLocks", () => {
+  const draft = {
+    ...createManualScheduleDraft([24]),
+    dormLocks: ["0:银灰"],
+  };
+  draft.shifts[0]!.rooms.trade_1 = { operators: ["阿米娅", "巫恋", null] };
+  draft.shifts[0]!.rooms.dorm_1 = { operators: ["银灰", null, null, null, null], autofill: false };
+  const authorPool: OperBoxEntry[] = [
+    { id: "char_002_amiya", name: "阿米娅", elite: 2, level: 80, own: true, potential: 6, rarity: 5 },
+    { id: "char_254_vodfox", name: "巫恋", elite: 2, level: 80, own: true, potential: 1, rarity: 5 },
+    { id: "char_172_svrash", name: "银灰", elite: 2, level: 90, own: true, potential: 1, rarity: 6 },
+    { id: "char_348_ceylon", name: "锡兰", elite: 2, level: 60, own: true, potential: 1, rarity: 5 },
+  ];
+  const poster = readPosterFile(JSON.stringify(posterDataOnly(createPosterDocument(layout, draft, authorPool))));
+
+  const personalBox: OperBoxEntry[] = [
+    { id: "char_002_amiya", name: "阿米娅", elite: 1, level: 45, own: true, potential: 2, rarity: 5 },
+    { id: "char_254_vodfox", name: "巫恋", elite: -1, level: 0, own: false, potential: 0, rarity: 5 },
+    { id: "char_103_angel", name: "能天使", elite: 2, level: 90, own: true, potential: 3, rarity: 6 },
+  ];
+
+  const mergedOperators = mergePosterOperatorsWithPersonalBox(poster, personalBox);
+  assert.deepEqual(mergedOperators.find(entry => entry.name === "阿米娅"), personalBox[0]);
+  assert.deepEqual(mergedOperators.find(entry => entry.name === "巫恋"), personalBox[1]);
+  assert.deepEqual(mergedOperators.find(entry => entry.name === "能天使"), personalBox[2]);
+  assert.deepEqual(mergedOperators.find(entry => entry.name === "银灰"), { ...authorPool[2]!, own: false });
+  assert.equal(mergedOperators.find(entry => entry.name === "锡兰"), undefined);
+
+  const inheritedDraft = posterDraftForPersonalBox(poster, personalBox);
+  assert.deepEqual(inheritedDraft.shifts[0]!.rooms.trade_1?.operators, ["阿米娅", "巫恋", null]);
+  assert.deepEqual(inheritedDraft.shifts[0]!.rooms.dorm_1?.operators, ["银灰", null, null, null, null]);
+  assert.deepEqual(inheritedDraft.dormLocks, ["0:银灰"]);
+  assert.deepEqual(inheritedDraft.externalOperatorNames, ["巫恋", "银灰"]);
 });
 test("external operators default to the highest training permitted by their rarity", () => {
   const maximums = [[0, 30], [0, 30], [1, 55], [2, 70], [2, 80], [2, 90]];
