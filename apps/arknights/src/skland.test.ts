@@ -166,3 +166,87 @@ test("compareShifts returns no comparisons without required input", () => {
   assert.deepEqual(compareShifts(undefined, infrastructure), []);
   assert.deepEqual(compareShifts(maa, undefined), []);
 });
+
+test("compareShifts maps recycle facility rooms from both MAA plans and Skland state", () => {
+  const matchedComparison = compareShifts(
+    {
+      title: "recycle match",
+      plans: [{
+        name: "第一班",
+        rooms: {
+          recycle: [{ operators: ["红云", "稀音"] }],
+        },
+      }],
+    },
+    {
+      storeTs: null,
+      layoutLabel: "243",
+      layoutSuggestion: null,
+      layoutWarning: null,
+      tiredOperators: [],
+      rooms: [{
+        key: "recycle:0",
+        group: "recycle",
+        index: 0,
+        level: 3,
+        operators: [
+          { id: "r1", name: "红云", morale: 24 },
+          { id: "r2", name: "稀音", morale: 24 },
+        ],
+      }],
+    },
+  )[0];
+  assert.equal(matchedComparison.score, 100);
+  assert.deepEqual(matchedComparison.matched, ["稀音", "红云"]);
+  assert.deepEqual(matchedComparison.adjustments, []);
+
+  const adjustmentComparison = compareShifts(
+    {
+      title: "recycle adjustments",
+      plans: [{
+        name: "第一班",
+        rooms: {
+          recycle: [{ operators: ["红云", "稀音"] }],
+          trading: [{ operators: ["能天使"] }],
+        },
+      }],
+    },
+    {
+      storeTs: null,
+      layoutLabel: "243",
+      layoutSuggestion: null,
+      layoutWarning: null,
+      tiredOperators: [],
+      rooms: [
+        {
+          key: "recycle:0",
+          group: "recycle",
+          index: 0,
+          level: 3,
+          operators: [
+            { id: "a", name: "能天使", morale: 20 },
+            { id: "b", name: "阿米娅", morale: 20 },
+          ],
+        },
+      ],
+    },
+  )[0];
+  assert.deepEqual(adjustmentComparison.adjustments.find((item) => item.operator === "红云"), {
+    operator: "红云",
+    currentRoomKey: null,
+    targetRoomKey: "recycle:0",
+    issues: ["missing"],
+  });
+  assert.deepEqual(adjustmentComparison.adjustments.find((item) => item.operator === "能天使"), {
+    operator: "能天使",
+    currentRoomKey: "recycle:0",
+    targetRoomKey: "trading:0",
+    issues: ["misplaced"],
+  });
+  assert.deepEqual(adjustmentComparison.adjustments.find((item) => item.operator === "阿米娅"), {
+    operator: "阿米娅",
+    currentRoomKey: "recycle:0",
+    targetRoomKey: null,
+    issues: ["unexpected"],
+  });
+});

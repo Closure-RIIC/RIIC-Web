@@ -18,6 +18,7 @@ import { useGameCatalog } from "@/i18n/game-data-client";
 
 const ACTION_ISSUES = ["unexpected", "missing", "misplaced"] as const;
 type ActionIssue = typeof ACTION_ISSUES[number];
+const SINGLETON_ROOM_GROUPS = new Set(["control", "meeting", "hire", "processing", "recycle"]);
 
 function roomKeyParts(key: string | null, en: AppLocale) {
   if (!key) return { group: "default", label: localize_components_ShiftComparisonCard.text(en, "unassigned") };
@@ -27,7 +28,7 @@ function roomKeyParts(key: string | null, en: AppLocale) {
   const index = Number(indexText);
   return {
     group: labels[group] ? group : "default",
-    label: group === "control" ? groupLabel : `${groupLabel} ${Number.isFinite(index) ? index + 1 : indexText}`,
+    label: SINGLETON_ROOM_GROUPS.has(group) ? groupLabel : `${groupLabel} ${Number.isFinite(index) ? index + 1 : indexText}`,
   };
 }
 

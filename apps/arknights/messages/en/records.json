@@ -39,7 +39,8 @@
     "dormitory": "Dormitory",
     "meeting": "Reception Room",
     "hire": "Office",
-    "processing": "Workshop"
+    "processing": "Workshop",
+    "recycle": "Recycling Station"
   },
   "components_ShiftComparisonCard_labels2": {
     "missing": "Move in",

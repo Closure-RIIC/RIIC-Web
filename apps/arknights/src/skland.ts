@@ -7,6 +7,7 @@ const SKLAND_TO_MAA: Partial<Record<SklandInfrastructureGroup, string>> = {
   power: "power",
   meeting: "meeting",
   hire: "hire",
+  recycle: "recycle",
 };
 
 const PLACEMENT_ADJUSTMENT_ISSUES = new Set<ShiftComparison["adjustments"][number]["issues"][number]>([
