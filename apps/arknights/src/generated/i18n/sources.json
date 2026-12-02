@@ -1,33 +1,33 @@
 {
   "source": {
-    "repository": "https://github.com/arkntools/arknights-toolbox-data",
-    "commit": "979536fda0c5cdc63d4ce62e61d3a4d58df55701"
+    "repository": "https://gitlab.com/arkntools/arknights-toolbox-data",
+    "commit": "ccf98d792bf18282743d7affc171656a01c29d8b"
   },
   "localInputs": {
-    "packages/arknights-domain/src/generated/arkntools/source.json": "3d3252b0b4d9e3bbc1b02dbec48731f96a7e5d91272468338f3ae6f55747e19a",
-    "packages/arknights-domain/src/generated/arkntools/operator-catalog.json": "dfe183061b8a27975836c7d8ec45b29e2ada771cd9fa0ec6d45dc9801e34a53f",
-    "packages/arknights-domain/src/generated/arkntools/building-skill-catalog.json": "ce544edc18b429503dd9bdcae6d1fe890ef94c49fff65516af3de3545f64a3f7",
+    "packages/arknights-domain/src/generated/arkntools/source.json": "a9b777fc14f2cf38c93366eb91841f224f8de2155ae565f829e8b6cb8270397f",
+    "packages/arknights-domain/src/generated/arkntools/operator-catalog.json": "b84658ce142c01052ebae9c71d2d268a08535740444d12bc4a3e6a59ac1cd195",
+    "packages/arknights-domain/src/generated/arkntools/building-skill-catalog.json": "c075d49412335f8b594f74073237f2d480258a8bc1c44cc5f3fc952449ed2f0c",
     "apps/arknights/src/generated/item-name-catalog.json": "15619ddd58eb5b6eb8f0d4ded178a5b8734fafd3397d22ae77c4ec2ef11ad5ce",
     "packages/arknights-domain/src/generated/operator-english-names.json": "fb16929757c2e3d7aa7292de5b2d58331d8843cbe9d5dffe4e2d42766650c7de",
     "apps/arknights/src/generated/building-skill-english.json": "9bf697ec02013f0685654eba6a546afb05a538243c1ae959c45a81a5cf2e6d23",
     "apps/arknights/src/generated/building-skill-english-manual.json": "bf42ababa9313cbf4af3d743e3c57560ce732df0f01ab0c0654fe6d7291d214c",
-    "apps/arknights/i18n/game-overrides/en.json": "39e2a14997a054b5cafd3f73b759bbf3d60bcf2cb309fd4868306f8a164016dc",
+    "apps/arknights/i18n/game-overrides/en.json": "5aefb8ed09231bf014f33b349d9ac962da13cef19fb3f6a6bd974df658986c78",
     "apps/arknights/i18n/game-overrides/zh-TW.json": "5262d66cfdac8e3ef32975cc0f613ccaee36ec1fcfef8a5c98d8ee9941df5322"
   },
   "inputs": {
-    "assets/data/building.json": "519cd999e765c4904394e666f3df479895274dadaad964d1b04f1f4791feacf7",
+    "assets/data/building.json": "89afdf933db5b0da99c41b37d8f8929f9e902238cbf860a320e3e00067505ce1",
     "assets/locales/tw/building.json": "0e17e8fa8cd3aed318e88032cf8e379f68eacf9c93dad559d87b41b58c13b64f",
     "assets/locales/tw/character.json": "e47b37d4c63f400f50455062d06283cef6da0127ffb8de2a623ab72ac38cc1d7",
     "assets/locales/tw/material.json": "4d1c334411fa0c415fcc91c6ef6fc30ac2c8d6e31553b3624697722b8e721c05",
-    "assets/locales/us/building.json": "cb5fb5285cdcbe2e4abc166225c5a79e063ded09febff3361b52d842e924132b",
-    "assets/locales/us/character.json": "7b92bf7d622021e9904024a3296c48337744daa02a76f0b579dd75f6433589ef",
+    "assets/locales/us/building.json": "a4919f625aeb885c55b646a632c3de2321863da64f4b372fe3361c9b2d759755",
+    "assets/locales/us/character.json": "20e066d47369446302c6a0c9fe147e668fddac5ad2ab29271ebc56e9a4e83810",
     "assets/locales/us/material.json": "630a53355e2eb486f64fe0e6b3b2fda879d517f1dcf0cb6ac30eb1bf49674af7"
   },
   "outputs": {
-    "apps/arknights/src/generated/i18n/zh-CN/ArknightsGameData.json": "cfc17a8a70cc08f742e053c76e1de185b39daca81ec3c5fd0492dfaf0f545c9f",
-    "apps/arknights/src/generated/i18n/zh-TW/ArknightsGameData.json": "4c4f09c203408336fef627a024ba85e7d3da0cb7e2806fbad9bb9ce44f65e025",
-    "apps/arknights/src/generated/i18n/en/ArknightsGameData.json": "c224a6b9ace7146f7f06316af6a368be7160475aedd3e7c1f241e72e35dff2a8",
-    "apps/arknights/src/generated/i18n/operator-aliases.json": "1fa3ff906477ca68c99441a28d484b31deffcfab797ebc26eaca176e70a7aa72"
+    "apps/arknights/src/generated/i18n/zh-CN/ArknightsGameData.json": "487b467788a5c6373bb122f2ac436a2f0755eb30f1d2845f50613bf8eb2cc381",
+    "apps/arknights/src/generated/i18n/zh-TW/ArknightsGameData.json": "f2eda4e859c233a9dc23e2c5c968bb4ee79de1af21975aa9c44052b3e673cb69",
+    "apps/arknights/src/generated/i18n/en/ArknightsGameData.json": "bae400e51f1dec32660d6ff46ed38b273623445c301e15148dd11a32f4e8d7cb",
+    "apps/arknights/src/generated/i18n/operator-aliases.json": "f9f8028aa8db4ab4612912e36cb8a69ebfc11b722fe57d73eae1cb176f7a409d"
   },
   "coverage": {
     "zh-CN": [],
@@ -59,6 +59,13 @@
         "source": "德·托莱多",
         "translation": "德·托萊多",
         "resolution": "manual"
+      },
+      {
+        "kind": "operator",
+        "id": "char_4152_morphs",
+        "source": "莫菲丝",
+        "translation": "莫菲絲",
+        "resolution": "converted-draft"
       },
       {
         "kind": "operator",
@@ -167,6 +174,20 @@
       },
       {
         "kind": "operator",
+        "id": "char_4240_roland",
+        "source": "罗兰",
+        "translation": "羅蘭",
+        "resolution": "converted-draft"
+      },
+      {
+        "kind": "operator",
+        "id": "char_4241_renatu",
+        "source": "初旬",
+        "translation": "初旬",
+        "resolution": "converted-draft"
+      },
+      {
+        "kind": "operator",
         "id": "char_4244_tocka",
         "source": "冻河",
         "translation": "凍河",
@@ -210,6 +231,16 @@
       },
       {
         "kind": "skill",
+        "id": "dorm_rec_all_015",
+        "resolution": "converted-draft"
+      },
+      {
+        "kind": "skill",
+        "id": "dorm_rec_all_031",
+        "resolution": "converted-draft"
+      },
+      {
+        "kind": "skill",
         "id": "dorm_rec_all_999",
         "resolution": "manual"
       },
@@ -245,6 +276,16 @@
       },
       {
         "kind": "skill",
+        "id": "hire_spd_cost_240",
+        "resolution": "converted-draft"
+      },
+      {
+        "kind": "skill",
+        "id": "hire_spd_cost_250",
+        "resolution": "converted-draft"
+      },
+      {
+        "kind": "skill",
         "id": "hire_spd_cost_999",
         "resolution": "manual"
       },
@@ -277,6 +318,11 @@
         "kind": "skill",
         "id": "meet_spd_notOwned_004",
         "resolution": "manual"
+      },
+      {
+        "kind": "skill",
+        "id": "meet_spd_notOwned_005",
+        "resolution": "converted-draft"
       },
       {
         "kind": "skill",
@@ -375,6 +421,16 @@
       },
       {
         "kind": "skill",
+        "id": "trade_ord_spd&limit&bd_001",
+        "resolution": "converted-draft"
+      },
+      {
+        "kind": "skill",
+        "id": "trade_ord_spd&limit&bd_002",
+        "resolution": "converted-draft"
+      },
+      {
+        "kind": "skill",
         "id": "trade_ord_spd&share_100",
         "resolution": "manual"
       },
@@ -459,23 +515,16 @@
       },
       {
         "kind": "operator",
-        "id": "char_1048_orchd2",
-        "source": "焰狐龙梓兰",
-        "translation": "Flaming Espinas Orchid",
-        "resolution": "manual"
-      },
-      {
-        "kind": "operator",
-        "id": "char_1049_catap2",
-        "source": "雷狼龙S空爆",
-        "translation": "Zinogre S Catapult",
-        "resolution": "manual"
-      },
-      {
-        "kind": "operator",
         "id": "char_393_toledo",
         "source": "德·托莱多",
         "translation": "De Toledo",
+        "resolution": "manual"
+      },
+      {
+        "kind": "operator",
+        "id": "char_4152_morphs",
+        "source": "莫菲丝",
+        "translation": "Morpheus",
         "resolution": "manual"
       },
       {
@@ -490,13 +539,6 @@
         "id": "char_4170_hdbell",
         "source": "行铃",
         "translation": "Herdbells",
-        "resolution": "manual"
-      },
-      {
-        "kind": "operator",
-        "id": "char_4215_buddy",
-        "source": "罗德岛隐秘队",
-        "translation": "Rhodes Island Covert Team",
         "resolution": "manual"
       },
       {
@@ -585,6 +627,20 @@
       },
       {
         "kind": "operator",
+        "id": "char_4240_roland",
+        "source": "罗兰",
+        "translation": "Roland",
+        "resolution": "manual"
+      },
+      {
+        "kind": "operator",
+        "id": "char_4241_renatu",
+        "source": "初旬",
+        "translation": "Renature",
+        "resolution": "manual"
+      },
+      {
+        "kind": "operator",
         "id": "char_4244_tocka",
         "source": "冻河",
         "translation": "Тоска",
@@ -613,17 +669,22 @@
       },
       {
         "kind": "skill",
-        "id": "control_hire_spd_all_000",
-        "resolution": "legacy-english"
-      },
-      {
-        "kind": "skill",
         "id": "control_prod_spd_999",
         "resolution": "manual"
       },
       {
         "kind": "skill",
         "id": "dorm_hireToRecAll_002",
+        "resolution": "manual"
+      },
+      {
+        "kind": "skill",
+        "id": "dorm_rec_all_015",
+        "resolution": "manual"
+      },
+      {
+        "kind": "skill",
+        "id": "dorm_rec_all_031",
         "resolution": "manual"
       },
       {
@@ -643,11 +704,6 @@
       },
       {
         "kind": "skill",
-        "id": "dorm_rec_single&tag_000",
-        "resolution": "legacy-english"
-      },
-      {
-        "kind": "skill",
         "id": "hire_spd_013",
         "resolution": "legacy-english"
       },
@@ -659,6 +715,16 @@
       {
         "kind": "skill",
         "id": "hire_spd_cost_122",
+        "resolution": "manual"
+      },
+      {
+        "kind": "skill",
+        "id": "hire_spd_cost_240",
+        "resolution": "manual"
+      },
+      {
+        "kind": "skill",
+        "id": "hire_spd_cost_250",
         "resolution": "manual"
       },
       {
@@ -698,8 +764,8 @@
       },
       {
         "kind": "skill",
-        "id": "meet_spd_notOwned_P_000",
-        "resolution": "legacy-english"
+        "id": "meet_spd_notOwned_005",
+        "resolution": "manual"
       },
       {
         "kind": "skill",
@@ -783,13 +849,13 @@
       },
       {
         "kind": "skill",
-        "id": "trade_ord_spd_022",
-        "resolution": "legacy-english"
+        "id": "trade_ord_spd&limit&bd_001",
+        "resolution": "manual"
       },
       {
         "kind": "skill",
-        "id": "trade_ord_spd&limit_tag_000",
-        "resolution": "legacy-english"
+        "id": "trade_ord_spd&limit&bd_002",
+        "resolution": "manual"
       },
       {
         "kind": "skill",
@@ -815,16 +881,6 @@
         "kind": "skill",
         "id": "train_spd_doubleProf_302",
         "resolution": "manual"
-      },
-      {
-        "kind": "skill",
-        "id": "train_spd_doubleProf3_000",
-        "resolution": "legacy-english"
-      },
-      {
-        "kind": "skill",
-        "id": "train_spd_doubleProf3_100",
-        "resolution": "legacy-english"
       },
       {
         "kind": "skill",

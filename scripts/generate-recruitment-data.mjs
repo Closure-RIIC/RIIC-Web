@@ -14,7 +14,7 @@ if (check) {
   data = JSON.parse(await readFile(output, "utf8"));
   assert.deepEqual(data.source, source, "Regenerate recruitment data after updating the operator catalog.");
 } else {
-  const base = `https://raw.githubusercontent.com/arkntools/arknights-toolbox-data/${source.commit}/`;
+  const base = `https://gitlab.com/arkntools/arknights-toolbox-data/-/raw/${source.commit}/`;
   const read = async (file) => {
     const response = await fetch(base + file);
     if (!response.ok) throw new Error(`${file}: HTTP ${response.status}`);

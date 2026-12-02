@@ -13,6 +13,9 @@
     "虎狼丸": "Koromaru",
     "克莱门莎": "Clementia",
     "旅骨": "Homebound",
+    "莫菲丝": "Morpheus",
+    "罗兰": "Roland",
+    "初旬": "Renature",
     "阿米娅": "Amiya",
     "凯尔希": "Kal'tsit",
     "12F": "12F",
@@ -605,6 +608,34 @@
     "workshop_formula_device_080": {
       "name": "Light at Your Fingertips",
       "description": "When assigned to the Workshop to process <@cc.kw>Chiral Refractors</> or <@cc.kw>Heavy Phase Enantiomorphs</>, increases byproduct production rate by <@cc.vup>90%</>"
+    },
+    "trade_ord_spd&limit&bd_001": {
+      "name": "Go! Carlton",
+      "description": "When assigned to a Trading Post, order acquisition efficiency <@cc.vup>+20%</>"
+    },
+    "trade_ord_spd&limit&bd_002": {
+      "name": "Go! Carltons",
+      "description": "When assigned to a Trading Post, order acquisition efficiency <@cc.vup>+25%</>; for every stack of <$cc.bd_a1_a2><@cc.rem>Dream</></>, order acquisition efficiency increases by an additional <@cc.vup>+3%</>"
+    },
+    "dorm_rec_all_015": {
+      "name": "Thorough Care",
+      "description": "When assigned to a Dormitory, restores <@cc.vup>+0.15</> Morale per hour to all Operators in that Dormitory (only the strongest effect of this type applies)"
+    },
+    "dorm_rec_all_031": {
+      "name": "Meticulous Care",
+      "description": "When assigned to a Dormitory, restores <@cc.vup>+0.2</> Morale per hour to all Operators in that Dormitory (only the strongest effect of this type applies)"
+    },
+    "hire_spd_cost_240": {
+      "name": "Socialization Training α",
+      "description": "When assigned to the HR Office, HR contacting speed <@cc.vup>+30%</> and Morale consumed per hour <@cc.vdown>+1</>"
+    },
+    "hire_spd_cost_250": {
+      "name": "Socialization Training β",
+      "description": "When assigned to the HR Office, HR contacting speed <@cc.vup>+45%</> and Morale consumed per hour <@cc.vdown>+1</>"
+    },
+    "meet_spd_notOwned_005": {
+      "name": "Tea Party Invitation",
+      "description": "When assigned to the Reception Room, increases the likelihood of obtaining Clues not yet present on the Clue Board"
     }
   }
 }

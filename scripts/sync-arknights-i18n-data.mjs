@@ -46,7 +46,7 @@ async function upstream(file) {
   try { content = await fs.readFile(target, "utf8"); }
   catch (error) {
     if (error.code !== "ENOENT" || process.argv.includes("--offline")) throw error;
-    const response = await fetch(`https://raw.githubusercontent.com/arkntools/arknights-toolbox-data/${source.commit}/${file}`);
+    const response = await fetch(`https://gitlab.com/arkntools/arknights-toolbox-data/-/raw/${source.commit}/${file}`);
     if (!response.ok) throw new Error(`${file}: HTTP ${response.status}`, { cause: error });
     content = await response.text();
     await fs.mkdir(path.dirname(target), { recursive: true });
