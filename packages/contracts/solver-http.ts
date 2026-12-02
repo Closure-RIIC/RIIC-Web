@@ -117,6 +117,11 @@ export interface ContractMaaFiammetta {
   target: string;
 }
 
+export type ContractMaaOperatorEntry = string | {
+  name: string;
+  skill?: number | null;
+};
+
 export interface ContractMaaPlan {
   Fiammetta: ContractMaaFiammetta;
   description?: string | null;
@@ -131,7 +136,7 @@ export interface ContractMaaPlan {
 export interface ContractMaaRecycleSlot {
   autofill: boolean;
   candidates?: string[];
-  operators: string[];
+  operators: Array<ContractMaaOperatorEntry | null>;
   skip?: boolean | null;
   sort?: boolean | null;
   use_operator_groups?: boolean | null;
@@ -141,7 +146,7 @@ export interface ContractMaaRoomSlot {
   autofill: boolean;
   autofill_slots?: number[];
   candidates?: string[];
-  operators: string[];
+  operators: Array<ContractMaaOperatorEntry | null>;
   product?: string | null;
   skip: boolean;
   sort: boolean;
