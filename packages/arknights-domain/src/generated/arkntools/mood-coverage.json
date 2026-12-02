@@ -442,26 +442,7 @@
     "齐尔查克",
     "龙舌兰"
   ],
-  "pending": [
-    {
-      "operatorId": "char_4152_morphs",
-      "name": "莫菲丝",
-      "skillId": "trade_ord_spd&limit&bd_002",
-      "skillName": "去吧！卡尔顿们",
-      "elite": 2,
-      "level": 1,
-      "reason": "unsupported-effect"
-    },
-    {
-      "operatorId": "char_4240_roland",
-      "name": "罗兰",
-      "skillId": "meet_spd_notOwned_005",
-      "skillName": "茶会邀约",
-      "elite": 2,
-      "level": 1,
-      "reason": "unsupported-effect"
-    }
-  ],
+  "pending": [],
   "sourceSlots": {
     "char_4152_morphs": [
       {
@@ -546,8 +527,8 @@
       "elite": 2,
       "level": 1,
       "slot": 1,
-      "kind": "pending",
-      "value": null
+      "kind": "neutral",
+      "value": "0"
     },
     {
       "operatorId": "char_4240_roland",
@@ -579,8 +560,8 @@
       "elite": 2,
       "level": 1,
       "slot": 2,
-      "kind": "pending",
-      "value": null
+      "kind": "neutral",
+      "value": "0"
     },
     {
       "operatorId": "char_4241_renatu",

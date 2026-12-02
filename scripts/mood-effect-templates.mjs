@@ -7,6 +7,7 @@ const down = amount => String.raw`<@cc\.vdown>-${amount}</>`;
 const keyword = options => String.raw`<@cc\.kw>(?:${options})</>`;
 const percent = up(`${decimal}%`);
 const capacity = up(integer);
+const dream = String.raw`<\$cc\.bd_a1_a2><@cc\.rem>梦境</></>`;
 const recovery = up(`(${decimal})`);
 const highest = "（同种效果取最高）";
 
@@ -37,9 +38,11 @@ const workshopRecipe = `(?:${keyword("精英材料|基建材料|技巧概要|芯
 const neutralTemplates = [
   whole(`进驻制造站时，(?:${recipe}类配方的)?生产力${percent}`),
   whole(`进驻贸易站时，(?:订单获取效率${percent}(?:，且订单上限${capacity})?|订单上限${capacity})`),
+  whole(`进驻贸易站时，订单获取效率${percent}，同时每有1层${dream}，则订单获取效率额外${percent}`),
   whole(`进驻发电站时，无人机充能速度${percent}`),
   whole(`进驻人力办公室时，人脉资源的联络速度${percent}`),
   whole(String.raw`进驻会客室时，线索搜集速度提升<@cc\.vup>${decimal}%</>`),
+  whole("进驻会客室时，更容易获得线索板上尚未拥有的线索"),
   whole(`进驻回收站时，材料转化效率${percent}`),
   whole(`进驻训练室协助位时，(?:${job})?干员的专精技能训练速度${percent}`),
   whole(String.raw`进驻加工站加工${workshopRecipe}时，副产品的产出概率提升<@cc\.vup>${decimal}%</>`),

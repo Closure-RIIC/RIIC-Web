@@ -684,12 +684,10 @@ test("Endfield sync verifies a pinned data candidate before a develop-only PR", 
 
 test("resource publication waits for native gates and parity starts only after a trusted merge", async () => {
   const workflow = await readRepoFile(".github/workflows/sync-arkntools-assets.yml");
-  const pending = workflow.slice(workflow.indexOf("  pending:"), workflow.indexOf("  generate:"));
+  const prepare = workflow.slice(workflow.indexOf("  prepare:"), workflow.indexOf("  generate:"));
   const parity = workflow.slice(workflow.indexOf("  develop_parity:"));
   assert.match(workflow, /pull_request:\n {4}branches: \[main\]\n {4}types: \[closed\]/);
-  assert.match(pending, /ready=false[\s\S]+Their commits are unchanged/);
-  assert.doesNotMatch(pending, /secrets\.|create-github-app-token|gh pr (?:merge|close)/);
-  assert.match(workflow, /generate:\n {4}needs: pending\n {4}if: needs\.pending\.outputs\.ready == 'true'/);
+  assert.doesNotMatch(prepare, /secrets\.|create-github-app-token|gh pr (?:merge|close)/);
   assert.equal((workflow.match(/if \[\[ "\$PR_AUTOMATION_ENABLED" == '1' \]\]; then\n {12}gh pr merge[^\n]+--auto --merge --match-head-commit "\$EXPECTED_HEAD_SHA"/g) ?? []).length, 2);
   assert.match(parity, /github\.event\.pull_request\.merged == true/);
   assert.match(parity, /github\.event\.pull_request\.head\.repo\.full_name == github\.repository/);
@@ -697,6 +695,109 @@ test("resource publication waits for native gates and parity starts only after a
   assert.match(parity, /test "\$\(jq -r '\.merge_commit_sha' <<< "\$pr_json"\)" = "\$MERGED_SHA"/);
   assert.ok(parity.indexOf("Merged resource PR changed a forbidden path") < parity.indexOf("Checkout development branch"));
   assert.doesNotMatch(parity, /needs: publish/);
+});
+
+function runResourceWorkflowShell(commands, env) {
+  const gitExecPath = process.platform === "win32" ? spawnSync("git", ["--exec-path"], { encoding: "utf8" }).stdout?.trim() : null;
+  const gitBash = gitExecPath ? resolve(gitExecPath, "../../../bin/bash.exe") : null;
+  const bash = process.env.TEST_BASH_PATH ?? (gitBash && existsSync(gitBash) ? gitBash : "bash");
+  return spawnSync(bash, ["--noprofile", "--norc", "-c", commands], {
+    encoding: "utf8", timeout: 10_000, env: { ...process.env, ...env },
+  });
+}
+
+test("resource sync admits only exact refs and gives develop a read-only preview even with pending main PRs", async () => {
+  const workflow = (await readRepoFile(".github/workflows/sync-arkntools-assets.yml")).replaceAll("\r\n", "\n");
+  const [prepare, generate, publish] = workflow.split(/^ {2}(?:prepare|generate|publish|develop_parity):\n/m).slice(1);
+  assert.match(prepare, /github\.repository == 'Closure-RIIC\/RIIC-Web' && \(github\.event_name == 'schedule' \|\| github\.event_name == 'workflow_dispatch'\)/);
+  assert.match(generate, /needs: prepare\n {4}if: needs\.prepare\.outputs\.mode == 'publish' \|\| needs\.prepare\.outputs\.mode == 'preview'/);
+  assert.match(generate, /name: Checkout frontend without credentials[\s\S]*?ref: \$\{\{ github\.sha \}\}[\s\S]*?persist-credentials: false/);
+  assert.match(generate, /name: arkntools-\$\{\{ env\.SYNC_MODE \}\}-\$\{\{ github\.run_id \}\}-\$\{\{ github\.run_attempt \}\}/);
+  assert.doesNotMatch(generate, /secrets\.|create-github-app-token|git push|gh pr/);
+  assert.match(publish, /needs: \[prepare, generate\]\n {4}if: >-\n {6}github\.ref == 'refs\/heads\/main' && needs\.prepare\.outputs\.mode == 'publish' &&\n {6}needs\.generate\.result == 'success' && needs\.generate\.outputs\.changed == 'true'/);
+
+  const route = prepare.split("        run: |\n")[1];
+  assert.ok(route);
+  for (const [event, ref, pending, expected, apiExit = 0] of [
+    ["schedule", "refs/heads/main", "", "publish"],
+    ["workflow_dispatch", "refs/heads/main", "", "publish"],
+    ["schedule", "refs/heads/main", "42", "pending"],
+    ["workflow_dispatch", "refs/heads/main", "42", "pending"],
+    ["workflow_dispatch", "refs/heads/develop", "42", "preview", 42],
+    ["schedule", "refs/heads/develop", "", "unsupported"],
+    ["workflow_dispatch", "refs/heads/feature/test", "", "unsupported"],
+    ["workflow_dispatch", "refs/heads/Main", "", "unsupported"],
+    ["workflow_dispatch", "refs/tags/main", "", "unsupported"],
+    ["workflow_dispatch", "refs/tags/develop", "", "unsupported"],
+    ["schedule", "refs/heads/main", "42", "api error", 42],
+  ]) {
+    const run = runResourceWorkflowShell(`set -euo pipefail
+      GITHUB_OUTPUT="$(mktemp)"
+      GITHUB_STEP_SUMMARY="$(mktemp)"
+      trap 'cat "$GITHUB_OUTPUT"; cat "$GITHUB_STEP_SUMMARY" >&2; rm -f -- "$GITHUB_OUTPUT" "$GITHUB_STEP_SUMMARY"' EXIT
+      gh() { echo MAIN_PR_QUERY >&2; printf '%s' "$PENDING"; return "$API_EXIT"; }
+      ${route}
+    `, {
+      GITHUB_EVENT_NAME: event, GITHUB_REF: ref, GITHUB_REPOSITORY: "Closure-RIIC/RIIC-Web",
+      PENDING: pending, API_EXIT: String(apiExit),
+    });
+    const label = `${event} ${ref} (${expected})`;
+    assert.equal(run.status, expected === "unsupported" ? 1 : expected === "api error" ? 42 : 0, `${label}: ${run.stderr}`);
+    assert.equal(run.stdout.trim(), ["preview", "publish"].includes(expected) ? `mode=${expected}` : "", label);
+    assert.equal(run.stderr.includes("MAIN_PR_QUERY"), ref === "refs/heads/main", label);
+    if (expected === "pending") assert.match(run.stderr, /42\. Their commits are unchanged/);
+    if (expected === "unsupported") assert.match(run.stderr, /Unsupported resource sync ref/);
+  }
+});
+
+test("resource publication refuses a mismatched artifact or a moved main at each write boundary", async () => {
+  const workflow = (await readRepoFile(".github/workflows/sync-arkntools-assets.yml")).replaceAll("\r\n", "\n");
+  const publish = workflow.split(/^ {2}(?:publish|develop_parity):\n/m)[1];
+  assert.match(publish, /name: Checkout publication base[\s\S]*?ref: \$\{\{ github\.sha \}\}/);
+  assert.match(workflow, /artifact_id: \$\{\{ steps\.upload\.outputs\.artifact-id \}\}/);
+  assert.match(publish, /artifact-ids: \$\{\{ needs\.generate\.outputs\.artifact_id \|\| '0' \}\}/);
+  assert.match(workflow, /git rev-parse HEAD > "\$publication\/base-sha"/);
+
+  const sha = "a".repeat(40);
+  const moved = "b".repeat(40);
+  for (const [guard, nextCommand, failures] of [
+    [/if \[\[ "\$\(git rev-parse HEAD\)"[^\n]+\n[\s\S]+?^ {10}fi/m, "git apply --check", [{ CHECKOUT: moved }, { ARTIFACT: moved }, { ARTIFACT: "" }]],
+    [/git fetch --no-tags origin[^\n]+\n[\s\S]+?git push origin[^\n]+/, null, [{ REMOTE: moved }]],
+    [/remote_base_sha="\$\(gh api[^\n]+\n {10}test "\$remote_base_sha" = "\$GITHUB_SHA"/, "gh pr create", [{ REMOTE: moved }]],
+    [/pull_request_base_sha="\$\(jq[^\n]+\n[\s\S]+?^ {10}fi/m, "gh pr merge", [{ PR_BASE: moved }, { REMOTE: moved }, { PR_BASE: moved, REMOTE: moved }]],
+  ]) {
+    const match = publish.match(guard);
+    assert.ok(match, guard);
+    const commands = match[0];
+    if (nextCommand) assert.ok(match.index + commands.length < publish.indexOf(nextCommand), `${guard} before ${nextCommand}`);
+    for (const [ok, overrides] of [[true, {}], ...failures.map((failure) => [false, failure])]) {
+      const run = runResourceWorkflowShell(`set -euo pipefail
+        publication=fixture
+        pr_json=fixture
+        git() {
+          case "$*" in
+            'rev-parse HEAD') printf '%s' "$CHECKOUT" ;;
+            'rev-parse FETCH_HEAD') printf '%s' "$REMOTE" ;;
+            'fetch --no-tags origin refs/heads/main') ;;
+            'push origin HEAD:resource-fixture') echo PUSH ;;
+            *) return 99 ;;
+          esac
+        }
+        cat() { printf '%s' "$ARTIFACT"; }
+        jq() { printf '%s' "$PR_BASE"; }
+        gh() { printf '%s' "$REMOTE"; }
+        ${commands}
+        echo VALIDATED
+      `, {
+        GITHUB_REPOSITORY: "Closure-RIIC/RIIC-Web", GITHUB_SHA: sha, BASE_BRANCH: "main", UPDATE_BRANCH: "resource-fixture",
+        CHECKOUT: sha, ARTIFACT: sha, REMOTE: sha, PR_BASE: sha, ...overrides,
+      });
+      const label = `${guard} ${JSON.stringify(overrides)}: ${run.stderr}`;
+      assert.equal(run.status, ok ? 0 : 1, label);
+      assert.equal(run.stdout.includes("VALIDATED"), ok, label);
+      assert.equal(run.stdout.includes("PUSH"), ok && commands.includes("git push"), label);
+    }
+  }
 });
 
 test("resource PR file validation fails closed on a partial GitHub API response", async () => {
@@ -783,7 +884,7 @@ test("mastery, recruitment, training costs, gacha UP data and the full fixture f
   assert.match(workflow, /--before-recruitment "\$RUNNER_TEMP\/recruitment-before\.json"/);
   assert.match(workflow, /\/assets\/img\/avatar/);
   assert.match(workflow, /\/item\/AP_BASE\.png/);
-  assert.equal((workflow.match(/test "\$pull_request_base_sha" = "\$remote_base_sha"/g) ?? []).length, 2);
+  assert.match(workflow.split("  develop_parity:\n")[1], /test "\$pull_request_base_sha" = "\$remote_base_sha"/);
   const guards = workflow.match(/apps\/arknights\/public\/images\/operator-portraits\/\*\|[^\n]+;;/g) ?? [];
   assert.equal(guards.length, 5);
   const translations = [
@@ -819,7 +920,7 @@ test("mastery, recruitment, training costs, gacha UP data and the full fixture f
   assert.ok(generateStep.indexOf("npm run assets:gacha-up") > generateStep.indexOf("npm run assets:sync:arkntools"));
   assert.ok(generateStep.indexOf("npm run assets:recruitment") > generateStep.indexOf("npm run assets:sync:arkntools"));
   assert.ok(generateStep.indexOf("node scripts/sync-arknights-i18n-data.mjs") > generateStep.indexOf("npm run assets:gacha-up"));
-  assert.match(workflow, /id: changes\n\s+run: node scripts\/arkntools-sync-changes\.mjs/);
+  assert.match(workflow, /name: Detect generated changes\n\s+id: changes[\s\S]+?node scripts\/arkntools-sync-changes\.mjs/);
   assert.match(workflow, /git add --[^\n]*packages\/arknights-domain\/src\/generated\/gacha-up\.json/);
   assert.match(workflow, /packages\/arknights-domain\/src\/generated\/gacha-up\.json \\\n\s+fixtures\/operbox_full_e2\.json/);
   assert.match(workflow, /git show HEAD:packages\/arknights-domain\/src\/generated\/gacha-up\.json/);

@@ -148,6 +148,27 @@ function roomInput(kind: RoomKind, level: number, names: string[], dormBeds?: nu
   };
 }
 
+for (const [name, kind, afterWork] of [
+  ["罗兰", "meeting_room", 16], ["莫菲丝", "trade_post", 16], ["初旬", "office", 8],
+] as const) for (const elite of [0, 2]) {
+  test(`${name} E${elite} completes a work-to-dorm cycle with the synced skills`, () => {
+    const input = roomInput(kind, 3, [name]);
+    input.operbox[0]!.elite = elite;
+    input.operbox[0]!.level = 1;
+    input.layout.rooms.push({id: "dorm", kind: "dormitory", level: 1});
+    const first = input.draft.shifts[0]!;
+    first.durationHours = 8;
+    input.draft.shifts.push({...first, durationHours: 16, rooms: {dorm: {operators: [name]}}});
+
+    const result = simulate(input);
+    assert.equal(result.total, 24);
+    assert.equal(pointAt(result, 8)[name], afterWork);
+    const dormBonus = name === "罗兰" ? (elite === 2 ? 0.2 : 0.15) : 0;
+    assert.ok(Math.abs(pointAt(result, 9)[name]! - (afterWork + 2 + dormBonus)) < 1e-6);
+    assert.equal(pointAt(result, 24)[name], 24);
+  });
+}
+
 function lockedDormInput(): MoodSimulationInput {
   return {
     layout: {
