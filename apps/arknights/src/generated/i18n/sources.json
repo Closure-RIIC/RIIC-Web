@@ -1,10 +1,10 @@
 {
   "source": {
     "repository": "https://github.com/arkntools/arknights-toolbox-data",
-    "commit": "979536fda0c5cdc63d4ce62e61d3a4d58df55701"
+    "commit": "e8236e81d6e5b1f4b0773729db00d63e76db659a"
   },
   "localInputs": {
-    "packages/arknights-domain/src/generated/arkntools/source.json": "3d3252b0b4d9e3bbc1b02dbec48731f96a7e5d91272468338f3ae6f55747e19a",
+    "packages/arknights-domain/src/generated/arkntools/source.json": "d822dc2cc51881e7d8f8d333c4545dfc8a0ecbca559115ba0f232bcf8e468282",
     "packages/arknights-domain/src/generated/arkntools/operator-catalog.json": "dfe183061b8a27975836c7d8ec45b29e2ada771cd9fa0ec6d45dc9801e34a53f",
     "packages/arknights-domain/src/generated/arkntools/building-skill-catalog.json": "ce544edc18b429503dd9bdcae6d1fe890ef94c49fff65516af3de3545f64a3f7",
     "apps/arknights/src/generated/item-name-catalog.json": "7152c6582dd06c7dc4062fdbc3b26bfd0de62b2520cb4e3e245654a8b6c36229",
@@ -16,12 +16,12 @@
   },
   "inputs": {
     "assets/data/building.json": "519cd999e765c4904394e666f3df479895274dadaad964d1b04f1f4791feacf7",
-    "assets/locales/tw/building.json": "0e17e8fa8cd3aed318e88032cf8e379f68eacf9c93dad559d87b41b58c13b64f",
-    "assets/locales/tw/character.json": "e47b37d4c63f400f50455062d06283cef6da0127ffb8de2a623ab72ac38cc1d7",
-    "assets/locales/tw/material.json": "4d1c334411fa0c415fcc91c6ef6fc30ac2c8d6e31553b3624697722b8e721c05",
-    "assets/locales/us/building.json": "cb5fb5285cdcbe2e4abc166225c5a79e063ded09febff3361b52d842e924132b",
-    "assets/locales/us/character.json": "7b92bf7d622021e9904024a3296c48337744daa02a76f0b579dd75f6433589ef",
-    "assets/locales/us/material.json": "630a53355e2eb486f64fe0e6b3b2fda879d517f1dcf0cb6ac30eb1bf49674af7"
+    "assets/locales/tw/building.json": "e6e8b75a0326821b564b7aac02f36540f83ab75f32add2cfbfcbe896b318c659",
+    "assets/locales/tw/character.json": "61c3a25c2a03ce22d76a2ade2659dc7af37aa5aa16600a64c19c993930cea5a2",
+    "assets/locales/tw/material.json": "49ead3ce856b7c341c6eea9d3c02c0a88e04077750c6be4a36944f2dd319a39c",
+    "assets/locales/us/building.json": "631f9aa0e00dc052f991dd16744e1e6d2f39417d48038db484b82137682ee4c1",
+    "assets/locales/us/character.json": "731c8643b6998882c900caf651e38c6887ca873bc697a4d9f9d2f5c6eba8c506",
+    "assets/locales/us/material.json": "fc104522e8277eb268cfea529923f0839317f2282782cc06647937a6463585ca"
   },
   "outputs": {
     "apps/arknights/src/generated/i18n/zh-CN/ArknightsGameData.json": "590901bbf3dbf8c602df7ec4450d2b6ebcade96b62202c6b3ff8de33c090e7ee",
