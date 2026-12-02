@@ -336,6 +336,7 @@
     "菲莱": "Philae",
     "燧石": "Flint",
     "锡人": "Tin Man",
+    "莫菲丝": "莫菲丝",
     "裁度": "Figurino",
     "森蚺": "Eunectes",
     "凯瑟琳": "Catherine",
@@ -399,6 +400,8 @@
     "珊比": "Thumpy",
     "时隙": "Timeslot",
     "嘉辛塔": "Jacinta",
+    "罗兰": "罗兰",
+    "初旬": "初旬",
     "冻河": "Тоска",
     "奥尔佳": "Ольга",
     "国度": "Территория",
@@ -517,8 +520,8 @@
       "description": "When this Operator is assigned to the Control Center, if the HR contacting speed of the HR Office is lower than <@cc.vup>30%</> (including the base 5%), increase the HR contacting speed by <@cc.vup>+20%</> (unique effect across the entire base, unaffected by other effects)"
     },
     "control_hire_spd_all_000": {
-      "name": "Employee of the Year",
-      "description": "When assigned to the Control Center, HR Office contact speed <@cc.vup>+10%</> (only the strongest effect of this type applies)"
+      "name": "Office Person of the Year",
+      "description": "When this Operator is assigned to the Control Center, HR contacting speed <@cc.vup>+10%</> (Only the strongest effect of this type takes place)"
     },
     "control_hire_spd&bd_000": {
       "name": "Reliable Companion",
@@ -868,6 +871,10 @@
       "name": "Cookout α",
       "description": "When this Operator is assigned to a Dormitory, restores <@cc.vup>+0.15</> Morale per hour to all Operators assigned to that Dormitory (Only the strongest effect of this type takes place)"
     },
+    "dorm_rec_all_015": {
+      "name": "面面俱到",
+      "description": "When this Operator is assigned to a Dormitory, restores <@cc.vup>+0.15</> Morale per hour to all Operators assigned to that Dormitory (Only the strongest effect of this type takes place)"
+    },
     "dorm_rec_all_017": {
       "name": "Meditative Rites·α",
       "description": "When this Operator is assigned to a Dormitory, restores <@cc.vup>+0.15</> Morale per hour to all Operators assigned to that Dormitory (Only the strongest effect of this type takes place)"
@@ -911,6 +918,10 @@
     "dorm_rec_all_029": {
       "name": "Gentle Spirit",
       "description": "When this Operator is assigned to a Dormitory, restores <@cc.vup>+0.15</> Morale per hour to all Operators assigned to that Dormitory (Only the strongest effect of this type takes place)"
+    },
+    "dorm_rec_all_031": {
+      "name": "无微不至",
+      "description": "When this Operator is assigned to a Dormitory, restores <@cc.vup>+0.2</> Morale per hour to all Operators assigned to that Dormitory (Only the strongest effect of this type takes place)"
     },
     "dorm_rec_all_999": {
       "name": "Fluffy Comfort",
@@ -1026,7 +1037,7 @@
     },
     "dorm_rec_oneself_002": {
       "name": "Rabbit Holes Everywhere",
-      "description": "When assigned to a Dormitory, self morale recovery per hour <@cc.vup>+0.7</>"
+      "description": "When this Operator is assigned to a Dormitory, self Morale recovered <@cc.vup>+0.7</> per hour"
     },
     "dorm_rec_oneself_010": {
       "name": "Craze",
@@ -1153,8 +1164,8 @@
       "description": "When this Operator is assigned to a Dormitory, restores <@cc.vup>+0.4</> Morale per hour to another Operator assigned to that Dormitory whose Morale is not full (Only the strongest effect of this type takes place); furthermore, self Morale recovered per hour <@cc.vup>+0.4</>"
     },
     "dorm_rec_single&tag_000": {
-      "name": "Hunting Helper",
-      "description": "When assigned to a Dormitory, restores <@cc.vup>+0.55</> morale per hour to one other Operator whose morale is not full (only the strongest effect of this type applies). If the target is a member of the <@cc.kw>Monster Hunter Squad</> or the <@cc.kw>Bubble Kingdom Hunting Squad</>, recovery is further increased by <@cc.vup>+0.45</>"
+      "name": "Hunting Buddy",
+      "description": "When this Operator is assigned to a Dormitory, restores <@cc.vup>+0.55</> Morale per hour to another Operator assigned to that Dormitory whose Morale is not full (Only the strongest effect of this type takes place); if the target is a member of <$cc.tag.mh><@cc.kw>Soubo Adventurers</></> or <$cc.tag.mh2><@cc.kw>Houei Hunting Squad</></>, further increases Morale restored by <@cc.vup>+0.45</>"
     },
     "dorm_rec_toone_000": {
       "name": "No.1 Practice Partner",
@@ -1186,7 +1197,7 @@
     },
     "hire_spd_013": {
       "name": "Former Star Operator",
-      "description": "When assigned to the HR Office, HR contact speed <@cc.vup>+45%</>"
+      "description": "When this Operator is assigned to the HR Office, HR contacting speed <@cc.vup>+45%</>"
     },
     "hire_spd_020": {
       "name": "Psychology",
@@ -1278,6 +1289,14 @@
     },
     "hire_spd_cost_230": {
       "name": "Restless Rover β",
+      "description": "When this Operator is assigned to the HR Office, HR contacting speed <@cc.vup>+45%</> and Morale consumed per hour <@cc.vdown>+1</>"
+    },
+    "hire_spd_cost_240": {
+      "name": "社会化训练·α",
+      "description": "When this Operator is assigned to the HR Office, HR contacting speed <@cc.vup>+30%</> and Morale consumed per hour <@cc.vdown>+1</>"
+    },
+    "hire_spd_cost_250": {
+      "name": "社会化训练·β",
       "description": "When this Operator is assigned to the HR Office, HR contacting speed <@cc.vup>+45%</> and Morale consumed per hour <@cc.vdown>+1</>"
     },
     "hire_spd_cost_999": {
@@ -1394,7 +1413,7 @@
     },
     "manu_formula_spd_011": {
       "name": "Combat Training Videos",
-      "description": "When assigned to a Factory, productivity of <@cc.kw>Battle Record</> formulas <@cc.vup>+30%</>"
+      "description": "When this Operator is assigned to a Factory, <@cc.kw>Battle Record</> formula related productivity <@cc.vup>+30%</>"
     },
     "manu_formula_spd_020": {
       "name": "Boxing Guidance Video",
@@ -1454,7 +1473,7 @@
     },
     "manu_formula_spd_214": {
       "name": "Originium Analysis",
-      "description": "When assigned to a Factory, productivity of <@cc.kw>Originium</> formulas <@cc.vup>+35%</>"
+      "description": "When this Operator is assigned to a Factory, <@cc.kw>Originium</> formula related productivity <@cc.vup>+35%</>"
     },
     "manu_formula_spd_P_000": {
       "name": "Through Thick and Thin",
@@ -1854,7 +1873,7 @@
     },
     "meet_spd_023": {
       "name": "The Campbell Name",
-      "description": "When assigned to the Reception Room, Clue search speed <@cc.vup>+20%</>"
+      "description": "When this Operator is assigned to the Reception Room, Clue search speed increases by <@cc.vup>20%</>"
     },
     "meet_spd_030": {
       "name": "Divination",
@@ -1922,15 +1941,19 @@
     },
     "meet_spd_notOwned_004": {
       "name": "Veteran Messenger",
-      "description": "When assigned to the Reception Room, increases the likelihood of obtaining Clues not yet present on the Clue Board"
+      "description": "When this Operator is assigned to the Reception Room, increases the likelihood of obtaining clues that are not on the Clue Board."
+    },
+    "meet_spd_notOwned_005": {
+      "name": "茶会邀约",
+      "description": "When this Operator is assigned to the Reception Room, increases the likelihood of obtaining clues that are not on the Clue Board."
     },
     "meet_spd_notOwned_010": {
       "name": "Overlook Nothing β",
       "description": "When this Operator is assigned to the Reception Room, Clue search speed increases by <@cc.vup>10%</>, and increases the likelihood of obtaining clues that are not on the Clue Board."
     },
     "meet_spd_notOwned_P_000": {
-      "name": "Covert Specialist",
-      "description": "When assigned to the Reception Room, increases the likelihood of obtaining Clues not yet present on the Clue Board. If <@cc.kw>Flaming Espinas Orchid</> is assigned to the Control Center, Clue search speed <@cc.vup>+10%</>"
+      "name": "Stealth Expert",
+      "description": "When this Operator is assigned to the Reception Room, increases the likelihood of obtaining clues that are not on the Clue Board; if <@cc.kw>Violet Mizutsune Orchid</> is assigned to the Control Center, Clue search speed increases by <@cc.vup>10%</>"
     },
     "meet_spd_notOwned&exchange_000": {
       "name": "On the Alert",
@@ -1994,7 +2017,7 @@
     },
     "meet_spd&cost_condChar_002": {
       "name": "My Own Wish",
-      "description": "When assigned to the Reception Room, if this Operator is the only one working there, Clue search speed <@cc.vup>+50%</> and morale consumed per hour <@cc.vdown>+2</>"
+      "description": "When this Operator is assigned to the Reception Room, if no other Operators are working in the Reception Room, increases Clue search speed by <@cc.vup>50%</>, and Morale consumed per hour <@cc.vdown>+2</>"
     },
     "meet_spd&cost_condChar_011": {
       "name": "'Professional Ethics' β",
@@ -2234,7 +2257,7 @@
     },
     "power_rec_spd_027": {
       "name": "Six Minutes Before Late",
-      "description": "When assigned to a Power Plant, Drone recovery rate <@cc.vup>+20%</>"
+      "description": "When this Operator is assigned to a Power Plant, increases the drone recovery rate by <@cc.vup>+20%</>"
     },
     "power_rec_spd_1022": {
       "name": "Heat Charge γ",
@@ -2425,8 +2448,8 @@
       "description": "When this Operator is assigned to a Trading Post, order acquisition efficiency <@cc.vup>+35%</>"
     },
     "trade_ord_spd_022": {
-      "name": "Hype Crew",
-      "description": "When assigned to a Trading Post, order acquisition efficiency <@cc.vup>+35%</>"
+      "name": "Mood Maker",
+      "description": "When this Operator is assigned to a Trading Post, order acquisition efficiency <@cc.vup>+35%</>"
     },
     "trade_ord_spd_1001": {
       "name": "Order Distribution β",
@@ -2585,12 +2608,20 @@
       "description": "When this Operator is assigned to a Trading Post, order acquisition efficiency <@cc.vup>+25%</> and order limit <@cc.vdown>-6</> (minimum 1)"
     },
     "trade_ord_spd&limit_tag_000": {
-      "name": "A Captain's Duty",
-      "description": "When assigned to a Trading Post, order limit <@cc.vup>+3</>. For each <@cc.kw>Bubble Kingdom Hunting Squad</> Operator assigned to a Trading Post, order acquisition efficiency <@cc.vup>+20%</>"
+      "name": "Captain's Sense of Duty",
+      "description": "When this Operator is assigned to a Trading Post, order limit <@cc.vup>+3</>; for every <$cc.tag.mh2><@cc.kw>Houei Hunting Squad</></> Operator assigned to a Trading Post, order acquisition efficiency <@cc.vup>+20%</>"
     },
     "trade_ord_spd&limit&bd_000": {
       "name": "Lovable Felynes",
       "description": "When this Operator is assigned to a Trading Post, order acquisition efficiency <@cc.vup>+5%</>, order limit <@cc.vup>+2</>, plus an additional order acquisition efficiency <@cc.vup>+3%</> for every <$cc.bd_felyne><@cc.rem>Felvine</></>"
+    },
+    "trade_ord_spd&limit&bd_001": {
+      "name": "去吧！卡尔顿",
+      "description": "When this Operator is assigned to a Trading Post, order acquisition efficiency <@cc.vup>+20%</>"
+    },
+    "trade_ord_spd&limit&bd_002": {
+      "name": "去吧！卡尔顿们",
+      "description": "进驻贸易站时，订单获取效率<@cc.vup>+25%</>，同时每有1层<$cc.bd_a1_a2><@cc.rem>梦境</></>，则订单获取效率额外<@cc.vup>+3%</>"
     },
     "trade_ord_spd&meet_000": {
       "name": "New City Trade",
@@ -2674,7 +2705,7 @@
     },
     "trade_ord_wt&cost_004": {
       "name": "An Heiress's Eye",
-      "description": "When assigned to a Trading Post, <@cc.kw>slightly increases</> the chance of obtaining <@cc.kw>high-quality Pure Gold orders</> at the current Trading Post (chance scales with work duration), while morale consumed per hour <@cc.vup>-0.25</>"
+      "description": "When this Operator is assigned to a Trading Post, the chance of getting <@cc.kw>higher-yield Precious Metal orders</> is <@cc.kw>increased slightly</> (rate is influenced by length of work time), and Morale consumed per hour is reduced by <@cc.vup>-0.25</>"
     },
     "trade_ord_wt&cost_010": {
       "name": "Tailoring β",
@@ -2785,12 +2816,12 @@
       "description": "When this Operator is assigned to be the Trainer in the Training Room, <@cc.kw>Specialist</> and <@cc.kw>Vanguard</> Operators' Specialization training speed <@cc.vup>+30%</>"
     },
     "train_spd_doubleProf3_000": {
-      "name": "As the Mood Takes Me α",
-      "description": "When assigned as the Trainer in the Training Room, Specialization training speed of <@cc.kw>Guard</> and <@cc.kw>Sniper</> Operators <@cc.vup>+30%</>"
+      "name": "On a Whim α",
+      "description": "When this Operator is assigned to be the Trainer in the Training Room, <@cc.kw>Guard</> and <@cc.kw>Sniper</> Operators' Specialization training speed<@cc.vup>+30%</>"
     },
     "train_spd_doubleProf3_100": {
-      "name": "As the Mood Takes Me β",
-      "description": "When assigned as the Trainer in the Training Room, Specialization training speed of <@cc.kw>Guard</> and <@cc.kw>Sniper</> Operators <@cc.vup>+50%</>, and morale consumed per hour <@cc.vdown>+1</>"
+      "name": "On a Whim β",
+      "description": "When this Operator is assigned to be the Trainer in the Training Room, <@cc.kw>Guard</> and <@cc.kw>Sniper</> Operators' Specialization training speed <@cc.vup>+50%</>, Morale consumed per hour <@cc.vdown>+1</>"
     },
     "train_spd_doubleProf3_999": {
       "name": "Practical Multitasking",
@@ -3122,7 +3153,7 @@
     },
     "train_spd&profession3_190": {
       "name": "Supporter Specialization α",
-      "description": "When assigned as the Trainer in the Training Room, Specialization training speed of <@cc.kw>Supporter</> Operators <@cc.vup>+30%</>"
+      "description": "When this Operator is assigned to be the Trainer in the Training Room, <@cc.kw>Supporter</> Operators' Specialization training speed <@cc.vup>+30%</>"
     },
     "train_spd&profession3_191": {
       "name": "Fieldcraft: Guerrilla",
@@ -3482,7 +3513,7 @@
     },
     "workshop_formula_probability_301": {
       "name": "Overlooked Talent",
-      "description": "When assigned to the Workshop to process <@cc.kw>Chips</>, byproduct production rate <@cc.vup>+70%</>"
+      "description": "When this Operator is assigned to the Workshop to process <@cc.kw>Chips</>, the production rate of byproduct increases by <@cc.vup>70%</>"
     },
     "workshop_formula_probability_310": {
       "name": "Well-Trained",

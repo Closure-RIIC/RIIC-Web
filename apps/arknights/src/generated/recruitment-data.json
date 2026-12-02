@@ -1,7 +1,7 @@
 {
   "source": {
-    "repository": "https://github.com/arkntools/arknights-toolbox-data",
-    "commit": "e8236e81d6e5b1f4b0773729db00d63e76db659a"
+    "repository": "https://gitlab.com/arkntools/arknights-toolbox-data",
+    "commit": "ccf98d792bf18282743d7affc171656a01c29d8b"
   },
   "server": "cn",
   "tags": [
