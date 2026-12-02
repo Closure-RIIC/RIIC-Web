@@ -230,3 +230,69 @@ test("timed 'main_backup_24_24' rejects legacy or new auto_rotation outputs even
     /incomplete or mismatched rotation/,
   );
 });
+
+test("explicit auto shift_hours (e.g. [16, 8]) rejects silent [24, 24] fallback output", () => {
+  // 匹配 [16, 8] 放行
+  assert.doesNotThrow(() =>
+    assertCompleteSolverOutput(
+      makeValidPayload(
+        {
+          profile: "auto",
+          rotation_mode: "auto_rotation",
+          auto_rotation: { mode: "auto_rotation", timing: { shift_hours: [16, 8] } },
+          shifts: [
+            { index: 0, duration_hours: 16 },
+            { index: 1, duration_hours: 8 },
+          ],
+        },
+        2,
+        { rotation_mode: "auto_rotation" },
+      ),
+      { topology: "auto", shift_hours: [16, 8] },
+    ),
+  );
+
+  // 请求显式 auto [16, 8] 但 solver 返回 auto_rotation [24, 24] -> 必须拒绝
+  assert.throws(
+    () =>
+      assertCompleteSolverOutput(
+        makeValidPayload(
+          {
+            profile: "auto",
+            rotation_mode: "auto_rotation",
+            auto_rotation: { mode: "auto_rotation", timing: { shift_hours: [24, 24] } },
+            shifts: [
+              { index: 0, duration_hours: 24 },
+              { index: 1, duration_hours: 24 },
+            ],
+          },
+          2,
+          { rotation_mode: "auto_rotation" },
+        ),
+        { topology: "auto", shift_hours: [16, 8] },
+      ),
+    /incomplete or mismatched rotation/,
+  );
+
+  // 请求 bare "auto" 但返回 [16, 8] -> 必须拒绝
+  assert.throws(
+    () =>
+      assertCompleteSolverOutput(
+        makeValidPayload(
+          {
+            profile: "auto",
+            rotation_mode: "auto_rotation",
+            auto_rotation: { mode: "auto_rotation", timing: { shift_hours: [16, 8] } },
+            shifts: [
+              { index: 0, duration_hours: 16 },
+              { index: 1, duration_hours: 8 },
+            ],
+          },
+          2,
+          { rotation_mode: "auto_rotation" },
+        ),
+        "auto",
+      ),
+    /incomplete or mismatched rotation/,
+  );
+});

@@ -39,11 +39,21 @@ test("every solver or planning input dimension invalidates the shared cache key"
     { ...base, sourceType: "skland" },
     { ...base, rotation: "abc_12_12_12" },
     { ...base, fiammettaEnable: true },
+    { ...base, supportCombinationsEnable: true },
+    { ...base, dataFingerprint: "data-fp-v2" },
     { ...base, solverExecutableSha256: "b".repeat(64) },
     { ...base, protocolVersion: 2 },
     { ...base, planSchemaVersion: 4 },
   ];
   for (const variant of variants) assert.notEqual(stablePlanCacheHmac(key, variant), original);
+
+  const autoBare = stablePlanCacheHmac(key, { ...base, rotation: "auto" });
+  const auto24 = stablePlanCacheHmac(key, { ...base, rotation: { topology: "auto", shift_hours: [24, 24] } });
+  const auto168 = stablePlanCacheHmac(key, { ...base, rotation: { topology: "auto", shift_hours: [16, 8] } });
+  const mainBackup24 = stablePlanCacheHmac(key, { ...base, rotation: "main_backup_24_24" });
+  assert.notEqual(autoBare, auto168);
+  assert.notEqual(auto24, mainBackup24);
+  assert.notEqual(auto168, mainBackup24);
 });
 
 test("solver-effective input removes unowned, duplicate, and unsupported Amiya variants deterministically", () => {

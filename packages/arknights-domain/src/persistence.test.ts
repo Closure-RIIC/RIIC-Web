@@ -7,6 +7,7 @@ import {
   applyLocalLayoutPatch,
   clearLocalProductData,
   loadPersistedSession,
+  normalizePersistedPlanData,
   persistSession,
   SESSION_KEY_V2,
   SESSION_KEY_V3,
@@ -459,4 +460,21 @@ test("clear removes all session generations and product preferences", () => {
   [SESSION_KEY_V2, SESSION_KEY_V3, SESSION_KEY_V4, SESSION_KEY_V5, TELEMETRY_SESSION_STORAGE_KEY, "onboarding"].forEach((key) => storage.setItem(key, "1"));
   clearLocalProductData(storage, ["onboarding"]);
   assert.equal(storage.values.size, 0);
+});
+
+test("unknown rotation keys never silently fall back to abc_12_6_6 while custom_zb_* and auto_* are preserved", () => {
+  const basePayload = resultWithShifts(2);
+  delete (basePayload.profile as Record<string, unknown>).rotation_profile;
+  delete (basePayload.rotation as Record<string, unknown>).profile;
+
+  const customResult = normalizePersistedPlanData(structuredClone(basePayload), "custom_zb_16_8");
+  assert.equal(customResult?.rotation.profile, "generic_main_backup");
+  assert.notEqual(customResult?.rotation.profile, "abc_12_6_6");
+
+  const autoResult = normalizePersistedPlanData(structuredClone(basePayload), "auto_16_8");
+  assert.equal(autoResult?.rotation.profile, "auto");
+  assert.notEqual(autoResult?.rotation.profile, "abc_12_6_6");
+
+  const invalidResult = normalizePersistedPlanData(structuredClone(basePayload), "not_a_real_profile");
+  assert.equal(invalidResult, null);
 });

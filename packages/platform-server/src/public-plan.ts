@@ -7,9 +7,13 @@ import type {
   RotationJson,
   UserProfile,
 } from "@riic/arknights-domain/types";
+import type {
+  ManualEvaluateResponse,
+  MoodSimulateResponse,
+} from "@riic/contracts/solver-http";
 import { stripInternalFields } from "@riic/arknights-domain/internal-field-safety";
 import { sanitizeMaaJson } from "@riic/arknights-domain/maa-safety";
-import { DEFAULT_ROTATION_PROFILE } from "@riic/arknights-domain/rotation-settings";
+import { DEFAULT_ROTATION_PROFILE, decodeRotationKey } from "@riic/arknights-domain/rotation-settings";
 import { isDebugToolsEnabled, PublicApiError } from "./api-contract.ts";
 import { normalizeRotationResult, rotationFallbackProfile } from "@riic/arknights-domain/rotation-result";
 import { parseTrainingAdviceReport } from "@riic/arknights-domain/training-advice-contract";
@@ -90,8 +94,12 @@ function sanitizePublicDebugBundle(
 }
 
 export function toPublicPlanData(
-  result: PlanApiResponse,
-  input: { layoutLabel: string; sourceName: string; layout?: BaseBlueprint },
+  result: PlanApiResponse & {
+    rotation_mode?: RotationJson["rotation_mode"];
+    daily_is_estimate?: boolean;
+    maa_execution_complete?: boolean;
+  },
+  input: { layoutLabel: string; sourceName: string; layout?: BaseBlueprint; rotationKey?: string },
   requestId: string,
   options: PublicPlanOptions = {}
 ): PublicPlanData {
@@ -124,10 +132,32 @@ export function toPublicPlanData(
     }
   }
 
+  const decodedKey = input.rotationKey ? decodeRotationKey(input.rotationKey) : null;
+  const fallbackDurations = decodedKey && typeof decodedKey !== "string" ? [...decodedKey.shift_hours] : undefined;
+  const requestedProfile = decodedKey === "auto" || (decodedKey && typeof decodedKey !== "string" && decodedKey.topology === "auto")
+    ? "auto"
+    : typeof decodedKey === "string"
+      ? decodedKey
+      : undefined;
+  const rawRotationSource = result.rotationJson as unknown as Record<string, unknown>;
+  const enrichedRotationSource = {
+    ...rawRotationSource,
+    ...(rawRotationSource.rotation_mode === undefined && result.rotation_mode !== undefined
+      ? { rotation_mode: result.rotation_mode }
+      : {}),
+    ...(rawRotationSource.daily_is_estimate === undefined && result.daily_is_estimate !== undefined
+      ? { daily_is_estimate: result.daily_is_estimate }
+      : {}),
+    ...(rawRotationSource.maa_execution_complete === undefined && result.maa_execution_complete !== undefined
+      ? { maa_execution_complete: result.maa_execution_complete }
+      : {}),
+  };
+
   const normalizedRotation = normalizeRotationResult({
-    source: result.rotationJson as RotationJson,
+    source: enrichedRotationSource,
     profile: result.profileJson,
-    fallbackProfile: rotationFallbackProfile(result.profileJson, DEFAULT_ROTATION_PROFILE),
+    fallbackProfile: requestedProfile ?? rotationFallbackProfile(result.profileJson, DEFAULT_ROTATION_PROFILE),
+    fallbackDurations,
   });
   if (input.layout && normalizedRotation.daily.production) {
     normalizedRotation.daily.production.equivalent_gold = equivalentGoldForRotation(normalizedRotation);
@@ -159,4 +189,45 @@ export function toPublicPlanData(
     };
   }
   return data;
+}
+
+export function toPublicManualEvaluateData(response: ManualEvaluateResponse): ManualEvaluateResponse {
+  const sanitized = stripSolverDiagnostics(stripInternalFields(structuredClone(response)));
+  return {
+    daily: sanitized.daily,
+    drone_accounting: sanitized.drone_accounting,
+    effective_dorm_locks: Array.isArray(sanitized.effective_dorm_locks) ? [...sanitized.effective_dorm_locks] : [],
+    elapsed_ms: safeDuration(sanitized.elapsed_ms),
+    maa_lossy_notes: Array.isArray(sanitized.maa_lossy_notes) ? [...sanitized.maa_lossy_notes] : [],
+    maa_plan: sanitizeMaaJson(response.maa_plan as unknown as MaaJson) as unknown as ManualEvaluateResponse["maa_plan"],
+    ...(Array.isArray(response.maa_plans_by_cycle)
+      ? {
+          maa_plans_by_cycle: response.maa_plans_by_cycle.map(
+            (plan) => sanitizeMaaJson(plan as unknown as MaaJson) as unknown as ManualEvaluateResponse["maa_plan"],
+          ),
+        }
+      : {}),
+    mode: sanitized.mode,
+    rooms_by_shift: sanitized.rooms_by_shift,
+    shifts: sanitized.shifts,
+    warnings: Array.isArray(sanitized.warnings) ? sanitized.warnings : [],
+  };
+}
+
+export function toPublicMoodSimulateData(response: MoodSimulateResponse): MoodSimulateResponse {
+  const sanitized = stripSolverDiagnostics(stripInternalFields(structuredClone(response)));
+  return {
+    breakpoints: sanitized.breakpoints,
+    cycle_ends: sanitized.cycle_ends,
+    effective_dorm_locks: Array.isArray(sanitized.effective_dorm_locks) ? [...sanitized.effective_dorm_locks] : [],
+    elapsed_ms: safeDuration(sanitized.elapsed_ms),
+    events: sanitized.events,
+    idle_candidates: sanitized.idle_candidates,
+    input_version: sanitized.input_version,
+    names: sanitized.names,
+    points: sanitized.points,
+    segments: sanitized.segments,
+    total_hours: sanitized.total_hours,
+    warnings: Array.isArray(sanitized.warnings) ? sanitized.warnings : [],
+  };
 }

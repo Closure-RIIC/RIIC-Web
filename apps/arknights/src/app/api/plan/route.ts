@@ -18,7 +18,7 @@ import {
   successResponse,
 } from "@riic/platform-server/api-contract";
 import { safeDisplayName, toPublicPlanData } from "@riic/platform-server/public-plan";
-import { encodeRotationKey, isRotationProfile } from "@riic/arknights-domain/rotation-settings";
+import { encodeRotationKey, isRotationTiming } from "@riic/arknights-domain/rotation-settings";
 import type { RotationTiming } from "@riic/arknights-domain/types";
 import type { BaseBlueprint, OperBoxEntry, PublicPlanData, SavedPlanCalculationContext } from "@riic/arknights-domain/types";
 import { activeSklandAccount, readSklandAccountStore } from "@riic/platform-server/skland/http";
@@ -106,6 +106,7 @@ export async function POST(request: Request) {
       rotation?: unknown;
       boxSource?: unknown;
       fiammetta_enable?: unknown;
+      supportCombinationsEnable?: unknown;
     };
     let websiteUserId: string | null = null;
     let websiteAccountClass: "new" | "established" | null = null;
@@ -146,17 +147,6 @@ export async function POST(request: Request) {
         }],
       });
     }
-/** v7 自定义时长：{ topology, shift_hours }，班次数由拓扑决定。 */
-function isRotationTiming(value: unknown): value is RotationTiming {
-  if (typeof value === "string") return isRotationProfile(value);
-  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
-  const record = value as { topology?: unknown; shift_hours?: unknown };
-  const expected = record.topology === "main_backup" ? 2 : record.topology === "abc" ? 3 : null;
-  if (expected === null) return false;
-  if (!Array.isArray(record.shift_hours) || record.shift_hours.length !== expected) return false;
-  return record.shift_hours.every((hour) => typeof hour === "number" && Number.isFinite(hour) && hour > 0);
-}
-
     let rotation: RotationTiming = "abc_12_6_6";
     if (body.rotation !== undefined) {
       if (!isRotationTiming(body.rotation)) {
@@ -170,6 +160,16 @@ function isRotationTiming(value: unknown): value is RotationTiming {
       }
       rotation = body.rotation;
     }
+    if (body.supportCombinationsEnable !== undefined && typeof body.supportCombinationsEnable !== "boolean") {
+      throw new PublicApiError("AIC-REQ-1001", {
+        fieldErrors: [{
+          path: "supportCombinationsEnable",
+          code: "invalid_support_combinations_enable",
+          message: "supportCombinationsEnable 必须是布尔值。",
+        }],
+      });
+    }
+    const supportCombinationsEnable = body.supportCombinationsEnable === true;
     const fiammettaEnable = normalizeFiammettaEnable(body.fiammetta_enable);
     // 自定义时长没有 named profile 语义，菲亚兼容性只对 named profile 检查。
     if (typeof rotation === "string") assertFiammettaEnableCompatible(fiammettaEnable, rotation);
@@ -246,6 +246,7 @@ function isRotationTiming(value: unknown): value is RotationTiming {
           sourceName,
           rotation: rotationKey,
           fiammettaEnable,
+          supportCombinationsEnable,
           solver: cacheSolver,
         });
         if (cache.kind === "hit") {
@@ -291,10 +292,18 @@ function isRotationTiming(value: unknown): value is RotationTiming {
     } else {
       release = acquirePlanSlot({ ip, accountId: websiteUserId, accountClass: websiteAccountClass });
     }
-    runResult = await runPlan({ layout: body.layout, operbox, sourceName, rotation, fiammettaEnable, dataOwnerTag });
+    runResult = await runPlan({
+      layout: body.layout,
+      operbox,
+      sourceName,
+      rotation,
+      fiammettaEnable,
+      supportCombinationsEnable,
+      dataOwnerTag,
+    });
     const publicResult = toPublicPlanData(
       runResult,
-      { layoutLabel: body.layout.template, sourceName, layout: body.layout },
+      { layoutLabel: body.layout.template, sourceName, layout: body.layout, rotationKey },
       requestId,
       { includeDebug }
     );

@@ -9,6 +9,8 @@ export type StablePlanCacheKeyInput = {
   sourceName: string;
   rotation: string;
   fiammettaEnable: boolean;
+  supportCombinationsEnable?: boolean;
+  dataFingerprint?: string | null;
   solverExecutableSha256: string;
   protocolVersion: number;
   planSchemaVersion: number;
@@ -27,5 +29,10 @@ function canonical(value: unknown): string {
 
 export function stablePlanCacheHmac(key: Buffer, input: StablePlanCacheKeyInput): string {
   if (key.byteLength < 32) throw new Error("Plan cache HMAC key must contain at least 32 bytes.");
-  return createHmac("sha256", key).update(canonical(input)).digest("hex");
+  const normalized: StablePlanCacheKeyInput = {
+    ...input,
+    supportCombinationsEnable: input.supportCombinationsEnable === true,
+    dataFingerprint: typeof input.dataFingerprint === "string" ? input.dataFingerprint : "",
+  };
+  return createHmac("sha256", key).update(canonical(normalized)).digest("hex");
 }

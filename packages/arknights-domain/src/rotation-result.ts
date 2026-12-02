@@ -1,3 +1,4 @@
+import type { ContractAutoRotationMetadata, ContractRotationMode } from "@riic/contracts/solver-http";
 import { normalizeServeRoomEfficiency } from "./efficiency.ts";
 import { isRotationProfile, rotationOption } from "./rotation-settings.ts";
 import type {
@@ -171,34 +172,116 @@ function profileRotation(profile: unknown): JsonRecord {
   return isObject(profile) && isObject(profile.rotation) ? profile.rotation : {};
 }
 
+function normalizedAutoRotation(value: unknown): ContractAutoRotationMetadata | null | undefined {
+  if (value === null) return null;
+  if (!isObject(value)) return undefined;
+  if (typeof value.mode !== "string") return undefined;
+  const timingObj = isObject(value.timing) ? value.timing : null;
+  const rawShiftHours = timingObj && Array.isArray(timingObj.shift_hours) ? timingObj.shift_hours : null;
+  const shiftHours: [number, number] = rawShiftHours && rawShiftHours.length === 2
+    && finiteNumber(rawShiftHours[0]) !== undefined && finiteNumber(rawShiftHours[1]) !== undefined
+    ? [Number(rawShiftHours[0]), Number(rawShiftHours[1])]
+    : [24, 24];
+  const constantDormSupport: [string, string[]][] = Array.isArray(value.constant_dorm_support)
+    ? value.constant_dorm_support
+      .filter((entry): entry is [string, unknown[]] => Array.isArray(entry) && typeof entry[0] === "string" && Array.isArray(entry[1]))
+      .map(([roomId, ops]) => [roomId, ops.filter((op): op is string => typeof op === "string")])
+    : [];
+  const rooms = Array.isArray(value.rooms)
+    ? value.rooms
+      .filter(isObject)
+      .filter((room) => typeof room.room_id === "string" && typeof room.facility === "string")
+      .map((room) => ({
+        room_id: room.room_id as string,
+        facility: room.facility as ContractAutoRotationMetadata["rooms"][number]["facility"],
+        main: (room.main ?? null) as ContractAutoRotationMetadata["rooms"][number]["main"],
+        main_complete: Boolean(room.main_complete),
+        main_missing_seats: finiteNumber(room.main_missing_seats) ?? 0,
+        backup: (room.backup ?? null) as ContractAutoRotationMetadata["rooms"][number]["backup"],
+        backup_complete: Boolean(room.backup_complete),
+        backup_missing_seats: finiteNumber(room.backup_missing_seats) ?? 0,
+      }))
+    : [];
+  return {
+    assignment_plans: Array.isArray(value.assignment_plans)
+      ? value.assignment_plans as ContractAutoRotationMetadata["assignment_plans"]
+      : [],
+    complete: Boolean(value.complete),
+    constant_dorm_support: constantDormSupport,
+    fiammetta: (value.fiammetta ?? null) as ContractAutoRotationMetadata["fiammetta"],
+    maa_execution_complete: Boolean(value.maa_execution_complete),
+    mode: value.mode,
+    rooms,
+    timing: { shift_hours: shiftHours },
+  };
+}
+
+function normalizedWarnings(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  return value.filter((item): item is string => typeof item === "string");
+}
+
+function normalizedRotationMode(value: unknown, autoRotation: ContractAutoRotationMetadata | null | undefined): ContractRotationMode | undefined {
+  if (value === "auto_rotation" || value === "timed") return value;
+  if (autoRotation?.mode === "auto_rotation") return "auto_rotation";
+  return undefined;
+}
+
 export function normalizeRotationResult({
   source,
   shifts,
   profile,
   fallbackProfile,
+  fallbackDurations: explicitFallbackDurations,
 }: {
   source: unknown;
   shifts?: unknown[];
   profile?: unknown;
   fallbackProfile: RotationProfile;
+  fallbackDurations?: number[];
 }): RotationJson {
   const rotation = isObject(source) ? source : {};
   const daily = isObject(rotation.daily) ? rotation.daily : {};
   const profileDaily = profileRotation(profile);
-  const rotationProfile = isRotationProfile(rotation.profile)
+  const autoRotation = normalizedAutoRotation(rotation.auto_rotation);
+  const rotationMode = normalizedRotationMode(rotation.rotation_mode, autoRotation);
+  const rawProfile = isRotationProfile(rotation.profile)
     ? rotation.profile
     : isRotationProfile(rotation.rotation)
       ? rotation.rotation
       : isObject(profile) && isRotationProfile(profile.rotation_profile)
         ? profile.rotation_profile
         : fallbackProfile;
+  // auto_rotation 模式下绝不对外暴露或折叠成定时 main_backup_24_24。
+  const rotationProfile: RotationProfile = rotationMode === "auto_rotation" && rawProfile === "main_backup_24_24"
+    ? "auto"
+    : rawProfile;
   const rawShifts = shifts ?? (Array.isArray(rotation.shifts) ? rotation.shifts : []);
-  const fallbackDurations = rotationOption(rotationProfile).durations;
+  const fallbackDurations = explicitFallbackDurations?.length
+    ? explicitFallbackDurations
+    : rotationOption(rotationProfile).durations;
   const production = normalizedDailyProduction(daily.production);
   const droneProduction = normalizedDroneProduction(daily.drone_production);
+  const warnings = normalizedWarnings(rotation.warnings);
+  const dailyIsEstimate = typeof rotation.daily_is_estimate === "boolean"
+    ? rotation.daily_is_estimate
+    : undefined;
+  const maaExecutionComplete = typeof rotation.maa_execution_complete === "boolean"
+    ? rotation.maa_execution_complete
+    : autoRotation
+      ? autoRotation.maa_execution_complete
+      : undefined;
 
-  return {
+  const normalized: RotationJson & {
+    daily_is_estimate?: boolean;
+    maa_execution_complete?: boolean;
+  } = {
     profile: rotationProfile,
+    ...(rotationMode !== undefined ? { rotation_mode: rotationMode } : {}),
+    ...(autoRotation !== undefined ? { auto_rotation: autoRotation } : {}),
+    ...(warnings !== undefined ? { warnings } : {}),
+    ...(dailyIsEstimate !== undefined ? { daily_is_estimate: dailyIsEstimate } : {}),
+    ...(maaExecutionComplete !== undefined ? { maa_execution_complete: maaExecutionComplete } : {}),
     shifts: rawShifts.map((shift, index) => normalizedShift(
       shift,
       index,
@@ -228,6 +311,7 @@ export function normalizeRotationResult({
       ...(droneProduction ? { drone_production: droneProduction } : {}),
     },
   };
+  return normalized;
 }
 
 export function rotationFallbackProfile(profile: UserProfile | undefined, fallback: RotationProfile): RotationProfile {

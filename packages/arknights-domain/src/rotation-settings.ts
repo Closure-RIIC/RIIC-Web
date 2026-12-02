@@ -146,6 +146,23 @@ export function validateCustomRotation(value: CustomRotation): CustomRotationPro
   return null;
 }
 
+/**
+ * 校验请求里的 `options.rotation`：named profile，或 `{ topology, shift_hours }`（含 `auto`）。
+ */
+export function isRotationTiming(value: unknown): value is RotationTiming {
+  if (typeof value === "string") return isRotationProfile(value);
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  const record = value as { topology?: unknown; shift_hours?: unknown };
+  const expected = record.topology === "main_backup" || record.topology === "auto"
+    ? 2
+    : record.topology === "abc"
+      ? 3
+      : null;
+  if (expected === null) return false;
+  if (!Array.isArray(record.shift_hours) || record.shift_hours.length !== expected) return false;
+  return record.shift_hours.every((hour) => typeof hour === "number" && Number.isFinite(hour) && hour > 0);
+}
+
 /** 自定义设置 → `plan.compute` 的 `options.rotation`。 */
 export function toRotationTiming(value: CustomRotation): RotationTiming {
   if (value.topology === "main_backup") {

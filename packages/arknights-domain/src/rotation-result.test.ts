@@ -182,3 +182,34 @@ test("partial, negative, or non-finite solver production is omitted instead of b
     assert.equal(rotation.daily.production, undefined);
   }
 });
+
+test("auto_rotation 24/24 never collapses to main_backup_24_24 and preserves warnings + solve flags", () => {
+  const rotation = normalizeRotationResult({
+    source: {
+      profile: "auto",
+      rotation_mode: "auto_rotation",
+      auto_rotation: {
+        mode: "auto_rotation",
+        timing: { shift_hours: [24, 24] },
+      },
+      daily_is_estimate: true,
+      maa_execution_complete: false,
+      warnings: ["自动轮换估算告警", "基建无人机未分配完"],
+      shifts: [
+        { index: 0, duration_hours: 24 },
+        { index: 1, duration_hours: 24 },
+      ],
+      daily: { trade: 1.5, manufacture: 4.5, power: 2 },
+    },
+    fallbackProfile: "auto",
+    fallbackDurations: [24, 24],
+  });
+
+  assert.equal(rotation.profile, "auto");
+  assert.notEqual(rotation.profile, "main_backup_24_24");
+  assert.equal(rotation.rotation_mode, "auto_rotation");
+  assert.equal(rotation.auto_rotation?.mode, "auto_rotation");
+  assert.equal(rotation.daily_is_estimate, true);
+  assert.equal(rotation.maa_execution_complete, false);
+  assert.deepEqual(rotation.warnings, ["自动轮换估算告警", "基建无人机未分配完"]);
+});

@@ -14,7 +14,6 @@ import { parseTrainingRoomSchedule } from "./training-room-contract.ts";
 import { sanitizeMaaJson } from "./maa-safety.ts";
 import {
   DEFAULT_CUSTOM_ROTATION,
-  DEFAULT_ROTATION_PROFILE,
   ROTATION_TOPOLOGY_SHIFTS,
   decodeRotationKey,
   isRotationProfile,
@@ -122,6 +121,39 @@ function validOperbox(value: unknown): value is OperBoxEntry[] {
     );
 }
 
+function resolveFallbackRotation(
+  fallbackProfile: RotationProfile | string,
+  rotation: Record<string, unknown>,
+  profile: Record<string, unknown>,
+): { profile: RotationProfile; durations?: number[] } | null {
+  if (isRotationProfile(fallbackProfile)) {
+    return { profile: fallbackProfile };
+  }
+  const decoded = typeof fallbackProfile === "string" ? decodeRotationKey(fallbackProfile) : null;
+  if (decoded && typeof decoded !== "string") {
+    if (decoded.topology === "auto") {
+      return { profile: "auto", durations: [...decoded.shift_hours] };
+    }
+    if (decoded.topology === "main_backup") {
+      return { profile: "generic_main_backup", durations: [...decoded.shift_hours] };
+    }
+    return { profile: "generic_abc", durations: [...decoded.shift_hours] };
+  }
+  if (isRotationProfile(rotation.profile)) {
+    return { profile: rotation.profile };
+  }
+  if (isRotationProfile(rotation.rotation)) {
+    return { profile: rotation.rotation };
+  }
+  if (isRotationProfile(profile.rotation_profile)) {
+    return { profile: profile.rotation_profile };
+  }
+  if (rotation.rotation_mode === "auto_rotation") {
+    return { profile: "auto" };
+  }
+  return null;
+}
+
 export function normalizePersistedPlanData(
   value: unknown,
   fallbackProfile: RotationProfile | string,
@@ -133,6 +165,9 @@ export function normalizePersistedPlanData(
   const rotation = value.rotation ?? value.rotationJson;
   if (!isObject(profile) || !isObject(maa) || !isObject(rotation)) return null;
   if (!Array.isArray(maa.plans) || !Array.isArray(rotation.shifts)) return null;
+
+  const resolvedFallback = resolveFallbackRotation(fallbackProfile, rotation, profile as unknown as Record<string, unknown>);
+  if (!resolvedFallback) return null;
 
   let trainingAdvice: PublicPlanData["trainingAdvice"];
   if (value.trainingAdvice !== undefined) {
@@ -158,8 +193,8 @@ export function normalizePersistedPlanData(
     rotation: normalizeRotationResult({
       source: rotation,
       profile,
-      // 自定义时长的编码没有 named profile 语义，兜底用默认 profile。
-      fallbackProfile: isRotationProfile(fallbackProfile) ? fallbackProfile : DEFAULT_ROTATION_PROFILE,
+      fallbackProfile: resolvedFallback.profile,
+      fallbackDurations: resolvedFallback.durations,
     }),
     ...(trainingRoom ? { trainingRoom } : {}),
     ...(trainingAdvice ? { trainingAdvice } : {}),

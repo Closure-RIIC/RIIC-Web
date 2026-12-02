@@ -51,6 +51,29 @@ function isNonEmptyDirectory(directory: string) {
   }
 }
 
+export function resolveSolverBackendUrl(
+  configuredSolverUrl = process.env.INFRA_SOLVER_URL,
+): string | null {
+  const configured = configuredSolverUrl?.trim();
+  if (!configured) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(configured);
+  } catch (cause) {
+    throw new Error(`INFRA_SOLVER_URL is not a valid URL: ${configured}`, { cause });
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error(`INFRA_SOLVER_URL must use http or https protocol: ${configured}`);
+  }
+  return parsed.toString().replace(/\/+$/, "");
+}
+
+export function isHttpSolverBackendConfigured(
+  configuredSolverUrl = process.env.INFRA_SOLVER_URL,
+): boolean {
+  return Boolean(resolveSolverBackendUrl(configuredSolverUrl));
+}
+
 export function resolveRuntimeDataDir(cliPath: string, configuredDataDir = process.env.ARKNIGHTS_INFRA_DATA_DIR) {
   const configured = configuredDataDir?.trim();
   if (configured) {

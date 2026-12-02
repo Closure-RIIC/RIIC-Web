@@ -5,6 +5,13 @@ import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 
 import type {
+  ManualEvaluateRequest,
+  ManualEvaluateResponse,
+  MoodSimulateRequest,
+  MoodSimulateResponse,
+  SolveResponse,
+} from "@riic/contracts/solver-http";
+import type {
   AdminReproductionData,
   AdminReproductionUnavailableReason,
   BaseBlueprint,
@@ -37,15 +44,22 @@ import {
 } from "./plan-protocol";
 import { normalizeRotationResult } from "@riic/arknights-domain/rotation-result";
 import { parseShiftFile } from "./shift-parser";
-import { DEFAULT_ROTATION_PROFILE, encodeRotationKey, isRotationProfile } from "@riic/arknights-domain/rotation-settings";
+import { decodeRotationKey, encodeRotationKey, isRotationTiming } from "@riic/arknights-domain/rotation-settings";
 import {
   isLegacySklandRunDirectoryName,
   isPrivateStorageChild,
   isSafePrivateStorageRoot,
 } from "./private-storage";
-import { resolveInfraCoreRoot, resolveRuntimeDataDir, selectCliCandidates } from "./runtime-data";
+import {
+  isHttpSolverBackendConfigured,
+  resolveInfraCoreRoot,
+  resolveRuntimeDataDir,
+  resolveSolverBackendUrl,
+  selectCliCandidates,
+} from "./runtime-data";
 import {
   deleteExpiredBusinessRecords,
+  findPlanRunRecord,
   queryBusinessRecords,
   recordFeedbackIfEnabled,
   updatePlanRunArtifactBestEffort,
@@ -66,31 +80,23 @@ import { verifySolverFallbackConfig, runWithSolverFallback, withinSolverDeadline
 import { assertCompleteSolverOutput } from "./solver-output-contract.ts";
 import { toPublicPlanData } from "./public-plan.ts";
 import { makeDiagnostic, persistDiagnostic } from "./request-diagnostics.ts";
+import { createSolverHttpClient, SolverHttpError } from "./solver-http-client.ts";
+
+export type PlanCacheSolverIdentity = SolverObservation & {
+  data_fingerprint?: string | null;
+};
 
 type PlanRequestBody = {
   layout: BaseBlueprint;
   operbox: OperBoxEntry[];
   sourceName?: string | null;
-  /** named profile，或 v7 的 { topology, shift_hours } 自定义时长。 */
+  /** named profile，或 v7/v8 的 { topology, shift_hours } 自定义/自动时长。 */
   rotation: RotationTiming;
   fiammettaEnable?: boolean;
   /** 受控组合主动补挂件；缺省 false。 */
   supportCombinationsEnable?: boolean;
   dataOwnerTag?: string | null;
 };
-
-/**
- * v7 自定义时长的形状校验：{ topology, shift_hours }，班次数由拓扑决定。
- * 周期组合的业务合法性由前端保证，这里只挡住结构错误的请求。
- */
-function isCustomRotationTiming(value: unknown): value is RotationTiming {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
-  const record = value as { topology?: unknown; shift_hours?: unknown };
-  const expected = record.topology === "main_backup" ? 2 : record.topology === "abc" ? 3 : null;
-  if (expected === null) return false;
-  if (!Array.isArray(record.shift_hours) || record.shift_hours.length !== expected) return false;
-  return record.shift_hours.every((hour) => typeof hour === "number" && Number.isFinite(hour) && hour > 0);
-}
 
 const repoRoot = path.resolve(/* turbopackIgnore: true */ process.cwd());
 const bundledCliRoot = path.join(repoRoot, "bin");
@@ -112,8 +118,8 @@ const PLAN_ARTIFACT_FINALIZER_RETRY_MS = [1_000, 5_000, 30_000] as const;
 const PLAN_ARTIFACT_FINALIZER_SLOW_RETRY_MS = 5 * 60_000;
 const PLAN_ARTIFACT_MISSING_RUN_GRACE_MS = 10 * 60_000;
 const legacySklandPurgeMarker = path.join(storageRoot, ".skland-legacy-purge-v1.json");
-let cachedPlanCacheSolverIdentity: { value: SolverObservation | null; expiresAt: number } | null = null;
-let planCacheSolverIdentityTask: Promise<SolverObservation | null> | null = null;
+let cachedPlanCacheSolverIdentity: { value: PlanCacheSolverIdentity | null; expiresAt: number } | null = null;
+let planCacheSolverIdentityTask: Promise<PlanCacheSolverIdentity | null> | null = null;
 
 type PlanArtifactFinalizerState = {
   queue: Array<{
@@ -301,12 +307,15 @@ function assertPlanBody(body: unknown): asserts body is PlanRequestBody {
   if (!Array.isArray(body.operbox) || body.operbox.length === 0) {
     throw new Error("请求缺少非空 operbox 数组。");
   }
-  // named profile，或 v7 的 { topology, shift_hours } 自定义时长。
-  if (!isRotationProfile(body.rotation) && !isCustomRotationTiming(body.rotation)) {
+  // named profile，或 v7/v8 的 { topology, shift_hours } 自定义/自动时长。
+  if (!isRotationTiming(body.rotation)) {
     throw new Error("请求缺少受支持的 rotation 参数。");
   }
   if (body.fiammettaEnable != null && typeof body.fiammettaEnable !== "boolean") {
     throw new Error("请求的 fiammetta_enable 参数无效。");
+  }
+  if (body.supportCombinationsEnable != null && typeof body.supportCombinationsEnable !== "boolean") {
+    throw new Error("请求的 support_combinations_enable 参数无效。");
   }
   if (body.dataOwnerTag != null && (typeof body.dataOwnerTag !== "string" || !/^[a-f0-9]{64}$/.test(body.dataOwnerTag))) {
     throw new Error("内部数据归属标识无效。");
@@ -981,9 +990,90 @@ function getFallbackServeClient(lane: number, config: SolverFallbackConfig) {
   return client;
 }
 
+function httpCapabilitySummary(capabilities: Awaited<ReturnType<ReturnType<typeof createSolverHttpClient>["capabilities"]>>) {
+  const protocolVersion = capabilities.protocol_version;
+  const supportedSchemaVersions = Array.isArray(capabilities.supported_plan_schema_versions)
+    ? capabilities.supported_plan_schema_versions.filter((version): version is number => Number.isInteger(version))
+    : [];
+  const schemaVersion = supportedSchemaVersions.includes(PLAN_SCHEMA_VERSION)
+    ? PLAN_SCHEMA_VERSION
+    : supportedSchemaVersions[0] ?? null;
+  const solverExecutableSha256 = /^[0-9a-f]{64}$/.test(capabilities.solver_executable_sha256)
+    ? capabilities.solver_executable_sha256
+    : null;
+  let supported = true;
+  let reason: string | null = null;
+  if (protocolVersion !== PLAN_PROTOCOL_VERSION) {
+    supported = false;
+    reason = `protocol_version 需要 ${PLAN_PROTOCOL_VERSION}，当前为 ${protocolVersion}`;
+  } else if (!supportedSchemaVersions.includes(PLAN_SCHEMA_VERSION)) {
+    supported = false;
+    reason = `plan_schema_version 需要支持 ${PLAN_SCHEMA_VERSION}，当前支持 ${
+      supportedSchemaVersions.length ? supportedSchemaVersions.join(", ") : "缺失"
+    }`;
+  }
+  const planCompute: PlanComputeCapability = {
+    supported,
+    protocolVersion,
+    schemaVersion,
+    supportedSchemaVersions,
+    contractSha256: null,
+    solverExecutableSha256,
+    reason,
+  };
+  const observation: PlanCacheSolverIdentity = {
+    ...createSolverObservation(planCompute, new Date().toISOString()),
+    data_fingerprint: capabilities.data_fingerprint,
+  };
+  return { planCompute, observation };
+}
+
+function mapSolverHttpErrorToPublicApiError(error: unknown): PublicApiError {
+  if (error instanceof PublicApiError) return error;
+  if (error instanceof SolverHttpError) {
+    if (error.status === 504 || error.code === "TIMEOUT") {
+      return new PublicApiError("AIC-PLAN-3003", { cause: error });
+    }
+    if (error.status === 429) {
+      return new PublicApiError("AIC-PLAN-3002", { cause: error });
+    }
+    if (error.status === 400 || error.status === 422) {
+      return new PublicApiError("AIC-REQ-1001", { message: error.message, cause: error });
+    }
+    if (error.status === 503 || error.code === "BACKEND_UNAVAILABLE" || error.code === "BACKEND_UNCONFIGURED") {
+      return new PublicApiError("AIC-PLAN-3001", { cause: error });
+    }
+    return new PublicApiError("AIC-PLAN-3004", { cause: error });
+  }
+  return new PublicApiError("AIC-PLAN-3001", { cause: error });
+}
+
 export async function warmPlanServeLane(serveLane: number): Promise<void> {
   if (!Number.isSafeInteger(serveLane) || serveLane < 0) {
     throw new Error("Plan solver lane must be a non-negative integer.");
+  }
+  if (isHttpSolverBackendConfigured()) {
+    const httpClient = createSolverHttpClient({ defaultTimeoutMs: timeoutMs });
+    const [healthz, capabilities] = await Promise.all([
+      httpClient.healthz(),
+      httpClient.capabilities(),
+    ]);
+    if (!healthz.ok) {
+      throw new Error("HTTP solver backend /healthz reported not ok.");
+    }
+    const { planCompute, observation } = httpCapabilitySummary(capabilities);
+    const readiness = inspectSolverDeploymentReadiness(
+      planCompute,
+      process.env.INFRA_CLI_EXPECTED_SHA256,
+    );
+    if (!readiness.ready) {
+      throw new Error(`HTTP solver backend is not ready: ${readiness.reason ?? "unknown reason"}`);
+    }
+    cachedPlanCacheSolverIdentity = {
+      value: observation,
+      expiresAt: Date.now() + PLAN_CACHE_SOLVER_IDENTITY_TTL_MS,
+    };
+    return;
   }
   const serveClient = getPlanServeClient(serveLane);
   const ping = await serveClient.ping();
@@ -1046,9 +1136,6 @@ registerServeClientCleanup();
 export async function getHealth(): Promise<HealthApiResponse> {
   void maintainPrivateRecordsIfDue().catch(() => undefined);
   try {
-    const candidates = cliCandidateRecords();
-    const runnableCandidate = candidates.find((candidate) => candidate.exists && candidate.compatible);
-    const cliPath = runnableCandidate?.path;
     const samplePath = (() => {
       try {
         return resolveSampleOperboxPath();
@@ -1056,6 +1143,86 @@ export async function getHealth(): Promise<HealthApiResponse> {
         return null;
       }
     })();
+
+    if (isHttpSolverBackendConfigured()) {
+      const httpClient = createSolverHttpClient({ defaultTimeoutMs: 5_000 });
+      let serveError: string | null = null;
+      let serve: NonNullable<HealthApiResponse["serve"]> = {
+        cliPath: null,
+        pid: null,
+        running: false,
+        restartCount: 0,
+      };
+      try {
+        const [healthz, capabilities] = await Promise.all([
+          httpClient.healthz(),
+          httpClient.capabilities(),
+        ]);
+        const { planCompute, observation } = httpCapabilitySummary(capabilities);
+        const readiness = inspectSolverDeploymentReadiness(
+          planCompute,
+          process.env.INFRA_CLI_EXPECTED_SHA256,
+        );
+        if (!healthz.ok) {
+          serveError = "求解器 HTTP 后端 /healthz 返回不可用。";
+        } else if (!readiness.ready) {
+          serveError = readiness.reason;
+        } else {
+          cachedPlanCacheSolverIdentity = {
+            value: observation,
+            expiresAt: Date.now() + PLAN_CACHE_SOLVER_IDENTITY_TTL_MS,
+          };
+        }
+        serve = {
+          cliPath: null,
+          pid: null,
+          running: healthz.ok && readiness.ready,
+          restartCount: 0,
+          protocolMode: planCompute.supported ? "plan.compute" : "legacy",
+          planCompute,
+          fingerprint: {
+            elapsedMs: null,
+            envelopeSolverGitCommit: capabilities.solver_git_commit ?? null,
+            envelopeSolverBuiltAt: capabilities.solver_built_at ?? null,
+            pong: healthz.ok,
+            protocolVersion: capabilities.protocol_version,
+            planSchemaVersion: planCompute.schemaVersion,
+            supportedPlanSchemaVersions: planCompute.supportedSchemaVersions,
+            planContractSha256: null,
+            planContractSha256ByVersion: [],
+            solverExecutableSha256: planCompute.solverExecutableSha256,
+            solverGitCommit: capabilities.solver_git_commit ?? null,
+            solverBuiltAt: capabilities.solver_built_at ?? null,
+          },
+        };
+      } catch (error) {
+        serveError = error instanceof Error ? error.message : String(error);
+      }
+      return {
+        ok: true,
+        apiReady: true,
+        cliReady: !serveError,
+        cliPath: null,
+        serve,
+        serveError,
+        candidates: [],
+        coreRoot,
+        repoRoot,
+        bundledCliRoot,
+        bundledDataRoot,
+        samplePath,
+        dataPath: null,
+        storageRoot,
+        feedbackRoot,
+        cliRunRoot,
+        sklandConfigured: isSklandConfigured(),
+        sklandDisabledReason: sklandDisabledReason(),
+      };
+    }
+
+    const candidates = cliCandidateRecords();
+    const runnableCandidate = candidates.find((candidate) => candidate.exists && candidate.compatible);
+    const cliPath = runnableCandidate?.path;
     const dataPath = cliPath ? resolveRuntimeDataDir(cliPath) : null;
     const healthServeClient = getHealthServeClient();
     let serve: NonNullable<HealthApiResponse["serve"]> = healthServeClient.info();
@@ -1122,10 +1289,41 @@ export async function getHealth(): Promise<HealthApiResponse> {
   }
 }
 
-export async function getPlanCacheSolverIdentity(): Promise<SolverObservation | null> {
+export async function getPlanCacheSolverIdentity(): Promise<PlanCacheSolverIdentity | null> {
   const now = Date.now();
   if (cachedPlanCacheSolverIdentity && cachedPlanCacheSolverIdentity.expiresAt > now) {
     return cachedPlanCacheSolverIdentity.value;
+  }
+
+  if (isHttpSolverBackendConfigured()) {
+    if (planCacheSolverIdentityTask) return planCacheSolverIdentityTask;
+    const task = (async () => {
+      let value: PlanCacheSolverIdentity | null = null;
+      try {
+        const capabilities = await createSolverHttpClient({ defaultTimeoutMs: 5_000 }).capabilities();
+        const summary = httpCapabilitySummary(capabilities);
+        const readiness = inspectSolverDeploymentReadiness(
+          summary.planCompute,
+          process.env.INFRA_CLI_EXPECTED_SHA256,
+        );
+        if (readiness.ready && summary.observation.solver_executable_sha256) {
+          value = summary.observation;
+        }
+      } catch {
+        value = null;
+      }
+      cachedPlanCacheSolverIdentity = {
+        value,
+        expiresAt: Date.now() + (value ? PLAN_CACHE_SOLVER_IDENTITY_TTL_MS : PLAN_CACHE_SOLVER_IDENTITY_RETRY_MS),
+      };
+      return value;
+    })();
+    planCacheSolverIdentityTask = task;
+    try {
+      return await task;
+    } finally {
+      if (planCacheSolverIdentityTask === task) planCacheSolverIdentityTask = null;
+    }
   }
 
   const planClient = globalForInfra.__infraCliPlanServeClients?.get(0);
@@ -1149,7 +1347,7 @@ export async function getPlanCacheSolverIdentity(): Promise<SolverObservation | 
   if (serveClient.info().busy) return null;
 
   const task = (async () => {
-    let value: SolverObservation | null = null;
+    let value: PlanCacheSolverIdentity | null = null;
     try {
       resolveCliPath();
       const capability = planClient
@@ -1176,12 +1374,13 @@ export async function getPlanCacheSolverIdentity(): Promise<SolverObservation | 
   }
 }
 
-export function getCachedPlanCacheSolverIdentity(): SolverObservation | null {
+export function getCachedPlanCacheSolverIdentity(): PlanCacheSolverIdentity | null {
   const current = cachedPlanCacheSolverIdentity?.value ?? null;
   if (!cachedPlanCacheSolverIdentity || cachedPlanCacheSolverIdentity.expiresAt <= Date.now()) {
     void getPlanCacheSolverIdentity().catch(() => undefined);
   }
   if (current) return current;
+  if (isHttpSolverBackendConfigured()) return null;
   const expectedSha256 = expectedSolverSha256ForSelectedCli()?.trim();
   if (!expectedSha256 || !/^[a-f0-9]{64}$/.test(expectedSha256)) return null;
   return {
@@ -1283,16 +1482,23 @@ export async function saveFeedback(
   };
 }
 
-export async function savePlanFailureArtifact(input: PlanRequestBody & {
+export async function savePlanFailureArtifact(input: Omit<PlanRequestBody, "rotation"> & {
+  rotation: RotationTiming | string;
   diagnosticId: string;
   errorCode: string;
   diagnosticReason?: string | null;
 }): Promise<PrivateArtifactDescriptor | null> {
-  assertPlanBody(input);
+  const normalizedRotation = typeof input.rotation === "string"
+    ? (decodeRotationKey(input.rotation) ?? input.rotation)
+    : input.rotation;
+  assertPlanBody({ ...input, rotation: normalizedRotation });
   if (!/^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(input.diagnosticId)) {
     throw new Error("Plan failure diagnostic ID is invalid.");
   }
 
+  const encodedRotation = typeof normalizedRotation === "string"
+    ? normalizedRotation
+    : encodeRotationKey(normalizedRotation);
   await ensurePrivateStorageBoundaries();
   const startedAt = new Date().toISOString();
   const suffix = `_${input.diagnosticId}`;
@@ -1300,10 +1506,13 @@ export async function savePlanFailureArtifact(input: PlanRequestBody & {
     .find((candidate) => path.basename(candidate).endsWith(suffix));
   if (existingDir) {
     const envelopePath = path.join(existingDir, "run-envelope.json");
+    const stagedEnvelopePath = path.join(existingDir, "run-envelope.staged.json");
     const resultPath = path.join(existingDir, "result.json");
     const existingArtifact = existsSync(envelopePath)
       ? envelopePath
-      : existsSync(resultPath) ? resultPath : null;
+      : existsSync(stagedEnvelopePath)
+        ? stagedEnvelopePath
+        : existsSync(resultPath) ? resultPath : null;
     const snapshotDir = path.join(existingDir, "task-reproduction");
     const snapshotPaths = [
       path.join(snapshotDir, "layout.json"),
@@ -1325,8 +1534,8 @@ export async function savePlanFailureArtifact(input: PlanRequestBody & {
         version: 1,
         diagnosticId: input.diagnosticId,
         sourceName: input.sourceName ?? null,
-        // 复现包只存字符串形式的换班方式，自定义时长编码成 custom_zb_16_8。
-        rotation: encodeRotationKey(input.rotation),
+        // 复现包只存字符串形式的换班方式，自定义时长编码成 custom_zb_16_8 / auto_16_8。
+        rotation: encodedRotation,
         fiammettaEnabled: input.fiammettaEnable ?? true,
       }),
       writeJsonAtomic(path.join(target, "result.json"), {
@@ -1377,7 +1586,7 @@ export async function savePlanFailureArtifact(input: PlanRequestBody & {
         version: 1,
         diagnosticId: input.diagnosticId,
         sourceName: input.sourceName ?? null,
-        rotation: input.rotation,
+        rotation: encodedRotation,
         fiammettaEnabled: input.fiammettaEnable ?? true,
       }),
       writeJsonAtomic(resultPath, {
@@ -1416,7 +1625,54 @@ export async function describePlanArtifact(result: PlanApiResponse): Promise<Pri
   const resolved = path.resolve(/* turbopackIgnore: true */ artifactPath);
   const root = path.resolve(/* turbopackIgnore: true */ cliRunRoot);
   if (!isPrivateStorageChild(root, resolved)) return null;
-  return artifactDescriptor(result.runId, [resolved]);
+  const direct = await artifactDescriptor(result.runId, [resolved]);
+  if (direct) return direct;
+  if (path.basename(resolved) === "run-envelope.json") {
+    const staged = path.join(path.dirname(resolved), "run-envelope.staged.json");
+    if (isPrivateStorageChild(root, staged)) {
+      return artifactDescriptor(result.runId, [staged]);
+    }
+  }
+  return null;
+}
+
+export async function promoteStagedPlanArtifact(result: PlanApiResponse): Promise<boolean> {
+  if (!result.artifactEnvelopePath) return false;
+  const resolved = path.resolve(/* turbopackIgnore: true */ result.artifactEnvelopePath);
+  const root = path.resolve(/* turbopackIgnore: true */ cliRunRoot);
+  if (!isPrivateStorageChild(root, resolved)) return false;
+  const staged = path.join(path.dirname(resolved), "run-envelope.staged.json");
+  try {
+    await rename(staged, resolved);
+    return true;
+  } catch (error) {
+    if (isObject(error) && error.code === "ENOENT") {
+      return stat(resolved).then((details) => details.isFile(), () => false);
+    }
+    throw error;
+  }
+}
+
+export async function discardStagedPlanArtifact(input: {
+  diagnosticId?: string | null;
+  runPath?: string | null;
+}): Promise<void> {
+  const root = path.resolve(/* turbopackIgnore: true */ cliRunRoot);
+  if (input.runPath) {
+    const resolved = path.resolve(/* turbopackIgnore: true */ input.runPath);
+    if (isPrivateStorageChild(root, resolved)) {
+      await rm(resolved, { recursive: true, force: true }).catch(() => undefined);
+    }
+  }
+  if (input.diagnosticId && /^[a-f0-9-]{36}$/i.test(input.diagnosticId)) {
+    const suffix = `_${input.diagnosticId}`;
+    const dirs = await runDirectories().catch(() => []);
+    for (const dir of dirs) {
+      if (path.basename(dir).endsWith(suffix) && isPrivateStorageChild(root, dir)) {
+        await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+      }
+    }
+  }
 }
 
 type PlanRunEnvelope = {
@@ -1659,10 +1915,17 @@ export function enqueuePlanArtifactFinalization(result: PlanApiResponse): boolea
   return true;
 }
 
+type ResumeArtifactDependencies = Partial<PlanArtifactFinalizerDependencies> & {
+  findPlanRun?: typeof findPlanRunRecord;
+  stagedOrphanGraceMs?: number;
+};
+
 export async function resumePendingPlanArtifactFinalizations(
-  dependencyOverrides: Partial<PlanArtifactFinalizerDependencies> = {},
+  dependencyOverrides: ResumeArtifactDependencies = {},
 ): Promise<number> {
   const dependencies = { ...defaultPlanArtifactFinalizerDependencies, ...dependencyOverrides };
+  const lookupPlanRun = dependencyOverrides.findPlanRun ?? findPlanRunRecord;
+  const stagedOrphanGraceMs = dependencyOverrides.stagedOrphanGraceMs ?? 60_000;
   await mkdir(cliRunRoot, { recursive: true });
   const entries = await readdir(cliRunRoot, { withFileTypes: true });
   let resumed = 0;
@@ -1674,11 +1937,32 @@ export async function resumePendingPlanArtifactFinalizations(
         const runDir = path.join(cliRunRoot, entry.name);
         const files = new Set(await readdir(runDir).catch(() => []));
         if (
-          !files.has("run-envelope.json")
-          || files.has("artifact-finalized.json")
+          files.has("artifact-finalized.json")
           || files.has("artifact-failed.json")
         ) return null;
-        return path.join(runDir, "run-envelope.json");
+        if (files.has("run-envelope.json")) {
+          return path.join(runDir, "run-envelope.json");
+        }
+        if (files.has("run-envelope.staged.json")) {
+          const stagedPath = path.join(runDir, "run-envelope.staged.json");
+          const targetPath = path.join(runDir, "run-envelope.json");
+          const stagedEnvelope = await readJsonIfExists(stagedPath);
+          if (!isObject(stagedEnvelope) || typeof stagedEnvelope.diagnosticId !== "string") {
+            return null;
+          }
+          const committedRun = await lookupPlanRun(stagedEnvelope.diagnosticId).catch(() => undefined);
+          if (committedRun) {
+            await rename(stagedPath, targetPath);
+            return targetPath;
+          }
+          if (committedRun === null) {
+            const details = await stat(stagedPath).catch(() => null);
+            if (details && dependencies.now() - details.mtimeMs >= stagedOrphanGraceMs) {
+              await rm(runDir, { recursive: true, force: true }).catch(() => undefined);
+            }
+          }
+        }
+        return null;
       }),
     );
     for (const envelopePath of envelopePaths) {
@@ -1713,18 +1997,26 @@ export async function waitForPlanArtifactFinalizers(timeoutMs: number): Promise<
 
 export async function runPlan(
   body: unknown,
-  options: { serveLane?: number; deferArtifacts?: boolean } = {},
+  options: {
+    serveLane?: number;
+    deferArtifacts?: boolean;
+    stageForCommit?: boolean;
+    clientJobKey?: string;
+    signal?: AbortSignal;
+    onJobSubmitted?: (jobId: string) => void | Promise<void>;
+  } = {},
 ): Promise<PlanApiResponse> {
   let runDir = "";
   let ephemeralRunDir = "";
   let resultPath = "";
   let artifactEnvelopePath = "";
+  let writeEnvelopePath = "";
   let runId = "";
   let runDataOwnerTag: string | null = null;
   let deferArtifacts = false;
   let solverStartedAt: string | undefined;
   let solverFinishedAt: string | undefined;
-  let solver: SolverObservation | undefined;
+  let solver: PlanCacheSolverIdentity | undefined;
   let fallbackUsed = false;
   const solverAttempts: NonNullable<PlanApiResponse["solverAttempts"]> = [];
   const startedAt = new Date().toISOString();
@@ -1774,6 +2066,7 @@ export async function runPlan(
     const reproductionPath = path.join(runDir, "reproduction.json");
     resultPath = path.join(runDir, "result.json");
     artifactEnvelopePath = path.join(runDir, "run-envelope.json");
+    writeEnvelopePath = options.stageForCommit ? path.join(runDir, "run-envelope.staged.json") : artifactEnvelopePath;
 
     // Keep the cache identity and actual solver request on the exact same effective input.
     body.operbox = normalizeSolverOperbox(body.operbox);
@@ -1793,16 +2086,17 @@ export async function runPlan(
       version: 1,
       diagnosticId: runId,
       sourceName: body.sourceName ?? null,
-      rotation: body.rotation,
+      rotation: encodeRotationKey(body.rotation),
       fiammettaEnabled: body.fiammettaEnable ?? true,
     });
 
-    const fallbackConfig=verifySolverFallbackConfig();
-    let cliPath = fallbackConfig ? "" : resolveCliPath();
+    const httpMode = isHttpSolverBackendConfigured();
+    const fallbackConfig = httpMode ? null : verifySolverFallbackConfig();
+    let cliPath = httpMode ? "" : (fallbackConfig ? "" : resolveCliPath());
     const serveLane = options.serveLane ?? 0;
-    const serveClient = getPlanServeClient(serveLane);
-    const planCompute = fallbackConfig ? null : await getPlanServeCapability(serveLane, serveClient);
-    if(planCompute) solver = createSolverObservation(planCompute, new Date().toISOString());
+    const serveClient = httpMode ? null : getPlanServeClient(serveLane);
+    const planCompute = httpMode || fallbackConfig ? null : await getPlanServeCapability(serveLane, serveClient!);
+    if (planCompute) solver = createSolverObservation(planCompute, new Date().toISOString());
     let serveResult: ServeResult;
     let profileJson: unknown;
     let maaJson: unknown;
@@ -1817,7 +2111,93 @@ export async function runPlan(
     let solverDurationMs: number | undefined;
     let combinedReportedDuration: number | undefined;
 
-    if (fallbackConfig) {
+    if (httpMode) {
+      const httpClient = createSolverHttpClient({ defaultTimeoutMs: timeoutMs });
+      const solveRequest = createPlanComputeParams({
+        layout: body.layout,
+        operbox: body.operbox,
+        sourceName: body.sourceName,
+        rotation: body.rotation,
+        fiammettaEnable: body.fiammettaEnable,
+        supportCombinationsEnable: body.supportCombinationsEnable,
+      }) as unknown as Parameters<typeof httpClient.solve>[0];
+      solverStartedAt = new Date().toISOString();
+      let solveResponse: SolveResponse;
+      let httpElapsedMs = 0;
+      try {
+        const capabilities = await httpClient.capabilities({ signal: options.signal });
+        const summary = httpCapabilitySummary(capabilities);
+        const readiness = inspectSolverDeploymentReadiness(
+          summary.planCompute,
+          process.env.INFRA_CLI_EXPECTED_SHA256,
+        );
+        if (!readiness.ready) {
+          throw new PublicApiError("AIC-PLAN-3001", {
+            message: `求解器后端版本不兼容：${readiness.reason ?? "unknown"}`,
+          });
+        }
+        solver = summary.observation;
+        cachedPlanCacheSolverIdentity = {
+          value: summary.observation,
+          expiresAt: Date.now() + PLAN_CACHE_SOLVER_IDENTITY_TTL_MS,
+        };
+        if (options.clientJobKey) {
+          const jobResult = await httpClient.runJobAndWait({
+            clientJobKey: options.clientJobKey,
+            request: solveRequest,
+            timeoutMs,
+            signal: options.signal,
+            onSubmitted: (job) => options.onJobSubmitted?.(job.job_id),
+          });
+          solveResponse = jobResult.response;
+          httpElapsedMs = jobResult.elapsedMs;
+        } else {
+          const syncResult = await httpClient.solve(solveRequest, {
+            timeoutMs,
+            signal: options.signal,
+          });
+          solveResponse = syncResult.response;
+          httpElapsedMs = syncResult.elapsedMs;
+        }
+      } catch (error) {
+        throw mapSolverHttpErrorToPublicApiError(error);
+      } finally {
+        solverFinishedAt = new Date().toISOString();
+      }
+
+      if (solveResponse.error || !solveResponse.profile || !solveResponse.rotation || !solveResponse.maa) {
+        responseValidationError = solveResponse.error?.message ?? "求解器后端未返回完整排班结果。";
+      } else {
+        assertCompleteSolverOutput(
+          {
+            profile: solveResponse.profile as Record<string, unknown>,
+            rotation: solveResponse.rotation as unknown as Record<string, unknown>,
+            maa: solveResponse.maa as unknown as Record<string, unknown>,
+            rotation_mode: solveResponse.rotation_mode,
+          },
+          body.rotation,
+        );
+        profileJson = solveResponse.profile;
+        maaJson = solveResponse.maa;
+        trainingAdviceJson = solveResponse.training_advice;
+        rotationSource = {
+          ...(solveResponse.rotation as unknown as Record<string, unknown>),
+          rotation_mode: solveResponse.rotation.rotation_mode ?? solveResponse.rotation_mode,
+          daily_is_estimate: solveResponse.rotation.daily_is_estimate ?? solveResponse.daily_is_estimate,
+          maa_execution_complete: solveResponse.maa_execution_complete,
+        };
+        serveShifts = Array.isArray(solveResponse.rotation.shifts) ? solveResponse.rotation.shifts : [];
+        if (!deferArtifacts && profileJson) await writeJson(profilePath, profileJson);
+        if (!deferArtifacts && maaJson) await writeJson(maaPath, maaJson);
+      }
+      serveResult = {
+        request: { id: 1, method: options.clientJobKey ? "http.jobs" : "http.solve", params: solveRequest },
+        response: { ok: !responseValidationError, elapsed_ms: httpElapsedMs, result: solveResponse },
+        stdout: "",
+        stderr: "",
+      };
+    } else if (fallbackConfig) {
+      const activeServeClient = serveClient!;
       const params=createPlanComputeParams({layout:body.layout,operbox:body.operbox,sourceName:body.sourceName,
         rotation:body.rotation,fiammettaEnable:body.fiammettaEnable,
         supportCombinationsEnable:body.supportCombinationsEnable});
@@ -1831,7 +2211,7 @@ export async function runPlan(
       };
       const reportedDurations: Array<number | undefined>=[];
       const attempt=async(engine:"primary"|"fallback",budgetMs:number)=>{
-        const client=engine==="primary" ? serveClient : getFallbackServeClient(serveLane,fallbackConfig);
+        const client=engine==="primary" ? activeServeClient : getFallbackServeClient(serveLane,fallbackConfig);
         const attemptStarted=performance.now();
         const attemptStartedAt=new Date().toISOString();
         solverStartedAt ??= attemptStartedAt;
@@ -1859,7 +2239,7 @@ export async function runPlan(
             toPublicPlanData({success:true,profileJson:payload.profile as unknown as PlanApiResponse["profileJson"],
               maaJson:payload.maa as unknown as PlanApiResponse["maaJson"],rotationJson:payload.rotation as unknown as PlanApiResponse["rotationJson"],
               trainingRoomJson:payload.trainingRoom,trainingAdviceJson:payload.trainingAdvice},
-            {layoutLabel:body.layout.template,sourceName:body.sourceName ?? "已导入的干员数据"},runId);
+            {layoutLabel:body.layout.template,sourceName:body.sourceName ?? "已导入的干员数据",rotationKey:encodeRotationKey(body.rotation)},runId);
             return {wire,payload};
           },budgetMs,()=>client.stop("Solver attempt deadline exceeded."));
         } catch(error) {
@@ -1888,7 +2268,7 @@ export async function runPlan(
             await preserveAttempt("primary-attempt.json",captures[0]);
             console.error(JSON.stringify({...makeDiagnostic({code:"AIC-PLAN-3004",status:502,route:"solver/plan/primary",requestId:runId,
               durationMs:solverAttempts[0]?.durationMs ?? 0,error,reason:solverAttempts[0]?.error}),event:"solver_primary_failed"}));
-            await serveClient.stopAndWait("Primary failed; isolate fallback process.");
+            await activeServeClient.stopAndWait("Primary failed; isolate fallback process.");
           }}));
         serveResult=execution.value.wire;
         const payload=execution.value.payload;
@@ -1914,12 +2294,13 @@ export async function runPlan(
     } else if (planCompute?.supported) {
       solverStartedAt = new Date().toISOString();
       try {
-        serveResult = await serveClient.send("plan.compute", createPlanComputeParams({
+        serveResult = await serveClient!.send("plan.compute", createPlanComputeParams({
           layout: body.layout,
           operbox: body.operbox,
           sourceName: body.sourceName,
           rotation: body.rotation,
           fiammettaEnable: body.fiammettaEnable,
+          supportCombinationsEnable: body.supportCombinationsEnable,
         }));
       } finally {
         solverFinishedAt = new Date().toISOString();
@@ -1928,7 +2309,9 @@ export async function runPlan(
       let payload: ReturnType<typeof parsePlanComputePayload> = null;
       try {
         payload = parsePlanComputePayload(serveResult.response);
+        if (payload) assertCompleteSolverOutput(payload, body.rotation);
       } catch (error) {
+        payload = null;
         responseValidationError = error instanceof Error ? error.message : String(error);
       }
       profileJson = payload?.profile;
@@ -1942,7 +2325,7 @@ export async function runPlan(
     } else {
       solverStartedAt = new Date().toISOString();
       try {
-        serveResult = await serveClient.send("plan", {
+        serveResult = await serveClient!.send("plan", {
           layout: layoutPath,
           operbox: operboxPath,
           profile_out: profilePath,
@@ -1977,7 +2360,9 @@ export async function runPlan(
     }
 
     const durationMs = Math.round(performance.now() - start);
-    const command = `${cliPath} serve < ${path.relative(repoRoot, serveRequestLinePath)}`;
+    const command = httpMode
+      ? `${resolveSolverBackendUrl() ?? "http"} ${options.clientJobKey ? "POST /v1/jobs" : "POST /v1/solve"}`
+      : `${cliPath} serve < ${path.relative(repoRoot, serveRequestLinePath)}`;
     if (!deferArtifacts) {
       await writeFile(commandPath, command, "utf-8");
       await writeJson(serveRequestPath, serveResult.request);
@@ -1985,12 +2370,19 @@ export async function runPlan(
       await writeJson(serveResponsePath, serveResult.response);
     }
 
+    const rotationFallback = typeof body.rotation === "string"
+      ? body.rotation
+      : body.rotation.topology === "auto"
+        ? "auto"
+        : body.rotation.topology === "main_backup"
+          ? "generic_main_backup"
+          : "generic_abc";
     const rotationJson = normalizeRotationResult({
       source: rotationSource,
       shifts: serveShifts,
       profile: profileJson,
-      // 自定义时长没有对应的 named profile，兜底用默认 profile。
-      fallbackProfile: typeof body.rotation === "string" ? body.rotation : DEFAULT_ROTATION_PROFILE,
+      fallbackProfile: rotationFallback,
+      fallbackDurations: typeof body.rotation === "string" ? undefined : [...body.rotation.shift_hours],
     });
     if (!deferArtifacts) {
       await writeFile(stdoutPath, serveResult.stdout, "utf-8");
@@ -2083,7 +2475,7 @@ export async function runPlan(
           }),
     };
     if (deferArtifacts) {
-      await writeJsonAtomic(artifactEnvelopePath, {
+      await writeJsonAtomic(writeEnvelopePath, {
         version: "plan-run-envelope-v1",
         diagnosticId: runId,
         dataOwnerTag: body.dataOwnerTag ?? null,
@@ -2114,13 +2506,13 @@ export async function runPlan(
       relativeResultPath: resultPath ? path.relative(repoRoot, resultPath) : undefined,
     };
     if (resultPath) {
-      if (deferArtifacts && artifactEnvelopePath) {
+      if (deferArtifacts && writeEnvelopePath && artifactEnvelopePath) {
         const deferredErrorPayload: PlanApiResponse = {
           ...errorPayload,
           artifactEnvelopePath,
           relativeArtifactEnvelopePath: path.relative(repoRoot, artifactEnvelopePath),
         };
-        const envelopeWritten = await writeJsonAtomic(artifactEnvelopePath, {
+        const envelopeWritten = await writeJsonAtomic(writeEnvelopePath, {
           version: "plan-run-envelope-v1",
           diagnosticId: runId,
           dataOwnerTag: runDataOwnerTag,
@@ -2134,6 +2526,41 @@ export async function runPlan(
     return errorPayload;
   } finally {
     if (ephemeralRunDir) await rm(ephemeralRunDir, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
+export async function cancelSolverBackendJob(jobId: string): Promise<void> {
+  if (!isHttpSolverBackendConfigured()) return;
+  await createSolverHttpClient({ defaultTimeoutMs: 5_000 }).cancelJob(jobId).catch(() => undefined);
+}
+
+export async function evaluateManualScheduleWithBackend(
+  request: ManualEvaluateRequest,
+  options: { signal?: AbortSignal } = {},
+): Promise<ManualEvaluateResponse> {
+  if (!isHttpSolverBackendConfigured()) {
+    throw new PublicApiError("AIC-PLAN-3001", { message: "手动排班计算后端服务未配置，请稍后重试。" });
+  }
+  const httpClient = createSolverHttpClient({ defaultTimeoutMs: 30_000 });
+  try {
+    return await httpClient.evaluateManual(request, { timeoutMs: 30_000, signal: options.signal });
+  } catch (error) {
+    throw mapSolverHttpErrorToPublicApiError(error);
+  }
+}
+
+export async function simulateMoodWithBackend(
+  request: MoodSimulateRequest,
+  options: { signal?: AbortSignal } = {},
+): Promise<MoodSimulateResponse> {
+  if (!isHttpSolverBackendConfigured()) {
+    throw new PublicApiError("AIC-PLAN-3001", { message: "心情模拟后端服务未配置，请稍后重试。" });
+  }
+  const httpClient = createSolverHttpClient({ defaultTimeoutMs: 30_000 });
+  try {
+    return await httpClient.simulateMood(request, { timeoutMs: 30_000, signal: options.signal });
+  } catch (error) {
+    throw mapSolverHttpErrorToPublicApiError(error);
   }
 }
 
