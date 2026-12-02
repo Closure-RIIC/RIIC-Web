@@ -1,0 +1,232 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { assertCompleteSolverOutput } from "./solver-output-contract.ts";
+
+function makeValidPayload(rotation: Record<string, unknown>, shiftCount = 2, extraTopLevel: Record<string, unknown> = {}) {
+  return {
+    ...extraTopLevel,
+    profile: {
+      schema_version: 4,
+      domains: [{ id: "trade" }],
+      summary: { owned: 10 },
+    },
+    rotation,
+    maa: {
+      title: "test",
+      description: "desc",
+      planTimes: shiftCount,
+      plans: Array.from({ length: shiftCount }, (_, index) => ({
+        name: `shift-${index + 1}`,
+        rooms: {
+          control: [{ operators: ["阿米娅"] }],
+        },
+      })),
+    },
+  };
+}
+
+test("bare 'auto' accepts both new HTTP auto_rotation contract and legacy auto_protocol output, rejecting timed 24/24", () => {
+  // 1a. 新 HTTP 契约（rotation_mode: "auto_rotation" + auto_rotation.mode）
+  assert.doesNotThrow(() =>
+    assertCompleteSolverOutput(
+      makeValidPayload(
+        {
+          profile: "auto",
+          rotation_mode: "auto_rotation",
+          auto_rotation: { mode: "auto_rotation", timing: { shift_hours: [24, 24] } },
+          shifts: [{ index: 0 }, { index: 1 }],
+        },
+        2,
+        { rotation_mode: "auto_rotation" },
+      ),
+      "auto",
+    ),
+  );
+
+  // 1b. 新 HTTP 契约仅带 rotation_mode（auto_rotation 为 null）
+  assert.doesNotThrow(() =>
+    assertCompleteSolverOutput(
+      makeValidPayload({
+        profile: "main_backup_24_24",
+        rotation_mode: "auto_rotation",
+        auto_rotation: null,
+        shifts: [{ index: 0 }, { index: 1 }],
+      }),
+      "auto",
+    ),
+  );
+
+  // 1c. 兼容 legacy auto_protocol.rs（profile 仍为 main_backup_24_24，靠 auto_rotation.mode 识别）
+  assert.doesNotThrow(() =>
+    assertCompleteSolverOutput(
+      makeValidPayload({
+        profile: "main_backup_24_24",
+        auto_rotation: { mode: "auto_rotation", timing: { shift_hours: [24, 24] } },
+        shifts: [{ index: 0 }, { index: 1 }],
+      }),
+      "auto",
+    ),
+  );
+
+  // 1d. 拒绝 3 班输出（不得回退为 abc 3 班）
+  assert.throws(
+    () =>
+      assertCompleteSolverOutput(
+        makeValidPayload(
+          {
+            profile: "auto",
+            rotation_mode: "auto_rotation",
+            auto_rotation: { mode: "auto_rotation" },
+            shifts: [{ index: 0 }, { index: 1 }, { index: 2 }],
+          },
+          3,
+        ),
+        "auto",
+      ),
+    /incomplete or mismatched rotation/,
+  );
+
+  // 1e. 拒绝定时 main_backup_24_24 冒充 auto
+  assert.throws(
+    () =>
+      assertCompleteSolverOutput(
+        makeValidPayload({
+          profile: "main_backup_24_24",
+          rotation_mode: "timed",
+          auto_rotation: null,
+          shifts: [{ index: 0 }, { index: 1 }],
+        }),
+        "auto",
+      ),
+    /incomplete or mismatched rotation/,
+  );
+  assert.throws(
+    () =>
+      assertCompleteSolverOutput(
+        makeValidPayload({
+          profile: "main_backup_24_24",
+          shifts: [{ index: 0 }, { index: 1 }],
+        }),
+        "auto",
+      ),
+    /incomplete or mismatched rotation/,
+  );
+});
+
+test("explicit { topology: 'auto', shift_hours: [24, 24] } requires auto_rotation mode and rejects timed payloads", () => {
+  const explicitAuto = { topology: "auto", shift_hours: [24, 24] } as const;
+
+  assert.doesNotThrow(() =>
+    assertCompleteSolverOutput(
+      makeValidPayload(
+        {
+          profile: "main_backup_24_24",
+          rotation_mode: "auto_rotation",
+          auto_rotation: { mode: "auto_rotation", timing: { shift_hours: [24, 24] } },
+          shifts: [{ index: 0 }, { index: 1 }],
+        },
+        2,
+        { rotation_mode: "auto_rotation" },
+      ),
+      explicitAuto,
+    ),
+  );
+
+  assert.doesNotThrow(() =>
+    assertCompleteSolverOutput(
+      makeValidPayload({
+        profile: "generic_main_backup",
+        auto_rotation: { mode: "auto_rotation", timing: { shift_hours: [16, 8] } },
+        shifts: [{ index: 0 }, { index: 1 }],
+      }),
+      { topology: "auto", shift_hours: [16, 8] },
+    ),
+  );
+
+  assert.throws(
+    () =>
+      assertCompleteSolverOutput(
+        makeValidPayload({
+          profile: "main_backup_24_24",
+          rotation_mode: "timed",
+          shifts: [{ index: 0 }, { index: 1 }],
+        }),
+        explicitAuto,
+      ),
+    /incomplete or mismatched rotation/,
+  );
+
+  assert.throws(
+    () =>
+      assertCompleteSolverOutput(
+        makeValidPayload({
+          profile: "generic_main_backup",
+          shifts: [{ index: 0 }, { index: 1 }],
+        }),
+        explicitAuto,
+      ),
+    /incomplete or mismatched rotation/,
+  );
+});
+
+test("timed 'main_backup_24_24' rejects legacy or new auto_rotation outputs even when profile is 'main_backup_24_24'", () => {
+  // 3a. 合法定时输出（含或不含 rotation_mode: "timed"）
+  assert.doesNotThrow(() =>
+    assertCompleteSolverOutput(
+      makeValidPayload({
+        profile: "main_backup_24_24",
+        shifts: [{ index: 0 }, { index: 1 }],
+      }),
+      "main_backup_24_24",
+    ),
+  );
+  assert.doesNotThrow(() =>
+    assertCompleteSolverOutput(
+      makeValidPayload(
+        {
+          profile: "main_backup_24_24",
+          rotation_mode: "timed",
+          auto_rotation: null,
+          shifts: [{ index: 0 }, { index: 1 }],
+        },
+        2,
+        { rotation_mode: "timed" },
+      ),
+      "main_backup_24_24",
+    ),
+  );
+
+  // 3b. 拒绝 legacy auto_protocol.rs（profile 为 main_backup_24_24 但携带 auto_rotation.mode === "auto_rotation"）
+  assert.throws(
+    () =>
+      assertCompleteSolverOutput(
+        makeValidPayload({
+          profile: "main_backup_24_24",
+          auto_rotation: { mode: "auto_rotation", timing: { shift_hours: [24, 24] } },
+          shifts: [{ index: 0 }, { index: 1 }],
+        }),
+        "main_backup_24_24",
+      ),
+    /incomplete or mismatched rotation/,
+  );
+
+  // 3c. 拒绝新 HTTP auto_rotation（即使 profile 为 main_backup_24_24）
+  assert.throws(
+    () =>
+      assertCompleteSolverOutput(
+        makeValidPayload(
+          {
+            profile: "main_backup_24_24",
+            rotation_mode: "auto_rotation",
+            auto_rotation: null,
+            shifts: [{ index: 0 }, { index: 1 }],
+          },
+          2,
+          { rotation_mode: "auto_rotation" },
+        ),
+        "main_backup_24_24",
+      ),
+    /incomplete or mismatched rotation/,
+  );
+});

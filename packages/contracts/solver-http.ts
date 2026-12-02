@@ -43,7 +43,7 @@ export interface ContractAutoRoomSummary {
 export interface ContractAutoRotationMetadata {
   assignment_plans: SolverJsonValue[];
   complete: boolean;
-  constant_dorm_support: Record<string, string[]>;
+  constant_dorm_support: [string, string[]][];
   fiammetta: SolverJsonValue;
   maa_execution_complete: boolean;
   mode: string;
@@ -108,6 +108,7 @@ export interface ContractMaaDrones {
   index: number;
   order: string;
   room: string;
+  rule?: string | null;
 }
 
 export interface ContractMaaFiammetta {
@@ -118,23 +119,33 @@ export interface ContractMaaFiammetta {
 
 export interface ContractMaaPlan {
   Fiammetta: ContractMaaFiammetta;
-  description: string;
-  drones: ContractMaaDrones;
+  description?: string | null;
+  drones?: ContractMaaDrones | null;
+  duration?: number | null;
+  groups?: SolverJsonValue;
   name: string;
+  period?: [string, string][];
   rooms: ContractMaaRooms;
 }
 
 export interface ContractMaaRecycleSlot {
   autofill: boolean;
+  candidates?: string[];
   operators: string[];
+  skip?: boolean | null;
+  sort?: boolean | null;
+  use_operator_groups?: boolean | null;
 }
 
 export interface ContractMaaRoomSlot {
   autofill: boolean;
+  autofill_slots?: number[];
+  candidates?: string[];
   operators: string[];
   product?: string | null;
   skip: boolean;
   sort: boolean;
+  use_operator_groups?: boolean | null;
 }
 
 export interface ContractMaaRooms {
@@ -147,6 +158,7 @@ export interface ContractMaaRooms {
   processing?: ContractMaaRoomSlot[];
   recycle?: ContractMaaRecycleSlot[];
   trading?: ContractMaaRoomSlot[];
+  training?: ContractMaaTrainingSlot[];
 }
 
 export interface ContractMaaSchedule {
@@ -157,6 +169,12 @@ export interface ContractMaaSchedule {
   planTimes?: string | null;
   plans: ContractMaaPlan[];
   title?: string | null;
+}
+
+export interface ContractMaaTrainingSlot {
+  operatorsA?: string[];
+  operatorsB?: string[];
+  skip?: boolean | null;
 }
 
 export interface ContractOperBoxEntry {
@@ -293,22 +311,24 @@ export interface HealthResponse {
 
 export interface JobStatusResponse {
   attempt: number;
-  client_job_key?: string | null;
+  client_job_key: string;
   elapsed_ms?: number | null;
   error?: ApiErrorResponse | null;
+  job_id: string;
   result?: SolveResponse | null;
   status: ContractJobState;
   task_id: string;
 }
 
 export interface JobSubmitRequest {
-  client_job_key?: string | null;
+  client_job_key: string;
   request: SolveRequest;
 }
 
 export interface JobSubmitResponse {
   attempt: number;
-  client_job_key?: string | null;
+  client_job_key: string;
+  job_id: string;
   status: ContractJobState;
   task_id: string;
 }
@@ -337,6 +357,7 @@ export type ManualEvaluateMode = "schedule" | "efficiency";
 export interface ManualEvaluateRequest {
   cycles?: number | null;
   dorm_locks?: string[];
+  export_cycle?: number | null;
   external_operator_names?: string[];
   fiammetta_enabled?: boolean;
   layout: ContractBaseBlueprint;
@@ -356,6 +377,7 @@ export interface ManualEvaluateResponse {
   elapsed_ms: number;
   maa_lossy_notes: string[];
   maa_plan: ContractMaaSchedule;
+  maa_plans_by_cycle?: ContractMaaSchedule[];
   mode: ManualEvaluateMode;
   rooms_by_shift: ManualRoomEvaluation[][];
   shifts: ManualShiftSummary[];
@@ -530,6 +552,7 @@ export interface MoodSimulateResponse {
   idle_candidates: MoodIdleCandidate[];
   input_version: string;
   names: string[];
+  points: MoodTimelinePoint[];
   segments: MoodTimelineSegment[];
   total_hours: number;
   warnings: string[];
@@ -548,6 +571,12 @@ export interface MoodTimelineEvent {
   seq: number;
   shift: number;
   target?: string | null;
+  time: number;
+}
+
+export interface MoodTimelinePoint {
+  moods: Record<string, number>;
+  rates: Record<string, MoodOperatorRateLedger>;
   time: number;
 }
 

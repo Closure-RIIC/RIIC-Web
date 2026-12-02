@@ -20018,7 +20018,7 @@ export const references = [
   {
     "key": "rotation_settings.hours",
     "prefix": false,
-    "source": "packages/arknights-domain/src/rotation-settings.ts:76"
+    "source": "packages/arknights-domain/src/rotation-settings.ts:84"
   },
   {
     "key": "RotationLabels.abc_12_12_12",
@@ -20038,7 +20038,7 @@ export const references = [
   {
     "key": "RotationLabels.auto",
     "prefix": false,
-    "source": "packages/arknights-domain/src/rotation-settings.ts:79"
+    "source": "packages/arknights-domain/src/rotation-settings.ts:87"
   },
   {
     "key": "RotationLabels.fiammetta_8_8_4_4",
@@ -20048,12 +20048,12 @@ export const references = [
   {
     "key": "RotationLabels.generic_abc",
     "prefix": false,
-    "source": "packages/arknights-domain/src/rotation-settings.ts:79"
+    "source": "packages/arknights-domain/src/rotation-settings.ts:87"
   },
   {
     "key": "RotationLabels.generic_main_backup",
     "prefix": false,
-    "source": "packages/arknights-domain/src/rotation-settings.ts:79"
+    "source": "packages/arknights-domain/src/rotation-settings.ts:87"
   },
   {
     "key": "RotationLabels.main_backup_12_12",

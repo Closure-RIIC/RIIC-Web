@@ -32,6 +32,12 @@ export const LEGACY_ROTATION_PROFILES: RotationProfile[] = [
  */
 export const GENERIC_ROTATION_PROFILES: RotationProfile[] = ["generic_main_backup", "generic_abc"];
 
+const AUTO_ROTATION_OPTION: RotationOption = {
+  profile: "auto",
+  label: "自动轮换",
+  durations: [24, 24],
+};
+
 /** generic_* → 班次数；不是 generic 时返回 null。 */
 export function genericShiftCount(profile: RotationProfile): number | null {
   if (profile === "generic_main_backup") return 2;
@@ -42,6 +48,7 @@ export function genericShiftCount(profile: RotationProfile): number | null {
 const SUPPORTED_ROTATION_PROFILES: RotationProfile[] = [
   ...ROTATION_OPTIONS.map(({ profile }) => profile),
   ...GENERIC_ROTATION_PROFILES,
+  "auto",
 ];
 
 export function isRotationProfile(value: unknown): value is RotationProfile {
@@ -62,6 +69,7 @@ const GENERIC_ROTATION_OPTIONS: Record<string, RotationOption> = {
  * 调用方必须回到 `rotation.shifts[].duration_hours` 取真实班时。
  */
 export function rotationOption(profile: RotationProfile): RotationOption {
+  if (profile === "auto") return AUTO_ROTATION_OPTION;
   return ROTATION_OPTIONS.find((option) => option.profile === profile)
     ?? GENERIC_ROTATION_OPTIONS[profile]
     ?? ROTATION_OPTIONS[0];
@@ -170,6 +178,9 @@ export function isCustomRotation(selection: RotationSelection): selection is typ
  * 换班方式的字符串编码（缓存键、私有记录、日志都用这一份）
  * ------------------------------------------------------------------ */
 
+/** 自动轮换带时长的字符串前缀。 */
+export const AUTO_ROTATION_PREFIX = "auto_";
+
 /** 自定义换班方式的字符串前缀。 */
 export const CUSTOM_ROTATION_PREFIX = "custom_";
 
@@ -179,13 +190,14 @@ const KEY_TOPOLOGIES: Record<string, RotationTopology> = { zb: "main_backup", ab
 
 /**
  * 把换班方式压成一个字符串：
- *   named profile 原样返回（`abc_12_6_6`）；
+ *   named profile 原样返回（`abc_12_6_6` / `auto`）；
+ *   显式自动轮换编码为 `auto_{H1}_{H2}`；
  *   自定义编码为 `custom_{zb|abc}_{H1}_{H2}[_{H3}]`，例如 `custom_zb_16_8`。
  * 服务端记录与缓存键只接受字符串，这个格式可以无损还原。
  */
 export function encodeRotationKey(timing: RotationTiming): string {
   if (typeof timing === "string") return timing;
-  if (timing.topology === "auto") return `auto_${timing.shift_hours.join("_")}`;
+  if (timing.topology === "auto") return `${AUTO_ROTATION_PREFIX}${timing.shift_hours.join("_")}`;
   return `${CUSTOM_ROTATION_PREFIX}${TOPOLOGY_KEYS[timing.topology]}_${timing.shift_hours.join("_")}`;
 }
 
@@ -197,8 +209,20 @@ export function encodeRotationKey(timing: RotationTiming): string {
  */
 export function decodeRotationKey(key: string): RotationTiming | null {
   if (isRotationProfile(key)) return key;
+  const auto = autoRotationFromKey(key);
+  if (auto) return auto;
   const custom = customRotationFromKey(key);
   return custom ? toRotationTiming(custom) : null;
+}
+
+/** 把 `auto_{h1}_{h2}` 解析成自动轮换拓扑与时长；形状非法返回 null。 */
+function autoRotationFromKey(key: string): { topology: "auto"; shift_hours: [number, number] } | null {
+  if (!key.startsWith(AUTO_ROTATION_PREFIX)) return null;
+  const parts = key.slice(AUTO_ROTATION_PREFIX.length).split("_");
+  if (parts.length !== 2) return null;
+  const hours = parts.map((part) => (/^\d+(?:\.\d+)?$/.test(part) ? Number(part) : Number.NaN));
+  if (!hours.every((hour) => Number.isFinite(hour) && hour > 0)) return null;
+  return { topology: "auto", shift_hours: [hours[0]!, hours[1]!] };
 }
 
 /** 把 `custom_{zb|abc}_{h...}` 解析成拓扑与时长；形状非法返回 null。 */

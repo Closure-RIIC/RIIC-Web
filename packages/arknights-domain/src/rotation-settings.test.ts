@@ -1,14 +1,29 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 
+import { registerMessages } from "./i18n/localize.ts";
 import {
   DEFAULT_ROTATION_PROFILE,
   ROTATION_OPTIONS,
+  decodeRotationKey,
+  encodeRotationKey,
   isRotationProfile,
   normalizeRotationProfile,
+  rotationDescription,
   rotationDurations,
   rotationOption,
+  rotationShiftCount,
+  rotationShiftCountFromKey,
 } from "./rotation-settings.ts";
+
+const domainRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+registerMessages("zh-CN", {
+  RotationLabels: JSON.parse(readFileSync(path.join(domainRoot, "messages/zh-CN/RotationLabels.json"), "utf8")),
+  rotation_settings: JSON.parse(readFileSync(path.join(domainRoot, "messages/zh-CN/rotation_settings.json"), "utf8")),
+});
 
 test("exposes the selectable rotation profiles accepted by plan.compute v7", () => {
   assert.deepEqual(ROTATION_OPTIONS.map(({ profile }) => profile), [
@@ -22,10 +37,12 @@ test("exposes the selectable rotation profiles accepted by plan.compute v7", () 
   assert.equal(isRotationProfile("abc_12_6_6"), true);
   assert.equal(isRotationProfile("abc_12_12_12"), true);
   assert.equal(isRotationProfile("main_backup_24_24"), true);
+  assert.equal(isRotationProfile("auto"), true);
   // 四班专用 profile 仍在选择器里，且旧会话可继续读取。
   assert.equal(isRotationProfile("fiammetta_8_8_4_4"), true);
   assert.equal(isRotationProfile("abyssal_7_5_7_5"), true);
   assert.equal(isRotationProfile("auto_rotation"), false);
+  assert.equal(isRotationProfile("auto_24_24"), false);
 });
 
 test("keeps the worker-defined durations for every supported profile", () => {
@@ -33,10 +50,34 @@ test("keeps the worker-defined durations for every supported profile", () => {
   assert.deepEqual(rotationOption("main_backup_12_12").durations, [12, 12]);
   assert.deepEqual(rotationOption("abc_12_12_12").durations, [12, 12, 12]);
   assert.deepEqual(rotationOption("main_backup_24_24").durations, [24, 24]);
+  assert.deepEqual(rotationOption("auto").durations, [24, 24]);
   assert.deepEqual(rotationDurations("fiammetta_8_8_4_4"), [8, 8, 4, 4]);
+  assert.deepEqual(rotationDurations("auto"), [24, 24]);
+  assert.equal(rotationShiftCount("auto"), 2);
+  assert.equal(rotationShiftCount("main_backup_24_24"), 2);
+  assert.notEqual(rotationDescription("auto", "zh-CN"), rotationDescription("main_backup_24_24", "zh-CN"));
+});
+
+test("bare auto, explicit auto, and timed main_backup_24_24 round-trip cleanly without confusion", () => {
+  assert.equal(encodeRotationKey("auto"), "auto");
+  assert.equal(decodeRotationKey("auto"), "auto");
+  assert.equal(rotationShiftCountFromKey("auto"), 2);
+
+  const explicitAuto = { topology: "auto", shift_hours: [24, 24] } as const;
+  assert.equal(encodeRotationKey(explicitAuto), "auto_24_24");
+  assert.deepEqual(decodeRotationKey("auto_24_24"), explicitAuto);
+  assert.deepEqual(decodeRotationKey("auto_16_8"), { topology: "auto", shift_hours: [16, 8] });
+  assert.equal(rotationShiftCountFromKey("auto_24_24"), 2);
+
+  assert.equal(encodeRotationKey("main_backup_24_24"), "main_backup_24_24");
+  assert.equal(decodeRotationKey("main_backup_24_24"), "main_backup_24_24");
+  assert.equal(rotationShiftCountFromKey("main_backup_24_24"), 2);
+  assert.notEqual(encodeRotationKey("auto"), encodeRotationKey("main_backup_24_24"));
+  assert.notEqual(encodeRotationKey(explicitAuto), encodeRotationKey("main_backup_24_24"));
 });
 
 test("invalid persisted values fall back to the existing default profile", () => {
+  assert.equal(normalizeRotationProfile("auto"), "auto");
   assert.equal(normalizeRotationProfile("fiammetta_8_8_4_4"), "fiammetta_8_8_4_4");
   assert.equal(normalizeRotationProfile("automatic"), DEFAULT_ROTATION_PROFILE);
   assert.equal(normalizeRotationProfile(null), DEFAULT_ROTATION_PROFILE);
