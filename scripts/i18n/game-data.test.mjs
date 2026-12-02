@@ -50,5 +50,8 @@ test("Arknights aliases preserve canonical identity and reviewed skill values", 
   }
   const manifest = read(root + "/sources.json");
   for (const [file, expected] of Object.entries({...manifest.localInputs, ...manifest.outputs})) assert.equal(createHash("sha256").update(fs.readFileSync(file)).digest("hex"), expected, file);
-  assert.ok(manifest.coverage["zh-TW"].every(gap => gap.resolution === "manual"));
+  for (const { kind, id, source, resolution } of manifest.coverage["zh-TW"]) {
+    const reviewed = kind === "operator" ? overrides.operatorNames[source] : kind === "skill" ? overrides.buildingSkills[id] : undefined;
+    assert.equal(resolution, reviewed ? "manual" : "converted-draft", `zh-TW:${kind}:${id}`);
+  }
 });
