@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, open, readFile, readdir, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
@@ -43,7 +43,7 @@ import {
   isPrivateStorageChild,
   isSafePrivateStorageRoot,
 } from "./private-storage";
-import { resolveRuntimeDataDir } from "./runtime-data";
+import { resolveInfraCoreRoot, resolveRuntimeDataDir, selectCliCandidates } from "./runtime-data";
 import {
   deleteExpiredBusinessRecords,
   queryBusinessRecords,
@@ -96,7 +96,7 @@ const repoRoot = path.resolve(/* turbopackIgnore: true */ process.cwd());
 const bundledCliRoot = path.join(repoRoot, "bin");
 const bundledDataRoot = path.join(bundledCliRoot, "data");
 const bundledFixtureRoot = path.join(repoRoot, "fixtures");
-const coreRoot = path.resolve(/* turbopackIgnore: true */ process.env.INFRA_CORE_ROOT || path.join(repoRoot, "..", "ArknightsInfraCalc-v2"));
+const coreRoot = resolveInfraCoreRoot(repoRoot);
 const storageRoot = path.resolve(/* turbopackIgnore: true */ process.env.BETA_STORAGE_DIR || path.join(repoRoot, "server", "storage"));
 const feedbackRoot = path.resolve(/* turbopackIgnore: true */ process.env.BETA_FEEDBACK_DIR || path.join(storageRoot, "feedback"));
 const cliRunRoot = path.resolve(/* turbopackIgnore: true */ process.env.BETA_CLI_RUN_DIR || path.join(storageRoot, "cli-runs"));
@@ -165,23 +165,13 @@ class PlanArtifactPersistenceError extends Error {
 }
 
 function cliCandidates() {
-  const platformCliName = process.platform === "win32" ? "infra-cli.exe" : "infra-cli";
-  const fallbackCliName = process.platform === "win32" ? "infra-cli" : "infra-cli.exe";
-  const bundledPlatformCli = path.join(bundledCliRoot, platformCliName);
-  const candidates = [
-    process.env.INFRA_CLI_PATH,
-    readActiveCliPath(),
-    bundledPlatformCli,
-    path.join(repoRoot, platformCliName),
-    path.join(bundledCliRoot, fallbackCliName),
-    path.join(repoRoot, fallbackCliName),
-    path.join(coreRoot, "target", "release", platformCliName),
-    path.join(coreRoot, "target", "debug", platformCliName),
-    path.join(coreRoot, "target", "release", fallbackCliName),
-    path.join(coreRoot, "target", "debug", fallbackCliName),
-  ].filter(Boolean) as string[];
-
-  return [...new Set(candidates.map((candidate) => path.resolve(candidate)))];
+  return selectCliCandidates({
+    configuredCliPath: process.env.INFRA_CLI_PATH,
+    activeCliPath: readActiveCliPath(),
+    repoRoot,
+    bundledCliRoot,
+    coreRoot,
+  });
 }
 
 /**
@@ -218,6 +208,21 @@ function describeCliCandidate(candidate: string): CliCandidate {
       exists,
       compatible: false,
       reason: "文件不存在",
+    };
+  }
+
+  let isRegularFile = false;
+  try {
+    isRegularFile = statSync(candidate).isFile();
+  } catch {
+    isRegularFile = false;
+  }
+  if (!isRegularFile) {
+    return {
+      path: candidate,
+      exists,
+      compatible: false,
+      reason: "路径不是可执行文件",
     };
   }
 
@@ -1054,9 +1059,12 @@ export async function getHealth(): Promise<HealthApiResponse> {
     const dataPath = cliPath ? resolveRuntimeDataDir(cliPath) : null;
     const healthServeClient = getHealthServeClient();
     let serve: NonNullable<HealthApiResponse["serve"]> = healthServeClient.info();
+    const configuredCliPath = process.env.INFRA_CLI_PATH?.trim();
     let serveError = runnableCandidate
       ? null
-      : candidates.find((candidate) => candidate.exists && candidate.reason)?.reason ?? "未找到可运行的 infra-cli。";
+      : configuredCliPath
+        ? `INFRA_CLI_PATH 不可用（${candidates[0]?.reason ?? "未找到可运行的 infra-cli"}）：${candidates[0]?.path ?? configuredCliPath}`
+        : candidates.find((candidate) => candidate.exists && candidate.reason)?.reason ?? "未找到可运行的 infra-cli。";
 
     if (cliPath) {
       try {
