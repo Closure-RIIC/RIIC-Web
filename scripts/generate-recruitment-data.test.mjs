@@ -5,6 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import process from "node:process";
 import test from "node:test";
+import { pathToFileURL } from "node:url";
+import { GITHUB_TOOLBOX, GITLAB_TOOLBOX, toolboxRawBase } from "./arkntools-upstream.mjs";
 
 const generator = path.resolve(import.meta.dirname, "generate-recruitment-data.mjs");
 const snapshotPath = "apps/arknights/src/generated/recruitment-data.json";
@@ -63,6 +65,19 @@ test("generates the CN pool offline from the pinned checkout with localized and 
   for (const args of [["--check"], ["--check", "--source", f.sourceRoot]]) {
     const checked = f.run(...args);
     assert.equal(checked.status, 0, checked.stderr);
+  }
+});
+
+test("remote fallback reads from the repository recorded in the manifest", async (t) => {
+  const f = await fixture(t);
+  const preload = path.join(f.root, "mock-fetch.mjs");
+  await writeFile(preload, `import { readFile } from "node:fs/promises";\nimport path from "node:path";\nglobalThis.fetch = async (url) => {\n  if (!url.startsWith(process.env.TEST_RAW_BASE)) throw new Error("Unexpected URL: " + url);\n  const file = url.slice(process.env.TEST_RAW_BASE.length);\n  return { ok: true, json: async () => JSON.parse(await readFile(path.join(process.env.TEST_SOURCE, file), "utf8")) };\n};\n`);
+  for (const repository of [GITHUB_TOOLBOX, GITLAB_TOOLBOX]) {
+    f.source.repository = repository;
+    await f.json(path.join(f.root, manifestPath), { source: f.source });
+    const result = spawnSync(process.execPath, ["--import", pathToFileURL(preload).href, generator], { cwd: f.root, encoding: "utf8", timeout: 10_000, env: { ...process.env, TEST_SOURCE: f.sourceRoot, TEST_RAW_BASE: toolboxRawBase(f.source) } });
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual((await f.load()).source, f.source);
   }
 });
 
