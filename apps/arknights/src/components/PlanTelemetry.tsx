@@ -40,7 +40,13 @@ export function PlanTelemetry({
   if (!profile && !rotation) return null;
 
   const active = rotation?.shifts?.[activeShift];
-  const rotationProfile = rotation?.profile ?? profile?.rotation_profile ?? DEFAULT_ROTATION_PROFILE;
+  const isAutoRotation = rotation?.rotation_mode === "auto_rotation"
+    || rotation?.auto_rotation?.mode === "auto_rotation"
+    || rotation?.profile === "auto"
+    || profile?.rotation_profile === "auto";
+  const rotationProfile = isAutoRotation
+    ? "auto"
+    : (rotation?.profile ?? profile?.rotation_profile ?? DEFAULT_ROTATION_PROFILE);
   const selectedRotationLabel = rotationText.text(en, rotationProfile);
   const activeTeamSummary = shiftTeamSummary(active, rotationProfile, en);
   const summary = profile?.summary;
@@ -84,6 +90,7 @@ export function PlanTelemetry({
       aria-label={intl("components.efficiencyOverview")}
       data-plan-summary
       data-plan-revision={planRevision}
+      data-rotation-mode={isAutoRotation ? "auto_rotation" : (rotation?.rotation_mode ?? "fixed")}
       initial={{
         opacity: 0,
         y: shouldReduceMotion ? 0 : 8,

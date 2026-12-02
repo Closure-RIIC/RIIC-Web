@@ -599,11 +599,17 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
     });
   }, []);
   const effectiveFiammettaEnabled = effectiveFiammettaSetting(operbox, activeRotationProfile, fiammettaEnabled);
-  /** 发给求解器的 rotation：named profile 或 v7 拓扑对象；周期不合法时为 null。 */
+  /** 发给求解器的 rotation：named profile、自动轮换或 v7/v8 拓扑对象；时长不合法时为 null。 */
   const resolvedRotation = (() => {
     const timing = decodeRotationKey(rotationKey);
     if (!timing) return null;
     if (typeof timing === "string") return timing;
+    if (timing.topology === "auto") {
+      return timing.shift_hours.length === 2
+        && timing.shift_hours.every((hour) => Number.isFinite(hour) && hour >= 1 / 60)
+        ? timing
+        : null;
+    }
     const custom = customRotationFromKey(rotationKey);
     return custom && validateCustomRotation(custom) ? null : timing;
   })();
@@ -1525,12 +1531,18 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
   async function evaluateManualScheduleFromPage(input: {
     draft: ManualScheduleDraft;
     operbox?: OperBoxEntry[];
+    evaluationKey?: string;
   }) {
     if (manualEvaluationPending) return;
     setManualEvaluationPending(true);
     try {
       const { assembleNativeManualPlanResult } = await import("./manual-plan-result");
-      const result = await assembleNativeManualPlanResult({ draft: input.draft, layout, operbox: input.operbox ?? operbox });
+      const result = await assembleNativeManualPlanResult({
+        draft: input.draft,
+        layout,
+        operbox: input.operbox ?? operbox,
+        evaluationKey: input.evaluationKey,
+      });
       setManualPlanResult(result);
       try {
         persistManualEvaluationCache(window.localStorage, result);
@@ -1545,12 +1557,18 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
   async function evaluatePaperManualScheduleFromPage(input: {
     draft: ManualScheduleDraft;
     operbox?: OperBoxEntry[];
+    evaluationKey?: string;
   }) {
     if (manualEvaluationPending) return;
     setManualEvaluationPending(true);
     try {
       const { assemblePaperManualPlanResult } = await import("./manual-plan-result");
-      const result = await assemblePaperManualPlanResult({ draft: input.draft, layout, operbox: input.operbox ?? operbox });
+      const result = await assemblePaperManualPlanResult({
+        draft: input.draft,
+        layout,
+        operbox: input.operbox ?? operbox,
+        evaluationKey: input.evaluationKey,
+      });
       setManualPlanResult(result);
       try {
         persistManualEvaluationCache(window.localStorage, result);
@@ -2306,6 +2324,8 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
       setLayoutSource("local");
       setLocalLayoutBackup(null);
       setRotationKey(DEFAULT_ROTATION_PROFILE);
+      setSupportCombinationsEnabled(false);
+      setFiammettaEnabled(false);
       setResult(null);
       setActiveShift(0);
       setResultClearWarningDismissed(false);
@@ -2505,6 +2525,9 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
     manual: {
       layout,
       operbox: manualPosterBox ?? (accountCanUseCurrentBox ? operbox : null),
+      personalOperbox: accountCanUseCurrentBox ? operbox : null,
+      authenticated: Boolean(websiteSession),
+      onRequireWebsiteAccount: () => requestWebsiteAccount("account"),
       sourceName: manualPosterBox ? intl("Common.copiedTraining") : accountCanUseCurrentBox ? fileName : null,
       onPosterWorkingBoxChange: setManualPosterBox,
       shiftDurations: manualShiftDurations,

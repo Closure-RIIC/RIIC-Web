@@ -165,6 +165,8 @@ export function PlanResultSummary({
   const activeDetailSection = detailSection === "comparison" && comparison ? "comparison" : "efficiency";
   const canOpenDetails = activePresentation.detailsAvailable;
   const manual = mode === "manual";
+  const autoRotation = rotation?.auto_rotation;
+  const rotationWarnings = rotation?.warnings ?? [];
   const openDetails = (section: DetailSection) => {
     setDetailSection(section);
     setDrawerOpen(true);
@@ -276,6 +278,47 @@ export function PlanResultSummary({
             </motion.button>
           ) : null}
         </div>
+
+        {autoRotation ? (
+          <div
+            className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-[#313131]/10 bg-[#ECE9E0] px-4 py-2 text-xs text-[#313131]"
+            data-auto-rotation-status
+            data-auto-rotation-complete={String(autoRotation.complete)}
+            data-maa-execution-complete={String(autoRotation.maa_execution_complete)}
+          >
+            <span className="font-semibold">{intl("components_PlanResultSummary.autoRotationLabel")}</span>
+            {autoRotation.timing?.shift_hours?.length ? (
+              <span className="font-number text-[#313131]/75">
+                {autoRotation.timing.shift_hours.join("h / ")}h
+              </span>
+            ) : null}
+            <span className={cn("rounded-sm px-1.5 py-0.5 font-medium", autoRotation.complete ? "bg-emerald-900/10 text-emerald-900" : "bg-amber-900/15 text-amber-900")}>
+              {autoRotation.complete
+                ? intl("components_PlanResultSummary.autoRotationComplete")
+                : intl("components_PlanResultSummary.autoRotationIncomplete")}
+            </span>
+            <span className={cn("rounded-sm px-1.5 py-0.5 font-medium", autoRotation.maa_execution_complete ? "bg-emerald-900/10 text-emerald-900" : "bg-amber-900/15 text-amber-900")}>
+              {autoRotation.maa_execution_complete
+                ? intl("components_PlanResultSummary.maaExecutionComplete")
+                : intl("components_PlanResultSummary.maaExecutionPartial")}
+            </span>
+          </div>
+        ) : null}
+
+        {rotationWarnings.length > 0 ? (
+          <div
+            className="border-t border-amber-700/20 bg-amber-50/90 px-4 py-2.5 text-xs text-amber-950"
+            role="status"
+            data-rotation-warnings
+          >
+            <p className="font-semibold">{intl("components_PlanResultSummary.rotationWarningsTitle")}</p>
+            <ul className="mt-1 list-disc space-y-0.5 pl-4">
+              {rotationWarnings.map((warning, warningIndex) => (
+                <li key={`${warningIndex}-${warning}`}>{warning}</li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
       </motion.section>
 
       <Drawer open={drawerOpen} onOpenChange={setDrawerOpen} onCloseComplete={handleDrawerCloseComplete} title={intl("components_PlanResultSummary.scheduleDetails")} description={intl("components_PlanResultSummary.reviewDailyOutputProductionImprovementsAndCurrentStaffingMatch")} width={560}>

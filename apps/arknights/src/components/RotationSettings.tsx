@@ -19,9 +19,11 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
 import {
   ALLOWED_CYCLE_HOURS,
+  AUTO_ROTATION_PREFIX,
   DEFAULT_CUSTOM_ROTATION,
   ROTATION_OPTIONS,
   ROTATION_TOPOLOGY_SHIFTS,
+  decodeRotationKey,
   defaultCustomRotation,
   encodeRotationKey,
   isCustomRotationKey,
@@ -32,7 +34,7 @@ import {
 import type { RotationTopology } from "@riic/arknights-domain/types";
 
 type RotationSettingsProps = {
-  /** 换班方式 key：named profile 或 custom_zb_16_8 一类的编码。 */
+  /** 换班方式 key：named profile、auto / auto_<h1>_<h2> 或 custom_zb_16_8 一类的编码。 */
   value: string;
   onChange: (value: string) => void;
   /**
@@ -41,7 +43,7 @@ type RotationSettingsProps = {
    */
   custom?: CustomRotation;
   onCustomChange?: (value: CustomRotation) => void;
-  /** 自定义时长是否合法；父组件据此禁用提交按钮。 */
+  /** 自定义或显式自动轮换时长是否合法；父组件据此禁用提交按钮。 */
   onValidityChange?: (valid: boolean) => void;
 };
 
@@ -49,6 +51,32 @@ const TOPOLOGIES: RotationTopology[] = ["main_backup", "abc"];
 
 /** 下拉框“自定义”选项的值；不是轮换方式本身。 */
 const CUSTOM_OPTION = "__custom__";
+const AUTO_OPTION = "auto";
+const DEFAULT_AUTO_SHIFT_HOURS: [number, number] = [24, 24];
+const MIN_AUTO_SHIFT_HOURS = 1 / 60;
+
+type AutoRotationState = {
+  active: boolean;
+  explicit: boolean;
+  hours: [number, number];
+  valid: boolean;
+};
+
+function parseAutoRotationValue(value: string): AutoRotationState {
+  if (value === AUTO_OPTION) {
+    return { active: true, explicit: false, hours: DEFAULT_AUTO_SHIFT_HOURS, valid: true };
+  }
+  if (!value.startsWith(AUTO_ROTATION_PREFIX)) {
+    return { active: false, explicit: false, hours: DEFAULT_AUTO_SHIFT_HOURS, valid: true };
+  }
+  const decoded = decodeRotationKey(value);
+  if (decoded && typeof decoded === "object" && decoded.topology === "auto") {
+    const valid = decoded.shift_hours.length === 2
+      && decoded.shift_hours.every((hour) => Number.isFinite(hour) && hour >= MIN_AUTO_SHIFT_HOURS);
+    return { active: true, explicit: true, hours: decoded.shift_hours, valid };
+  }
+  return { active: true, explicit: true, hours: DEFAULT_AUTO_SHIFT_HOURS, valid: false };
+}
 
 export function RotationSettings({
   value,
@@ -68,16 +96,24 @@ export function RotationSettings({
    * 允许暂时为空或不合法，避免用户删光后立刻被改写；失焦时再钳制到 >= 1。
    */
   const [draftHours, setDraftHours] = useState<Record<number, string>>({});
+  const [draftAutoHours, setDraftAutoHours] = useState<Record<number, string>>({});
   const customLabel = intl("components_RotationSettings.custom");
+  const autoLabel = `${rotationText.text(en, AUTO_OPTION)} · ${DEFAULT_AUTO_SHIFT_HOURS.join("/")}`;
   const rotationComboboxOptions = [
     ...ROTATION_OPTIONS.map((option) => ({
       value: option.profile as string,
       label: `${rotationText.text(en, option.profile)} · ${option.durations.join("/")}`,
     })),
+    { value: AUTO_OPTION, label: autoLabel },
     ...(allowCustom ? [{ value: CUSTOM_OPTION, label: customLabel }] : []),
   ];
-  // 自定义编码（custom_xxx）在下拉框里对应“自定义”选项。
-  const comboboxValue = isCustomRotationKey(value) ? CUSTOM_OPTION : value;
+  const autoState = parseAutoRotationValue(value);
+  // 自定义编码（custom_xxx）映射“自定义”；auto / auto_xxx 映射“自动轮换”。
+  const comboboxValue = isCustomRotationKey(value)
+    ? CUSTOM_OPTION
+    : autoState.active
+      ? AUTO_OPTION
+      : value;
   const selectedComboboxOption = rotationComboboxOptions.find((option) => option.value === comboboxValue) ?? null;
   const normalizedQuery = query?.trim().toLocaleLowerCase((locale)) ?? "";
   const filteredOptions = normalizedQuery
@@ -87,11 +123,20 @@ export function RotationSettings({
     : rotationComboboxOptions;
 
   const showCustom = allowCustom && isCustomRotationKey(value);
+  const showAuto = autoState.active;
   const problem = showCustom ? validateCustomRotation(custom) : null;
   const total = custom.hours.reduce((sum, hour) => sum + hour, 0);
+  const autoDraftInvalid = showAuto && autoState.explicit && [0, 1].some((index) => {
+    const raw = draftAutoHours[index];
+    if (raw === undefined) return false;
+    const parsed = Number(raw);
+    return !Number.isFinite(parsed) || parsed < MIN_AUTO_SHIFT_HOURS;
+  });
+  const autoValid = !showAuto || !autoState.explicit || (autoState.valid && !autoDraftInvalid);
+  const autoTotal = autoState.hours[0] + autoState.hours[1];
 
-  // 只在“自定义”生效时上报合法性；预设项永远合法。
-  const valid = !showCustom || problem === null;
+  // 只在“自定义”或显式自动轮换生效时上报合法性；预设与默认 auto 永远合法。
+  const valid = (!showCustom || problem === null) && autoValid;
   useEffect(() => {
     onValidityChange?.(valid);
   }, [onValidityChange, valid]);
@@ -123,6 +168,42 @@ export function RotationSettings({
     onCustomChange({ ...custom, hours });
   }
 
+  function changeAutoMode(mode: "default" | "explicit") {
+    setDraftAutoHours({});
+    if (mode === "default") {
+      onChange(AUTO_OPTION);
+      return;
+    }
+    const nextHours: [number, number] = autoState.valid ? autoState.hours : DEFAULT_AUTO_SHIFT_HOURS;
+    onChange(encodeRotationKey({ topology: "auto", shift_hours: nextHours }));
+  }
+
+  function editAutoHour(index: number, raw: string) {
+    setDraftAutoHours((current) => ({ ...current, [index]: raw }));
+    const parsed = Number(raw);
+    if (!Number.isFinite(parsed) || parsed < MIN_AUTO_SHIFT_HOURS) return;
+    const nextHours: [number, number] = index === 0
+      ? [parsed, autoState.hours[1]]
+      : [autoState.hours[0], parsed];
+    onChange(encodeRotationKey({ topology: "auto", shift_hours: nextHours }));
+  }
+
+  function commitAutoHour(index: number) {
+    const draft = draftAutoHours[index];
+    if (draft === undefined) return;
+    const parsed = Number(draft);
+    if (!Number.isFinite(parsed) || parsed < MIN_AUTO_SHIFT_HOURS) return;
+    setDraftAutoHours((current) => {
+      const next = { ...current };
+      delete next[index];
+      return next;
+    });
+    const nextHours: [number, number] = index === 0
+      ? [parsed, autoState.hours[1]]
+      : [autoState.hours[0], parsed];
+    onChange(encodeRotationKey({ topology: "auto", shift_hours: nextHours }));
+  }
+
   return (
     <section aria-labelledby="rotation-settings-title" className="grid gap-3">
       <h3 id="rotation-settings-title" className="text-sm font-semibold">{intl("components_RotationSettings.rotation")}</h3>
@@ -142,7 +223,14 @@ export function RotationSettings({
         onValueChange={(option) => {
           if (option) {
             setQuery(null);
-            onChange(option.value === CUSTOM_OPTION ? encodeRotationKey(toRotationTiming(custom)) : option.value);
+            setDraftAutoHours({});
+            if (option.value === CUSTOM_OPTION) {
+              onChange(encodeRotationKey(toRotationTiming(custom)));
+            } else if (option.value === AUTO_OPTION) {
+              onChange(autoState.active ? value : AUTO_OPTION);
+            } else {
+              onChange(option.value);
+            }
           }
         }}
       >
@@ -164,6 +252,72 @@ export function RotationSettings({
           </ComboboxList>
         </ComboboxContent>
       </Combobox>
+
+      {showAuto ? (
+        <div
+          className="grid gap-3 rounded-lg border border-border/70 p-3"
+          data-rotation-auto
+          data-rotation-auto-mode={autoState.explicit ? "explicit" : "default"}
+        >
+          {allowCustom ? (
+            <div className="flex flex-wrap items-center gap-3">
+              <span className="text-xs text-muted-foreground">{intl("components_RotationSettings.autoMode")}</span>
+              <Tabs
+                value={autoState.explicit ? "explicit" : "default"}
+                onValueChange={(mode) => changeAutoMode(mode === "explicit" ? "explicit" : "default")}
+              >
+                <TabsList aria-label={intl("components_RotationSettings.autoMode")}>
+                  <TabsTrigger value="default" data-rotation-auto-trigger="default">
+                    {intl("components_RotationSettings.autoDefaultMode")}
+                  </TabsTrigger>
+                  <TabsTrigger value="explicit" data-rotation-auto-trigger="explicit">
+                    {intl("components_RotationSettings.autoExplicitMode")}
+                  </TabsTrigger>
+                </TabsList>
+              </Tabs>
+            </div>
+          ) : null}
+
+          {autoState.explicit ? (
+            <>
+              <div className="flex flex-wrap items-end gap-3">
+                {[0, 1].map((index) => (
+                  <label key={index} className="grid gap-1">
+                    <span className="text-xs text-muted-foreground">
+                      {intl("components_RotationSettings.shiftHoursLabel", { index: index + 1 })}
+                    </span>
+                    <Input
+                      type="number"
+                      inputMode="decimal"
+                      min={0.5}
+                      step="any"
+                      className="font-number h-10 w-24"
+                      value={draftAutoHours[index] ?? String(autoState.hours[index] ?? "")}
+                      aria-label={intl("components_RotationSettings.shiftHoursLabel", { index: index + 1 })}
+                      onChange={(event) => editAutoHour(index, event.target.value)}
+                      onBlur={() => commitAutoHour(index)}
+                    />
+                  </label>
+                ))}
+              </div>
+              <p
+                className={`text-xs ${autoValid ? "text-muted-foreground" : "text-destructive"}`}
+                role={autoValid ? "status" : "alert"}
+                data-rotation-auto-total
+                data-invalid={!autoValid ? "true" : undefined}
+              >
+                {autoValid
+                  ? intl("components_RotationSettings.cycleTotal", { total: autoTotal })
+                  : intl("components_RotationSettings.autoHourMustBePositive")}
+              </p>
+            </>
+          ) : (
+            <p className="text-xs text-muted-foreground" role="status">
+              {intl("components_RotationSettings.autoDefaultDescription")}
+            </p>
+          )}
+        </div>
+      ) : null}
 
       {showCustom ? (
         <div className="grid gap-3 rounded-lg border border-border/70 p-3" data-rotation-custom>

@@ -1,86 +1,369 @@
-import { estimateDailyProduction } from "./daily-production.ts";
-import { droneProductionForSelectedMaaTargets, equivalentGoldForRotation } from "@riic/arknights-domain/drone-production-core";
-import { manualScheduleToMaa, type ManualScheduleDraft } from "./manual-schedule.ts";
+import { normalizeOperboxEntries } from "@riic/arknights-domain/operbox-normalization";
+import type {
+  ContractMaaSchedule,
+  ManualDroneAccounting,
+  ManualEvaluateMode,
+  ManualEvaluateRequest,
+  ManualEvaluateResponse,
+  ManualEvaluationWarning as ContractManualEvaluationWarning,
+  ManualRoomAssignmentInput,
+  ManualRoomEvaluation as ContractManualRoomEvaluation,
+  ManualShiftInput,
+} from "@riic/contracts/solver-http";
+import type {
+  BaseBlueprint,
+  MaaJson,
+  MaaPlan,
+  OperBoxEntry,
+  RoomKind,
+  RotationJson,
+  RotationRoomLine,
+  RotationShift,
+} from "@riic/arknights-domain/types";
+import { evaluateManualSchedule } from "./api.ts";
+import { expandDormLocksForCycles, manualRoomForShift, type ManualScheduleDraft } from "./manual-schedule.ts";
 import type { ManualEvaluationWarning, ManualRoomEvaluation } from "./manual-schedule-evaluator.ts";
-import { evaluateManualScheduleWithNativeEngine } from "./manual-schedule-native-evaluator.ts";
-import type { BaseBlueprint, MaaJson, OperBoxEntry, RotationJson } from "@riic/arknights-domain/types";
+
+export type ManualPlanWarning = Omit<ManualEvaluationWarning, "code"> & {
+  code: ManualEvaluationWarning["code"] | (string & {});
+};
 
 export type ManualPlanResult = {
   kind: "manual";
   revision: 1;
+  mode: ManualEvaluateMode;
   layout: BaseBlueprint;
   maa: MaaJson;
+  maaPlansByCycle?: MaaJson[];
+  maaLossyNotes: string[];
+  effectiveDormLocks: string[];
+  droneAccounting: ManualDroneAccounting;
   rotation: RotationJson;
   roomsByShift: ManualRoomEvaluation[][];
-  warnings: ManualEvaluationWarning[];
+  warnings: ManualPlanWarning[];
   elapsedMs: number;
+  evaluationKey?: string;
 };
 
-function applyManualProduction(input: {
+export type ManualEvaluateRunner = (
+  payload: ManualEvaluateRequest,
+  options?: { signal?: AbortSignal },
+) => Promise<ManualEvaluateResponse>;
+
+function trainingAssistFromShift(
+  shift: ManualScheduleDraft["shifts"][number],
+  layout: BaseBlueprint,
+): string | null {
+  const trainingRoom = layout.rooms.find((room) => room.kind === "training_room");
+  if (!trainingRoom) return null;
+  const slotTrainer = shift.rooms[trainingRoom.id]?.operators?.[1];
+  if (typeof slotTrainer === "string" && slotTrainer.trim().length > 0) {
+    return slotTrainer.trim();
+  }
+  const maaTrainer = shift.maaTraining?.[0]?.operatorsB?.[0];
+  if (typeof maaTrainer === "string" && maaTrainer.trim().length > 0) {
+    return maaTrainer.trim();
+  }
+  return null;
+}
+
+export function buildManualEvaluateRequest(input: {
+  draft: ManualScheduleDraft;
   layout: BaseBlueprint;
-  maa: MaaJson;
-  rotation: RotationJson;
-}) {
-  const natural = estimateDailyProduction(input);
-  input.rotation.daily.production = {
-    lmd: natural.lmdOrders.natural ?? 0,
-    pure_gold: natural.gold.natural ?? 0,
-    battle_records: natural.experience.natural ?? 0,
-    originium_shards: natural.shards.natural ?? 0,
-    orundum: natural.orundum.value ?? 0,
-    equivalent_gold: equivalentGoldForRotation(input.rotation),
+  operbox: readonly OperBoxEntry[] | null;
+  mode: ManualEvaluateMode;
+  cycles?: number | null;
+  exportCycle?: number | null;
+}): ManualEvaluateRequest {
+  const layout = structuredClone(input.layout);
+  const draft = structuredClone(input.draft);
+  const cycles = typeof input.cycles === "number" && Number.isInteger(input.cycles) && input.cycles >= 1
+    ? input.cycles
+    : null;
+  const exportCycle = typeof input.exportCycle === "number" && Number.isInteger(input.exportCycle) && input.exportCycle >= 1
+    ? input.exportCycle
+    : null;
+
+  const shifts: ManualShiftInput[] = draft.shifts.map((shift) => {
+    const rooms: Record<string, ManualRoomAssignmentInput> = {};
+    for (const [roomId, assignment] of Object.entries(shift.rooms)) {
+      const room = layout.rooms.find((candidate) => candidate.id === roomId);
+      const product = room ? manualRoomForShift(room, assignment).product : assignment.product;
+      const isProductionRoom = room
+        ? (room.kind === "trade_post" || room.kind === "factory" || room.kind === "power_plant")
+        : false;
+      const hasManualPct = input.mode === "efficiency"
+        && isProductionRoom
+        && typeof assignment.manualSkillEfficiencyPct === "number"
+        && Number.isFinite(assignment.manualSkillEfficiencyPct)
+        && assignment.manualSkillEfficiencyPct >= 0;
+
+      rooms[roomId] = {
+        operators: [...assignment.operators],
+        ...(typeof assignment.autofill === "boolean" ? { autofill: assignment.autofill } : {}),
+        ...(assignment.autofillSlots?.length ? { autofill_slots: [...assignment.autofillSlots] } : {}),
+        ...(assignment.maaSource?.candidates?.length ? { candidates: [...assignment.maaSource.candidates] } : {}),
+        ...(typeof assignment.maaSource?.skip === "boolean" ? { skip: assignment.maaSource.skip } : {}),
+        ...(typeof assignment.maaSource?.useGroups === "boolean" ? { use_groups: assignment.maaSource.useGroups } : {}),
+        ...(product ? { product } : {}),
+        ...(hasManualPct ? { manual_skill_efficiency_pct: assignment.manualSkillEfficiencyPct } : {}),
+      };
+    }
+    const trainingAssist = trainingAssistFromShift(shift, layout);
+    return {
+      duration_hours: shift.durationHours,
+      fiammetta_target: shift.fiammettaTarget ?? null,
+      drone_target_room_id: shift.droneTargetRoomId ?? null,
+      ...(typeof shift.emptyRecycle === "boolean" ? { empty_recycle: shift.emptyRecycle } : {}),
+      ...(trainingAssist ? { training_assist: trainingAssist } : {}),
+      rooms,
+    };
+  });
+
+  const dormLocks = expandDormLocksForCycles(
+    draft.dormLocks,
+    draft.shifts.length,
+    cycles ?? 1,
+  );
+
+  return {
+    mode: input.mode,
+    layout,
+    operbox: normalizeOperboxEntries([...(input.operbox ?? [])]),
+    shifts,
+    schedule_mode: draft.scheduleMode,
+    start_time: draft.startTime,
+    fiammetta_enabled: draft.fiammettaEnabled,
+    ...(draft.externalOperatorNames.length ? { external_operator_names: [...draft.externalOperatorNames] } : {}),
+    ...(dormLocks.length ? { dorm_locks: dormLocks } : {}),
+    ...(cycles !== null ? { cycles } : {}),
+    ...(exportCycle !== null ? { export_cycle: exportCycle } : {}),
+    ...(draft.maaImport ? { maa_import: { raw_json: draft.maaImport } } : {}),
   };
-  input.rotation.daily.drone_production = droneProductionForSelectedMaaTargets(input);
+}
+
+export function mapContractMaaToMaaJson(contract: ContractMaaSchedule): MaaJson {
+  return {
+    title: contract.title ?? "",
+    description: contract.description ?? "",
+    ...(contract.author ? { author: contract.author } : {}),
+    plans: contract.plans.map((plan): MaaPlan => ({
+      name: plan.name,
+      description: plan.description ?? "",
+      ...(typeof plan.duration === "number" ? { duration: plan.duration } : {}),
+      ...(plan.period ? { period: plan.period } : {}),
+      Fiammetta: {
+        enable: plan.Fiammetta.enable,
+        target: plan.Fiammetta.target,
+        order: plan.Fiammetta.order === "pre" || plan.Fiammetta.order === "post"
+          ? plan.Fiammetta.order
+          : "pre",
+      },
+      ...(plan.drones
+        ? {
+            drones: {
+              enable: plan.drones.enable,
+              room: plan.drones.room === "manufacture" ? "manufacture" : "trading",
+              index: plan.drones.index,
+              order: plan.drones.order === "pre" || plan.drones.order === "post"
+                ? plan.drones.order
+                : "pre",
+              ...(plan.drones.rule ? { rule: plan.drones.rule } : {}),
+            },
+          }
+        : {}),
+      ...(Array.isArray(plan.groups) ? { groups: plan.groups as unknown as MaaPlan["groups"] } : {}),
+      rooms: structuredClone(plan.rooms) as unknown as MaaPlan["rooms"],
+    })),
+  };
+}
+
+function mapRoomEvaluation(room: ContractManualRoomEvaluation): ManualRoomEvaluation {
+  return {
+    roomId: room.room_id,
+    members: [...room.members],
+    baseEfficiency: room.base_efficiency,
+    skillEfficiency: room.skill_efficiency,
+    globalEfficiency: room.global_efficiency,
+    totalEfficiency: room.total_efficiency,
+    orderMultiplier: room.order_multiplier,
+    finalEfficiency: room.final_efficiency,
+    goldEquivalentEfficiency: room.gold_equivalent_efficiency,
+    ...(typeof room.gold_output_multiplier === "number" ? { goldOutputMultiplier: room.gold_output_multiplier } : {}),
+    ...(typeof room.trade_equivalent_efficiency === "number"
+      ? { tradeEquivalentEfficiency: room.trade_equivalent_efficiency }
+      : {}),
+    dailyOutput: room.daily_output ?? null,
+    ...(room.output_kind ? { outputKind: room.output_kind } : {}),
+  };
+}
+
+function toRotationRoomLine(room: ManualRoomEvaluation, kind: RoomKind): RotationRoomLine {
+  const line: RotationRoomLine = {
+    room_id: room.roomId,
+    equivalent_efficiency: room.skillEfficiency,
+    global_efficiency: room.globalEfficiency,
+    total_efficiency: room.totalEfficiency,
+    final_efficiency: room.finalEfficiency,
+    order_multiplier: room.orderMultiplier,
+  };
+  if (kind === "trade_post") {
+    line.trade_score = room.finalEfficiency;
+    line.trade_skill_pct = room.skillEfficiency * 100;
+    line.trade_display_pct = (room.skillEfficiency + room.globalEfficiency) * 100;
+    line.trade_equivalent_efficiency = room.tradeEquivalentEfficiency ?? room.skillEfficiency;
+    line.gold_equivalent_efficiency = room.goldEquivalentEfficiency;
+    line.gold_output_multiplier = room.goldOutputMultiplier;
+  } else if (kind === "factory") {
+    line.manu_score = room.finalEfficiency * 100;
+    line.manu_prod_skill = room.skillEfficiency * 100;
+    line.manu_display_pct = (room.skillEfficiency + room.globalEfficiency) * 100;
+  } else if (kind === "power_plant") {
+    line.power_score = room.finalEfficiency;
+    line.power_skill_pct = room.skillEfficiency * 100;
+    line.power_display_pct = room.skillEfficiency * 100;
+    line.power_charge_speed_pct = room.skillEfficiency * 100;
+  }
+  return line;
+}
+
+function normalizeWarningCode(code: string): ManualPlanWarning["code"] {
+  if (code === "UNSUPPORTED_SPECIAL_TRADE" || code === "unsupported-special-trade") return "unsupported-special-trade";
+  if (code === "UNKNOWN_OPERATOR" || code === "unknown-operator") return "unknown-operator";
+  if (code === "AMBIGUOUS_RECIPE" || code === "ambiguous-recipe") return "ambiguous-recipe";
+  if (code === "UNSUPPORTED_RULE" || code === "unsupported-rule") return "unsupported-rule";
+  return code;
+}
+
+function mapWarning(warning: ContractManualEvaluationWarning): ManualPlanWarning {
+  return {
+    code: normalizeWarningCode(warning.code),
+    ...(warning.room_id ? { roomId: warning.room_id } : {}),
+    ...(warning.operator ? { operator: warning.operator } : {}),
+    ...(warning.operators?.length ? { operators: [...warning.operators] } : {}),
+    ...(typeof warning.shift_index === "number" ? { shiftIndex: warning.shift_index } : {}),
+    message: warning.message,
+  };
+}
+
+export function mapManualEvaluateResponseToResult(input: {
+  layout: BaseBlueprint;
+  response: ManualEvaluateResponse;
+  evaluationKey?: string;
+}): ManualPlanResult {
+  const layout = structuredClone(input.layout);
+  const { response } = input;
+  const kindOf = (roomId: string): RoomKind => layout.rooms.find((room) => room.id === roomId)?.kind ?? "workshop";
+  const roomsByShift: ManualRoomEvaluation[][] = response.rooms_by_shift.map((shiftRooms) => shiftRooms.map(mapRoomEvaluation));
+  const shifts: RotationShift[] = response.shifts.map((shift, index) => {
+    const shiftRooms = roomsByShift[index] ?? [];
+    return {
+      index: shift.index,
+      duration_hours: shift.duration_hours,
+      active_teams: [],
+      resting_team: "",
+      scores: {
+        trade_score: shift.trade_efficiency,
+        manu_prod_sum: shift.manufacture_efficiency,
+        power_charge_sum: shift.power_efficiency,
+        room_lines: shiftRooms.map((room) => toRotationRoomLine(room, kindOf(room.roomId))),
+      },
+      weighted_trade: shift.weighted_trade,
+      weighted_manu: shift.weighted_manufacture,
+      weighted_power: shift.weighted_power,
+    };
+  });
+
+  const maa = mapContractMaaToMaaJson(response.maa_plan);
+  const maaPlansByCycle = response.maa_plans_by_cycle?.map(mapContractMaaToMaaJson);
+  const rotation: RotationJson = {
+    profile: "abc_12_12_12",
+    shifts,
+    daily: {
+      trade: response.daily.trade,
+      manufacture: response.daily.manufacture,
+      power: response.daily.power,
+      production: {
+        lmd: response.daily.production.lmd,
+        pure_gold: response.daily.production.pure_gold,
+        battle_records: response.daily.production.battle_records,
+        originium_shards: response.daily.production.originium_shards,
+        orundum: response.daily.production.orundum,
+        ...(typeof response.daily.production.equivalent_gold === "number"
+          ? { equivalent_gold: response.daily.production.equivalent_gold }
+          : {}),
+      },
+      drone_production: response.daily.drone_production
+        ? structuredClone(response.daily.drone_production)
+        : {
+            lmd: response.drone_accounting.total_lmd_per_day,
+            pure_gold: response.drone_accounting.total_pure_gold_per_day,
+            battle_records: response.drone_accounting.total_battle_records_per_day,
+          },
+    },
+  };
+
+  return {
+    kind: "manual",
+    revision: 1,
+    mode: response.mode,
+    layout,
+    maa,
+    ...(maaPlansByCycle?.length ? { maaPlansByCycle } : {}),
+    maaLossyNotes: [...(response.maa_lossy_notes ?? [])],
+    effectiveDormLocks: [...(response.effective_dorm_locks ?? [])],
+    droneAccounting: structuredClone(response.drone_accounting),
+    rotation,
+    roomsByShift,
+    warnings: (response.warnings ?? []).map(mapWarning),
+    elapsedMs: response.elapsed_ms,
+    ...(input.evaluationKey ? { evaluationKey: input.evaluationKey } : {}),
+  };
+}
+
+export async function evaluateManualScheduleFromBackend(input: {
+  draft: ManualScheduleDraft;
+  layout: BaseBlueprint;
+  operbox: readonly OperBoxEntry[] | null;
+  mode: ManualEvaluateMode;
+  cycles?: number | null;
+  exportCycle?: number | null;
+  evaluationKey?: string;
+  signal?: AbortSignal;
+  evaluator?: ManualEvaluateRunner;
+}): Promise<ManualPlanResult> {
+  const request = buildManualEvaluateRequest(input);
+  const evaluator = input.evaluator ?? evaluateManualSchedule;
+  const response = await evaluator(request, input.signal ? { signal: input.signal } : undefined);
+  return mapManualEvaluateResponseToResult({
+    layout: input.layout,
+    response,
+    evaluationKey: input.evaluationKey,
+  });
 }
 
 export async function assembleNativeManualPlanResult(input: {
   draft: ManualScheduleDraft;
   layout: BaseBlueprint;
   operbox: readonly OperBoxEntry[] | null;
+  cycles?: number | null;
+  exportCycle?: number | null;
+  evaluationKey?: string;
+  signal?: AbortSignal;
+  evaluator?: ManualEvaluateRunner;
 }): Promise<ManualPlanResult> {
-  const layout = structuredClone(input.layout);
-  const draft = structuredClone(input.draft);
-  const maa = manualScheduleToMaa(draft, layout, draft.fiammettaEnabled);
-  const evaluation = await evaluateManualScheduleWithNativeEngine({ draft, layout, operbox: input.operbox });
-  const rotation = structuredClone(evaluation.rotation);
-  applyManualProduction({ layout, maa, rotation });
-  return {
-    kind: "manual",
-    revision: 1,
-    layout,
-    maa,
-    rotation,
-    roomsByShift: evaluation.roomsByShift,
-    warnings: evaluation.warnings,
-    elapsedMs: evaluation.elapsedMs,
-  };
+  return evaluateManualScheduleFromBackend({ ...input, mode: "schedule" });
 }
 
 export async function assemblePaperManualPlanResult(input: {
   draft: ManualScheduleDraft;
   layout: BaseBlueprint;
   operbox: readonly OperBoxEntry[] | null;
+  cycles?: number | null;
+  exportCycle?: number | null;
+  evaluationKey?: string;
+  signal?: AbortSignal;
+  evaluator?: ManualEvaluateRunner;
 }): Promise<ManualPlanResult> {
-  const layout = structuredClone(input.layout);
-  const draft = structuredClone(input.draft);
-  const maa = manualScheduleToMaa(draft, layout, draft.fiammettaEnabled);
-  // 与「根据排班计算」走同一套 WASM 流程，只把房间的纸面技能效率换成手填值。
-  const evaluation = await evaluateManualScheduleWithNativeEngine({
-    draft,
-    layout,
-    operbox: input.operbox,
-    useManualSkillEfficiency: true,
-  });
-  const rotation = structuredClone(evaluation.rotation);
-  applyManualProduction({ layout, maa, rotation });
-  return {
-    kind: "manual",
-    revision: 1,
-    layout,
-    maa,
-    rotation,
-    roomsByShift: evaluation.roomsByShift,
-    warnings: evaluation.warnings,
-    elapsedMs: evaluation.elapsedMs,
-  };
+  return evaluateManualScheduleFromBackend({ ...input, mode: "efficiency" });
 }

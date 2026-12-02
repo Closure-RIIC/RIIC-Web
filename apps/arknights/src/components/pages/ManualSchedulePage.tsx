@@ -12,9 +12,10 @@ const uiText = createUiLocalizer<typeof UiMessages>("AK_components_pages_ManualS
 import type { AppLocale } from "@riic/contracts/locale";
 import { useTranslations, useLocale } from "use-intl";
 
-import { ArrowLeft, Download, Ellipsis, Search, Settings2, Sparkles, Trash2, Upload, X } from "lucide-react";
+import { ArrowLeft, Download, Ellipsis, Lock, LockOpen, Search, Settings2, Sparkles, Trash2, Upload, X } from "lucide-react";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useIsMobile } from "@/hooks/use-mobile";
+import { ApiClientError } from "@/api";
 
 import type { FactoryRecipe, TradeOrder } from "@riic/arknights-domain/blueprint";
 import { filterOperators, ROOM_SKILL_TAGS, type BuildingRoomPrefix } from "@/building-rooms";
@@ -61,6 +62,7 @@ import {
   createManualScheduleDraft,
   createManualScheduleDraftFromCalculator,
   formatManualShiftDuration,
+  isDormOperatorLocked,
   layoutFromMaaSchedule,
   loadManualScheduleDraft,
   manualShiftTimeRanges,
@@ -78,6 +80,8 @@ import {
   setManualRoomSkillEfficiency,
   setManualRoomProduct,
   swapManualOperators,
+  toggleDormOperatorLock,
+  withPrunedDormLocks,
   type ManualOperatorConflict,
   type ManualScheduleDraft,
   type ManualScheduleMode,
@@ -122,6 +126,11 @@ export interface ManualSchedulePageProps {
   onPosterWorkingBoxChange?: (operators: OperBoxEntry[]) => void;
   layout: BaseBlueprint;
   operbox: OperBoxEntry[] | null;
+  /** R4.2 个人 Box 继承预留接入口（合流树负责最终连线）。 */
+  personalOperbox?: OperBoxEntry[] | null;
+  onInheritPersonalBox?: () => void;
+  authenticated?: boolean;
+  onRequireWebsiteAccount?: () => void;
   sourceName: string | null;
   shiftDurations: number[];
   shiftStartTime: string;
@@ -133,8 +142,8 @@ export interface ManualSchedulePageProps {
   result: ManualPlanResult | null;
   onAgentContextChange?: (context: AgentPageContext | null) => void;
   evaluationPending: boolean;
-  onEvaluate: (input: { draft: ManualScheduleDraft; operbox?: OperBoxEntry[] }) => Promise<void>;
-  onPaperEvaluate: (input: { draft: ManualScheduleDraft; operbox?: OperBoxEntry[] }) => Promise<void>;
+  onEvaluate: (input: { draft: ManualScheduleDraft; operbox?: OperBoxEntry[]; evaluationKey?: string }) => Promise<void>;
+  onPaperEvaluate: (input: { draft: ManualScheduleDraft; operbox?: OperBoxEntry[]; evaluationKey?: string }) => Promise<void>;
   onRestoreEvaluation: (result: ManualPlanResult) => void;
   onOpenCalculator: () => void;
   onShiftDurationsChange: (durations: number[]) => void;
@@ -257,6 +266,8 @@ export function ManualSchedulePage({
   onPosterWorkingBoxChange,
   layout,
   operbox: sourceOperbox,
+  authenticated,
+  onRequireWebsiteAccount,
   sourceName,
   shiftDurations,
   shiftStartTime,
@@ -313,6 +324,22 @@ export function ManualSchedulePage({
   const [posterVisited, setPosterVisited] = useState(Boolean(initialPosterDocument));
   const [evaluatedKey, setEvaluatedKey] = useState("");
   const [calculationError, setCalculationError] = useState("");
+  const [calculationAuthRequired, setCalculationAuthRequired] = useState(false);
+  const [isOffline, setIsOffline] = useState(() => (typeof navigator !== "undefined" ? navigator.onLine === false : false));
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const handleOnline = () => setIsOffline(false);
+    const handleOffline = () => setIsOffline(true);
+    window.addEventListener("online", handleOnline);
+    window.addEventListener("offline", handleOffline);
+    return () => {
+      window.removeEventListener("online", handleOnline);
+      window.removeEventListener("offline", handleOffline);
+    };
+  }, []);
+  useEffect(() => {
+    if (authenticated) setCalculationAuthRequired(false);
+  }, [authenticated]);
   const assignedNamesKey = JSON.stringify([...new Set(draft.shifts.flatMap(shift => Object.values(shift.rooms).flatMap(room => room.operators)).filter(Boolean))]);
   const operbox = useMemo(() => {
     const entries = new Map((sourceOperbox ?? []).map(operator => [operator.name, operator]));
@@ -325,14 +352,20 @@ export function ManualSchedulePage({
     }
     return [...entries.values()];
   }, [sourceOperbox, assignedNamesKey, draft.fiammettaEnabled]);
-  const evaluationKey = JSON.stringify([layout, { ...draft, activeShift: 0, startTime: "00:00" }, operbox, posterSettings?.efficiencyMode ?? "native"]);
+  const activeEfficiencyMode: "native" | "manual" = posterSettings?.efficiencyMode
+    ?? (suppliedResult?.mode === "efficiency" ? "manual" : "native");
+  const evaluationKey = JSON.stringify([layout, { ...draft, activeShift: 0, startTime: "00:00" }, operbox, activeEfficiencyMode]);
   /** 算过一次之后，输入又被改动：结果仍在手里，但已不对应当前排班。 */
   const resultOutdated = Boolean(suppliedResult) && evaluatedKey !== "" && evaluatedKey !== evaluationKey;
   // 过期时保留上一份结果，避免房间行在「有效率」和「等待排班」之间来回跳；由页面顶部提示告知需重算。
   const result = suppliedResult;
-  /** 未支持的贸易特殊订单：WASM 已按普通贸易站结算，这里提示用户具体房间与干员。 */
+  /** 未支持的贸易特殊订单与其余后端警告。 */
   const unsupportedSpecialTradeNotices = useMemo(
     () => (result?.warnings ?? []).filter((warning) => warning.code === "unsupported-special-trade"),
+    [result],
+  );
+  const generalEvaluationWarnings = useMemo(
+    () => (result?.warnings ?? []).filter((warning) => warning.code !== "unsupported-special-trade"),
     [result],
   );
   const posterDocument = useMemo(() => {
@@ -451,7 +484,10 @@ export function ManualSchedulePage({
         onScheduleModeChange(reconciled.scheduleMode);
         onFiammettaEnabledChange(reconciled.fiammettaEnabled);
         const cachedEvaluation = persistDraft ? loadManualEvaluationCache(window.localStorage) : null;
-        if (cachedEvaluation) onRestoreEvaluation(cachedEvaluation);
+        if (cachedEvaluation) {
+          onRestoreEvaluation(cachedEvaluation);
+          if (cachedEvaluation.evaluationKey) setEvaluatedKey(cachedEvaluation.evaluationKey);
+        }
       }
     } catch {
       setStorageWarning(languageEffectRef.current.intl("components_pages_ManualSchedulePage.theManualDraftCouldNotBeRestored"));
@@ -528,6 +564,21 @@ export function ManualSchedulePage({
     () => dormRooms.reduce((total, room) => total + manualRoomCapacity(room), 0),
     [dormRooms],
   );
+  const activeDormOperators = useMemo(() => {
+    const seen = new Set<string>();
+    const names: string[] = [];
+    const shift = draft.shifts[activeShift];
+    if (!shift) return names;
+    for (const room of dormRooms) {
+      for (const name of shift.rooms[room.id]?.operators ?? []) {
+        if (name && !seen.has(name)) {
+          seen.add(name);
+          names.push(name);
+        }
+      }
+    }
+    return names;
+  }, [activeShift, dormRooms, draft.shifts]);
   const rows = useMemo(
     () => addOperatorPresentations(withRecyclingRoom(planToRows(activePlan, activeEvaluationShift, layout, activeTrainingRoomShift), recyclingRoomLevel).map((row) => {
       const assignment = draft.shifts[activeShift]?.rooms[row.roomId];
@@ -702,9 +753,13 @@ export function ManualSchedulePage({
         };
         offset += capacity;
       }
-      return next;
+      return withPrunedDormLocks(next, layout);
     });
     setDormBatchOpen(false);
+  }
+
+  function toggleShiftDormLock(operator: string) {
+    setDraft((current) => toggleDormOperatorLock(current, layout, activeShift, operator));
   }
 
   function toggleSortMode(row: RoomRow) {
@@ -898,11 +953,15 @@ export function ManualSchedulePage({
   }
 
   function exportMaa() {
-    downloadJson("arknights-infra-schedule-maa.json", downloadManualMaa(
-      maaDraft, maa,
-      strictMaaOperatorOrder,
-      allowReplacementOperatorSort,
-    ));
+    const exported = result && !resultOutdated && !maaDraft.maaImport
+      ? result.maa
+      : downloadManualMaa(
+          maaDraft,
+          result && !resultOutdated ? result.maa : maa,
+          strictMaaOperatorOrder,
+          allowReplacementOperatorSort,
+        );
+    downloadJson("arknights-infra-schedule-maa.json", exported);
   }
 
   function updatePoster(next: SchedulePosterDocument) {
@@ -933,14 +992,37 @@ export function ManualSchedulePage({
   async function calculateSchedule(mode: "native" | "manual") {
     if (evaluationPending) return;
     setCalculationError("");
+    setCalculationAuthRequired(false);
+    if (authenticated === false) {
+      setCalculationAuthRequired(true);
+      setCalculationError(intl("components_pages_ManualSchedulePage.signInRequiredForManualCalculation"));
+      return;
+    }
+    const offlineNow = isOffline || (typeof navigator !== "undefined" && navigator.onLine === false);
+    if (offlineNow) {
+      setCalculationError(intl("components_pages_ManualSchedulePage.offlineRequiredForManualCalculation"));
+      return;
+    }
     // posterSettings 为空时（海报尚未初始化）先把它建出来：否则 efficiencyMode 写不进去，
     // evaluationKey 末尾会一直停在 "native"，纸面模式算完的结果会被当作过期数据丢掉。
     if (!posterSettings) await ensurePosterReady();
     setPosterSettings(current => current ? { ...current, efficiencyMode: mode } : current);
+    const nextEvaluationKey = JSON.stringify([layout, { ...draft, activeShift: 0, startTime: "00:00" }, operbox, mode]);
     try {
-      await (mode === "native" ? onEvaluate : onPaperEvaluate)({ draft, operbox });
-      setEvaluatedKey(JSON.stringify([layout, { ...draft, activeShift: 0, startTime: "00:00" }, operbox, mode]));
-    } catch (error) { setCalculationError(error instanceof Error ? error.message : "@manual:calculationFailed"); }
+      await (mode === "native" ? onEvaluate : onPaperEvaluate)({ draft, operbox, evaluationKey: nextEvaluationKey });
+      setEvaluatedKey(nextEvaluationKey);
+    } catch (error) {
+      if (error instanceof ApiClientError && error.code === "AIC-AUTH-2008") {
+        setCalculationAuthRequired(true);
+        setCalculationError(intl("components_pages_ManualSchedulePage.signInRequiredForManualCalculation"));
+        return;
+      }
+      if ((error instanceof ApiClientError && error.code === "AIC-SYS-5000") || (typeof navigator !== "undefined" && navigator.onLine === false)) {
+        setCalculationError(intl("components_pages_ManualSchedulePage.offlineRequiredForManualCalculation"));
+        return;
+      }
+      setCalculationError(error instanceof Error ? error.message : "@manual:calculationFailed");
+    }
   }
 
   async function prepareMaaImport(file: File, signal: AbortSignal) {
@@ -1055,24 +1137,79 @@ export function ManualSchedulePage({
         activeShift={simulation?.shift ?? activeShift}
         activePlan={simulation ? undefined : activePlan}
         searchQuery={scheduleQuery}
-        toolbarNoticeSlot={!simulation && unsupportedSpecialTradeNotices.length ? (
-          <div className="flex flex-col gap-1" data-unsupported-special-trade>
-            {unsupportedSpecialTradeNotices.map((warning, index) => {
-              const room = rows.find((row) => row.roomId === warning.roomId);
-              const operators = (warning.operators ?? []).map((token) => {
-                const [name, elite] = token.split("#");
-                return `${intl("components_pages_ManualSchedulePage.eliteShort")}${elite}_${name}`;
-              }).join("、");
-              return (
-                <p key={`unsupported-special-trade-${index}`} role="status" className="text-sm text-amber-700">
-                  {intl("components_pages_ManualSchedulePage.unsupportedSpecialTrade", {
-                    shift: (warning.shiftIndex ?? 0) + 1,
-                    room: room?.title ?? warning.roomId ?? "",
-                    operators,
-                  })}
-                </p>
-              );
-            })}
+        toolbarNoticeSlot={!simulation && (
+          unsupportedSpecialTradeNotices.length > 0
+          || generalEvaluationWarnings.length > 0
+          || Boolean(result?.effectiveDormLocks?.length)
+          || Boolean(result?.maaLossyNotes?.length)
+          || activeDormOperators.length > 0
+        ) ? (
+          <div className="flex flex-col gap-2">
+            {activeDormOperators.length > 0 ? (
+              <div className="flex flex-wrap items-center gap-1.5 text-xs" data-dorm-locks-bar>
+                <span className="font-medium text-muted-foreground" title={intl("components_pages_ManualSchedulePage.dormLocksHint")}>
+                  {intl("components_pages_ManualSchedulePage.dormLocksLabel")}
+                </span>
+                {activeDormOperators.map((operator) => {
+                  const locked = isDormOperatorLocked(draft, activeShift, operator);
+                  return (
+                    <Button
+                      key={operator}
+                      type="button"
+                      size="sm"
+                      variant={locked ? "secondary" : "outline"}
+                      className="h-7 gap-1 px-2 text-xs"
+                      aria-pressed={locked}
+                      data-dorm-lock-operator={operator}
+                      onClick={() => toggleShiftDormLock(operator)}
+                    >
+                      {locked ? <Lock className="size-3" aria-hidden="true" /> : <LockOpen className="size-3" aria-hidden="true" />}
+                      {localizedOperatorName(operator, locale, gameCatalog)}
+                    </Button>
+                  );
+                })}
+              </div>
+            ) : null}
+            {result?.effectiveDormLocks?.length ? (
+              <p className="text-xs text-muted-foreground" data-effective-dorm-locks>
+                {intl("components_pages_ManualSchedulePage.effectiveDormLocks", {
+                  locks: result.effectiveDormLocks.join("、"),
+                })}
+              </p>
+            ) : null}
+            {unsupportedSpecialTradeNotices.length ? (
+              <div className="flex flex-col gap-1" data-unsupported-special-trade>
+                {unsupportedSpecialTradeNotices.map((warning, index) => {
+                  const room = rows.find((row) => row.roomId === warning.roomId);
+                  const operators = (warning.operators ?? []).map((token) => {
+                    const [name, elite] = token.split("#");
+                    return `${intl("components_pages_ManualSchedulePage.eliteShort")}${elite}_${name}`;
+                  }).join("、");
+                  return (
+                    <p key={`unsupported-special-trade-${index}`} role="status" className="text-sm text-amber-700">
+                      {intl("components_pages_ManualSchedulePage.unsupportedSpecialTrade", {
+                        shift: (warning.shiftIndex ?? 0) + 1,
+                        room: room?.title ?? warning.roomId ?? "",
+                        operators,
+                      })}
+                    </p>
+                  );
+                })}
+              </div>
+            ) : null}
+            {generalEvaluationWarnings.length ? (
+              <ul className="space-y-0.5 text-xs text-amber-800" role="status" data-manual-evaluation-warnings>
+                {generalEvaluationWarnings.map((warning, index) => (
+                  <li key={`manual-warning-${index}`}>{warning.message}</li>
+                ))}
+              </ul>
+            ) : null}
+            {result?.maaLossyNotes?.length ? (
+              <div className="text-xs text-muted-foreground" data-maa-lossy-notes>
+                <span className="font-medium">{intl("components_pages_ManualSchedulePage.maaLossyNotesTitle")}：</span>
+                {result.maaLossyNotes.join("；")}
+              </div>
+            ) : null}
           </div>
         ) : null}
         viewModeActionSlot={!simulation && (
@@ -1225,11 +1362,23 @@ export function ManualSchedulePage({
         )}
       />
 
-      {calculationError ? <p role="alert" className="mb-3 text-sm text-destructive">{calculationError === "@manual:calculationFailed" ? rawText.text(rawLocale, "calculationFailed") : calculationError}</p> : null}
+      {calculationError ? (
+        <div role="alert" className="mb-3 flex flex-wrap items-center gap-2 text-sm text-destructive" data-manual-calculation-error>
+          <span>{calculationError === "@manual:calculationFailed" ? rawText.text(rawLocale, "calculationFailed") : calculationError}</span>
+          {calculationAuthRequired && onRequireWebsiteAccount ? (
+            <Button type="button" size="sm" variant="outline" onClick={onRequireWebsiteAccount} data-manual-auth-signin>
+              {intl("components_pages_ManualSchedulePage.signInAction")}
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
       {storageWarning ? <p className="mb-3 text-sm text-amber-700" role="status">{storageWarning}</p> : null}
 
       {restored && <Suspense fallback={<Skeleton className="mt-8 h-48 w-full" />}>
         <MoodSimulationPanel key={moodRevision} layout={layout} operbox={operbox ?? []} draft={draft}
+          authenticated={authenticated}
+          onRequireWebsiteAccount={onRequireWebsiteAccount}
+          isOffline={isOffline}
           renderBoard={renderBoard}
           view={view} onViewChange={setView}
           posterContent={posterVisited ? posterSettings && posterDocument
@@ -1298,7 +1447,24 @@ export function ManualSchedulePage({
                       <SkillRoomTagBar selected={pickerRoomFilter} onChange={changePickerRoomFilter} />
                     </SkillFilterRow>
                   </div>
-                  <Button type="button" variant="destructive" size="sm" className="px-2 text-xs max-sm:min-h-8" onClick={() => chooseOperator(null)}><Trash2 />{intl("components_pages_ManualSchedulePage.clearSlot")}</Button>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    {selectedOperator && layout.rooms.find((room) => room.id === picker.roomId)?.kind === "dormitory" ? (
+                      <Button
+                        type="button"
+                        variant={isDormOperatorLocked(draft, activeShift, selectedOperator) ? "secondary" : "outline"}
+                        size="sm"
+                        className="px-2 text-xs max-sm:min-h-8"
+                        aria-pressed={isDormOperatorLocked(draft, activeShift, selectedOperator)}
+                        data-slot-dorm-lock
+                        onClick={() => toggleShiftDormLock(selectedOperator)}
+                      >
+                        {isDormOperatorLocked(draft, activeShift, selectedOperator)
+                          ? <><Lock className="size-3.5" />{intl("components_pages_ManualSchedulePage.unlockDormOperator")}</>
+                          : <><LockOpen className="size-3.5" />{intl("components_pages_ManualSchedulePage.lockDormOperator")}</>}
+                      </Button>
+                    ) : null}
+                    <Button type="button" variant="destructive" size="sm" className="px-2 text-xs max-sm:min-h-8" onClick={() => chooseOperator(null)}><Trash2 />{intl("components_pages_ManualSchedulePage.clearSlot")}</Button>
+                  </div>
                 </div>
                 <SkillFilterRow label={skillFilters("tag")}>
                   {availableSkillTags.length > 0

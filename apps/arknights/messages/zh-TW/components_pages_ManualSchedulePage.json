@@ -74,5 +74,14 @@
   "resultOutdated": "目前結果已過期",
   "unsupportedSpecialTrade": "第{shift}班 {room} 的 {operators} 特殊訂單暫未支援，已按普通貿易站計算。",
   "eliteShort": "精",
-  "scheduleNeedsAtLeastTwoShifts": "至少需要 2 個班次，目前排班只有 1 個班次。"
+  "scheduleNeedsAtLeastTwoShifts": "至少需要 2 個班次，目前排班只有 1 個班次。",
+  "dormLocksLabel": "宿舍幹員鎖（本班次）",
+  "dormLocksHint": "僅鎖定宿舍休息位與心情模擬，不同於房間級 MAA 自動補位或空閒回宿。",
+  "lockDormOperator": "鎖定宿舍位置",
+  "unlockDormOperator": "取消宿舍鎖定",
+  "effectiveDormLocks": "已生效宿舍鎖：{locks}",
+  "maaLossyNotesTitle": "MAA 匯出說明",
+  "signInRequiredForManualCalculation": "請先登入後再計算",
+  "offlineRequiredForManualCalculation": "目前處於離線狀態，無法發起新計算；仍可編輯草稿與檢視已有結果。",
+  "signInAction": "前往登入"
 }

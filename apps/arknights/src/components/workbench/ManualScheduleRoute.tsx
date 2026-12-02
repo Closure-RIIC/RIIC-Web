@@ -75,6 +75,22 @@ export function ManualScheduleRoute() {
   return <>
     {error ? <p role="alert" className="mb-3 text-sm text-destructive">{error === "@manual:invalidCode" ? rawText.text(rawLocale, "invalidCode") : error === "@manual:loadFailed" ? rawText.text(rawLocale, "loadFailed") : error}</p> : null}
     {poster ? <div className="mb-3 flex flex-wrap items-center gap-3 border-y py-2 text-xs text-muted-foreground"><span>{rawText.rich(rawLocale, "scheduleCopyUsesTheScheduleSTrainingLevelsWhich", { part1: richValue((poster.meta.title)) })}</span><Button size="sm" variant="ghost" onClick={() => { window.location.href = "/manual"; }}>{rawText.text(rawLocale, "backToPersonalDraft")}</Button></div> : null}
-    <ManualSchedulePage key={revision} {...manual} {...(poster ? { persistDraft: false, sourceName: rawText.text(rawLocale, "copiedTraining"), initialDraft: initial, restorationReady: true, onInitialDraftConsumed: () => setInitial(null) } : {})} initialPosterDocument={poster} onImportPoster={document => { void importPoster(document).catch(error => setError(error instanceof Error ? error.message : rawText.text(rawLocale, "loadFailed"))); }} />
+    {/* R4.2 integration hook: wt-web-integrate wires personalOperbox inheritance action onto poster/copied schedules here. */}
+    <ManualSchedulePage
+      key={revision}
+      {...manual}
+      {...(poster
+        ? {
+            persistDraft: false,
+            sourceName: rawText.text(rawLocale, "copiedTraining"),
+            initialDraft: initial,
+            restorationReady: true,
+            onInitialDraftConsumed: () => setInitial(null),
+            personalOperbox: manual.personalOperbox ?? manual.operbox,
+          }
+        : {})}
+      initialPosterDocument={poster}
+      onImportPoster={document => { void importPoster(document).catch(error => setError(error instanceof Error ? error.message : rawText.text(rawLocale, "loadFailed"))); }}
+    />
   </>;
 }

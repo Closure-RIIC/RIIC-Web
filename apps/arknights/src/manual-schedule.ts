@@ -83,10 +83,189 @@ export interface ManualScheduleDraft {
   startTime: string;
   activeShift: number;
   fiammettaEnabled: boolean;
+  /** 宿舍锁定干员（例如 `"1:夜莺"` 表示第 1 班宿舍锁定夜莺；缺失或为空表示无锁定）。 */
+  dormLocks?: string[];
   shifts: ManualShift[];
   source?: ManualScheduleSource;
   /** Original MAA plans and their editable projection, used only when downloading. */
   maaImport?: string;
+}
+
+export interface ParsedDormLock {
+  cycle: number | null;
+  shiftIndex: number | null;
+  operator: string;
+}
+
+export function formatDormLock(shiftIndex: number, operator: string): string {
+  return `${shiftIndex + 1}:${operator}`;
+}
+
+export function parseDormLock(raw: string): ParsedDormLock | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const parts = trimmed.split(":");
+  if (parts.length === 1) {
+    return { cycle: null, shiftIndex: null, operator: trimmed };
+  }
+  if (parts.length === 2) {
+    const shiftNumber = /^\d+$/.test(parts[0] ?? "") ? Number(parts[0]) : Number.NaN;
+    const operator = parts[1]?.trim() ?? "";
+    if (!Number.isInteger(shiftNumber) || shiftNumber < 1 || !operator) return null;
+    return { cycle: null, shiftIndex: shiftNumber - 1, operator };
+  }
+  const cycleNumber = /^\d+$/.test(parts[0] ?? "") ? Number(parts[0]) : Number.NaN;
+  const shiftNumber = /^\d+$/.test(parts[1] ?? "") ? Number(parts[1]) : Number.NaN;
+  const operator = parts.slice(2).join(":").trim();
+  if (!Number.isInteger(cycleNumber) || cycleNumber < 1 || !Number.isInteger(shiftNumber) || shiftNumber < 1 || !operator) {
+    return null;
+  }
+  return { cycle: cycleNumber, shiftIndex: shiftNumber - 1, operator };
+}
+
+function dormOperatorsInShift(shift: ManualShift, layout: BaseBlueprint): Set<string> {
+  const result = new Set<string>();
+  for (const room of layout.rooms) {
+    if (room.kind !== "dormitory") continue;
+    for (const name of shift.rooms[room.id]?.operators ?? []) {
+      if (typeof name === "string" && name.length > 0) result.add(name);
+    }
+  }
+  return result;
+}
+
+export function pruneDormLocks(
+  dormLocks: readonly string[] | undefined,
+  shifts: readonly ManualShift[],
+  layout?: BaseBlueprint,
+): string[] | undefined {
+  if (!dormLocks?.length) return undefined;
+  const kept: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of dormLocks) {
+    if (typeof raw !== "string") continue;
+    const parsed = parseDormLock(raw);
+    if (!parsed) continue;
+    if (parsed.shiftIndex !== null) {
+      const shift = shifts[parsed.shiftIndex];
+      if (!shift) continue;
+      if (layout && !dormOperatorsInShift(shift, layout).has(parsed.operator)) continue;
+      const canonical = parsed.cycle !== null
+        ? `${parsed.cycle}:${parsed.shiftIndex + 1}:${parsed.operator}`
+        : formatDormLock(parsed.shiftIndex, parsed.operator);
+      if (seen.has(canonical)) continue;
+      seen.add(canonical);
+      kept.push(canonical);
+    } else {
+      if (layout && !shifts.some((shift) => dormOperatorsInShift(shift, layout).has(parsed.operator))) continue;
+      if (seen.has(parsed.operator)) continue;
+      seen.add(parsed.operator);
+      kept.push(parsed.operator);
+    }
+  }
+  return kept.length ? kept : undefined;
+}
+
+export function withPrunedDormLocks(draft: ManualScheduleDraft, layout?: BaseBlueprint): ManualScheduleDraft {
+  const nextLocks = pruneDormLocks(draft.dormLocks, draft.shifts, layout);
+  const currentLocks = draft.dormLocks ?? [];
+  if (JSON.stringify(nextLocks ?? []) === JSON.stringify(currentLocks)) return draft;
+  const next = { ...draft };
+  if (nextLocks?.length) next.dormLocks = nextLocks;
+  else delete next.dormLocks;
+  return next;
+}
+
+export function isDormOperatorLocked(
+  draft: ManualScheduleDraft,
+  shiftIndex: number,
+  operator: string,
+): boolean {
+  if (!operator || !draft.dormLocks?.length) return false;
+  return draft.dormLocks.some((raw) => {
+    const parsed = parseDormLock(raw);
+    if (!parsed || parsed.operator !== operator) return false;
+    return parsed.shiftIndex === null || parsed.shiftIndex === shiftIndex;
+  });
+}
+
+export function toggleDormOperatorLock(
+  draft: ManualScheduleDraft,
+  layout: BaseBlueprint,
+  shiftIndex: number,
+  operator: string,
+): ManualScheduleDraft {
+  const shift = draft.shifts[shiftIndex];
+  if (!shift || !operator || !dormOperatorsInShift(shift, layout).has(operator)) return draft;
+  const key = formatDormLock(shiftIndex, operator);
+  const current = draft.dormLocks ?? [];
+  const hasShiftOrGlobal = current.some((raw) => {
+    const parsed = parseDormLock(raw);
+    return parsed && parsed.operator === operator && (parsed.shiftIndex === shiftIndex || parsed.shiftIndex === null);
+  });
+  let nextLocks: string[];
+  if (hasShiftOrGlobal) {
+    nextLocks = [];
+    for (const raw of current) {
+      const parsed = parseDormLock(raw);
+      if (!parsed) continue;
+      if (parsed.operator === operator && parsed.shiftIndex === shiftIndex) continue;
+      if (parsed.operator === operator && parsed.shiftIndex === null) {
+        // 全局锁拆成其余班次的显式锁，避免误解锁其他班次。
+        for (let idx = 0; idx < draft.shifts.length; idx++) {
+          if (idx !== shiftIndex && dormOperatorsInShift(draft.shifts[idx]!, layout).has(operator)) {
+            nextLocks.push(formatDormLock(idx, operator));
+          }
+        }
+        continue;
+      }
+      nextLocks.push(raw);
+    }
+  } else {
+    nextLocks = [...current, key];
+  }
+  const pruned = pruneDormLocks(nextLocks, draft.shifts, layout);
+  const next = structuredClone(draft);
+  if (pruned?.length) next.dormLocks = pruned;
+  else delete next.dormLocks;
+  return next;
+}
+
+export function expandDormLocksForCycles(
+  dormLocks: readonly string[] | undefined,
+  shiftCount: number,
+  cycles: number,
+): string[] {
+  if (!dormLocks?.length || shiftCount <= 0 || cycles <= 0) return [];
+  const expanded: string[] = [];
+  const seen = new Set<string>();
+  const pushUnique = (entry: string) => {
+    if (!seen.has(entry)) {
+      seen.add(entry);
+      expanded.push(entry);
+    }
+  };
+  for (const raw of dormLocks) {
+    const parsed = parseDormLock(raw);
+    if (!parsed) continue;
+    if (parsed.shiftIndex !== null) {
+      if (parsed.shiftIndex >= shiftCount) continue;
+      if (parsed.cycle !== null) {
+        if (parsed.cycle >= 1 && parsed.cycle <= cycles) {
+          pushUnique(`${parsed.cycle}:${parsed.shiftIndex + 1}:${parsed.operator}`);
+        }
+      } else if (cycles > 1) {
+        for (let cycle = 1; cycle <= cycles; cycle++) {
+          pushUnique(`${cycle}:${parsed.shiftIndex + 1}:${parsed.operator}`);
+        }
+      } else {
+        pushUnique(formatDormLock(parsed.shiftIndex, parsed.operator));
+      }
+    } else {
+      pushUnique(parsed.operator);
+    }
+  }
+  return expanded;
 }
 
 export type ManualScheduleMode = "sequential" | "period";
@@ -770,6 +949,9 @@ export function loadManualScheduleDraft(storage: StorageLike): ManualScheduleDra
           createdAt: new Date(rawSource.createdAt).toISOString(),
         }
       : undefined;
+    const rawDormLocks = "dormLocks" in value && Array.isArray(value.dormLocks)
+      ? pruneDormLocks(value.dormLocks, shifts)
+      : undefined;
     return {
       version: 3,
       scheduleMode: "scheduleMode" in value && value.scheduleMode === "period" ? "period" : "sequential",
@@ -779,6 +961,7 @@ export function loadManualScheduleDraft(storage: StorageLike): ManualScheduleDra
       startTime: normalizeStartTime("startTime" in value ? value.startTime : null),
       activeShift,
       fiammettaEnabled: "fiammettaEnabled" in value && value.fiammettaEnabled === true,
+      ...(rawDormLocks?.length ? { dormLocks: rawDormLocks } : {}),
       shifts,
       ...("maaImport" in value && typeof value.maaImport === "string" ? { maaImport: value.maaImport } : {}),
       ...(source ? { source } : {}),
@@ -803,6 +986,7 @@ export function resizeManualScheduleDraft(
     ...(draft.shifts[index] ?? emptyShift(normalizedDurations[index]!)),
     durationHours: normalizedDurations[index]!,
   }));
+  const dormLocks = pruneDormLocks(draft.dormLocks, shifts);
   return {
     version: 3,
     scheduleMode: draft.scheduleMode,
@@ -810,6 +994,7 @@ export function resizeManualScheduleDraft(
     startTime: normalizeStartTime(startTime),
     activeShift: Math.min(draft.activeShift, shifts.length - 1),
     fiammettaEnabled: draft.fiammettaEnabled,
+    ...(dormLocks?.length ? { dormLocks } : {}),
     shifts,
     ...(draft.maaImport ? { maaImport: draft.maaImport } : {}),
     ...(draft.source ? { source: { ...draft.source } } : {}),
@@ -827,13 +1012,14 @@ export function reconcileManualScheduleDraft(
     ...draft.externalOperatorNames,
   ]) : null;
   const normalizedDurations = normalizeManualShiftDurations(draft.shifts.map((shift) => shift.durationHours));
-  return {
+  const reconciled: ManualScheduleDraft = {
     version: 3,
     scheduleMode: draft.scheduleMode === "period" ? "period" : "sequential",
     externalOperatorNames: [...new Set(draft.externalOperatorNames)],
     startTime: normalizeStartTime(draft.startTime),
     activeShift: Math.min(Math.max(0, draft.activeShift), Math.max(0, draft.shifts.length - 1)),
     fiammettaEnabled: draft.fiammettaEnabled === true,
+    ...(draft.dormLocks?.length ? { dormLocks: [...draft.dormLocks] } : {}),
     ...(draft.maaImport ? { maaImport: draft.maaImport } : {}),
     ...(draft.source ? { source: { ...draft.source } } : {}),
     shifts: draft.shifts.map((shift, shiftIndex) => {
@@ -885,6 +1071,7 @@ export function reconcileManualScheduleDraft(
       };
     }),
   };
+  return withPrunedDormLocks(reconciled, layout);
 }
 
 export function manualScheduleDraftContentEqual(
@@ -895,11 +1082,13 @@ export function manualScheduleDraftContentEqual(
     scheduleMode: left.scheduleMode,
     startTime: left.startTime,
     fiammettaEnabled: left.fiammettaEnabled,
+    dormLocks: left.dormLocks ?? [],
     shifts: left.shifts,
   }) === JSON.stringify({
     scheduleMode: right.scheduleMode,
     startTime: right.startTime,
     fiammettaEnabled: right.fiammettaEnabled,
+    dormLocks: right.dormLocks ?? [],
     shifts: right.shifts,
   });
 }
@@ -972,7 +1161,7 @@ export function assignManualOperator(input: {
     delete assignment.autofillSlots;
   }
   nextShift.rooms[roomId] = assignment;
-  return { draft: next, conflict };
+  return { draft: withPrunedDormLocks(next, layout), conflict };
 }
 
 export function swapManualOperators(
@@ -1093,7 +1282,7 @@ export function clearManualRoom(
       ? { product: previousProduct ? structuredClone(previousProduct) : roomProduct(room) }
       : {}),
   };
-  return next;
+  return withPrunedDormLocks(next, layout);
 }
 
 export function clearManualShift(
@@ -1118,7 +1307,7 @@ export function clearManualShift(
         : {}),
     } satisfies ManualRoomAssignment];
   }));
-  return next;
+  return withPrunedDormLocks(next, layout);
 }
 
 /** Fill current shift dormitories with previous-shift workers who are off this shift. */
@@ -1155,7 +1344,7 @@ export function restPreviousShiftOperators(
       autofill: false,
     };
   }
-  return next;
+  return withPrunedDormLocks(next, layout);
 }
 
 function maaProduct(room: BlueprintRoom, productOverride?: BlueprintRoom["product"]): string | undefined {

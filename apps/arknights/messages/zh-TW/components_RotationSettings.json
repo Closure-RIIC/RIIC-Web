@@ -8,5 +8,10 @@
   "shiftHoursLabel": "第 {index} 班時長（小時）",
   "cycleTotal": "總計 {total} 小時",
   "cycleNotAllowed": "總計 {total} 小時，只支援 {allowed} 小時",
-  "hourMustBePositiveInteger": "每班至少 1 小時，且必須是整數"
+  "hourMustBePositiveInteger": "每班至少 1 小時，且必須是整數",
+  "autoMode": "自動輪換模式",
+  "autoDefaultMode": "預設 24/24",
+  "autoExplicitMode": "指定班次時長",
+  "autoDefaultDescription": "依預設 24 / 24 小時雙班自動輪換。",
+  "autoHourMustBePositive": "每班時長必須為大於 0 的數字（至少 1 分鐘）"
 }
