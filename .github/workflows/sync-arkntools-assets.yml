@@ -62,28 +62,46 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Checkout public arkntools data
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          repository: arkntools/arknights-toolbox-data
-          path: .tmp/arkntools-data
-          fetch-depth: 1
-          persist-credentials: false
-          sparse-checkout-cone-mode: false
-          sparse-checkout: |
-            /assets/data/character.json
-            /assets/data/building.json
-            /assets/locales/cn/character.json
-            /assets/locales/cn/building.json
-            /assets/locales/cn/term.json
-            /assets/locales/cn/tag.json
-            /assets/locales/us/tag.json
-            /assets/img/building_skill
-            /assets/img/avatar
-            /assets/img/item/2003.png
-            /assets/img/item/4001.png
-            /LICENSE
-            /package.json
+      - name: Select newest compatible toolbox mirror
+        id: toolbox
+        run: node scripts/arkntools-upstream.mjs
+
+      - name: Checkout the pinned public toolbox snapshot
+        env:
+          TOOLBOX_REPOSITORY: ${{ steps.toolbox.outputs.repository }}
+          TOOLBOX_SHA: ${{ steps.toolbox.outputs.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init -q .tmp/arkntools-data
+          cd .tmp/arkntools-data
+          git remote add origin "$TOOLBOX_REPOSITORY"
+          git config remote.origin.promisor true
+          git config remote.origin.partialclonefilter blob:none
+          git sparse-checkout set --no-cone --stdin <<'PATHS'
+          /assets/data/character.json
+          /assets/data/building.json
+          /assets/locales/cn/character.json
+          /assets/locales/cn/building.json
+          /assets/locales/cn/term.json
+          /assets/locales/cn/tag.json
+          /assets/locales/us/tag.json
+          /assets/locales/us/character.json
+          /assets/locales/us/building.json
+          /assets/locales/us/material.json
+          /assets/locales/tw/character.json
+          /assets/locales/tw/building.json
+          /assets/locales/tw/material.json
+          /assets/img/building_skill
+          /assets/img/avatar
+          /assets/img/item/2003.png
+          /assets/img/item/4001.png
+          /LICENSE
+          /package.json
+          PATHS
+          git fetch --no-tags --depth=1 --filter=blob:none origin "$TOOLBOX_SHA"
+          git checkout -q --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$TOOLBOX_SHA"
 
       - name: Checkout game resource avatars
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -146,6 +164,7 @@ jobs:
         shell: bash
         run: |
           arguments=(--source .tmp/arkntools-data --source-sha "${{ steps.upstream.outputs.sha }}")
+          arguments+=(--source-repository "${{ steps.toolbox.outputs.repository }}")
           arguments+=(--portraits-source .tmp/arknights-game-resource --portraits-source-sha "${{ steps.upstream.outputs.avatars_sha }}")
           arguments+=(--building-data .tmp/arknights-game-data/zh_CN/gamedata/excel/building_data.json)
           recruitment_arguments=(--source .tmp/arkntools-data)
@@ -165,7 +184,8 @@ jobs:
           npm run assets:training-planner -- "${planner_arguments[@]}"
           npm run assets:training-planner -- --check "${planner_arguments[@]}"
           npm run assets:gacha-up
-          node scripts/sync-arknights-i18n-data.mjs
+          node scripts/sync-arknights-i18n-data.mjs --source .tmp/arkntools-data
+          node scripts/sync-arknights-i18n-data.mjs --check
 
       - name: Detect generated changes
         id: changes

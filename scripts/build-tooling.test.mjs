@@ -8,6 +8,7 @@ import process from "node:process";
 import test from "node:test";
 import { URL } from "node:url";
 import "./arkntools-impact.test.mjs";
+import "./arkntools-upstream.test.mjs";
 
 const repoRoot = new URL("../", import.meta.url);
 
@@ -738,6 +739,7 @@ test("recruitment removal overrides require an explicitly confirmed manual sync"
   const end = workflow.indexOf("          npm run assets:mastery", start);
   assert.ok(start >= 0 && end > start);
   const commands = workflow.slice(start, end)
+    .replaceAll("${{ steps.toolbox.outputs.repository }}", "https://gitlab.com/arkntools/arknights-toolbox-data")
     .replace(/\$\{\{\s*steps\.upstream\.outputs\.\w+\s*\}\}/g, "a".repeat(40));
   const gitExecPath = process.platform === "win32" ? spawnSync("git", ["--exec-path"], { encoding: "utf8" }).stdout?.trim() : null;
   const gitBash = gitExecPath ? resolve(gitExecPath, "../../../bin/bash.exe") : null;

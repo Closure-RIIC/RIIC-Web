@@ -5,6 +5,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { log } from "node:console";
 import path from "node:path";
 import process from "node:process";
+import { toolboxRawBase } from "./arkntools-upstream.mjs";
 
 let check = false;
 let allowRemovals = false;
@@ -33,7 +34,7 @@ if (check && !sourceRoot) {
     const revision = execFileSync("git", ["-C", sourceRoot, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
     assert.equal(revision, source.commit, "Recruitment source checkout must match the operator catalog revision.");
   }
-  const base = `https://raw.githubusercontent.com/arkntools/arknights-toolbox-data/${source.commit}/`;
+  const base = sourceRoot ? undefined : toolboxRawBase(source);
   const read = async (file) => {
     if (sourceRoot) return JSON.parse(await readFile(path.join(sourceRoot, file), "utf8"));
     const response = await fetch(base + file);

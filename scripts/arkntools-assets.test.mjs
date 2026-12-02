@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { Buffer } from "node:buffer";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdtemp, mkdir, readFile, rm, stat, unlink, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -25,6 +25,7 @@ import {
   supplementalSkillTags,
 } from "./arkntools-assets-lib.mjs";
 import { detectManagedChanges, hasManagedContentChange } from "./arkntools-sync-changes.mjs";
+import { GITLAB_TOOLBOX } from "./arkntools-upstream.mjs";
 
 const SOURCE_SHA = "0123456789abcdef0123456789abcdef01234567";
 const PORTRAITS_SHA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -109,6 +110,56 @@ test("missing primary portraits use pinned toolbox assets, while corrupt primary
   await assert.rejects(checkGeneratedAssets(options.outputRoot), /备用头像来源包含未知干员/);
   await writeFile(primary, "corrupt PNG");
   await assert.rejects(generateAssets(options), /PNG|image format/);
+});
+
+test("records the selected toolbox for generated data and fallback portraits", async (t) => {
+  const root = await makeTemp(t);
+  const source = path.join(root, "source");
+  await createSource(source);
+  await unlink(path.join(source, "portraits/avatar/char_001_alpha.png"));
+  await mkdir(path.join(source, "assets/img/avatar"), { recursive: true });
+  await png(path.join(source, "assets/img/avatar/001_alpha.png"), 180, 180, { r: 30, g: 50, b: 70, alpha: 1 });
+  const outputRoot = path.join(root, "output");
+  const options = { sourceRoot: source, sourceSha: SOURCE_SHA, sourceRepository: GITLAB_TOOLBOX, portraitsRoot: path.join(source, "portraits"), portraitsSha: PORTRAITS_SHA, outputRoot };
+  const { manifest } = await generateAssets(options);
+  assert.equal(manifest.source.repository, GITLAB_TOOLBOX);
+  assert.equal(manifest.portraitsFallback.repository, GITLAB_TOOLBOX);
+  await checkGeneratedAssets(outputRoot);
+  const manifestPath = path.join(outputRoot, "packages/arknights-domain/src/generated/arkntools/source.json");
+  manifest.portraitsFallback.repository = ARKNTOOLS_REPOSITORY;
+  await writeFile(manifestPath, JSON.stringify(manifest));
+  await assert.rejects(checkGeneratedAssets(outputRoot), /备用头像来源清单无效/);
+  await assert.rejects(generateAssets({ ...options, sourceRepository: "https://example.test/repo" }), /来源仓库无效/);
+});
+
+test("CLI verifies the checkout revision and origin before writing", async (t) => {
+  const root = await makeTemp(t);
+  const source = path.join(root, "source");
+  const output = path.join(root, "output");
+  await createSource(source);
+  await mkdir(output);
+  const git = (...args) => execFileSync("git", args, { cwd: source, encoding: "utf8", stdio: "pipe" }).trim();
+  git("init", "--quiet");
+  git("add", ".");
+  git("-c", "user.name=Resource test", "-c", "user.email=resource@example.test", "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "fixture");
+  const sha = git("rev-parse", "HEAD");
+  git("remote", "add", "origin", GITLAB_TOOLBOX);
+  const buildingData = path.join(root, "building.json");
+  await writeFile(buildingData, "null");
+  const cli = path.join(import.meta.dirname, "sync-arkntools-assets.mjs");
+  const run = (revision, repository = GITLAB_TOOLBOX) => spawnSync(process.execPath, [cli, "--source", source, "--source-sha", revision, "--source-repository", repository, "--portraits-source", path.join(source, "portraits"), "--portraits-source-sha", PORTRAITS_SHA, "--building-data", buildingData], { cwd: output, encoding: "utf8" });
+  for (const [revision, repository, message] of [["b".repeat(40), GITLAB_TOOLBOX, /HEAD 与来源 commit/], [sha, ARKNTOOLS_REPOSITORY, /origin 与来源仓库/], [sha, "https://example.test/repo", /来源仓库无效/]]) {
+    const result = run(revision, repository);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, message);
+    await assert.rejects(readFile(path.join(output, "packages/arknights-domain/src/generated/arkntools/source.json")), { code: "ENOENT" });
+  }
+  for (const origin of [GITLAB_TOOLBOX, `${GITLAB_TOOLBOX}.git`]) {
+    git("remote", "set-url", "origin", origin);
+    const result = run(sha);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal((await checkGeneratedAssets(output)).source.repository, GITLAB_TOOLBOX);
+  }
 });
 
 async function makeTemp(t) {
