@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { isAppLocale, localizedGameHref, parseLocale, readLocaleCookie, resolveLocale } from "./locale.ts";
+import { isAppLocale, LOCALE_LABELS, localizedGameHref, parseLocale, readLocaleCookie, resolveLocale } from "./locale.ts";
 
 test("UI locales normalize legacy preferences and always default to Simplified Chinese", () => {
+  assert.deepEqual(LOCALE_LABELS, { "zh-CN": "简体中文", "zh-TW": "繁體中文", en: "English" });
   for (const value of [undefined, null, "", "fr", "__proto__", 1]) assert.equal(resolveLocale(value), "zh-CN");
   for (const value of ["zh", "zh-CN", "zh-Hans"]) assert.equal(resolveLocale(value), "zh-CN");
   for (const value of ["zh-TW", "zh-Hant", "zh-HK"]) assert.equal(resolveLocale(value), "zh-TW");

@@ -476,7 +476,10 @@
     "7001": "Recruitment Permit",
     "7002": "Expedited Plan",
     "7003": "Headhunting Permit",
-    "7004": "Ten-roll Headhunting Permit"
+    "7004": "Ten-roll Headhunting Permit",
+    "mod_unlock_token": "Module Data Block",
+    "mod_update_token_1": "Data Supplement Stick",
+    "mod_update_token_2": "Data Supplement Instrument"
   },
   "buildingSkills": {
     "power_rec_spd_018": {
