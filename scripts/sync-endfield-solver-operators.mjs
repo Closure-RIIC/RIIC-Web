@@ -3,11 +3,11 @@ import { readFile } from "node:fs/promises";
 import { URL, pathToFileURL, fileURLToPath } from "node:url";
 import process from "node:process";
 import console from "node:console";
-import { loadEndfieldTables } from "./endfield-upstream.mjs";
+import { githubEndfieldSource, loadEndfieldTables } from "./endfield-upstream.mjs";
 import { writeGenerated } from "./i18n/write-generated.mjs";
 
 // Only reviewed operator additions are regenerated; facility formulas retain their own snapshot.
-const operatorIds = ["chr_0037_minghe"];
+const operatorIds = ["chr_0037_minghe", "chr_0040_sweetpie"];
 const tableNames = ["CharacterTable", "CharGrowthTable", "SpaceshipCharSkillTable", "SpaceshipSkillTable", "I18nTextTable_CN"];
 
 export function solverOperator(id, tables, ship) {
@@ -66,9 +66,13 @@ export function solverOperator(id, tables, ship) {
 }
 
 async function main() {
-  const { tableData, provenance } = await loadEndfieldTables(tableNames, { offline: process.argv.includes("--offline") || process.argv.includes("--check") });
   const file = new URL("../packages/endfield-solver/data/ship-data.json", import.meta.url);
   const ship = JSON.parse(await readFile(file, "utf8"));
+  const revision = process.env.ENDFIELD_DATA_REVISION;
+  const { tableData, provenance } = await loadEndfieldTables(tableNames, {
+    offline: process.argv.includes("--offline") || process.argv.includes("--check"),
+    pin: ship.meta.operatorUpdates, source: revision ? githubEndfieldSource(revision) : undefined,
+  });
   for (const id of operatorIds) {
     const operator = solverOperator(id, tableData, ship);
     const index = ship.operators.findIndex(op => op.charId === id);
