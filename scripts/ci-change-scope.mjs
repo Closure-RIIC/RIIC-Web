@@ -22,12 +22,14 @@ const CI_ONLY_SCRIPTS = new Set([
 
 const OPERATOR_DATA_FILES = new Set([
   "packages/arknights-domain/src/generated/arkntools/operator-catalog.json",
+  "packages/arknights-domain/src/generated/arkntools/mood-coverage.json",
   "packages/arknights-domain/src/generated/arkntools/operator-pinyin.json",
   "packages/arknights-domain/src/generated/arkntools/operator-rarities.json",
   "packages/arknights-domain/src/generated/arkntools/building-skill-catalog.json",
   "packages/arknights-domain/src/generated/arkntools/term-catalog.json",
   "packages/arknights-domain/src/generated/arkntools/source.json",
   "apps/arknights/src/generated/mastery-data.json",
+  "apps/arknights/src/generated/recruitment-data.json",
   "apps/arknights/src/generated/training-planner-data.json",
   "packages/arknights-domain/src/generated/gacha-up.json",
   "fixtures/operbox_full_e2.json",

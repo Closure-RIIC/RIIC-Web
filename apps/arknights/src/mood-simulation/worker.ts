@@ -1,4 +1,5 @@
 import { detailAt, simulate } from "./engine.ts";
+import { PendingMoodSkillsError } from "./coverage.ts";
 import type { MoodSimulationInput, MoodSimulationResult, MoodWorkerRequest, MoodWorkerResponse } from "./types.ts";
 
 let current: { input: MoodSimulationInput; result: MoodSimulationResult } | null = null;
@@ -16,6 +17,7 @@ self.onmessage = (event: MessageEvent<MoodWorkerRequest>) => {
       send({id:request.id,type:"detail",name:request.name,time:request.time,rate:detailAt(current.input,current.result,request.time,request.name)});
     }
   } catch (error) {
-    send({id:request.id,type:"error",message:error instanceof Error ? error.message : String(error)});
+    send({id:request.id,type:"error",message:error instanceof Error ? error.message : String(error),
+      ...(error instanceof PendingMoodSkillsError ? {pendingMoodSkills:error.entries.map(({name,skillId,skillName}) => ({name,skillId,skillName}))} : {})});
   }
 };
