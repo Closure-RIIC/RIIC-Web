@@ -429,8 +429,7 @@ function normalizeSession(value: unknown, now: number): PersistedSessionV5 | nul
     && isAmbiguousLegacyGenericResult(result),
   );
   const isKnownInferred = Boolean(
-    explicitSelection === undefined
-    && result
+    result
     && (rawInferredFlag === true || !hasCompleteRawDurations),
   );
   const canDeriveSelection = Boolean(
@@ -444,20 +443,22 @@ function normalizeSession(value: unknown, now: number): PersistedSessionV5 | nul
       ? deriveSelectionFromValidResult(result!, rotationProfile, value.result)
       : undefined);
   const inferredShiftDurations: boolean | undefined =
-    explicitSelection === undefined && result
+    result
       ? isKnownInferred
         ? true
-        : rawInferredFlag === false && rotationSelection === undefined
+        : explicitSelection === undefined && rawInferredFlag === false && rotationSelection === undefined
           ? false
           : undefined
       : undefined;
   const shiftDurationProvenance: ShiftDurationProvenance | undefined =
-    explicitSelection === undefined && result && rotationSelection === undefined
+    result
       ? isKnownInferred
         ? "inferred"
-        : isAmbiguousLegacyV5GenericDurations || rawInferredFlag === undefined
-          ? "legacy_unknown"
-          : "original"
+        : explicitSelection === undefined && rotationSelection === undefined
+          ? isAmbiguousLegacyV5GenericDurations || rawInferredFlag === undefined
+            ? "legacy_unknown"
+            : "original"
+          : undefined
       : undefined;
   if (result) {
     resultProvenance.set(result, shiftDurationProvenance ?? "original");
@@ -638,28 +639,49 @@ export function persistSession(
     }
   }
 
+  const hasInheritedSpreadProvenanceOnly =
+    !isReplacedSpreadResult
+    && inputProvenanceHost !== undefined
+    && inputProvenance === inputProvenanceHost.shiftDurationProvenance;
+  const isExplicitLegacyUnknownDeclaration =
+    explicitReplacementProvenance === "legacy_unknown"
+    || (
+      effectiveInputProvenance === "legacy_unknown"
+      && effectiveInputInferred === undefined
+      && !hasInheritedSpreadProvenanceOnly
+    );
+
   if (
     result
     && resolvedResultProvenance === "legacy_unknown"
-    && !isAmbiguousLegacyGenericResult(result)
-    && deriveSelectionFromValidResult(result, normalizeRotationProfile(input.rotationProfile), result) !== undefined
+    && (
+      hasExplicitSelection
+        ? isExplicitLegacyUnknownDeclaration
+        : (
+            !isAmbiguousLegacyGenericResult(result)
+            && deriveSelectionFromValidResult(result, normalizeRotationProfile(input.rotationProfile), result) !== undefined
+          )
+    )
   ) {
     throw new Error(
-      "Cannot persist shiftDurationProvenance 'legacy_unknown' for a complete result that unambiguously restores a rotationSelection in V5 storage.",
+      "Cannot persist shiftDurationProvenance 'legacy_unknown' when the stored V5 session would not preserve 'legacy_unknown' across reload.",
     );
   }
 
   let shiftDurationProvenance: ShiftDurationProvenance | undefined;
   let inferredShiftDurations: boolean | undefined;
 
-  if (!hasExplicitSelection && result && resolvedResultProvenance !== undefined) {
-    shiftDurationProvenance = resolvedResultProvenance;
-    inferredShiftDurations =
-      shiftDurationProvenance === "inferred"
-        ? true
-        : shiftDurationProvenance === "original"
+  if (result && resolvedResultProvenance !== undefined) {
+    if (resolvedResultProvenance === "inferred") {
+      shiftDurationProvenance = "inferred";
+      inferredShiftDurations = true;
+    } else if (!hasExplicitSelection) {
+      shiftDurationProvenance = resolvedResultProvenance;
+      inferredShiftDurations =
+        shiftDurationProvenance === "original"
           ? false
           : undefined;
+    }
   }
   const value: PersistedSessionWithProvenanceHost = {
     ...restInput,
