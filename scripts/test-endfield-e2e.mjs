@@ -69,7 +69,7 @@ try {
   assert.equal(new Set(Object.values(rarityColors)).size, 3, "Four-, five- and six-star portraits have distinct rarity colors");
   await page.getByLabel("搜索干员或技能", { exact: true }).fill(catalog[0].name);
   assert.equal(await page.locator(".ef-roster-card").count(), 1);
-  const owned = page.getByRole("button", { name: `拥有${catalog[0].name}`, exact: true });
+  const owned = page.getByRole("button", { name: `已拥有${catalog[0].name}`, exact: true });
   await owned.click();
   assert.equal(await owned.getAttribute("aria-pressed"), "true");
   await choose(page.getByRole("combobox", { name: `${catalog[0].name} 精英化`, exact: true }), "E3");
@@ -432,7 +432,7 @@ try {
   await expect(productionTrigger).toBeDisabled();
   await expect(page.getByRole("button", { name: "取消搜索", exact: true })).toHaveCount(0);
   await editRoster.click();
-  await rosterDialog.getByRole("button", { name: `拥有${catalog[0].name}`, exact: true }).click();
+  await rosterDialog.getByRole("button", { name: `已拥有${catalog[0].name}`, exact: true }).click();
   await page.getByRole("button", { name: "关闭我的干员", exact: true }).click();
   await page.getByRole("button", { name: "生成排班", exact: true }).waitFor();
   assert.equal(await page.locator("[data-schedule-board]").count(), 0, "Cancelled tasks cannot install stale results");

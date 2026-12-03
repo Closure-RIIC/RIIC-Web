@@ -873,6 +873,9 @@ test("POST /api/tasks keeps anonymous sample cache-only (401 on miss) and enforc
       PLAN_CACHE_ENABLED: "0",
       APP_DEPLOYMENT_ENV: "local",
       LOCAL_TEST_AUTO_SIGN_IN: "0",
+      BETTER_AUTH_URL: "http://127.0.0.1:5174",
+      BETTER_AUTH_SECRET: "api-contract-probe-secret-not-for-production-only",
+      DATABASE_URL: process.env.DATABASE_URL?.trim() || "postgres://user:pass@127.0.0.1:55439/riic_wt_integrate_test",
     },
   );
   assert.equal(outcome.anonSampleStatus, 401);
