@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { URL, pathToFileURL, fileURLToPath } from "node:url";
 import process from "node:process";
 import console from "node:console";
-import { loadEndfieldTables } from "./endfield-upstream.mjs";
+import { dataSources, loadEndfieldTables } from "./endfield-upstream.mjs";
 import { writeGenerated } from "./i18n/write-generated.mjs";
 
 // Only reviewed operator additions are regenerated; facility formulas retain their own snapshot.
@@ -66,7 +66,10 @@ export function solverOperator(id, tables, ship) {
 }
 
 async function main() {
-  const { tableData, provenance } = await loadEndfieldTables(tableNames, { offline: process.argv.includes("--offline") || process.argv.includes("--check") });
+  const { tableData, provenance } = await loadEndfieldTables(tableNames, {
+    offline: process.argv.includes("--offline") || process.argv.includes("--check"),
+    source: dataSources.akedata,
+  });
   const file = new URL("../packages/endfield-solver/data/ship-data.json", import.meta.url);
   const ship = JSON.parse(await readFile(file, "utf8"));
   for (const id of operatorIds) {
