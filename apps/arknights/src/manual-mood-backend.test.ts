@@ -1823,7 +1823,16 @@ async function withWorkbenchAppHarness(
     ssStore: Map<string, string>;
     localStorageMock: Storage;
     sessionStorageMock: Storage;
-    navState: { pathname: string; search: string; listeners?: Set<() => void>; push: (href: string) => void | Promise<void> };
+    navState: {
+      pathname: string;
+      search: string;
+      locationPathname?: string;
+      locationSearch?: string;
+      delayNextCommit?: boolean;
+      commitPending?: () => void;
+      listeners?: Set<() => void>;
+      push: (href: string) => void | Promise<void>;
+    };
     messages: Record<string, unknown>;
   }) => Promise<void>,
 ) {
@@ -1992,16 +2001,35 @@ async function withWorkbenchAppHarness(
                     const state = (globalThis.__TEST_NAV__ ??= {
                       pathname: "/manual",
                       search: "",
+                      locationPathname: "/manual",
+                      locationSearch: "",
+                      delayNextCommit: false,
+                      commitPending: undefined,
                       listeners: new Set(),
                       push(href) {
                         const url = new URL(href, "http://localhost");
-                        state.pathname = url.pathname;
-                        state.search = url.search;
+                        state.locationPathname = url.pathname;
+                        state.locationSearch = url.search;
                         if (globalThis.window?.location) {
                           globalThis.window.location.pathname = url.pathname;
                           globalThis.window.location.search = url.search;
                           globalThis.window.location.href = url.href;
                         }
+                        if (state.delayNextCommit) {
+                          state.delayNextCommit = false;
+                          return new Promise((resolve) => {
+                            state.commitPending = () => {
+                              state.commitPending = undefined;
+                              state.pathname = url.pathname;
+                              state.search = url.search;
+                              for (const fn of state.listeners) fn();
+                              resolve();
+                            };
+                            for (const fn of state.listeners) fn();
+                          });
+                        }
+                        state.pathname = url.pathname;
+                        state.search = url.search;
                         for (const fn of state.listeners) fn();
                       },
                     });
@@ -2014,7 +2042,7 @@ async function withWorkbenchAppHarness(
                       }, []);
                     }
                     export const useRenderedPathname = () => { useNavTick(); return state.pathname; };
-                    export const usePathname = () => { useNavTick(); return state.pathname; };
+                    export const usePathname = () => { useNavTick(); return state.locationPathname ?? state.pathname; };
                     export const useRouter = () => ({ push: (href) => state.push(href), replace: (href) => state.push(href) });
                     export const useSearchParams = () => { useNavTick(); return new URLSearchParams(state.search); };
                   `,
@@ -2086,7 +2114,7 @@ async function withWorkbenchAppHarness(
                       : ({ configured: true, accounts: [], activeAccountId: null, bindingCount: 0, authenticated: false });
                     export const getHealth = async () => ({ plannerReady: true, skland: { available: true }, taskQueue: { enabled: false } });
                     export const getSampleOperbox = async () => ({ operbox: [], sourceName: "sample" });
-                    export const getSklandAccounts = async () => typeof globalThis.__TEST_GET_SKLAND_ACCOUNTS__ === "function" ? globalThis.__TEST_GET_SKLAND_ACCOUNTS__() : globalThis.__TEST_SKLAND_SESSION__;
+                    export const getSklandAccounts = async (...args) => typeof globalThis.__TEST_GET_SKLAND_ACCOUNTS__ === "function" ? globalThis.__TEST_GET_SKLAND_ACCOUNTS__(...args) : globalThis.__TEST_SKLAND_SESSION__;
                     export const refreshSklandStatus = async (...args) => typeof globalThis.__TEST_REFRESH_SKLAND_STATUS__ === "function"
                       ? globalThis.__TEST_REFRESH_SKLAND_STATUS__(...args)
                       : (globalThis.__TEST_SKLAND_STATUS__ ?? globalThis.__TEST_SKLAND_SESSION__);
@@ -2388,14 +2416,27 @@ async function withWorkbenchAppHarness(
       requestAnimationFrame: (cb: FrameRequestCallback) => { cb(0); return 1; },
       matchMedia: () => ({ matches: false }),
     };
-    const navState = ((globalThis as unknown as Record<string, { pathname: string; search: string; listeners?: Set<() => void>; push: (href: string) => void | Promise<void> }>).__TEST_NAV__ ??= {
+    const navState = ((globalThis as unknown as Record<string, {
+      pathname: string;
+      search: string;
+      locationPathname?: string;
+      locationSearch?: string;
+      delayNextCommit?: boolean;
+      commitPending?: () => void;
+      listeners?: Set<() => void>;
+      push: (href: string) => void | Promise<void>;
+    }>).__TEST_NAV__ ??= {
       pathname: "/manual",
       search: "",
+      locationPathname: "/manual",
+      locationSearch: "",
+      delayNextCommit: false,
+      commitPending: undefined,
       listeners: new Set(),
       push(href: string) {
         const url = new URL(href, "http://localhost");
-        navState.pathname = url.pathname;
-        navState.search = url.search;
+        navState.locationPathname = url.pathname;
+        navState.locationSearch = url.search;
         if (globalThis.window?.location) {
           (globalThis.window as { location: { pathname: string; search: string; href: string } }).location = {
             pathname: url.pathname,
@@ -2403,6 +2444,21 @@ async function withWorkbenchAppHarness(
             href: url.href,
           };
         }
+        if (navState.delayNextCommit) {
+          navState.delayNextCommit = false;
+          return new Promise<void>((resolve) => {
+            navState.commitPending = () => {
+              navState.commitPending = undefined;
+              navState.pathname = url.pathname;
+              navState.search = url.search;
+              for (const listener of navState.listeners!) listener();
+              resolve();
+            };
+            for (const listener of navState.listeners!) listener();
+          });
+        }
+        navState.pathname = url.pathname;
+        navState.search = url.search;
         for (const listener of navState.listeners!) listener();
       },
     });
@@ -6660,8 +6716,20 @@ test("direct navigation from /skland to /manual?code=Q blocks late role-switch a
       };
 
       let onCommitToQ: (() => void) | null = null;
+      let qPosterFetchCompleted = false;
+      let resolveQPosterFetch!: () => void;
+      let resolveMicrotaskSampleReady!: () => void;
+      const microtaskSampleReady = new Promise<void>((resolve) => {
+        resolveMicrotaskSampleReady = resolve;
+      });
+      let slowPromise!: Promise<void>;
       let latestCtx = null as Record<string, unknown> | null;
-      const observedSnapshotsAfterCommit: Array<string | null> = [];
+      const observedSamplesAfterCommit: Array<{
+        sourceName: string | null;
+        busy: boolean;
+        selectedUid: string | null;
+        qPosterFetchCompletedWhenSampled: boolean;
+      }> = [];
       function RouteHost() {
         const pathname = useRenderedPathname();
         latestCtx = useWorkbench();
@@ -6674,11 +6742,32 @@ test("direct navigation from /skland to /manual?code=Q blocks late role-switch a
           ) {
             const cb = onCommitToQ;
             onCommitToQ = null;
-            // Schedule microtask right after commit (useLayoutEffect) and before passive useEffect!
-            queueMicrotask(() => {
-              cb();
-              const snap = (latestCtx as { skland: { skland: { scheduleSnapshot: { sourceName: string } | null } } }).skland.skland.scheduleSnapshot;
-              observedSnapshotsAfterCommit.push(snap?.sourceName ?? null);
+            // Schedule microtask right after commit (useLayoutEffect) and yield multiple microtask turns
+            // so the post-await continuation and finally block in handleSklandRole/handleSklandLogout actually execute.
+            queueMicrotask(async () => {
+              try {
+                cb();
+                await slowPromise;
+                await Promise.resolve();
+                await Promise.resolve();
+                const sk = (latestCtx as {
+                  skland: {
+                    skland: {
+                      scheduleSnapshot: { sourceName: string } | null;
+                      busy?: boolean;
+                      accounts?: Array<{ selectedUid?: string | null }>;
+                    };
+                  };
+                }).skland.skland;
+                observedSamplesAfterCommit.push({
+                  sourceName: sk.scheduleSnapshot?.sourceName ?? null,
+                  busy: Boolean(sk.busy),
+                  selectedUid: sk.accounts?.[0]?.selectedUid ?? null,
+                  qPosterFetchCompletedWhenSampled: qPosterFetchCompleted,
+                });
+              } finally {
+                resolveMicrotaskSampleReady();
+              }
             });
           }
         });
@@ -6723,7 +6812,6 @@ test("direct navigation from /skland to /manual?code=Q blocks late role-switch a
         });
         assert.equal(navState.pathname, "/skland");
 
-        let slowPromise!: Promise<void>;
         await act(async () => {
           const sk = (latestCtx as { skland: { skland: { onRoleChange: (a: string, u: string) => Promise<void>; onLogout: () => Promise<void> } } }).skland.skland;
           slowPromise = mode === "role" ? sk.onRoleChange("sk1", "1002") : sk.onLogout();
@@ -6733,18 +6821,36 @@ test("direct navigation from /skland to /manual?code=Q blocks late role-switch a
         onCommitToQ = () => {
           resolveSlowMutation(mode === "role" ? sessionB : loggedOutSession);
         };
+        const prevFetch = globalThis.fetch;
+        const qFetchPaused = new Promise<void>((resolve) => {
+          resolveQPosterFetch = resolve;
+        });
+        globalThis.fetch = (async (url: unknown, init?: RequestInit) => {
+          if (String(url).includes(`/api/schedule-posters?code=${codeQ}`)) {
+            await qFetchPaused;
+            qPosterFetchCompleted = true;
+          }
+          return prevFetch(url as RequestInfo | URL, init);
+        }) as typeof fetch;
 
         await act(async () => {
           navState.push(`/manual?code=${codeQ}`);
         });
         await act(async () => {
+          await microtaskSampleReady;
           await slowPromise;
+        });
+        assert.equal(observedSamplesAfterCommit.length, 1, mode);
+        assert.equal(observedSamplesAfterCommit[0]!.qPosterFetchCompletedWhenSampled, false, mode);
+        assert.equal(observedSamplesAfterCommit[0]!.busy, false, mode);
+        assert.equal(observedSamplesAfterCommit[0]!.selectedUid, "1001", mode);
+        resolveQPosterFetch();
+        globalThis.fetch = prevFetch;
+        await act(async () => {
           await new Promise((r) => setTimeout(r, 40));
         });
-
-        assert.equal(observedSnapshotsAfterCommit.length, 1, mode);
         if (mode === "role") {
-          assert.equal(observedSnapshotsAfterCommit[0], null, mode);
+          assert.equal(observedSamplesAfterCommit[0]!.sourceName, null, mode);
           assert.equal(
             (latestCtx as { skland: { skland: { scheduleSnapshot: { sourceName: string } | null } } }).skland.skland.scheduleSnapshot,
             null,
@@ -6752,7 +6858,7 @@ test("direct navigation from /skland to /manual?code=Q blocks late role-switch a
           );
         } else {
           // Late logout response was rejected, so original account sessionA stays intact rather than being wiped to null.
-          assert.equal(observedSnapshotsAfterCommit[0], "SklandRoleA", mode);
+          assert.equal(observedSamplesAfterCommit[0]!.sourceName, "SklandRoleA", mode);
           assert.equal(
             (latestCtx as { skland: { skland: { scheduleSnapshot: { sourceName: string } | null } } }).skland.skland.scheduleSnapshot?.sourceName,
             "SklandRoleA",
@@ -7045,6 +7151,754 @@ test("in-place poster document import on same URL rejects late skland role-switc
         await act(async () => {
           renderer!.unmount();
         });
+      }
+    }
+  });
+});
+
+test("real navigation.ts keeps useRenderedPathname and useSearchParams aligned with committed matches while TanStack Router publishes location first", async () => {
+  const root = fileURLToPath(new URL("../", import.meta.url));
+  const tempDir = await mkdtemp(path.join(root, ".navigation-sync-test-"));
+  const originalDocument = globalThis.document;
+  const originalWindow = globalThis.window;
+  const originalSelf = (globalThis as Record<string, unknown>).self;
+  const originalScrollTo = (globalThis as Record<string, unknown>).scrollTo;
+  (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+  (globalThis as Record<string, unknown>).document = {
+    visibilityState: "visible",
+    querySelector: () => null,
+  };
+  (globalThis as Record<string, unknown>).window = {
+    location: { pathname: "/manual", search: "?code=aaaa11110001", href: "http://localhost/manual?code=aaaa11110001" },
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    scrollTo: () => {},
+  };
+  (globalThis as Record<string, unknown>).self = globalThis.window;
+  (globalThis as Record<string, unknown>).scrollTo = () => {};
+  try {
+    const entry = path.join(tempDir, "bundle.cjs");
+    const isServerClientPath = path.join(root, "../../node_modules/@tanstack/router-core/dist/esm/isServer/client.js");
+    await build({
+      stdin: {
+        contents: `
+          export { usePathname, useRenderedPathname, useSearchParams, useRouter } from ${JSON.stringify(path.join(root, "src/navigation.ts"))};
+          export { createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet, RouterProvider } from "@tanstack/react-router";
+        `,
+        resolveDir: root,
+        loader: "ts",
+      },
+      outfile: entry,
+      bundle: true,
+      platform: "node",
+      format: "cjs",
+      external: ["react", "react-dom", "react-test-renderer", "react/jsx-runtime", "react/jsx-dev-runtime"],
+      jsx: "automatic",
+      plugins: [
+        {
+          name: "tanstack-client-is-server",
+          setup(builder) {
+            builder.onResolve({ filter: /^@tanstack\/router-core\/isServer$/ }, () => ({
+              path: isServerClientPath,
+            }));
+          },
+        },
+      ],
+    });
+    const {
+      usePathname,
+      useRenderedPathname,
+      useSearchParams,
+      useRouter,
+      createMemoryHistory,
+      createRootRoute,
+      createRoute,
+      createRouter,
+      Outlet,
+      RouterProvider,
+    } = await import(pathToFileURL(entry).href);
+
+    let resolveSklandLoader!: () => void;
+    let sklandLoaderStarted = false;
+    const snapshots: Array<{ renderedPathname: string; code: string | null; q: string | null; status: string | null; locationPathname: string }> = [];
+
+    function Probe() {
+      const renderedPathname = useRenderedPathname();
+      const locationPathname = usePathname();
+      const searchParams = useSearchParams();
+      snapshots.push({
+        renderedPathname,
+        code: searchParams.get("code"),
+        q: searchParams.get("q"),
+        status: searchParams.get("status"),
+        locationPathname,
+      });
+      return null;
+    }
+
+    const rootRoute = createRootRoute({
+      component: () => React.createElement(React.Fragment, null, React.createElement(Probe), React.createElement(Outlet)),
+    });
+    const manualRoute = createRoute({
+      getParentRoute: () => rootRoute,
+      path: "/manual",
+      component: () => null,
+    });
+    const sklandRoute = createRoute({
+      getParentRoute: () => rootRoute,
+      path: "/skland",
+      loader: () => {
+        sklandLoaderStarted = true;
+        return new Promise<void>((resolve) => {
+          resolveSklandLoader = resolve;
+        });
+      },
+      component: () => null,
+    });
+    const issuesRoute = createRoute({
+      getParentRoute: () => rootRoute,
+      path: "/admin/issues",
+      validateSearch: (search: Record<string, unknown>) => ({
+        q: typeof search.q === "string" ? search.q : undefined,
+        status: typeof search.status === "string" ? search.status : undefined,
+      }),
+      component: () => null,
+    });
+    const routeTree = rootRoute.addChildren([manualRoute, sklandRoute, issuesRoute]);
+    const history = createMemoryHistory({ initialEntries: ["/manual?code=aaaa11110001"] });
+    const router = createRouter({ routeTree, history, defaultPreload: false });
+
+    let renderer: ReturnType<typeof create> | undefined;
+    try {
+      await act(async () => {
+        await router.load();
+        renderer = create(React.createElement(RouterProvider, { router }));
+        await Promise.resolve();
+      });
+
+      assert.equal(snapshots.at(-1)?.renderedPathname, "/manual");
+      assert.equal(snapshots.at(-1)?.code, "aaaa11110001");
+
+      let navPromise!: Promise<void>;
+      await act(async () => {
+        navPromise = router.navigate({ href: "/skland" });
+        await new Promise((r) => setTimeout(r, 20));
+      });
+
+      // TanStack Router already updated router.state.location to /skland (searchStr=""),
+      // while matches are still pending /manual?code=aaaa11110001.
+      assert.equal(sklandLoaderStarted, true);
+      assert.equal(router.state.location.pathname, "/skland");
+      assert.equal(router.state.location.searchStr, "");
+      assert.equal(snapshots.at(-1)?.locationPathname, "/skland");
+      assert.equal(snapshots.at(-1)?.renderedPathname, "/manual");
+      assert.equal(snapshots.at(-1)?.code, "aaaa11110001");
+      assert.ok(!snapshots.some((s) => s.renderedPathname === "/manual" && s.code === null));
+
+      await act(async () => {
+        resolveSklandLoader();
+        await navPromise;
+        await Promise.resolve();
+      });
+      assert.equal(snapshots.at(-1)?.renderedPathname, "/skland");
+      assert.equal(snapshots.at(-1)?.code, null);
+
+      // Admin issues validateSearch keeps string query params; verify useSearchParams reflects them on navigation.
+      await act(async () => {
+        await router.navigate({ href: "/admin/issues?q=worker&status=fixed" });
+        await Promise.resolve();
+      });
+      assert.equal(snapshots.at(-1)?.renderedPathname, "/admin/issues");
+      assert.equal(snapshots.at(-1)?.q, "worker");
+      assert.equal(snapshots.at(-1)?.status, "fixed");
+      assert.equal(typeof useRouter, "function");
+    } finally {
+      if (renderer) {
+        await act(async () => {
+          renderer!.unmount();
+        });
+      }
+    }
+  } finally {
+    (globalThis as Record<string, unknown>).scrollTo = originalScrollTo;
+    (globalThis as Record<string, unknown>).self = originalSelf;
+    globalThis.window = originalWindow;
+    globalThis.document = originalDocument;
+    await rm(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("slow navigation from /manual?code=P to /skland after '重新同步' preserves poster sync across location-before-matches render", async () => {
+  await withWorkbenchAppHarness(async ({
+    WorkbenchApp,
+    ManualScheduleRoute,
+    SetupDialog,
+    ManualSchedulePage,
+    SklandStatus,
+    useWorkbench,
+    useRenderedPathname,
+    lsStore,
+    localStorageMock,
+    navState,
+    messages,
+  }) => {
+    const personalBox: OperBoxEntry[] = [
+      { id: "char_personal", name: "但书", own: true, elite: 2, level: 80, potential: 1, rarity: 5 },
+    ];
+    lsStore.set(SESSION_KEY_V5, JSON.stringify({
+      version: 5,
+      savedAt: new Date().toISOString(),
+      expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+      presetLabel: "243",
+      layout,
+      operbox: personalBox,
+      sourceName: "PersonalMaa.json",
+      boxSource: "maa",
+      layoutDirty: false,
+      layoutSource: "local",
+      localLayoutBackup: null,
+      rotationProfile: "abc_12_6_6",
+      fiammettaEnabled: false,
+      result: makePersonalCalcResult("calc-diag-slow-sync"),
+      activeShift: 0,
+    }));
+    persistManualScheduleDraft(localStorageMock, reconcileManualScheduleDraft(createManualScheduleDraft([8, 8, 8]), layout, personalBox));
+
+    const sessionA = {
+      configured: true,
+      authenticated: true,
+      accounts: [{
+        accountId: "sk1",
+        selectedUid: "1001",
+        credentialExpiresAt: 9999999999,
+        roles: [
+          { uid: "1001", nickname: "DoctorA", isDefault: true, channelName: "官服" },
+          { uid: "1002", nickname: "DoctorB", isDefault: false, channelName: "官服" },
+        ],
+      }],
+      activeAccountId: "sk1",
+      bindingCount: 1,
+      scheduleSnapshot: {
+        sourceName: "SklandRoleA",
+        operbox: [{ id: "char_ex", name: "能天使", own: true, elite: 2, level: 90, potential: 1, rarity: 6 }],
+        roles: [{ nickname: "DoctorA", isDefault: true }],
+        warnings: [],
+        infrastructure: { storeTs: 1700000000, rooms: [], layoutLabel: "243", layoutSuggestion: layout },
+      },
+      statusSnapshot: {
+        player: { uid: "1001", nickname: "DoctorA", registerTs: 1600000000, mainStageProgress: "14-1", secretary: null, subscriptionEnd: null, resume: "", sanity: { current: 100, max: 135, completeRecoveryTime: 1700010000 }, counts: { operators: 10, skins: 1, furniture: 1 } },
+        progress: { recruit: [], routine: null, campaign: null, tower: null, rogue: null, activities: [], bossRush: [] },
+        operators: [],
+        skins: [],
+        operbox: [{ id: "char_ex", name: "能天使", own: true, elite: 2, level: 90, potential: 1, rarity: 6 }],
+        warnings: [],
+        infrastructure: { currentTs: 1700000000, storeTs: 1700000000, labor: { value: 100, maxValue: 200, remainSecs: 3600 }, tiredOperators: [], rooms: [], training: null, layoutLabel: "243", layoutSuggestion: layout },
+      },
+    };
+    const sessionB = {
+      ...sessionA,
+      accounts: [{ ...sessionA.accounts[0]!, selectedUid: "1002" }],
+      scheduleSnapshot: {
+        sourceName: "SklandRoleB",
+        operbox: [{ id: "char_sa", name: "银灰", own: true, elite: 2, level: 90, potential: 1, rarity: 6 }],
+        roles: [{ nickname: "DoctorB", isDefault: false }],
+        warnings: [],
+        infrastructure: { storeTs: 1700000100, rooms: [], layoutLabel: "243", layoutSuggestion: layout },
+      },
+      statusSnapshot: {
+        ...sessionA.statusSnapshot,
+        player: { ...sessionA.statusSnapshot.player, uid: "1002", nickname: "DoctorB" },
+      },
+    };
+    const boxP: OperBoxEntry[] = [{ id: "char_wulian", name: "巫恋", own: true, elite: 2, level: 80, potential: 1, rarity: 5 }];
+    const draftP = assignManualOperator({
+      draft: reconcileManualScheduleDraft(createManualScheduleDraft([12, 12]), layout, boxP),
+      layout,
+      shiftIndex: 0,
+      roomId: "trade_1",
+      slotIndex: 0,
+      operator: "巫恋",
+    }).draft;
+    const docP = createPosterDocument(layout, draftP, boxP);
+    const codeP = "aaaa11119999";
+    globalThis.fetch = (async (url: unknown) => {
+      if (String(url).includes(`/api/schedule-posters?code=${codeP}`)) {
+        return { ok: true, json: async () => ({ document: docP }) } as Response;
+      }
+      throw new Error(`Unexpected fetch: ${String(url)}`);
+    }) as typeof fetch;
+    (globalThis as Record<string, unknown>).__TEST_SKLAND_SESSION__ = sessionA;
+    (globalThis as Record<string, unknown>).__TEST_GET_SKLAND_ACCOUNTS__ = async () => sessionA;
+    let resolveRoleSwitch!: (session: unknown) => void;
+    (globalThis as Record<string, unknown>).__TEST_SELECT_SKLAND_ROLE__ = () => new Promise((resolve) => {
+      resolveRoleSwitch = resolve;
+    });
+
+    navState.pathname = "/manual";
+    navState.search = `?code=${codeP}`;
+    (globalThis.window as { location: { pathname: string; search: string; href: string } }).location = {
+      pathname: "/manual",
+      search: `?code=${codeP}`,
+      href: `http://localhost/manual?code=${codeP}`,
+    };
+
+    let latestCtx = null as Record<string, unknown> | null;
+    function RouteHost() {
+      const pathname = useRenderedPathname();
+      latestCtx = useWorkbench();
+      if (pathname === "/skland") {
+        const sk = (latestCtx as { skland: { skland: Record<string, unknown>; bindingSummary: unknown } }).skland;
+        return React.createElement(SklandStatus, { ...sk.skland, bindingSummary: sk.bindingSummary });
+      }
+      return React.createElement(ManualScheduleRoute);
+    }
+
+    let renderer: ReturnType<typeof create> | undefined;
+    try {
+      await act(async () => {
+        renderer = create(
+          React.createElement(
+            IntlProvider,
+            {
+              locale: "zh-CN",
+              messages,
+              timeZone: "Asia/Shanghai",
+              children: React.createElement(WorkbenchApp, null, React.createElement(RouteHost)),
+            },
+          ),
+        );
+        await new Promise((r) => setTimeout(r, 40));
+      });
+
+      await act(async () => {
+        (renderer!.root.findByType(ManualSchedulePage).props.onOpenSetup as () => void)();
+        await Promise.resolve();
+      });
+      await act(async () => {
+        const changeBtn = renderer!.root.findAllByType("button").find((b) => b.props["aria-controls"] === "setup-import-options");
+        if (changeBtn && changeBtn.props["aria-expanded"] !== true) changeBtn.props.onClick();
+        await Promise.resolve();
+      });
+
+      // Delay matches commit so location updates to /skland (search="") before matches leaves /manual?code=P.
+      navState.delayNextCommit = true;
+      await act(async () => {
+        const syncBtn = renderer!.root.findAllByType("button").find((b) => b.children.some((c) => String(c).includes("重新同步")));
+        assert.ok(syncBtn);
+        syncBtn.props.onClick();
+        await new Promise((r) => setTimeout(r, 30));
+      });
+      assert.equal((globalThis.window as { location: { pathname: string } }).location.pathname, "/skland");
+      assert.equal(navState.pathname, "/manual");
+      assert.ok(navState.commitPending);
+
+      await act(async () => {
+        navState.commitPending!();
+        await new Promise((r) => setTimeout(r, 40));
+      });
+      assert.equal(navState.pathname, "/skland");
+      assert.equal(renderer!.root.findByType(SklandStatus).props.applyLayoutDisabled, true);
+
+      let switchPromise!: Promise<void>;
+      await act(async () => {
+        const sk = (latestCtx as { skland: { skland: { onRoleChange: (a: string, u: string) => Promise<void> } } }).skland.skland;
+        switchPromise = sk.onRoleChange("sk1", "1002");
+        await Promise.resolve();
+      });
+
+      // Continue setup must still return to /manual?code=P (not open personal SetupDialog on /skland).
+      await act(async () => {
+        const continueBtn = renderer!.root.findAllByType("button").find((b) => b.children.some((c) => String(c).includes("继续配置布局")));
+        assert.ok(continueBtn);
+        continueBtn.props.onClick();
+        await new Promise((r) => setTimeout(r, 40));
+      });
+      assert.equal(navState.pathname, "/manual");
+      assert.equal(navState.search, `?code=${codeP}`);
+      assert.equal(renderer!.root.findByType(SetupDialog).props.open, true);
+      assert.deepEqual((renderer!.root.findByType(SetupDialog).props.operbox as OperBoxEntry[]).map((e) => e.name), ["巫恋"]);
+
+      await act(async () => {
+        resolveRoleSwitch(sessionB);
+        await switchPromise;
+        await new Promise((r) => setTimeout(r, 40));
+      });
+      const persisted = JSON.parse(lsStore.get(SESSION_KEY_V5)!);
+      assert.deepEqual(persisted.operbox.map((e: OperBoxEntry) => e.name), ["但书"]);
+      assert.equal(persisted.result.diagnosticId, "calc-diag-slow-sync");
+    } finally {
+      if (renderer) {
+        await act(async () => {
+          renderer!.unmount();
+        });
+      }
+    }
+  });
+});
+
+test("personal skland role switch in flight is not cancelled by plain /manual and updates personal Box to B", async () => {
+  await withWorkbenchAppHarness(async ({
+    WorkbenchApp,
+    ManualScheduleRoute,
+    SklandStatus,
+    useWorkbench,
+    useRenderedPathname,
+    lsStore,
+    localStorageMock,
+    navState,
+    messages,
+  }) => {
+    const initialSklandBox: OperBoxEntry[] = [
+      { id: "char_ex", name: "能天使", own: true, elite: 2, level: 90, potential: 1, rarity: 6 },
+    ];
+    lsStore.set(SESSION_KEY_V5, JSON.stringify({
+      version: 5,
+      savedAt: new Date().toISOString(),
+      expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+      presetLabel: "243",
+      layout,
+      operbox: initialSklandBox,
+      sourceName: "SklandRoleA",
+      boxSource: "skland",
+      layoutDirty: false,
+      layoutSource: "skland",
+      localLayoutBackup: null,
+      rotationProfile: "abc_12_6_6",
+      fiammettaEnabled: false,
+      result: makePersonalCalcResult("calc-diag-personal-switch"),
+      activeShift: 0,
+    }));
+    persistManualScheduleDraft(localStorageMock, reconcileManualScheduleDraft(createManualScheduleDraft([8, 8, 8]), layout, initialSklandBox));
+
+    const sessionA = {
+      configured: true,
+      authenticated: true,
+      accounts: [{
+        accountId: "sk1",
+        selectedUid: "1001",
+        credentialExpiresAt: 9999999999,
+        roles: [
+          { uid: "1001", nickname: "DoctorA", isDefault: true, channelName: "官服" },
+          { uid: "1002", nickname: "DoctorB", isDefault: false, channelName: "官服" },
+        ],
+      }],
+      activeAccountId: "sk1",
+      bindingCount: 1,
+      scheduleSnapshot: {
+        sourceName: "SklandRoleA",
+        operbox: initialSklandBox,
+        roles: [{ nickname: "DoctorA", isDefault: true }],
+        warnings: [],
+        infrastructure: { storeTs: 1700000000, rooms: [], layoutLabel: "243", layoutSuggestion: layout },
+      },
+      statusSnapshot: {
+        player: { uid: "1001", nickname: "DoctorA", registerTs: 1600000000, mainStageProgress: "14-1", secretary: null, subscriptionEnd: null, resume: "", sanity: { current: 100, max: 135, completeRecoveryTime: 1700010000 }, counts: { operators: 10, skins: 1, furniture: 1 } },
+        progress: { recruit: [], routine: null, campaign: null, tower: null, rogue: null, activities: [], bossRush: [] },
+        operators: [],
+        skins: [],
+        operbox: initialSklandBox,
+        warnings: [],
+        infrastructure: { currentTs: 1700000000, storeTs: 1700000000, labor: { value: 100, maxValue: 200, remainSecs: 3600 }, tiredOperators: [], rooms: [], training: null, layoutLabel: "243", layoutSuggestion: layout },
+      },
+    };
+    const sessionB = {
+      ...sessionA,
+      accounts: [{ ...sessionA.accounts[0]!, selectedUid: "1002" }],
+      scheduleSnapshot: {
+        sourceName: "SklandRoleB",
+        operbox: [{ id: "char_sa", name: "银灰", own: true, elite: 2, level: 90, potential: 1, rarity: 6 }],
+        roles: [{ nickname: "DoctorB", isDefault: false }],
+        warnings: [],
+        infrastructure: { storeTs: 1700000100, rooms: [], layoutLabel: "243", layoutSuggestion: layout },
+      },
+      statusSnapshot: {
+        ...sessionA.statusSnapshot,
+        player: { ...sessionA.statusSnapshot.player, uid: "1002", nickname: "DoctorB" },
+      },
+    };
+
+    let resolveRoleSwitch!: (session: unknown) => void;
+    (globalThis as Record<string, unknown>).__TEST_SKLAND_SESSION__ = sessionA;
+    (globalThis as Record<string, unknown>).__TEST_GET_SKLAND_ACCOUNTS__ = async () => sessionA;
+    (globalThis as Record<string, unknown>).__TEST_SELECT_SKLAND_ROLE__ = () => new Promise((resolve) => {
+      resolveRoleSwitch = resolve;
+    });
+
+    navState.pathname = "/skland";
+    navState.search = "";
+    (globalThis.window as { location: { pathname: string; search: string; href: string } }).location = {
+      pathname: "/skland",
+      search: "",
+      href: "http://localhost/skland",
+    };
+
+    let latestCtx = null as Record<string, unknown> | null;
+    function RouteHost() {
+      const pathname = useRenderedPathname();
+      latestCtx = useWorkbench();
+      if (pathname === "/skland") {
+        const sk = (latestCtx as { skland: { skland: Record<string, unknown>; bindingSummary: unknown } }).skland;
+        return React.createElement(SklandStatus, { ...sk.skland, bindingSummary: sk.bindingSummary });
+      }
+      return React.createElement(ManualScheduleRoute);
+    }
+
+    let renderer: ReturnType<typeof create> | undefined;
+    try {
+      await act(async () => {
+        renderer = create(
+          React.createElement(
+            IntlProvider,
+            {
+              locale: "zh-CN",
+              messages,
+              timeZone: "Asia/Shanghai",
+              children: React.createElement(WorkbenchApp, null, React.createElement(RouteHost)),
+            },
+          ),
+        );
+        await new Promise((r) => setTimeout(r, 40));
+      });
+
+      let switchPromise!: Promise<void>;
+      await act(async () => {
+        const sk = (latestCtx as { skland: { skland: { onRoleChange: (a: string, u: string) => Promise<void> } } }).skland.skland;
+        switchPromise = sk.onRoleChange("sk1", "1002");
+        await Promise.resolve();
+      });
+
+      // Enter plain /manual (triggers ManualScheduleRoute -> onPosterTargetCleared) while personal switch is in flight.
+      await act(async () => {
+        navState.push("/manual");
+        await new Promise((r) => setTimeout(r, 40));
+      });
+      assert.equal(navState.pathname, "/manual");
+
+      await act(async () => {
+        resolveRoleSwitch(sessionB);
+        await switchPromise;
+        await new Promise((r) => setTimeout(r, 40));
+      });
+
+      const skAfter = (latestCtx as { skland: { skland: { scheduleSnapshot: { sourceName: string } | null; busy?: boolean } } }).skland.skland;
+      assert.equal(skAfter.scheduleSnapshot?.sourceName, "SklandRoleB");
+      assert.equal(skAfter.busy, false);
+      assert.deepEqual(
+        ((latestCtx as { manual: { operbox: OperBoxEntry[] | null } }).manual.operbox ?? []).map((e) => e.name),
+        ["银灰"],
+      );
+      const persisted = JSON.parse(lsStore.get(SESSION_KEY_V5)!);
+      assert.deepEqual(persisted.operbox.map((e: OperBoxEntry) => e.name), ["银灰"]);
+
+      await act(async () => {
+        navState.push("/skland");
+        await new Promise((r) => setTimeout(r, 40));
+      });
+      assert.equal((renderer!.root.findByType(SklandStatus).props.snapshot as { player: { uid: string } }).player.uid, "1002");
+    } finally {
+      if (renderer) {
+        await act(async () => {
+          renderer!.unmount();
+        });
+      }
+    }
+  });
+});
+
+test("concurrent sklandFullRestore during failing role switch and failing fallback getSklandAccounts exits LoadingState", async () => {
+  await withWorkbenchAppHarness(async ({
+    WorkbenchApp,
+    ManualScheduleRoute,
+    SklandStatus,
+    useWorkbench,
+    useRenderedPathname,
+    lsStore,
+    localStorageMock,
+    navState,
+    messages,
+  }) => {
+    const initialSklandBox: OperBoxEntry[] = [
+      { id: "char_ex", name: "能天使", own: true, elite: 2, level: 90, potential: 1, rarity: 6 },
+    ];
+    const sessionA = {
+      configured: true,
+      authenticated: true,
+      accounts: [{
+        accountId: "sk1",
+        selectedUid: "1001",
+        credentialExpiresAt: 9999999999,
+        roles: [
+          { uid: "1001", nickname: "DoctorA", isDefault: true, channelName: "官服" },
+          { uid: "1002", nickname: "DoctorB", isDefault: false, channelName: "官服" },
+        ],
+      }],
+      activeAccountId: "sk1",
+      bindingCount: 1,
+      scheduleSnapshot: {
+        sourceName: "SklandRoleA",
+        operbox: initialSklandBox,
+        roles: [{ nickname: "DoctorA", isDefault: true }],
+        warnings: [],
+        infrastructure: { storeTs: 1700000000, rooms: [], layoutLabel: "243", layoutSuggestion: layout },
+      },
+      statusSnapshot: {
+        player: { uid: "1001", nickname: "DoctorA", registerTs: 1600000000, mainStageProgress: "14-1", secretary: null, subscriptionEnd: null, resume: "", sanity: { current: 100, max: 135, completeRecoveryTime: 1700010000 }, counts: { operators: 10, skins: 1, furniture: 1 } },
+        progress: { recruit: [], routine: null, campaign: null, tower: null, rogue: null, activities: [], bossRush: [] },
+        operators: [],
+        skins: [],
+        operbox: initialSklandBox,
+        warnings: [],
+        infrastructure: { currentTs: 1700000000, storeTs: 1700000000, labor: { value: 100, maxValue: 200, remainSecs: 3600 }, tiredOperators: [], rooms: [], training: null, layoutLabel: "243", layoutSuggestion: layout },
+      },
+    };
+
+    for (const restoreSettlesFirst of [false, true]) {
+      lsStore.set(SESSION_KEY_V5, JSON.stringify({
+        version: 5,
+        savedAt: new Date().toISOString(),
+        expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+        presetLabel: "243",
+        layout,
+        operbox: initialSklandBox,
+        sourceName: "SklandRoleA",
+        boxSource: "skland",
+        layoutDirty: false,
+        layoutSource: "skland",
+        localLayoutBackup: null,
+        rotationProfile: "abc_12_6_6",
+        fiammettaEnabled: false,
+        result: makePersonalCalcResult(`calc-diag-double-fail-${restoreSettlesFirst}`),
+        activeShift: 0,
+      }));
+      persistManualScheduleDraft(localStorageMock, reconcileManualScheduleDraft(createManualScheduleDraft([8, 8, 8]), layout, initialSklandBox));
+
+      let rejectRoleSwitch!: (error: unknown) => void;
+      let rejectConcurrentRestore!: (error: unknown) => void;
+      let rejectFallbackAccounts!: (error: unknown) => void;
+      let accountsCallCount = 0;
+
+      (globalThis as Record<string, unknown>).__TEST_SKLAND_SESSION__ = sessionA;
+      (globalThis as Record<string, unknown>).__TEST_GET_SKLAND_ACCOUNTS__ = (mode?: string) => {
+        if (mode === "summary") return Promise.resolve(sessionA);
+        accountsCallCount += 1;
+        if (accountsCallCount === 1) return Promise.resolve(sessionA);
+        if (accountsCallCount === 2) {
+          return new Promise((_, reject) => {
+            rejectConcurrentRestore = reject;
+          });
+        }
+        return new Promise((_, reject) => {
+          rejectFallbackAccounts = reject;
+        });
+      };
+      (globalThis as Record<string, unknown>).__TEST_SELECT_SKLAND_ROLE__ = () => new Promise((_, reject) => {
+        rejectRoleSwitch = reject;
+      });
+
+      navState.pathname = "/skland";
+      navState.search = "";
+      (globalThis.window as { location: { pathname: string; search: string; href: string } }).location = {
+        pathname: "/skland",
+        search: "",
+        href: "http://localhost/skland",
+      };
+
+      let latestCtx = null as Record<string, unknown> | null;
+      function RouteHost() {
+        const pathname = useRenderedPathname();
+        latestCtx = useWorkbench();
+        if (pathname === "/skland") {
+          const sk = (latestCtx as { skland: { skland: Record<string, unknown>; bindingSummary: unknown } }).skland;
+          return React.createElement(SklandStatus, { ...sk.skland, bindingSummary: sk.bindingSummary });
+        }
+        if (pathname === "/gacha") {
+          return React.createElement("div", { "data-gacha-page": "true" });
+        }
+        return React.createElement(ManualScheduleRoute);
+      }
+
+      let renderer: ReturnType<typeof create> | undefined;
+      try {
+        await act(async () => {
+          renderer = create(
+            React.createElement(
+              IntlProvider,
+              {
+                locale: "zh-CN",
+                messages,
+                timeZone: "Asia/Shanghai",
+                children: React.createElement(WorkbenchApp, null, React.createElement(RouteHost)),
+              },
+            ),
+          );
+          await new Promise((r) => setTimeout(r, 40));
+        });
+
+        // 1) Start personal role switch.
+        let switchPromise!: Promise<void>;
+        await act(async () => {
+          const sk = (latestCtx as { skland: { skland: { onRoleChange: (a: string, u: string) => Promise<void> } } }).skland.skland;
+          switchPromise = sk.onRoleChange("sk1", "1002");
+          await Promise.resolve();
+        });
+
+        // 2) Navigate /skland -> /gacha -> /skland to start a concurrent sklandFullRestore (call #2).
+        await act(async () => {
+          navState.push("/gacha");
+          await Promise.resolve();
+        });
+        await act(async () => {
+          navState.push("/skland");
+          await new Promise((r) => setTimeout(r, 20));
+        });
+        assert.equal(accountsCallCount, 2);
+        assert.ok(renderer!.root.findAll((n) => n.props?.["data-skland-loading"] !== undefined).length > 0);
+        assert.equal(renderer!.root.findByType(SklandStatus).props.sessionLoading, true);
+
+        // 3) Role switch fails -> clears sklandFullRestore.current and fires fallback getSklandAccounts (call #3).
+        await act(async () => {
+          rejectRoleSwitch(new Error("role switch failed"));
+          await new Promise((r) => setTimeout(r, 20));
+        });
+        assert.equal(accountsCallCount, 3);
+
+        if (restoreSettlesFirst) {
+          await act(async () => {
+            rejectConcurrentRestore(new Error("concurrent restore failed"));
+            await new Promise((r) => setTimeout(r, 20));
+          });
+          await act(async () => {
+            rejectFallbackAccounts(new Error("fallback getSklandAccounts failed"));
+            await switchPromise;
+            await new Promise((r) => setTimeout(r, 40));
+          });
+        } else {
+          await act(async () => {
+            rejectFallbackAccounts(new Error("fallback getSklandAccounts failed"));
+            await switchPromise;
+            await new Promise((r) => setTimeout(r, 40));
+          });
+          // Must already exit LoadingState even before the superseded restore settles!
+          assert.equal(renderer!.root.findAll((n) => n.props?.["data-skland-loading"] !== undefined).length, 0);
+          assert.equal(renderer!.root.findByType(SklandStatus).props.sessionLoading, false);
+
+          await act(async () => {
+            rejectConcurrentRestore(new Error("concurrent restore failed"));
+            await new Promise((r) => setTimeout(r, 20));
+          });
+        }
+
+        assert.equal(renderer!.root.findAll((n) => n.props?.["data-skland-loading"] !== undefined).length, 0);
+        assert.equal(renderer!.root.findByType(SklandStatus).props.sessionLoading, false);
+        assert.equal(renderer!.root.findByType(SklandStatus).props.busy, false);
+        assert.ok(renderer!.root.findByType(SklandStatus).props.error);
+        assert.ok(renderer!.root.findAll((n) => n.props?.["data-skland-page"] !== undefined).length > 0);
+      } finally {
+        if (renderer) {
+          await act(async () => {
+            renderer!.unmount();
+          });
+        }
       }
     }
   });

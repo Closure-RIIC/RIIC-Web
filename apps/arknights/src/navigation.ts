@@ -26,7 +26,16 @@ export function useRenderedPathname() {
   return useRouterState({ select: (state) => state.matches.at(-1)?.pathname ?? state.location.pathname });
 }
 export function useSearchParams() {
-  const search = useLocation({ select: (location) => location.searchStr });
+  const router = useTanStackRouter();
+  const search = useRouterState({
+    select: (state) => {
+      if (state.matches.length === 0) return state.location.searchStr;
+      const rootMatch = state.matches[0];
+      return rootMatch
+        ? (router.options?.stringifySearch?.(rootMatch.search ?? {}) ?? state.location.searchStr)
+        : state.location.searchStr;
+    },
+  });
   return useMemo(() => new URLSearchParams(search), [search]);
 }
 /** URL-based navigation for existing workbench actions and query filters. */
