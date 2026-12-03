@@ -26,11 +26,13 @@ test("Endfield reads require current role AND server membership; QR owners are i
     scanCompletionSignal: () => new AbortController().signal,
     pollSklandIdentity: async () => ({ status: "expired" }),
   } });
-  const { readEndfieldSnapshot, startEndfieldScan, consumeEndfieldScan, endfieldSync, invalidateEndfieldSnapshots } = await import("./endfield-adapter.ts");
+  const { EndfieldRoleUnavailableError, readEndfieldSnapshot, startEndfieldScan, consumeEndfieldScan, endfieldSync, invalidateEndfieldSnapshots } = await import("./endfield-adapter.ts");
+  const { EndfieldDataError } = await import("@riic/endfield-skland/model");
   let charNum = 1;
   let reads = 0, inventoryReads = 0, returnedId = "role";
   let inventoryWait: Promise<void> = Promise.resolve();
   let failDetails = false;
+  let omitLevel = false;
   const client = {
     storage: { getItem: async () => "fixture" },
     $fetch: async () => { inventoryReads++; await inventoryWait; throw new Error("inventory temporarily unavailable"); },
@@ -39,19 +41,39 @@ test("Endfield reads require current role AND server membership; QR owners are i
     getEndfieldDetails: async (selected: { roleId: string; serverId: string }) => {
       reads++; assert.deepEqual(selected, { roleId: "role", serverId: "server" });
       if (failDetails) throw new Error("detail read failed");
-      return { detail: { base: { roleId: returnedId, name: "Test", charNum }, chars: [{ id: "char", charData: { name: "Operator" }, evolvePhase: 0, level: 1 }] } };
+      return { detail: { base: { roleId: returnedId, name: "Test", charNum }, chars: [{ id: "char", charData: { name: "Operator" }, evolvePhase: 0, ...(omitLevel ? {} : { level: 1 }) }] } };
     },
   } } };
-  await assert.rejects(readEndfieldSnapshot(client, { roleId: "someone-else", serverId: "server" }), /不属于/);
-  await assert.rejects(readEndfieldSnapshot(client, { roleId: "role", serverId: "another-server" }), /不属于/);
+  await assert.rejects(readEndfieldSnapshot(client, { roleId: "someone-else", serverId: "server" }), error => {
+    assert.ok(error instanceof EndfieldRoleUnavailableError, "Unbound role must throw EndfieldRoleUnavailableError");
+    assert.match(error.message, /不属于/);
+    return true;
+  });
+  await assert.rejects(readEndfieldSnapshot(client, { roleId: "role", serverId: "another-server" }), error => {
+    assert.ok(error instanceof EndfieldRoleUnavailableError);
+    assert.match(error.message, /不属于/);
+    return true;
+  });
   assert.equal(reads, 0);
   assert.equal(inventoryReads, 0, "Unowned roles must never trigger inventory reads");
   const snapshot = await readEndfieldSnapshot(client, { roleId: "role", serverId: "server" });
   assert.equal(snapshot.role.roleId, "role");
   assert.equal(snapshot.inventory.status, "unavailable", "Inventory failure must not block the character dashboard");
   assert.equal(inventoryReads, 2);
+  omitLevel = true;
+  await assert.rejects(readEndfieldSnapshot(client, { roleId: "role", serverId: "server" }), error => {
+    assert.ok(error instanceof EndfieldDataError, "Malformed details must throw EndfieldDataError");
+    assert.equal(error instanceof EndfieldRoleUnavailableError, false, "Malformed details on a valid role must not be classified as unbound role");
+    return true;
+  });
+  omitLevel = false;
   returnedId = "wrong-role";
-  await assert.rejects(readEndfieldSnapshot(client, { roleId: "role", serverId: "server" }), /不一致/);
+  await assert.rejects(readEndfieldSnapshot(client, { roleId: "role", serverId: "server" }), error => {
+    assert.ok(error instanceof EndfieldDataError);
+    assert.equal(error instanceof EndfieldRoleUnavailableError, false);
+    assert.match(error.message, /不一致/);
+    return true;
+  });
   const { TERMS_VERSION, PRIVACY_VERSION } = await import("@riic/platform/legal-policy");
   await startEndfieldScan("website-user", "local", { termsAccepted: true, privacyAccepted: true, termsVersion: TERMS_VERSION, privacyVersion: PRIVACY_VERSION });
   consumeEndfieldScan("scan", "website-user");

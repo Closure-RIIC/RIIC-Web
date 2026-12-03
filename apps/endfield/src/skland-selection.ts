@@ -18,15 +18,16 @@ export function shouldClearAccountsOnError(error: SklandErrorLike | null | undef
 /**
  * Decide how a direct manual `sync` failure should transition visible UI state:
  * - "clear-session": website session expired (AIC-AUTH-2008) -> clear all private state
- * - "refresh-accounts": Skland account expired (AIC-AUTH-2001 / bare 401) or role unbound
- *   / invalid character binding (AIC-BOX-1101) -> clear stale snapshot and reload accounts/roles
- * - "preserve": transient errors (429, 5xx, network, 403 origin, local errors) -> keep visible snapshot
+ * - "refresh-accounts": Skland account expired (AIC-AUTH-2001 / bare 401) or confirmed
+ *   unbound role (404 AIC-BOX-1101) -> verify live accounts/roles before replacing view
+ * - "preserve": valid role with malformed detail payload (422 AIC-BOX-1101), 429, 5xx,
+ *   network, 403 origin, or local errors -> keep visible snapshot & active role selection
  */
 export function classifyDirectSyncError(error: SklandErrorLike | null | undefined): "clear-session" | "refresh-accounts" | "preserve" {
   if (!error) return "preserve";
   if (error.code === "AIC-AUTH-2008") return "clear-session";
   if (error.code === "AIC-AUTH-2001" || (error.status === 401 && !error.code)) return "refresh-accounts";
-  if (error.code === "AIC-BOX-1101") return "refresh-accounts";
+  if (error.code === "AIC-BOX-1101" && error.status === 404) return "refresh-accounts";
   return "preserve";
 }
 

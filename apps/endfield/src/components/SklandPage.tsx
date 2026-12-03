@@ -92,7 +92,10 @@ export function SklandPage() {
   async function installRoles(id: string, next: EndfieldRole[], signal: AbortSignal, preferred?: string, showDetails = true, force = false, preserveCurrent = false) {
     if (signal.aborted) return;
     const resolved = resolveInstalledRole({ roles: next, preferredRole: preferred, activeSelected: activeSelected.current, preserveCurrent });
-    if (resolved.clearExisting) clearData(true);
+    if (resolved.clearExisting) {
+      clearData(true);
+      if (!resolved.role) persistSelection(id);
+    }
     setRoles(next);
     setActiveRole(resolved.selected);
     if (resolved.role) await loadSnapshot(id, resolved.role, signal, showDetails, force);
@@ -127,12 +130,9 @@ export function SklandPage() {
         throw cause;
       }
       if (action === "refresh-accounts") {
-        clearData(true); setRoles([]); setActiveRole("");
-        try {
-          const saved = savedSelection();
-          if (saved.accountId === target.accountId) sessionStorage.removeItem(selectionKey);
-        } catch { /* Optional selection storage. */ }
-        await restoreAccounts(signal, false, true, false);
+        // Keep current snapshot/selection until live accounts/roles confirm removal,
+        // and stay within the manual force-sync rate-limit buckets.
+        await restoreAccounts(signal, false, true, true);
         return;
       }
       throw cause;

@@ -300,7 +300,7 @@ try {
   failSync = true;
   const rolesBeforeForce = requests.filter(request => request.action === "roles").length;
   await page.getByRole("button", { name: "刷新数据", exact: true }).click(); await idle();
-  await page.getByRole("alert").filter({ hasText: "模拟同步失败" }).waitFor();
+  await page.getByRole("alert").filter({ hasText: "森空岛服务暂不可用，请稍后重试。" }).waitFor();
   assert.equal(await page.locator("[data-skland-login-panel]").count(), 0, "A read failure does not request sign-in again");
   assert.equal(await page.locator(".ef-sync-tabs").count(), 1, "Manual refresh failure preserves the visible snapshot");
   assert.equal(await page.getByRole("button", { name: "重新读取数据", exact: true }).count(), 0, "Visible snapshot does not drop into the blank retry state");
@@ -311,7 +311,7 @@ try {
   await page.getByRole("button", { name: "刷新数据", exact: true }).click(); await idle();
   assert.equal(requests.at(-1)?.action, "sync");
   assert.equal(requests.at(-1)?.body?.force, true);
-  await page.getByRole("alert").filter({ hasText: "重复干员" }).waitFor();
+  await page.getByRole("alert").filter({ hasText: "同步失败，请重试。" }).waitFor();
   assert.deepEqual(await roster(), secondRoster, "Malformed sync cannot overwrite the current account roster");
   assert.equal(await page.locator(".ef-sync-tabs").count(), 1, "Malformed sync preserves the visible snapshot");
   badSnapshot = false;
@@ -321,7 +321,7 @@ try {
   // Switching accounts when the first sync fails has no snapshot, exposing "重新读取数据" which retries with force: true.
   failSync = true;
   await choose("森空岛账号", role.nickname); await idle();
-  await page.getByRole("alert").filter({ hasText: "模拟同步失败" }).waitFor();
+  await page.getByRole("alert").filter({ hasText: "森空岛服务暂不可用，请稍后重试。" }).waitFor();
   assert.equal(await page.locator(".ef-sync-tabs").count(), 0);
   failSync = false;
   await page.getByRole("button", { name: "重新读取数据", exact: true }).click(); await profile(role.nickname); await idle();

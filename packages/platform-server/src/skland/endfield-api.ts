@@ -6,7 +6,7 @@ import { requireWebsiteSession } from "../auth/authorization";
 import { setResponseCookie } from "../response-cookies";
 import { bindSklandAccount } from "./bindings";
 import { parseSklandCredential, SklandCredentialFormatError } from "./credential";
-import { consumeEndfieldScan, endfieldScanCompletionSignal, endfieldCredential, endfieldRoles, endfieldSync, invalidateEndfieldSnapshots, pollEndfieldScan, startEndfieldScan } from "./endfield-adapter";
+import { consumeEndfieldScan, endfieldScanCompletionSignal, endfieldCredential, endfieldRoles, endfieldSync, EndfieldRoleUnavailableError, invalidateEndfieldSnapshots, pollEndfieldScan, startEndfieldScan } from "./endfield-adapter";
 import { enforceSklandPollRateLimit } from "./poll-rate-limit";
 import { assertSklandAvailable, readSklandAccountStore, sklandErrorResponse } from "./http";
 import { hasSklandCredentialChanged, mergeSklandCredential, sealOwnedSklandAccount, websiteUserOwnerTag, sklandAccountCookieName, SklandAccountLimitError, type SklandStoredAccount } from "./session";
@@ -157,6 +157,12 @@ async function handle(request: Request, action: string) {
     }
     return response;
   } catch (error) {
+    if (error instanceof EndfieldRoleUnavailableError) {
+      return Response.json(
+        { success: false, requestId, error: { code: "AIC-BOX-1101", message: error.message, retryable: false } },
+        { status: 404 },
+      );
+    }
     const safe = error instanceof EndfieldDataError || error instanceof SklandAccountLimitError ? new PublicApiError("AIC-BOX-1101", { message: error.message }) : error;
     return sklandErrorResponse(safe, requestId, route, startedAt, request);
   }

@@ -46,6 +46,8 @@ export async function endfieldRoles(session: SklandSessionPayload) {
   return withSklandSession(session, async client => endfieldRolesFromBinding(await client.collections.player.getBinding()));
 }
 
+export class EndfieldRoleUnavailableError extends EndfieldDataError {}
+
 type EndfieldReader = EndfieldInventoryClient & { collections: { player: {
   getBinding: () => Promise<unknown>;
   getEndfieldDetails: (role: { roleId: string; serverId: string }) => Promise<unknown>;
@@ -54,7 +56,7 @@ export async function readEndfieldSnapshot(client: EndfieldReader, selected: Pic
   // Recheck membership for each read. The browser cannot supply an arbitrary role.
   const roles = endfieldRolesFromBinding(await client.collections.player.getBinding());
   const role = roles.find(item => item.roleId === selected.roleId && item.serverId === selected.serverId);
-  if (!role) throw new EndfieldDataError("该角色不属于当前森空岛账号，请重新选择。");
+  if (!role) throw new EndfieldRoleUnavailableError("该角色不属于当前森空岛账号，请重新选择。");
   // Hold the admission slot until every parallel read settles, including after a detail failure.
   const [details, calculator] = await Promise.allSettled([
     client.collections.player.getEndfieldDetails({ roleId: role.roleId, serverId: role.serverId }),

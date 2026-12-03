@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { register } from "node:module";
 import test from "node:test";
 import { PRIVACY_VERSION, TERMS_VERSION } from "@riic/platform/legal-policy";
+import { EndfieldDataError } from "@riic/endfield-skland/model";
 import { createSklandStoredAccount, sealOwnedSklandAccount, unsealOwnedSklandAccount, websiteUserOwnerTag, type SklandSessionPayload } from "./session.ts";
 import { PublicApiError, __resetRequestGuardsForTests } from "../api-contract.ts";
 register("../../../../scripts/ts-path-loader.mjs", import.meta.url);
@@ -28,7 +29,10 @@ test("Endfield API authenticates, enforces consent/ownership, encrypts cookies a
   let sharedAccount = original;
   let rolesReturnedSessionOverride: Partial<SklandSessionPayload> | null = { token: "refreshed-token", selectedUid: "stale-ark-role" };
   let syncReturnedSessionOverride: Partial<SklandSessionPayload> | null = null;
+  let syncErrorOverride: Error | null = null;
+  let onSyncEntered: (() => void) | null = null;
   let syncDelay: Promise<void> | null = null;
+  class MockEndfieldRoleUnavailableError extends EndfieldDataError {}
   const returnedSnapshot = { game: "endfield", role: { roleId: "endfield-role" }, characters: [], rooms: [], fetchedAt: Date.now() };
   await context.mock.module(new URL("../request-context.ts", import.meta.url), { namedExports: { getCookies: () => cookies } });
   await context.mock.module(new URL("../auth/authorization.ts", import.meta.url), { namedExports: {
@@ -46,6 +50,7 @@ test("Endfield API authenticates, enforces consent/ownership, encrypts cookies a
     ),
   } });
   await context.mock.module(new URL("./endfield-adapter.ts", import.meta.url), { namedExports: {
+    EndfieldRoleUnavailableError: MockEndfieldRoleUnavailableError,
     endfieldScanCompletionSignal: () => new AbortController().signal,
     invalidateEndfieldSnapshots: () => {},
     endfieldCredential: async () => ({ session: { ...session, selectedUid: "" }, result: roles }),
@@ -55,7 +60,9 @@ test("Endfield API authenticates, enforces consent/ownership, encrypts cookies a
     },
     endfieldSync: async (value: SklandSessionPayload, selected: unknown, identity: unknown) => {
       calls.push(["sync", selected, identity]);
+      onSyncEntered?.();
       if (syncDelay) await syncDelay;
+      if (syncErrorOverride) throw syncErrorOverride;
       return { session: { ...value, ...(syncReturnedSessionOverride ?? {}) }, result: returnedSnapshot };
     },
     startEndfieldScan: async (...args: unknown[]) => { calls.push(["qr", ...args]); return { scanId: "scan-a", scanUrl: "https://example.invalid/scan", expiresInSeconds: 600 }; },
@@ -131,20 +138,49 @@ test("Endfield API authenticates, enforces consent/ownership, encrypts cookies a
   assert.equal(calls.filter(item => item[0] === "sync").length, syncCallsBeforeInvalid, "invalid force values must not invoke endfieldSync");
   assert.equal(calls.filter(item => item[0] === "roles").length, rolesCallsBeforeInvalid, "invalid force values must not invoke endfieldRoles");
 
-  // Concurrent Arknights role switch finishes while Endfield sync with unchanged credentials is in flight:
-  // Endfield emits no Set-Cookie, so Arknights selectedUid ("ark-B") is never reverted to "ark-A".
+  // Distinguish confirmed unbound role (404 AIC-BOX-1101) from valid-role malformed details (422 AIC-BOX-1101).
+  syncErrorOverride = new MockEndfieldRoleUnavailableError("该角色不属于当前森空岛账号，请重新选择。");
+  const unboundRoleResp = await handleEndfieldSkland(request({ accountId: directId, roleId: "endfield-role", serverId: "endfield-server", force: true }), "sync");
+  assert.equal(unboundRoleResp.status, 404, "Unbound role must return HTTP 404 to distinguish from detail parse failure");
+  assert.equal((await unboundRoleResp.json()).error.code, "AIC-BOX-1101");
+  assert.match(unboundRoleResp.headers.get("cache-control")!, /no-store/);
+  syncErrorOverride = new EndfieldDataError("缺少干员等级");
+  const malformedDetailResp = await handleEndfieldSkland(request({ accountId: directId, roleId: "endfield-role", serverId: "endfield-server", force: true }), "sync");
+  assert.equal(malformedDetailResp.status, 422, "Malformed details on a valid role must return HTTP 422");
+  assert.equal((await malformedDetailResp.json()).error.code, "AIC-BOX-1101");
+  syncErrorOverride = null;
+
+  // Concurrent Arknights role switch finishes while Endfield sync with unchanged credentials is genuinely in flight:
+  // wait until endfieldSync is entered, simulate Arknights writing ark-B into the browser cookie jar,
+  // then release Endfield and apply any Set-Cookie headers back to the jar.
   sharedAccount = createSklandStoredAccount({ ...session, selectedUid: "ark-A" }, original.roles, original.accountId);
+  const browserJar = new Map<string, string>([
+    [`skland_account_v3_${original.accountId}`, sealOwnedSklandAccount(sharedAccount, websiteUserOwnerTag("owner-a"))],
+  ]);
+  let resolveEntered!: () => void;
+  const syncEntered = new Promise<void>(resolve => { resolveEntered = resolve; });
+  onSyncEntered = resolveEntered;
   let releaseConcurrentSync!: () => void;
   syncDelay = new Promise<void>(resolve => { releaseConcurrentSync = resolve; });
   const inFlightEndfield = handleEndfieldSkland(request({ accountId: original.accountId, roleId: "endfield-role", serverId: "endfield-server", force: false }), "sync");
-  // Arknights finishes switching the browser cookie to ark-B before Endfield responds.
-  const browserCookieState = { selectedUid: "ark-B" };
+  await syncEntered;
+  onSyncEntered = null;
+  // While Endfield is genuinely paused in flight, Arknights finishes switching the browser cookie to ark-B.
+  const arkSwitched = createSklandStoredAccount({ ...session, selectedUid: "ark-B" }, original.roles, original.accountId);
+  browserJar.set(`skland_account_v3_${original.accountId}`, sealOwnedSklandAccount(arkSwitched, websiteUserOwnerTag("owner-a")));
   releaseConcurrentSync();
-  syncDelay = null;
   const concurrentResp = await inFlightEndfield;
+  syncDelay = null;
   assert.equal(concurrentResp.status, 200);
-  assert.equal(concurrentResp.headers.getSetCookie().length, 0, "late Endfield response with unchanged credentials must not emit Set-Cookie");
-  assert.equal(browserCookieState.selectedUid, "ark-B");
+  const concurrentSetCookies = concurrentResp.headers.getSetCookie();
+  assert.equal(concurrentSetCookies.length, 0, "late Endfield response with unchanged credentials must not emit Set-Cookie");
+  for (const header of concurrentSetCookies) {
+    const [pair] = header.split(";");
+    const eq = pair.indexOf("=");
+    browserJar.set(pair.slice(0, eq), pair.slice(eq + 1));
+  }
+  const finalBrowserAccount = unsealOwnedSklandAccount(browserJar.get(`skland_account_v3_${original.accountId}`)!, websiteUserOwnerTag("owner-a"));
+  assert.equal(finalBrowserAccount?.session.selectedUid, "ark-B", "browser cookie jar must retain ark-B after late unchanged Endfield response");
 
   // When credentials truly refresh, Set-Cookie IS emitted with refreshed fields while preserving live Arknights selectedUid.
   sharedAccount = createSklandStoredAccount({ ...session, selectedUid: "ark-B" }, original.roles, original.accountId);
@@ -222,6 +258,45 @@ test("Endfield API authenticates, enforces consent/ownership, encrypts cookies a
   assert.equal(calls.filter(item => item[0] === "sync").length, syncCallsBeforeWindowCap);
   const normalDuringWindowCap = await handleEndfieldSkland(request({ accountId: original.accountId, roleId: "endfield-role", serverId: "endfield-server", force: false }), "sync");
   assert.equal(normalDuringWindowCap.status, 200, "normal force=false sync remains isolated during 10-minute force window cap");
+
+  // Full manual force-recovery sequence (404 unbound sync -> force roles -> force sync) must succeed even when normal 30/10m quota is exhausted.
+  __resetRequestGuardsForTests();
+  currentOwner = "owner-recovery";
+  for (let index = 0; index < 30; index++) {
+    const ok = await handleEndfieldSkland(request({ accountId: original.accountId, roleId: "endfield-role", serverId: "endfield-server", force: false }), "sync");
+    assert.equal(ok.status, 200);
+  }
+  const exhaustedNormal = await handleEndfieldSkland(request({ accountId: original.accountId, roleId: "endfield-role", serverId: "endfield-server", force: false }), "sync");
+  assert.equal(exhaustedNormal.status, 429, "normal 30/10m quota is now exhausted");
+  syncErrorOverride = new MockEndfieldRoleUnavailableError("该角色不属于当前森空岛账号，请重新选择。");
+  const recoveryStep1 = await handleEndfieldSkland(request({ accountId: original.accountId, roleId: "stale-role", serverId: "endfield-server", force: true }), "sync");
+  assert.equal(recoveryStep1.status, 404);
+  syncErrorOverride = null;
+  const recoveryStep2 = await handleEndfieldSkland(request({ accountId: original.accountId, force: true }), "roles");
+  assert.equal(recoveryStep2.status, 200, "force recovery roles must not be blocked by exhausted normal quota");
+  const recoveryStep3 = await handleEndfieldSkland(request({ accountId: original.accountId, roleId: "endfield-role", serverId: "endfield-server", force: true }), "sync");
+  assert.equal(recoveryStep3.status, 200, "force recovery sync must not be blocked by exhausted normal quota");
+
+  // 10-minute IP force window cap (45/10m): 3 owners * 15 force calls across 3 minutes = 45 allowed, 46th from 4th owner on same IP returns 429.
+  __resetRequestGuardsForTests();
+  for (let minute = 0; minute < 3; minute++) {
+    const perOwner = minute < 2 ? 6 : 3;
+    for (const ownerId of ["owner-ipw-1", "owner-ipw-2", "owner-ipw-3"]) {
+      currentOwner = ownerId;
+      for (let index = 0; index < perOwner; index++) {
+        const ok = await handleEndfieldSkland(request({ accountId: original.accountId, roleId: "endfield-role", serverId: "endfield-server", force: true }), "sync");
+        assert.equal(ok.status, 200);
+      }
+    }
+    context.mock.timers.tick(61_000);
+  }
+  currentOwner = "owner-ipw-4";
+  const syncCallsBeforeIpWindow = calls.filter(item => item[0] === "sync").length;
+  const ipWindowLimited = await handleEndfieldSkland(request({ accountId: original.accountId, roleId: "endfield-role", serverId: "endfield-server", force: true }), "sync");
+  assert.equal(ipWindowLimited.status, 429, "46th force request from same IP within 10 minutes must hit endfield-skland-force-ip-window");
+  assert.equal((await ipWindowLimited.json()).error.code, "AIC-RATE-6001");
+  assert.equal(calls.filter(item => item[0] === "sync").length, syncCallsBeforeIpWindow);
+
   context.mock.timers.reset();
   currentOwner = "owner-a";
   process.env.BETA_RATE_LIMIT_ENABLED = "0";

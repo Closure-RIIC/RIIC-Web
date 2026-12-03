@@ -180,15 +180,27 @@ test("accounts endpoint errors clear private state only on confirmed identity 40
   assert.equal(shouldClearAccountsOnError({ status: 0 }), false);
 });
 
-test("direct manual sync errors distinguish expired website session, expired/unbound account or role, and transient failures", () => {
+test("direct manual sync errors distinguish expired website session, confirmed unbound role (404), valid-role malformed details (422), and transient failures", () => {
   assert.equal(classifyDirectSyncError({ status: 401, code: "AIC-AUTH-2008" }), "clear-session");
   assert.equal(classifyDirectSyncError({ status: 401, code: "AIC-AUTH-2001" }), "refresh-accounts");
   assert.equal(classifyDirectSyncError({ status: 401 }), "refresh-accounts");
-  assert.equal(classifyDirectSyncError({ status: 422, code: "AIC-BOX-1101" }), "refresh-accounts");
+  // Confirmed unbound role (404 AIC-BOX-1101) refreshes live roles; valid role B with malformed details (422 AIC-BOX-1101) preserves B.
+  assert.equal(classifyDirectSyncError({ status: 404, code: "AIC-BOX-1101" }), "refresh-accounts");
+  assert.equal(classifyDirectSyncError({ status: 422, code: "AIC-BOX-1101" }), "preserve");
   assert.equal(classifyDirectSyncError({ status: 429, code: "AIC-RATE-6001" }), "preserve");
   assert.equal(classifyDirectSyncError({ status: 500, code: "AIC-SYS-5000" }), "preserve");
   assert.equal(classifyDirectSyncError({ status: 502, code: "AIC-SYS-5000" }), "preserve");
   assert.equal(classifyDirectSyncError({ status: 403, code: "AIC-AUTH-2002" }), "preserve");
   assert.equal(classifyDirectSyncError({ status: 0 }), "preserve");
   assert.equal(classifyDirectSyncError(null), "preserve");
+
+  // During non-destructive recovery, keeping activeSelected ("s1:r2") preserves B if B is still in server roles,
+  // and clears/switches to A only when B is confirmed absent from the refreshed server role list.
+  const stillHasB = resolveInstalledRole({ roles, preferredRole: "s1:r2", activeSelected: "s1:r2", preserveCurrent: true });
+  assert.equal(stillHasB.selected, "s1:r2");
+  assert.equal(stillHasB.clearExisting, false);
+
+  const bRemoved = resolveInstalledRole({ roles: [roles[0]], preferredRole: "s1:r2", activeSelected: "s1:r2", preserveCurrent: true });
+  assert.equal(bRemoved.selected, "s1:r1");
+  assert.equal(bRemoved.clearExisting, true);
 });
