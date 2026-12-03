@@ -76,6 +76,7 @@ export default function PosterWorkbench({ document: doc, onChange, onImport, onS
   const exportRequestIdRef = useRef(0);
   const loadAbortRef = useRef<AbortController | null>(null);
   const shareAbortRef = useRef<AbortController | null>(null);
+  const exportAbortRef = useRef<AbortController | null>(null);
   const snapshotKey = JSON.stringify(posterSnapshot(doc));
   const latestDocKeyRef = useRef(snapshotKey);
   latestDocKeyRef.current = snapshotKey;
@@ -96,6 +97,8 @@ export default function PosterWorkbench({ document: doc, onChange, onImport, onS
       loadAbortRef.current = null;
       shareAbortRef.current?.abort();
       shareAbortRef.current = null;
+      exportAbortRef.current?.abort();
+      exportAbortRef.current = null;
     };
   }, []);
 
@@ -104,7 +107,15 @@ export default function PosterWorkbench({ document: doc, onChange, onImport, onS
     const generated = /^\d{3} [一二两三四1234]班轮换$/.test(doc.meta.title);
     onChange({ ...doc, draft, ...(generated ? { meta: { ...doc.meta, title: `${doc.layout.template} ${draft.shifts.length}班轮换` } } : {}) });
   }
+  function cancelInFlightLoad() {
+    loadRequestIdRef.current++;
+    loadAbortRef.current?.abort();
+    loadAbortRef.current = null;
+    loadingCodeRef.current = false;
+    if (mountedRef.current) setLoadingCode(false);
+  }
   function openBulk() {
+    cancelInFlightLoad();
     setBulkText(scheduleDraftToText(doc.layout, doc.draft));
     setBulkBase(JSON.stringify([doc.layout, doc.draft])); setBulkErrors([]); setBulkOpen(true);
   }
@@ -243,21 +254,28 @@ export default function PosterWorkbench({ document: doc, onChange, onImport, onS
     }
     const exportId = ++exportRequestIdRef.current;
     const isExportActive = () => mountedRef.current && exportId === exportRequestIdRef.current;
+    exportAbortRef.current?.abort();
+    const exportController = new AbortController();
+    exportAbortRef.current = exportController;
     exportingRef.current = true;
     setExporting(true);
     const savedLoading: Array<{ image: HTMLImageElement; attr: string | null }> = [];
+    let cleanupContainers: (() => void) | null = null;
+    let html2canvasTimedOut = false;
+    const onExportAbort = () => {
+      cleanupContainers?.();
+    };
+    exportController.signal.addEventListener("abort", onExportAbort, { once: true });
     try {
       const { default: html2canvas } = await withPosterTimeout(import("html2canvas-pro"), 15_000);
       if (!isExportActive()) return;
       // A missing font subset must not prevent exporting an otherwise usable
       // poster. Use the system CJK fallback in the clone when any face fails.
       const fontText = board.textContent ?? "";
-      const fontResults = await withPosterTimeout(
-        Promise.allSettled([400, 500, 600, 700].map(weight => document.fonts.load(`${weight} 16px "Poster Source Han Sans"`, fontText))),
-        8_000,
-      ).catch(() => null);
-      const fontsReady = Boolean(fontResults?.every(entry => entry.status === "fulfilled"))
-        && await withPosterTimeout(document.fonts.ready, 4_000).then(() => true, () => false);
+      let fontsReady = await warmupPosterFontsOnce(fontText);
+      if (!fontsReady && isExportActive()) {
+        fontsReady = await warmupPosterFontsOnce(fontText);
+      }
       if (!isExportActive()) return;
       const images = Array.from(board.querySelectorAll("img"));
       for (const image of images) {
@@ -273,21 +291,41 @@ export default function PosterWorkbench({ document: doc, onChange, onImport, onS
         backgroundReady = await decodeBackgroundWithRetry(background, isExportActive);
       }
       if (!isExportActive()) return;
-      const canvas = await withPosterTimeout(html2canvas(board, { scale: 1, width: 1920, height: 1080, windowWidth: 1920, windowHeight: 1080, logging: false, useCORS: true, onclone(clone) {
-        const poster = clone.querySelector<HTMLElement>("[data-schedule-poster]");
-        // Move out of scaled/animated workbench ancestors before rasterizing.
-        if (poster) {
-          clone.body.appendChild(poster); poster.style.transform = "none"; poster.style.position = "fixed"; poster.style.left = "0"; poster.style.top = "0";
-          if (!fontsReady) poster.style.fontFamily = '"Microsoft YaHei", "PingFang SC", sans-serif';
-          poster.querySelectorAll("img").forEach((image, index) => {
-            if (missingImages.has(index)) { image.removeAttribute("srcset"); image.removeAttribute("src"); }
-          });
-          if (!backgroundReady) {
-            const layer = poster.querySelector<HTMLElement>(".poster-background");
-            if (layer) layer.style.backgroundImage = "none";
-          }
+      const existingContainers = new Set(Array.from(document.querySelectorAll("iframe.html2canvas-container")));
+      cleanupContainers = () => {
+        for (const container of Array.from(document.querySelectorAll("iframe.html2canvas-container"))) {
+          if (!existingContainers.has(container)) container.remove();
         }
-      } }), 30_000);
+      };
+      const canvas = await withPosterTimeout(html2canvas(board, {
+        scale: 1,
+        width: 1920,
+        height: 1080,
+        windowWidth: 1920,
+        windowHeight: 1080,
+        logging: false,
+        useCORS: true,
+        signal: exportController.signal,
+        onclone(clone) {
+          const poster = clone.querySelector<HTMLElement>("[data-schedule-poster]");
+          // Move out of scaled/animated workbench ancestors before rasterizing.
+          if (poster) {
+            clone.body.appendChild(poster); poster.style.transform = "none"; poster.style.position = "fixed"; poster.style.left = "0"; poster.style.top = "0";
+            if (!fontsReady) poster.style.fontFamily = '"Microsoft YaHei", "PingFang SC", sans-serif';
+            poster.querySelectorAll("img").forEach((image, index) => {
+              if (missingImages.has(index)) { image.removeAttribute("srcset"); image.removeAttribute("src"); }
+            });
+            if (!backgroundReady) {
+              const layer = poster.querySelector<HTMLElement>(".poster-background");
+              if (layer) layer.style.backgroundImage = "none";
+            }
+          }
+        },
+      }), 30_000, () => {
+        html2canvasTimedOut = true;
+        exportController.abort();
+        cleanupContainers?.();
+      });
       if (!isExportActive()) return;
       const pngBlob = await withPosterTimeout(encodeCanvasPng(canvas), 15_000);
       if (!isExportActive()) return;
@@ -296,6 +334,12 @@ export default function PosterWorkbench({ document: doc, onChange, onImport, onS
     } catch {
       if (isExportActive()) setError(rawText.text(rawLocale, "exportUnavailable"));
     } finally {
+      exportController.signal.removeEventListener("abort", onExportAbort);
+      if (html2canvasTimedOut || !isExportActive()) {
+        exportController.abort();
+        cleanupContainers?.();
+      }
+      if (exportAbortRef.current === exportController) exportAbortRef.current = null;
       for (const { image, attr } of savedLoading) {
         if (attr === null) image.removeAttribute("loading");
         else image.setAttribute("loading", attr);
@@ -320,7 +364,7 @@ export default function PosterWorkbench({ document: doc, onChange, onImport, onS
   }
   return <div className="min-w-0 space-y-4" data-poster-workbench>
     <div className="flex flex-wrap items-center gap-2">
-      <Button variant="outline" onClick={openBulk}>{rawText.rich(rawLocale, "fillScheduleInBulk", { part1: richValue((<FileText />)) })}</Button>
+      <Button variant="outline" disabled={loadingCode} onClick={openBulk}>{rawText.rich(rawLocale, "fillScheduleInBulk", { part1: richValue((<FileText />)) })}</Button>
       <Button variant="outline" onClick={() => fileInput.current?.click()}>{rawText.rich(rawLocale, "importScheduleFile", { part1: richValue((<Upload />)) })}</Button>
       <Button variant="outline" onClick={download} disabled={!supported}>{rawText.rich(rawLocale, "downloadScheduleFile", { part1: richValue((<Download />)) })}</Button>
       <Button variant="outline" onClick={downloadMaa} disabled={!supported}>{rawText.rich(rawLocale, "exportMaa", { part1: richValue((<Download />)) })}</Button>
@@ -377,7 +421,7 @@ export default function PosterWorkbench({ document: doc, onChange, onImport, onS
       <DialogBody className="min-h-0 space-y-3 overflow-auto">
         <p className="text-sm leading-6">{rawText.rich(rawLocale, "separateOperatorsWithUseOrInASlotFor", { part1: richValue((<code>auto</code>)), part2: richValue((<code>Free</code>)), part3: richValue((<code>@auto</code>)), part4: richValue((<code>@manual</code>)), part5: richValue((<code>@90%</code>)), part6: richValue((<code>{rawText.text(rawLocale, "label")}</code>)), part7: richValue((<code>{rawText.text(rawLocale, "label2")}</code>)), part8: richValue((<code>{rawText.text(rawLocale, "label3")}</code>)), part9: richValue((<code>=</code>)), part10: richValue((<code>-</code>)), part11: richValue((<code>auto</code>)), part12: richValue((<code>_</code>)) })}</p>
         <p className="text-xs text-muted-foreground">{rawText.rich(rawLocale, "whenExportingToMaaAnyAutoEntryEnablesFor", { part1: richValue((<code>autofill</code>)) })}</p>
-        <div className="overflow-x-auto"><Textarea aria-label={rawText.text(rawLocale, "bulkScheduleText")} value={bulkText} onChange={e => setBulkText(e.target.value)} spellCheck={false} wrap="off" className="h-[min(48vh,480px)] min-w-[760px] resize-y font-mono text-sm leading-8 [field-sizing:fixed]" /></div>
+        <div className="overflow-x-auto"><Textarea aria-label={rawText.text(rawLocale, "bulkScheduleText")} value={bulkText} onChange={e => { if (loadingCodeRef.current) cancelInFlightLoad(); setBulkText(e.target.value); }} spellCheck={false} wrap="off" className="h-[min(48vh,480px)] min-w-[760px] resize-y font-mono text-sm leading-8 [field-sizing:fixed]" /></div>
         {bulkErrors.length ? <div role="alert" className="space-y-1 text-sm text-destructive">{bulkErrors.map((message, index) => <p key={index}>{message}</p>)}</div> : null}
       </DialogBody><DialogFooter><Button variant="outline" onClick={openBulk}>{rawText.text(rawLocale, "reloadCurrentSchedule")}</Button><Button variant="outline" onClick={() => setBulkOpen(false)}>{rawText.text(rawLocale, "cancel")}</Button><Button onClick={applyBulk}>{rawText.text(rawLocale, "checkAndApply")}</Button></DialogFooter>
     </DialogContent></Dialog>
@@ -391,6 +435,14 @@ function normalizeShareOrigin(raw: string): string | null {
   } catch {
     return null;
   }
+}
+async function warmupPosterFontsOnce(fontText: string): Promise<boolean> {
+  const fontResults = await withPosterTimeout(
+    Promise.allSettled([400, 500, 600, 700].map(weight => document.fonts.load(`${weight} 16px "Poster Source Han Sans"`, fontText))),
+    8_000,
+  ).catch(() => null);
+  return Boolean(fontResults?.every(entry => entry.status === "fulfilled"))
+    && await withPosterTimeout(document.fonts.ready, 4_000).then(() => true, () => false);
 }
 function decodeImageUrlOnce(url: string, timeoutMs: number, crossOrigin?: string | null): Promise<boolean> {
   const image = new Image();

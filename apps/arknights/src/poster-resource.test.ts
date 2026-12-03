@@ -39,8 +39,10 @@ test("idempotent GET and HEAD (case-insensitive) retry once after a network fail
     assert.ok(timestamps[1]! - timestamps[0]! >= 20, `expected retry backoff for ${method}`);
   }
 
-  t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 204 }));
-  assert.equal(await fetchPosterPayload("/api/schedule-posters?code=abcdef012345"), null);
+  for (const status of [204, 205] as const) {
+    t.mock.method(globalThis, "fetch", async () => new Response(null, { status }));
+    assert.equal(await fetchPosterPayload("/api/schedule-posters?code=abcdef012345"), null);
+  }
 });
 
 test("non-idempotent methods (POST/post/PUT) never retry even when maxAttempts > 1", async (t) => {

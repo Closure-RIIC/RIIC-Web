@@ -25,7 +25,7 @@ import { posterDormSlotTargets } from "@/schedule-poster-dorm";
 
 const EFFICIENCY_EPSILON = 0.000_5;
 
-export type PosterTarget = { roomId: string; shift: number; slot?: number; presentationOnly?: "dorm-hanger" };
+export type PosterTarget = { roomId: string; shift: number; slot?: number; presentationOnly?: "dorm-hanger"; posterDormSlot?: number };
 type Props = {
   document: SchedulePosterDocument;
   result: ManualPlanResult | null;
@@ -133,7 +133,7 @@ export function SchedulePoster(props: Props) {
               roomId: firstDormTarget.roomId,
               shift: 0,
               slot: firstDormTarget.slotIndex,
-              ...(firstDormTarget.isLegacyHanger ? { presentationOnly: "dorm-hanger" } : {}),
+              ...(firstDormTarget.isLegacyHanger ? { presentationOnly: "dorm-hanger" } : { posterDormSlot: 0 }),
             }
           : { roomId: room.id, shift: 0 })}
       >
@@ -191,7 +191,7 @@ export function SchedulePoster(props: Props) {
                 const autofill = !name && !isDormCard && slot < capacity && facilityAutofill;
                 const presentation = name ? operatorPresentationFor({ name }) : undefined;
                 const training = name ? doc.operators.find(operator => operator.name === name) : undefined;
-                return <div className="poster-member" key={slot} data-poster-hanger-slot={isDormCard ? "" : undefined} style={{ "--poster-name-units": Math.max(3, (name ?? (autofill ? "AUTO" : rawText.text(rawLocale, "emptySlot"))).split("").reduce((sum, char) => sum + (char.charCodeAt(0) < 128 ? .62 : 1), 0)) } as CSSProperties}>
+                return <div className="poster-member" key={slot} data-poster-hanger-slot={dormTarget?.isLegacyHanger ? "" : undefined} style={{ "--poster-name-units": Math.max(3, (name ?? (autofill ? "AUTO" : rawText.text(rawLocale, "emptySlot"))).split("").reduce((sum, char) => sum + (char.charCodeAt(0) < 128 ? .62 : 1), 0)) } as CSSProperties}>
                   <div className="poster-operator-art">
                     {room.kind === "training_room" ? <span className="poster-training-role">{slot === 0 ? rawText.text(rawLocale, "mastery") : rawText.text(rawLocale, "trainer")}</span> : null}
                     <OperatorSlot slot={name ? { name, label: name, portrait: presentation?.portrait, profession: presentation?.operator?.profession } : undefined}
@@ -201,7 +201,7 @@ export function SchedulePoster(props: Props) {
                             roomId: dormTarget.roomId,
                             shift: index,
                             slot: dormTarget.slotIndex,
-                            ...(dormTarget.isLegacyHanger ? { presentationOnly: "dorm-hanger" } : {}),
+                            ...(dormTarget.isLegacyHanger ? { presentationOnly: "dorm-hanger" } : { posterDormSlot: slot }),
                           })
                         : slot < capacity ? () => onSelect({ roomId: room.id, shift: index, slot }) : undefined} />
                   </div>
