@@ -485,3 +485,197 @@ test("poster store recovers exact count when .poster-count.dirty marks a crash b
     await rm(storage, { recursive: true, force: true });
   }
 });
+
+test("poster store rejects at loop entry when backoff crosses deadline even if the lock frees during delay", async () => {
+  const storage = await mkdtemp(path.join(os.tmpdir(), "riic-poster-deadline-"));
+  const document = sampleDocument();
+  const origNow = Date.now;
+  const origRandom = Math.random;
+  try {
+    const lockDir = path.join(storage, ".poster-write.lock");
+    await mkdir(lockDir, { recursive: true });
+    await writeFile(
+      path.join(lockDir, "owner-active.json"),
+      JSON.stringify({ owner: "active", expiresAt: 1_060_000 }),
+      "utf8",
+    );
+
+    let nowCalls = 0;
+    let fakeNow = 1_000_000;
+    let rmPromise: Promise<void> | null = null;
+    Math.random = () => 0.99;
+    Date.now = () => {
+      nowCalls += 1;
+      if (nowCalls === 1) return 1_000_000; // deadline = 1_000_050
+      if (nowCalls === 2) return 1_000_010; // isDirectoryLockReapable
+      if (nowCalls === 3) {
+        // Passes pre-delay deadline check (< 1_000_050), then releases lock while store sleeps in delay(19).
+        fakeNow = 1_000_100;
+        rmPromise = rm(lockDir, { recursive: true, force: true });
+        return 1_000_010;
+      }
+      return fakeNow;
+    };
+
+    let scanCalls = 0;
+    const store = createPosterStore({
+      directory: () => storage,
+      maxCount: 3,
+      lockStaleMs: 5_000,
+      lockTimeoutMs: 50,
+      countDirectory: async (dir) => {
+        scanCalls += 1;
+        return countPosterSnapshots(dir);
+      },
+    });
+
+    await assert.rejects(() => store.savePosterSnapshot(document), /Poster storage lock timeout/);
+    if (rmPromise) await rmPromise;
+    assert.equal(scanCalls, 0);
+    assert.equal(await countPosterSnapshots(storage), 0);
+    await assert.rejects(() => stat(lockDir), { code: "ENOENT" });
+  } finally {
+    Date.now = origNow;
+    Math.random = origRandom;
+    await rm(storage, { recursive: true, force: true });
+  }
+});
+
+test("poster lock enforces renew/reap dead zone and expiresAt-only .reap guard", async () => {
+  const storage = await mkdtemp(path.join(os.tmpdir(), "riic-poster-deadzone-"));
+  const document = sampleDocument();
+  try {
+    const lockDir = path.join(storage, ".poster-write.lock");
+    await mkdir(lockDir, { recursive: true });
+
+    // 1) Under default 15s lockStaleMs (reapGraceMs=2500ms), an owner expired only 1000ms ago is inside the dead zone and NOT reaped.
+    const withinGracePath = path.join(lockDir, "owner-within-grace.json");
+    await writeFile(
+      withinGracePath,
+      JSON.stringify({ owner: "within-grace", expiresAt: Date.now() - 1_000 }),
+      "utf8",
+    );
+    const defaultDeadZoneStore = createPosterStore({
+      directory: () => storage,
+      maxCount: 3,
+      lockTimeoutMs: 60,
+    });
+    await assert.rejects(() => defaultDeadZoneStore.savePosterSnapshot(document), /Poster storage lock timeout/);
+    assert.equal(JSON.parse(await readFile(withinGracePath, "utf8")).owner, "within-grace");
+
+    // 2) Active .reap guard with future expiresAt and old mtime must NOT be removed even if owner lock is past grace.
+    await rm(withinGracePath, { force: true });
+    await writeFile(
+      path.join(lockDir, "owner-stale.json"),
+      JSON.stringify({ owner: "stale", expiresAt: Date.now() - 60_000 }),
+      "utf8",
+    );
+    const reapPath = path.join(storage, ".poster-write.lock.reap");
+    const activeReapExpiresAt = Date.now() + 60_000;
+    await writeFile(
+      reapPath,
+      JSON.stringify({ reaperId: "active-reaper", expiresAt: activeReapExpiresAt }),
+      "utf8",
+    );
+    const past = new Date(Date.now() - 3_600_000);
+    await utimes(reapPath, past, past);
+    const blockedByReapStore = createPosterStore({
+      directory: () => storage,
+      maxCount: 3,
+      lockStaleMs: 120,
+      lockTimeoutMs: 80,
+    });
+    await assert.rejects(() => blockedByReapStore.savePosterSnapshot(document), /Poster storage lock timeout/);
+    assert.deepEqual(
+      JSON.parse(await readFile(reapPath, "utf8")),
+      { reaperId: "active-reaper", expiresAt: activeReapExpiresAt },
+    );
+
+    // 3) Expired .reap guard (past expiresAt even with fresh mtime) IS cleaned up and reaping succeeds.
+    await writeFile(
+      reapPath,
+      JSON.stringify({ reaperId: "crashed-reaper", expiresAt: Date.now() - 50 }),
+      "utf8",
+    );
+    const takeOverStore = createPosterStore({
+      directory: () => storage,
+      maxCount: 3,
+      lockStaleMs: 120,
+      lockTimeoutMs: 500,
+    });
+    const code = await takeOverStore.savePosterSnapshot(document);
+    assert.match(code, /^[a-f0-9]{12}$/);
+    await assert.rejects(() => stat(reapPath), { code: "ENOENT" });
+
+    // 4) renew refuses once inside safetyMarginMs and marks lockLost without extending lease.
+    const renewGuardStore = createPosterStore({
+      directory: () => storage,
+      maxCount: 3,
+      lockStaleMs: 120,
+      safetyMarginMs: 80,
+      lockRenewIntervalMs: 45,
+      lockTimeoutMs: 500,
+      countDirectory: async (dir) => {
+        await delay(75);
+        return countPosterSnapshots(dir);
+      },
+    });
+    await rm(path.join(storage, ".poster-count"), { force: true });
+    await assert.rejects(() => renewGuardStore.savePosterSnapshot(document), /Poster storage lock/);
+    assert.equal(await countPosterSnapshots(storage), 1);
+  } finally {
+    await rm(storage, { recursive: true, force: true });
+  }
+});
+
+test("poster store protects count monotonicity, preserves dirty flag, and never unlinks after count commit", async () => {
+  const storage = await mkdtemp(path.join(os.tmpdir(), "riic-poster-monotonic-"));
+  const document = sampleDocument();
+  const origNow = Date.now;
+  try {
+    // 1) Monotonic guard prevents stale rescan count from overwriting a newer stored count or clearing dirty flag.
+    await writeFile(path.join(storage, "000000000001.json"), JSON.stringify(document), "utf8");
+    await writeFile(path.join(storage, "000000000002.json"), JSON.stringify(document), "utf8");
+    await writeFile(path.join(storage, ".poster-count"), JSON.stringify({ count: 3 }), "utf8");
+    await writeFile(path.join(storage, ".poster-count.dirty"), JSON.stringify({ pid: 99999 }), "utf8");
+
+    const staleCountStore = createPosterStore({
+      directory: () => storage,
+      maxCount: 3,
+      countDirectory: async () => 2,
+    });
+    await assert.rejects(() => staleCountStore.savePosterSnapshot(document), /Poster storage count superseded/);
+    assert.equal(JSON.parse(await readFile(path.join(storage, ".poster-count"), "utf8")).count, 3);
+    await stat(path.join(storage, ".poster-count.dirty"));
+
+    // 2) Once writeStoredCount commits count=2, losing the lease before clearDirtyCountFlag must NOT unlink the snapshot.
+    await rm(path.join(storage, ".poster-count.dirty"), { force: true });
+    await rm(path.join(storage, "000000000002.json"), { force: true });
+    await writeFile(path.join(storage, ".poster-count"), JSON.stringify({ count: 1 }), "utf8");
+    const countPath = path.join(storage, ".poster-count");
+    Date.now = () => {
+      try {
+        const parsed = JSON.parse(readFileSync(countPath, "utf8")) as { count?: number };
+        if (parsed.count === 2) return 1_000_850;
+      } catch {
+        // ignore
+      }
+      return 1_000_000;
+    };
+    const commitLossStore = createPosterStore({
+      directory: () => storage,
+      maxCount: 3,
+      lockStaleMs: 1_000,
+      safetyMarginMs: 200,
+      lockRenewIntervalMs: 10_000,
+      lockTimeoutMs: 500,
+    });
+    await assert.rejects(() => commitLossStore.savePosterSnapshot(document), /Poster storage lock expired/);
+    assert.equal(await countPosterSnapshots(storage), 2);
+    assert.equal(JSON.parse(await readFile(countPath, "utf8")).count, 2);
+    await stat(path.join(storage, ".poster-count.dirty"));
+  } finally {
+    Date.now = origNow;
+    await rm(storage, { recursive: true, force: true });
+  }
+});

@@ -1,3 +1,14 @@
+/**
+ * 纯本地文件系统互斥与作业快照存储实现（不依赖 PostgreSQL 或内核级 `flock`）。
+ *
+ * 互斥与物理边界声明：
+ * - 在正常存储与进程调度下，本模块通过原子 `mkdir` + `rename` 目录租约、独立 `owner-<id>.json`、
+ *   `.reap` 守卫（`{ reaperId, expiresAt }`）与 `renew`/`.reap` 之间不低于 5 秒
+ *   （默认 `safetyMarginMs = 2500` + `reapGraceMs = 2500`）的安全死区，以及写计数前的单调性校验与
+ *   `.poster-count.dirty` 脏标保护，严守 `maxCount` 上限。
+ * - 若单进程在系统调用间隙被 OS 冻结超过 `lockStaleMs + reapGraceMs`（默认 `15000 + 2500 = 17500 ms`），
+ *   后续已发出的系统调用仍可能与接管者交错，此属纯用户态文件锁的固有物理边界（站点作业快照上限非资金账本）。
+ */
 import { randomBytes, randomUUID } from "node:crypto";
 import { lstat, mkdir, open, opendir, readdir, readFile, rename, rm, rmdir, stat, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -16,6 +27,8 @@ const POSTER_COUNT_FILE = ".poster-count";
 const POSTER_COUNT_DIRTY_FILE = ".poster-count.dirty";
 const LOCK_STALE_MS = 15_000;
 const LOCK_TIMEOUT_MS = 10_000;
+const LOCK_SAFETY_MARGIN_MS = 2_500;
+const LOCK_REAP_GRACE_MS = 2_500;
 const RENAME_BUSY_CODES = new Set(["EEXIST", "ENOTEMPTY", "EPERM", "EACCES", "EBUSY", "ENOTDIR"]);
 
 export type PosterStoreOptions = {
@@ -25,6 +38,8 @@ export type PosterStoreOptions = {
   lockStaleMs?: number;
   lockTimeoutMs?: number;
   lockRenewIntervalMs?: number;
+  safetyMarginMs?: number;
+  reapGraceMs?: number;
 };
 
 // Nitro releases run from .output. Keep shared snapshots outside a replaceable
@@ -58,10 +73,17 @@ type PosterLockInfo = {
   expiresAt: number;
 };
 
+type PosterReapInfo = {
+  reaperId: string;
+  expiresAt: number;
+};
+
 type LockOptions = {
   lockStaleMs: number;
   lockTimeoutMs: number;
   lockRenewIntervalMs: number;
+  safetyMarginMs: number;
+  reapGraceMs: number;
 };
 
 type LockLease = {
@@ -75,7 +97,7 @@ type LockEntryState =
 type DirectoryLockState =
   | { kind: "missing" }
   | { kind: "not-directory" }
-  | { kind: "dir"; entries: LockEntryState[]; hasOtherFiles: boolean };
+  | { kind: "dir"; entries: LockEntryState[] };
 
 function ownerFileName(owner: string): string {
   return `owner-${owner}.json`;
@@ -92,6 +114,27 @@ async function readLockInfo(lockPath: string): Promise<{ missing: true } | { mis
       && Number.isFinite(parsed.expiresAt)
     ) {
       return { missing: false, info: { owner: parsed.owner, expiresAt: parsed.expiresAt } };
+    }
+    return { missing: false, info: null };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === "ENOENT") {
+      return { missing: true };
+    }
+    return { missing: false, info: null };
+  }
+}
+
+async function readReapInfo(reapPath: string): Promise<{ missing: true } | { missing: false; info: PosterReapInfo | null }> {
+  try {
+    const raw = await readFile(reapPath, "utf8");
+    const parsed = JSON.parse(raw) as { reaperId?: unknown; expiresAt?: unknown };
+    if (
+      typeof parsed?.reaperId === "string"
+      && parsed.reaperId.length > 0
+      && typeof parsed?.expiresAt === "number"
+      && Number.isFinite(parsed.expiresAt)
+    ) {
+      return { missing: false, info: { reaperId: parsed.reaperId, expiresAt: parsed.expiresAt } };
     }
     return { missing: false, info: null };
   } catch (error) {
@@ -124,10 +167,8 @@ async function readDirectoryLockState(lockDir: string): Promise<DirectoryLockSta
   }
 
   const entries: LockEntryState[] = [];
-  let hasOtherFiles = false;
   for (const entry of dirEntries) {
     if (!entry.isFile() || !entry.name.startsWith("owner-") || !entry.name.endsWith(".json")) {
-      hasOtherFiles = true;
       continue;
     }
     const filePath = path.join(lockDir, entry.name);
@@ -140,7 +181,7 @@ async function readDirectoryLockState(lockDir: string): Promise<DirectoryLockSta
     }
   }
 
-  return { kind: "dir", entries, hasOtherFiles };
+  return { kind: "dir", entries };
 }
 
 async function tryRemoveFile(targetPath: string): Promise<boolean> {
@@ -161,7 +202,12 @@ async function tryRemoveEmptyDir(dirPath: string): Promise<boolean> {
   }
 }
 
-async function isDirectoryLockReapable(state: DirectoryLockState, lockDir: string, lockStaleMs: number): Promise<boolean> {
+async function isDirectoryLockReapable(
+  state: DirectoryLockState,
+  lockDir: string,
+  lockStaleMs: number,
+  reapGraceMs: number,
+): Promise<boolean> {
   if (state.kind === "missing") return false;
   if (state.kind === "not-directory") {
     return isCorruptOrEmptyLockStale(lockDir, lockStaleMs);
@@ -172,7 +218,7 @@ async function isDirectoryLockReapable(state: DirectoryLockState, lockDir: strin
   const now = Date.now();
   for (const entry of state.entries) {
     if (entry.kind === "valid") {
-      if (now <= entry.info.expiresAt) return false;
+      if (now <= entry.info.expiresAt + reapGraceMs) return false;
     } else if (!(await isCorruptOrEmptyLockStale(entry.filePath, lockStaleMs))) {
       return false;
     }
@@ -180,47 +226,75 @@ async function isDirectoryLockReapable(state: DirectoryLockState, lockDir: strin
   return true;
 }
 
-async function tryReapExpiredLock(lockDir: string, reapPath: string, lockStaleMs: number): Promise<boolean> {
+async function tryReapExpiredLock(
+  lockDir: string,
+  reapPath: string,
+  lockStaleMs: number,
+  reapGraceMs: number,
+): Promise<boolean> {
+  const reaperId = `${process.pid}-${randomUUID()}`;
+  const reapExpiresAt = Date.now() + lockStaleMs;
   try {
-    const handle = await open(reapPath, "wx", 0o600);
-    await handle.close().catch(() => {});
+    await writeFile(reapPath, JSON.stringify({ reaperId, expiresAt: reapExpiresAt }), { flag: "wx", mode: 0o600 });
   } catch (error) {
     if ((error as NodeJS.ErrnoException)?.code !== "EEXIST") throw error;
+    const existingReap = await readReapInfo(reapPath);
+    if (existingReap.missing) return false;
+    if (existingReap.info) {
+      if (Date.now() > existingReap.info.expiresAt) {
+        await unlink(reapPath).catch(() => {});
+      }
+      return false;
+    }
     if (await isCorruptOrEmptyLockStale(reapPath, lockStaleMs)) {
       await unlink(reapPath).catch(() => {});
     }
     return false;
   }
+
+  const ensureOwnReapLease = async (): Promise<boolean> => {
+    if (Date.now() > reapExpiresAt) return false;
+    const current = await readReapInfo(reapPath);
+    return !current.missing && current.info?.reaperId === reaperId && Date.now() <= current.info.expiresAt;
+  };
+
   try {
     const state = await readDirectoryLockState(lockDir);
     if (state.kind === "missing") return true;
     if (state.kind === "not-directory") {
       if (!(await isCorruptOrEmptyLockStale(lockDir, lockStaleMs))) return false;
+      if (!(await ensureOwnReapLease())) return false;
       return tryRemoveFile(lockDir);
     }
 
     if (state.entries.length === 0) {
       if (!(await isCorruptOrEmptyLockStale(lockDir, lockStaleMs))) return false;
+      if (!(await ensureOwnReapLease())) return false;
       return tryRemoveEmptyDir(lockDir);
     }
 
     const now = Date.now();
     for (const entry of state.entries) {
       if (entry.kind === "valid") {
-        if (now <= entry.info.expiresAt) return false;
+        if (now <= entry.info.expiresAt + reapGraceMs) return false;
       } else if (!(await isCorruptOrEmptyLockStale(entry.filePath, lockStaleMs))) {
         return false;
       }
     }
 
+    if (!(await ensureOwnReapLease())) return false;
     for (const entry of state.entries) {
       if (!(await tryRemoveFile(entry.filePath))) {
         return false;
       }
     }
+    if (!(await ensureOwnReapLease())) return false;
     return tryRemoveEmptyDir(lockDir);
   } finally {
-    await unlink(reapPath).catch(() => {});
+    const current = await readReapInfo(reapPath);
+    if (!current.missing && current.info?.reaperId === reaperId) {
+      await unlink(reapPath).catch(() => {});
+    }
   }
 }
 
@@ -231,10 +305,14 @@ async function withDirectoryLock<T>(dir: string, options: LockOptions, fn: (leas
   const owner = `${process.pid}-${randomUUID()}`;
   const ownerLeaseName = ownerFileName(owner);
   const ownerLeasePath = path.join(lockDir, ownerLeaseName);
-  const safetyMarginMs = Math.min(1_000, Math.max(5, Math.floor(options.lockStaleMs / 4)));
-  const deadline = Date.now() + options.lockTimeoutMs;
+  const { lockStaleMs, lockTimeoutMs, lockRenewIntervalMs, safetyMarginMs, reapGraceMs } = options;
+  const deadline = Date.now() + lockTimeoutMs;
+  let lastAcquireError: unknown = null;
 
-  for (;;) {
+  for (let attempt = 0; ; attempt += 1) {
+    if (Date.now() > deadline || (attempt > 0 && Date.now() >= deadline)) {
+      throw new Error("Poster storage lock timeout", { cause: lastAcquireError ?? undefined });
+    }
     let lockOccupied = false;
     let acquireError: unknown = null;
 
@@ -250,7 +328,7 @@ async function withDirectoryLock<T>(dir: string, options: LockOptions, fn: (leas
     let initialExpiresAt = 0;
     if (!lockOccupied) {
       const stageDir = path.join(dir, `.poster-lock-stage-${owner}-${randomBytes(4).toString("hex")}`);
-      initialExpiresAt = Date.now() + options.lockStaleMs;
+      initialExpiresAt = Date.now() + lockStaleMs;
       try {
         await mkdir(stageDir, { mode: 0o700 });
         await writeFile(
@@ -265,27 +343,29 @@ async function withDirectoryLock<T>(dir: string, options: LockOptions, fn: (leas
         if (!RENAME_BUSY_CODES.has(code)) throw error;
         lockOccupied = true;
         acquireError = error;
+        lastAcquireError = error;
       }
     }
 
     if (lockOccupied) {
       const state = await readDirectoryLockState(lockDir);
-      if (state.kind !== "missing" && await isDirectoryLockReapable(state, lockDir, options.lockStaleMs)) {
-        if (await tryReapExpiredLock(lockDir, reapPath, options.lockStaleMs)) {
+      if (state.kind !== "missing" && await isDirectoryLockReapable(state, lockDir, lockStaleMs, reapGraceMs)) {
+        if (await tryReapExpiredLock(lockDir, reapPath, lockStaleMs, reapGraceMs)) {
           if (Date.now() >= deadline) {
-            throw new Error("Poster storage lock timeout", { cause: acquireError ?? undefined });
+            throw new Error("Poster storage lock timeout", { cause: acquireError ?? lastAcquireError ?? undefined });
           }
           continue;
         }
       }
       if (Date.now() >= deadline) {
-        throw new Error("Poster storage lock timeout", { cause: acquireError ?? undefined });
+        throw new Error("Poster storage lock timeout", { cause: acquireError ?? lastAcquireError ?? undefined });
       }
       await delay(5 + Math.floor(Math.random() * 15));
       continue;
     }
 
     let confirmedExpiresAt = initialExpiresAt;
+    let renewTimer: ReturnType<typeof setInterval> | null = null;
     const leaseState: {
       released: boolean;
       lockLost: boolean;
@@ -300,11 +380,21 @@ async function withDirectoryLock<T>(dir: string, options: LockOptions, fn: (leas
 
     const renewLock = async () => {
       if (leaseState.released || leaseState.lockLost || leaseState.checking) return;
+      if (Date.now() >= confirmedExpiresAt - safetyMarginMs) {
+        leaseState.lockLost = true;
+        if (renewTimer) clearInterval(renewTimer);
+        return;
+      }
       let handle: Awaited<ReturnType<typeof open>> | null = null;
       try {
         handle = await open(ownerLeasePath, "r+");
         if (leaseState.released || leaseState.lockLost) return;
-        const nextExpiresAt = Date.now() + options.lockStaleMs;
+        if (Date.now() >= confirmedExpiresAt - safetyMarginMs) {
+          leaseState.lockLost = true;
+          if (renewTimer) clearInterval(renewTimer);
+          return;
+        }
+        const nextExpiresAt = Date.now() + lockStaleMs;
         const buf = Buffer.from(JSON.stringify({ owner, expiresAt: nextExpiresAt }), "utf8");
         await handle.truncate(0);
         await handle.write(buf, 0, buf.length, 0);
@@ -313,18 +403,19 @@ async function withDirectoryLock<T>(dir: string, options: LockOptions, fn: (leas
         const code = (error as NodeJS.ErrnoException)?.code;
         if (code === "ENOENT" || code === "ENOTDIR") {
           leaseState.lockLost = true;
+          if (renewTimer) clearInterval(renewTimer);
         }
       } finally {
         await handle?.close().catch(() => {});
       }
     };
 
-    const renewTimer = setInterval(() => {
+    renewTimer = setInterval(() => {
       if (leaseState.released || leaseState.lockLost || leaseState.checking || leaseState.activeRenew) return;
       leaseState.activeRenew = renewLock().finally(() => {
         leaseState.activeRenew = null;
       });
-    }, options.lockRenewIntervalMs);
+    }, lockRenewIntervalMs);
     renewTimer.unref?.();
 
     const lease: LockLease = {
@@ -416,10 +507,20 @@ async function readStoredCount(dir: string): Promise<number | null> {
   }
 }
 
-async function writeStoredCount(dir: string, count: number): Promise<void> {
+async function writeStoredCount(dir: string, count: number, lease: LockLease): Promise<void> {
   const tempPath = path.join(dir, `.poster-count.${process.pid}.${randomBytes(4).toString("hex")}.tmp`);
-  await writeFile(tempPath, JSON.stringify({ count }), { mode: 0o600 });
-  await rename(tempPath, path.join(dir, POSTER_COUNT_FILE));
+  try {
+    await writeFile(tempPath, JSON.stringify({ count }), { mode: 0o600 });
+    await lease.assertValid();
+    const existing = await readStoredCount(dir);
+    if (existing !== null && existing > count) {
+      throw new Error("Poster storage count superseded");
+    }
+    await rename(tempPath, path.join(dir, POSTER_COUNT_FILE));
+  } catch (error) {
+    await unlink(tempPath).catch(() => {});
+    throw error;
+  }
 }
 
 export function createPosterStore(options: PosterStoreOptions = {}) {
@@ -429,48 +530,53 @@ export function createPosterStore(options: PosterStoreOptions = {}) {
   const lockStaleMs = options.lockStaleMs ?? LOCK_STALE_MS;
   const lockTimeoutMs = options.lockTimeoutMs ?? LOCK_TIMEOUT_MS;
   const lockRenewIntervalMs = options.lockRenewIntervalMs ?? Math.max(50, Math.floor(lockStaleMs / 3));
+  const defaultDeadZoneHalfMs = lockStaleMs === LOCK_STALE_MS
+    ? LOCK_SAFETY_MARGIN_MS
+    : Math.max(1, Math.floor(lockStaleMs / 6));
+  const safetyMarginMs = options.safetyMarginMs ?? defaultDeadZoneHalfMs;
+  const reapGraceMs = options.reapGraceMs ?? (lockStaleMs === LOCK_STALE_MS ? LOCK_REAP_GRACE_MS : defaultDeadZoneHalfMs);
 
   async function savePosterSnapshot(doc: SchedulePosterDocument): Promise<string> {
     const content = serializePosterDocument(doc);
     const dir = resolveDir();
-    return withDirectoryLock(dir, { lockStaleMs, lockTimeoutMs, lockRenewIntervalMs }, async (lease) => {
-      await lease.assertValid();
-      const isDirty = await hasDirtyCountFlag(dir);
-      let currentCount = isDirty ? null : await readStoredCount(dir);
-      if (currentCount === null) {
-        currentCount = await countDir(dir);
+    return withDirectoryLock(
+      dir,
+      { lockStaleMs, lockTimeoutMs, lockRenewIntervalMs, safetyMarginMs, reapGraceMs },
+      async (lease) => {
         await lease.assertValid();
-        await writeStoredCount(dir, currentCount);
-        await clearDirtyCountFlag(dir);
-      }
-      if (currentCount >= maxCount) {
-        throw new SchedulePosterClientError("本地作业库已满，请使用文件分享。", 400);
-      }
-      await lease.assertValid();
-      await markDirtyCountFlag(dir);
-      for (let attempt = 0; attempt < 3; attempt += 1) {
-        const code = randomBytes(6).toString("hex");
-        const snapshotPath = path.join(dir, `${code}.json`);
-        try {
+        const isDirty = await hasDirtyCountFlag(dir);
+        let currentCount = isDirty ? null : await readStoredCount(dir);
+        if (currentCount === null) {
+          currentCount = await countDir(dir);
           await lease.assertValid();
-          await writeFile(snapshotPath, content, { flag: "wx", mode: 0o600 });
+          await writeStoredCount(dir, currentCount, lease);
+          await lease.assertValid();
+          await clearDirtyCountFlag(dir);
+        }
+        if (currentCount >= maxCount) {
+          throw new SchedulePosterClientError("本地作业库已满，请使用文件分享。", 400);
+        }
+        await lease.assertValid();
+        await markDirtyCountFlag(dir);
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+          const code = randomBytes(6).toString("hex");
+          const snapshotPath = path.join(dir, `${code}.json`);
           try {
             await lease.assertValid();
-            await writeStoredCount(dir, currentCount + 1);
-            await lease.assertValid();
-          } catch (commitError) {
-            await unlink(snapshotPath).catch(() => {});
-            throw commitError;
+            await writeFile(snapshotPath, content, { flag: "wx", mode: 0o600 });
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException)?.code === "EEXIST" && attempt < 2) continue;
+            throw error;
           }
+          await lease.assertValid();
+          await writeStoredCount(dir, currentCount + 1, lease);
+          await lease.assertValid();
           await clearDirtyCountFlag(dir);
           return code;
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException)?.code === "EEXIST" && attempt < 2) continue;
-          throw error;
         }
-      }
-      throw new Error("生成作业码失败，请重试。");
-    });
+        throw new Error("生成作业码失败，请重试。");
+      },
+    );
   }
 
   async function loadPosterSnapshot(code: string): Promise<SchedulePosterDocument> {
