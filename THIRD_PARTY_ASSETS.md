@@ -58,9 +58,9 @@ For a local, explicitly reviewed update:
 
 ```powershell
 git clone --depth 1 --filter=blob:none --sparse https://gitlab.com/arkntools/arknights-toolbox-data.git .tmp/arkntools-data
-git -C .tmp/arkntools-data sparse-checkout set --no-cone /assets/data/character.json /assets/data/building.json /assets/locales/cn/character.json /assets/locales/cn/building.json /assets/locales/cn/term.json /assets/img/building_skill /LICENSE /package.json
+git -C .tmp/arkntools-data sparse-checkout set --no-cone /assets/data/character.json /assets/data/building.json /assets/locales/cn/character.json /assets/locales/cn/building.json /assets/locales/cn/term.json /assets/img/building_skill /assets/img/avatar /assets/img/item/2003.png /assets/img/item/4001.png /LICENSE /package.json
 git clone --depth 1 --filter=blob:none --sparse https://github.com/yuanyan3060/ArknightsGameResource.git .tmp/arknights-game-resource
-git -C .tmp/arknights-game-resource sparse-checkout set --no-cone /avatar/char_*.png
+git -C .tmp/arknights-game-resource sparse-checkout set --no-cone /avatar/char_*.png /item/DIAMOND_SHD.png /item/MTL_DIAMOND_SHD.png /item/MTL_GOLD3.png /item/AP_BASE.png
 $sourceSha = git -C .tmp/arkntools-data rev-parse HEAD
 $portraitsSha = git -C .tmp/arknights-game-resource rev-parse HEAD
 npm run assets:sync:arkntools -- --source .tmp/arkntools-data --source-sha $sourceSha --portraits-source .tmp/arknights-game-resource --portraits-source-sha $portraitsSha
