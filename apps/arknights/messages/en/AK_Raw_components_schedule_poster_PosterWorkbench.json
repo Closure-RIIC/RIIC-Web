@@ -68,10 +68,8 @@
   "generateFailed": "Generation failed.",
   "invalidCode": "Enter a 12-character schedule code.",
   "loaded": "Schedule loaded. Layout, shifts, and training levels are synchronized.",
-  "loadFailed": "Loading failed.",
   "filename": "Schedule",
   "imageExported": "Exported a 1920 × 1080 PNG.",
-  "exportFailed": "Export failed.",
   "maaExportFailed": "MAA export failed.",
   "automaticProduction": "Operators → calculated efficiency → production",
   "manualProduction": "Operators + manual skill efficiency → production",
@@ -82,5 +80,11 @@
   "fileImported": "Imported {name}. Layout and shifts are synchronized.",
   "shiftCount": "{count, plural, one {# shift} other {# shifts}}",
   "shiftDuration": "Shift {shift} duration / h",
-  "maaExported": "{multi, select, yes {The multi-day cycle was exported as sequential MAA shifts. } other {}}MAA schedule JSON exported. Title, instructions, and poster settings remain in the site schedule file."
+  "maaExported": "{multi, select, yes {The multi-day cycle was exported as sequential MAA shifts. } other {}}MAA schedule JSON exported. Title, instructions, and poster settings remain in the site schedule file.",
+  "loadingSchedule": "Loading…",
+  "loadDraftChanged": "The schedule changed while loading the code. Click Load schedule again to confirm replacing your edits.",
+  "shareUnavailable": "Could not generate a schedule code. Your schedule is preserved. Download the schedule file to share it, or retry when the network recovers.",
+  "loadUnavailable": "Could not load the schedule. Check the code, website address and network, or import a schedule file. Your current schedule was not replaced.",
+  "exportUnavailable": "Image export failed or timed out. Download your schedule file as a backup, then refresh and retry. Your schedule is preserved.",
+  "imageExportedWithFallback": "Image exported. Some fonts, portraits or backgrounds could not load. Fallback fonts or omitted images were used; please check the exported image."
 }

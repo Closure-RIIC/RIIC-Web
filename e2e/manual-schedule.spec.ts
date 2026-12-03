@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { switchWorkbenchLanguage } from "./workbench-language";
 import { expect, test, type Page } from "@playwright/test";
+import type { BaseBlueprint } from "@riic/arknights-domain/types";
 import { createManualScheduleDraft, type ManualScheduleDraft } from "../apps/arknights/src/manual-schedule";
 import { createPosterDocument } from "../apps/arknights/src/schedule-poster-document";
 import layout243 from "@riic/arknights-domain/layouts/243.json" with { type: "json" };
@@ -125,20 +126,21 @@ test("manual schedule poster loads, calculates and restores its metadata", async
   await expect(workbench).toBeVisible();
   await expect(poster.locator('[data-poster-room="trade_1"]')).toBeVisible();
   const dorm = poster.locator('[data-poster-room="dorm_1"]');
-  const hanger = dorm.locator('[data-poster-shift="0"] [data-poster-hanger-slot]');
-  await expect(dorm.locator('[data-poster-shift="0"] .poster-member')).toHaveCount(6);
+  const dormCards = dorm.locator('[data-poster-shift="0"] .poster-member');
+  await expect(dormCards).toHaveCount(6);
+  await expect(dorm.locator('[data-poster-shift="0"] [data-poster-hanger-slot]')).toHaveCount(0);
   await expect(poster.locator('[data-poster-room="trade_1"] [data-poster-shift="0"]')).toContainText("08:00—次日07:59");
-  const scheduledDormBefore = await page.evaluate(() => JSON.parse(localStorage.getItem("arknights-infra-manual-schedule-v1")!).shifts[0].rooms.dorm_1.operators);
-  await hanger.getByRole("button", { name: "空位", exact: true }).click();
-  const hangerPicker = page.getByRole("dialog");
-  await expect(hangerPicker).toContainText("不会加入宿舍排班或参与效率计算");
-  await hangerPicker.getByLabel("搜索可选干员或基建技能").fill("锡兰");
-  await hangerPicker.getByRole("button", { name: /锡兰/ }).click();
-  await expect(hanger).toContainText("锡兰");
-  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem("riic.schedule-poster.v1")!).presentation.dormHangerOperators[0])).toBe("锡兰");
-  expect(await page.evaluate(() => JSON.parse(localStorage.getItem("arknights-infra-manual-schedule-v1")!).shifts[0].rooms.dorm_1.operators)).toEqual(scheduledDormBefore);
+  await dormCards.first().getByRole("button", { name: "空位", exact: true }).click();
+  const dormPicker = page.getByRole("dialog");
+  await expect(dormPicker).not.toContainText("不会加入宿舍排班或参与效率计算");
+  await dormPicker.getByLabel("搜索可选干员或基建技能").fill("菲亚梅塔");
+  await dormPicker.getByRole("button", { name: /菲亚梅塔/ }).click();
+  await expect(dormCards.first()).toContainText("菲亚梅塔");
+  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem("arknights-infra-manual-schedule-v1")!).shifts[0].rooms.dorm_1.operators[0])).toBe("菲亚梅塔");
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem("riic.schedule-poster.v1")!).presentation.dormHangerOperators[0] ?? null)).toBeNull();
   await page.getByRole("tab", { name: "排班编辑", exact: true }).click();
   await expect(page.locator('[data-manual-editor-board] [data-room-title="宿舍 1"] .infra-operator-slot')).toHaveCount(5);
+  await expect(page.locator('[data-manual-editor-board] [data-room-title="宿舍 1"] [data-operator-identity="菲亚梅塔"]')).toBeVisible();
   await page.getByRole("tab", { name: "作业图", exact: true }).click();
   const firstShiftStart = workbench.getByLabel("第一班开始时间", { exact: true });
   await workbench.getByRole("button", { name: "清除第一班开始时间", exact: true }).click();
@@ -149,9 +151,8 @@ test("manual schedule poster loads, calculates and restores its metadata", async
   await expect.poll(() => page.evaluate(() => localStorage.getItem("arknights-infra-manual-evaluation-v1"))).not.toBeNull();
   const tradeEfficiency = poster.locator('[data-poster-room="trade_1"] .poster-efficiency-pair');
   await expect(tradeEfficiency).toContainText("纸面");
-  await expect(tradeEfficiency).toContainText("等效");
-  await expect(tradeEfficiency).toContainText("贸易");
-  await expect(tradeEfficiency).toContainText("赤金");
+  await expect(tradeEfficiency.locator(".poster-equivalent-efficiency")).toHaveCount(0);
+  await expect(tradeEfficiency).not.toContainText("等效");
   const personalBoxBeforeBulk = await page.evaluate(() => JSON.parse(localStorage.getItem("arknights-infra-calc-session-v5")!).operbox);
   await workbench.getByRole("button", { name: "批量填写排班" }).click();
   const bulk = page.getByLabel("批量排班文本");
@@ -168,6 +169,8 @@ test("manual schedule poster loads, calculates and restores its metadata", async
   await expect(page.locator("[data-manual-result-outdated]")).toBeVisible();
   await workbench.getByRole("button", { name: "重新计算", exact: true }).click();
   await expect(page.locator("[data-manual-result-outdated]")).toHaveCount(0);
+  await expect(tradeEfficiency.locator(".poster-equivalent-efficiency")).toHaveCount(1);
+  await expect(tradeEfficiency).toContainText("等效");
   await expect(tradeEfficiency).toContainText(/(?:[1-9]\d*|\d+\.\d+)%赤金/);
   await expect(tradeEfficiency).toHaveAttribute("title", /巫恋 E2 \+ 龙舌兰 E2/);
   const control = poster.locator('[data-poster-room="control"] [data-poster-shift="0"]');
@@ -193,8 +196,11 @@ test("manual schedule poster loads, calculates and restores its metadata", async
   const equivalentValueSizes = await poster.locator('[data-poster-room="trade_1"] .poster-equivalent-values').evaluateAll(nodes =>
     nodes.map(node => ({ clientWidth: node.clientWidth, scrollWidth: node.scrollWidth })),
   );
-  expect(equivalentValueSizes).toHaveLength(4);
+  expect(equivalentValueSizes).toHaveLength(1);
   expect(equivalentValueSizes.every(size => size.scrollWidth <= size.clientWidth + 1)).toBe(true);
+  for (const emptyShift of [1, 2, 3]) {
+    await expect(poster.locator(`[data-poster-room="trade_1"] [data-poster-shift="${emptyShift}"] .poster-equivalent-efficiency`)).toHaveCount(0);
+  }
   const productionLayout = await poster.locator('[data-poster-room="trade_1"] [data-poster-shift="0"]').evaluate(node => {
     const members = node.querySelector(".poster-members")!.getBoundingClientRect();
     const efficiency = node.querySelector(".poster-efficiency-panel")!.getBoundingClientRect();
@@ -241,6 +247,33 @@ test("manual schedule poster loads, calculates and restores its metadata", async
   await expect(page.getByText("Something went wrong!", { exact: true })).toHaveCount(0);
   await expect(workbench.getByRole("alert")).toHaveCount(0);
   expect(errors).toEqual([]);
+});
+
+test("legacy poster dormHangerOperators surfaces only on its dedicated hanger slot and opens legacy picker", async ({ page }) => {
+  test.setTimeout(60_000);
+  const draft = createManualScheduleDraft([24], "08:00", "period");
+  draft.shifts[0]!.rooms.trade_1 = { operators: ["阿米娅", null, null] };
+  draft.shifts[0]!.rooms.dorm_1 = { operators: ["菲亚梅塔", null, null, null, null], autofill: false };
+  const document = createPosterDocument(layout243 as BaseBlueprint, draft, operators);
+  document.presentation.dormHangerOperators = ["锡兰"];
+  await page.addInitScript(({ draft, document }) => {
+    localStorage.setItem("arknights-infra-manual-schedule-v1", JSON.stringify(draft));
+    localStorage.setItem("riic.schedule-poster.v1", JSON.stringify(document));
+  }, { draft, document });
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto("/manual");
+  await page.getByRole("tab", { name: "作业图", exact: true }).click();
+  const dorm = page.locator('[data-poster-workbench] [data-schedule-poster] [data-poster-room="dorm_1"]');
+  const legacySlot = dorm.locator('[data-poster-shift="0"] [data-poster-hanger-slot]');
+  await expect(legacySlot).toHaveCount(1);
+  await expect(legacySlot).toContainText("锡兰");
+  await legacySlot.getByRole("button").click();
+  const picker = page.getByRole("dialog");
+  await expect(picker).toContainText("不会加入宿舍排班或参与效率计算");
+  await picker.getByRole("button", { name: "清空挂件位" }).click();
+  await expect(legacySlot).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem("riic.schedule-poster.v1")!).presentation.dormHangerOperators[0])).toBeNull();
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem("arknights-infra-manual-schedule-v1")!).shifts[0].rooms.dorm_1.operators[0])).toBe("菲亚梅塔");
 });
 
 for (const entry of ["handoff", "code"] as const) {
