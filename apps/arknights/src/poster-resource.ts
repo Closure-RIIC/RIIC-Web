@@ -84,37 +84,48 @@ async function raceWithAbort<T>(
   onAbort?: () => void,
 ): Promise<T> {
   if (signal.aborted) {
+    work.catch(() => {});
     try {
       onAbort?.();
     } catch {
       // Preserve abort rejection.
     }
-    work.catch(() => {});
     throw signal.reason ?? createAbortError();
   }
   let onSignalAbort: (() => void) | undefined;
   const abortPromise = new Promise<never>((_resolve, reject) => {
     onSignalAbort = () => {
+      // Reject before invoking onAbort so canceling a stream cannot settle `work` first.
+      reject(signal.reason ?? createAbortError());
       try {
         onAbort?.();
       } catch {
         // Preserve abort rejection.
       }
-      reject(signal.reason ?? createAbortError());
     };
     signal.addEventListener("abort", onSignalAbort, { once: true });
   });
   work.catch(() => {});
   try {
-    return await Promise.race([work, abortPromise]);
+    const result = await Promise.race([abortPromise, work]);
+    if (signal.aborted) {
+      throw signal.reason ?? createAbortError();
+    }
+    return result;
   } finally {
     if (onSignalAbort) signal.removeEventListener("abort", onSignalAbort);
   }
 }
 
 async function readResponseTextWithAbort(response: Response, signal: AbortSignal): Promise<string> {
+  if (signal.aborted) {
+    void response.body?.cancel().catch(() => {});
+    throw signal.reason ?? createAbortError();
+  }
   if (!response.body) {
-    return await raceWithAbort(response.text(), signal);
+    const text = await raceWithAbort(response.text(), signal);
+    if (signal.aborted) throw signal.reason ?? createAbortError();
+    return text;
   }
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
@@ -124,9 +135,21 @@ async function readResponseTextWithAbort(response: Response, signal: AbortSignal
   };
   try {
     for (;;) {
+      if (signal.aborted) {
+        cancelReader();
+        throw signal.reason ?? createAbortError();
+      }
       const { done, value } = await raceWithAbort(reader.read(), signal, cancelReader);
+      if (signal.aborted) {
+        cancelReader();
+        throw signal.reason ?? createAbortError();
+      }
       if (done) break;
       if (value) chunks.push(decoder.decode(value, { stream: true }));
+    }
+    if (signal.aborted) {
+      cancelReader();
+      throw signal.reason ?? createAbortError();
     }
     chunks.push(decoder.decode());
     return chunks.join("");
@@ -241,17 +264,17 @@ export async function fetchPosterPayload(url: string, init: PosterFetchInit = {}
         attemptController.signal,
       );
       if (outerSignal?.aborted) {
-        await response.body?.cancel().catch(() => {});
+        void response.body?.cancel().catch(() => {});
         throw createAbortError(outerSignal.reason);
       }
-      if (timedOut) {
-        await response.body?.cancel().catch(() => {});
+      if (timedOut || attemptController.signal.aborted) {
+        void response.body?.cancel().catch(() => {});
         throw new PosterResourceError("timeout", `Poster request timed out after ${timeoutMs}ms`);
       }
 
       if (!response.ok) {
         if (response.status >= 500 && attempt + 1 < attempts) {
-          await response.body?.cancel().catch(() => {});
+          void response.body?.cancel().catch(() => {});
           shouldRetry = true;
         } else {
           const serverMessage = await readServerErrorMessage(response, attemptController.signal, outerSignal);
@@ -261,9 +284,20 @@ export async function fetchPosterPayload(url: string, init: PosterFetchInit = {}
             { status: response.status, serverMessage },
           );
         }
+      } else if (method === "HEAD" || response.status === 204 || response.status === 205) {
+        void response.body?.cancel().catch(() => {});
+        if (outerSignal?.aborted) throw createAbortError(outerSignal.reason);
+        if (timedOut || attemptController.signal.aborted) {
+          throw new PosterResourceError("timeout", `Poster request timed out after ${timeoutMs}ms`);
+        }
+        return null;
       } else {
         try {
           const text = await readResponseTextWithAbort(response, attemptController.signal);
+          if (outerSignal?.aborted) throw createAbortError(outerSignal.reason);
+          if (timedOut || attemptController.signal.aborted) {
+            throw new PosterResourceError("timeout", `Poster request timed out after ${timeoutMs}ms`);
+          }
           return JSON.parse(text) as unknown;
         } catch (error) {
           if (outerSignal?.aborted) throw createAbortError(outerSignal.reason);

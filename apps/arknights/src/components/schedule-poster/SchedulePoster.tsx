@@ -21,7 +21,7 @@ import { posterProduct, posterRoomTitle, posterDisplayTitle, ROOM_GROUP } from "
 import { DEFAULT_MANUAL_SHIFT_START_TIME } from "@/manual-schedule-config";
 import type { SchedulePosterDocument } from "@/schedule-poster-document";
 import type { ManualPlanResult } from "@/manual-plan-result";
-import { posterDormOperators, posterDormSlotCount } from "@/schedule-poster-dorm";
+import { posterDormSlotTargets } from "@/schedule-poster-dorm";
 
 const EFFICIENCY_EPSILON = 0.000_5;
 
@@ -118,14 +118,25 @@ export function SchedulePoster(props: Props) {
     { label: rawText.text(rawLocale, "shards"), value: total?.originium_shards, formattedValue: typeof total?.originium_shards === "number" && Number.isFinite(total.originium_shards) ? detailNumber(total.originium_shards) : "—", icon: PRODUCT_ICON_URLS.shards, details: [hasOriginiumDrones ? rawText.text(rawLocale, "noOriginiumDrones") : rawText.text(rawLocale, "shardProduction")] },
   ].filter(stat => typeof stat.value === "number" && Number.isFinite(stat.value) && stat.value > 0);
 
-  const dormSlotCount = posterDormSlotCount(doc.layout);
-
   function facility(room: EditableRoom, variant: "control" | "production" | "single" | "pair" | "dorm") {
     const group = ROOM_GROUP[room.kind];
     const visual = roomVisualFor(group);
     const products = shifts.map((_, index) => posterProduct(doc, room, index, rawLocale));
+    const firstDormTarget = variant === "dorm"
+      ? posterDormSlotTargets(doc.layout, doc.draft, 0, doc.presentation.dormHangerOperators[0])[0]
+      : undefined;
     return <section key={room.id} className={`poster-facility poster-${variant}`} data-poster-room={room.id} data-poster-room-kind={room.kind} style={{ "--facility-color": visual.accent } as CSSProperties}>
-      <button className="poster-facility-title" onClick={() => onSelect({ roomId: room.id, shift: 0 })}>
+      <button
+        className="poster-facility-title"
+        onClick={() => onSelect(firstDormTarget
+          ? {
+              roomId: firstDormTarget.roomId,
+              shift: 0,
+              slot: firstDormTarget.slotIndex,
+              ...(firstDormTarget.isLegacyHanger ? { presentationOnly: "dorm-hanger" } : {}),
+            }
+          : { roomId: room.id, shift: 0 })}
+      >
         <span>{posterRoomTitle(room, doc.layout, rawLocale)}</span>
         <span className="poster-facility-ornament" />
         {variant === "production" ? <span className="poster-level" aria-label={rawText.text(rawLocale, "level", { level: room.level })}>{Array.from({ length: room.level }, (_, i) => <i key={i} />)}</span> : null}
@@ -148,17 +159,18 @@ export function SchedulePoster(props: Props) {
           const goldEquivalentEfficiency = typeof evaluation?.goldEquivalentEfficiency === "number"
             ? `${Math.round(evaluation.goldEquivalentEfficiency * 1000) / 10}%`
             : rawText.text(rawLocale, "waiting");
-          const showTradeEquivalent = room.kind === "trade_post" && Boolean(evaluation)
-            && Number.isFinite(evaluation!.orderMultiplier) && Math.abs(evaluation!.orderMultiplier - 1) >= EFFICIENCY_EPSILON
-            && Number.isFinite(evaluation!.tradeEquivalentEfficiency);
+          const hasOrderMultiplierShift = room.kind === "trade_post" && Boolean(evaluation)
+            && Number.isFinite(evaluation!.orderMultiplier) && Math.abs(evaluation!.orderMultiplier - 1) >= EFFICIENCY_EPSILON;
+          const showTradeEquivalent = hasOrderMultiplierShift && Number.isFinite(evaluation!.tradeEquivalentEfficiency);
           const showGoldEquivalent = room.kind === "trade_post" && Boolean(evaluation)
             && Number.isFinite(evaluation!.goldEquivalentEfficiency) && evaluation!.goldEquivalentEfficiency >= EFFICIENCY_EPSILON;
           const hasEquivalent = showTradeEquivalent || showGoldEquivalent;
+          const isSpecialTrade = Boolean(evaluation?.specialTradeAnchor) || hasOrderMultiplierShift || showGoldEquivalent;
           const efficiencyDetail = evaluation
             ? [
                 evaluation.specialTradeAnchor
                   ? rawText.text(rawLocale, "specialOrder", { label: evaluation.specialTradeAnchor.label, special: detailNumber(evaluation.specialTradeAnchor.tradeUnitOutputPerDay), regular: detailNumber(evaluation.specialTradeAnchor.regularTradeOutputPerDay), multiplier: evaluation.orderMultiplier, daily: detailNumber(evaluation.specialTradeAnchor.tradeUnitOutputPerDay), goldNote: evaluation.specialTradeAnchor.goldUnitOutputPerDay > 0 ? rawText.text(rawLocale, "goldAnchor", { daily: detailNumber(evaluation.specialTradeAnchor.goldUnitOutputPerDay) }) : "" })
-                  : hasEquivalent
+                  : isSpecialTrade
                     ? rawText.text(rawLocale, "specialOrders")
                     : rawText.text(rawLocale, "regularOrders"),
                 rawText.text(rawLocale, "totalEfficiency", { base: Math.round(evaluation.baseEfficiency * 1000) / 10, skill: Math.round(evaluation.skillEfficiency * 1000) / 10, global: Math.round(evaluation.globalEfficiency * 1000) / 10, total: Math.round(evaluation.totalEfficiency * 1000) / 10 }),
@@ -168,23 +180,29 @@ export function SchedulePoster(props: Props) {
               ].join("；")
             : rawText.text(rawLocale, "explainEfficiency");
           const timing = timingFor(index);
-          const dormMembers = variant === "dorm"
-            ? posterDormOperators(doc.layout, doc.draft, index, doc.presentation.dormHangerOperators[index])
+          const dormTargets = variant === "dorm"
+            ? posterDormSlotTargets(doc.layout, doc.draft, index, doc.presentation.dormHangerOperators[index])
             : [];
-          const visibleCapacity = variant === "dorm" ? dormSlotCount : capacity;
+          const visibleCapacity = variant === "dorm" ? dormTargets.length : capacity;
           const memberSlots = Array.from({ length: visibleCapacity }, (_, slot) => {
-                const isDormHanger = variant === "dorm";
-                const name = isDormHanger ? dormMembers[slot] ?? undefined : members[slot];
-                const autofill = !name && !isDormHanger && slot < capacity && facilityAutofill;
+                const dormTarget = variant === "dorm" ? dormTargets[slot] : undefined;
+                const isDormCard = variant === "dorm";
+                const name = isDormCard ? dormTarget?.operator ?? undefined : members[slot];
+                const autofill = !name && !isDormCard && slot < capacity && facilityAutofill;
                 const presentation = name ? operatorPresentationFor({ name }) : undefined;
                 const training = name ? doc.operators.find(operator => operator.name === name) : undefined;
-                return <div className="poster-member" key={slot} data-poster-hanger-slot={isDormHanger ? "" : undefined} style={{ "--poster-name-units": Math.max(3, (name ?? (autofill ? "AUTO" : rawText.text(rawLocale, "emptySlot"))).split("").reduce((sum, char) => sum + (char.charCodeAt(0) < 128 ? .62 : 1), 0)) } as CSSProperties}>
+                return <div className="poster-member" key={slot} data-poster-hanger-slot={isDormCard ? "" : undefined} style={{ "--poster-name-units": Math.max(3, (name ?? (autofill ? "AUTO" : rawText.text(rawLocale, "emptySlot"))).split("").reduce((sum, char) => sum + (char.charCodeAt(0) < 128 ? .62 : 1), 0)) } as CSSProperties}>
                   <div className="poster-operator-art">
                     {room.kind === "training_room" ? <span className="poster-training-role">{slot === 0 ? rawText.text(rawLocale, "mastery") : rawText.text(rawLocale, "trainer")}</span> : null}
                     <OperatorSlot slot={name ? { name, label: name, portrait: presentation?.portrait, profession: presentation?.operator?.profession } : undefined}
                       elite={training?.elite} eliteBadgeVariant="poster" rarity={presentation?.operator?.rarity} selectionMode tooltipDisabled emptyLabel={rawText.text(rawLocale, "emptySlot")} autofill={autofill}
-                      onActivate={isDormHanger
-                        ? () => onSelect({ roomId: room.id, shift: index, slot, presentationOnly: "dorm-hanger" })
+                      onActivate={dormTarget
+                        ? () => onSelect({
+                            roomId: dormTarget.roomId,
+                            shift: index,
+                            slot: dormTarget.slotIndex,
+                            ...(dormTarget.isLegacyHanger ? { presentationOnly: "dorm-hanger" } : {}),
+                          })
                         : slot < capacity ? () => onSelect({ roomId: room.id, shift: index, slot }) : undefined} />
                   </div>
                 </div>;

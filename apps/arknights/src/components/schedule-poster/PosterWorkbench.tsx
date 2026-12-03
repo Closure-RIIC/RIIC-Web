@@ -72,9 +72,15 @@ export default function PosterWorkbench({ document: doc, onChange, onImport, onS
   const loadingCodeRef = useRef(false);
   const exportingRef = useRef(false);
   const loadRequestIdRef = useRef(0);
+  const shareRequestIdRef = useRef(0);
+  const exportRequestIdRef = useRef(0);
   const loadAbortRef = useRef<AbortController | null>(null);
   const shareAbortRef = useRef<AbortController | null>(null);
   const snapshotKey = JSON.stringify(posterSnapshot(doc));
+  const latestDocKeyRef = useRef(snapshotKey);
+  latestDocKeyRef.current = snapshotKey;
+  const latestShareOriginRef = useRef(shareOrigin);
+  latestShareOriginRef.current = shareOrigin;
   const validShare = share?.key === snapshotKey ? share : null;
   const supported = doc.draft.shifts.length >= 1 && doc.draft.shifts.length <= 4;
   useEffect(() => { setShareOrigin(window.location.origin); }, []);
@@ -83,6 +89,9 @@ export default function PosterWorkbench({ document: doc, onChange, onImport, onS
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      loadRequestIdRef.current++;
+      shareRequestIdRef.current++;
+      exportRequestIdRef.current++;
       loadAbortRef.current?.abort();
       loadAbortRef.current = null;
       shareAbortRef.current?.abort();
@@ -113,6 +122,13 @@ export default function PosterWorkbench({ document: doc, onChange, onImport, onS
       onImport(readPosterFile(await file.text())); setNotice(rawText.text(rawLocale, "fileImported", { name: file.name })); setError("");
     } catch (e) { setError(e instanceof Error ? e.message : rawText.text(rawLocale, "importFailed")); }
   }
+  function cancelInFlightShare() {
+    shareRequestIdRef.current++;
+    shareAbortRef.current?.abort();
+    shareAbortRef.current = null;
+    sharingRef.current = false;
+    if (mountedRef.current) setSharing(false);
+  }
   function posterRequestError(cause: unknown, fallbackKey: "shareUnavailable" | "loadUnavailable"): string {
     if (cause instanceof PosterResourceError) {
       if (cause.kind === "http" && cause.status !== undefined && cause.status >= 400 && cause.status < 500 && cause.serverMessage) {
@@ -127,14 +143,8 @@ export default function PosterWorkbench({ document: doc, onChange, onImport, onS
     if (sharingRef.current) return;
     setError("");
     setNotice("");
-    let origin: URL;
-    try {
-      origin = new URL(shareOrigin);
-    } catch {
-      setError(rawText.text(rawLocale, "invalidUrl"));
-      return;
-    }
-    if (!["http:", "https:"].includes(origin.protocol)) {
+    const normalizedOrigin = normalizeShareOrigin(shareOrigin);
+    if (!normalizedOrigin) {
       setError(rawText.text(rawLocale, "invalidUrl"));
       return;
     }
@@ -145,6 +155,8 @@ export default function PosterWorkbench({ document: doc, onChange, onImport, onS
       setError(e instanceof Error ? e.message : rawText.text(rawLocale, "generateFailed"));
       return;
     }
+    const requestId = ++shareRequestIdRef.current;
+    const startSnapshotKey = snapshotKey;
     sharingRef.current = true;
     setSharing(true);
     const controller = new AbortController();
@@ -157,19 +169,25 @@ export default function PosterWorkbench({ document: doc, onChange, onImport, onS
         body,
         signal: controller.signal,
       });
-      if (!mountedRef.current) return;
+      if (
+        !mountedRef.current
+        || requestId !== shareRequestIdRef.current
+        || normalizeShareOrigin(latestShareOriginRef.current) !== normalizedOrigin
+      ) return;
       if (!payload || typeof payload !== "object" || !("code" in payload) || typeof payload.code !== "string" || !/^[a-f0-9]{12}$/.test(payload.code)) {
         throw new PosterResourceError("invalid-json", "Invalid share response");
       }
-      const url = new URL("/manual", origin.origin); url.searchParams.set("tab", "poster"); url.searchParams.set("code", payload.code);
-      setShare({ key: snapshotKey, code: payload.code, url: url.href }); setError("");
+      const url = new URL("/manual", normalizedOrigin); url.searchParams.set("tab", "poster"); url.searchParams.set("code", payload.code);
+      setShare({ key: startSnapshotKey, code: payload.code, url: url.href }); setError("");
     } catch (e) {
-      if (!mountedRef.current || isPosterAbortError(e)) return;
+      if (!mountedRef.current || requestId !== shareRequestIdRef.current || isPosterAbortError(e)) return;
       setError(posterRequestError(e, "shareUnavailable"));
     } finally {
       if (shareAbortRef.current === controller) shareAbortRef.current = null;
-      sharingRef.current = false;
-      if (mountedRef.current) setSharing(false);
+      if (requestId === shareRequestIdRef.current) {
+        sharingRef.current = false;
+        if (mountedRef.current) setSharing(false);
+      }
     }
   }
   async function openCode() {
@@ -181,6 +199,8 @@ export default function PosterWorkbench({ document: doc, onChange, onImport, onS
       setError(rawText.text(rawLocale, "invalidCode"));
       return;
     }
+    cancelInFlightShare();
+    const startDocKey = latestDocKeyRef.current;
     loadingCodeRef.current = true;
     setLoadingCode(true);
     const requestId = ++loadRequestIdRef.current;
@@ -193,7 +213,12 @@ export default function PosterWorkbench({ document: doc, onChange, onImport, onS
       if (!payload || typeof payload !== "object" || !("document" in payload) || !payload.document || typeof payload.document !== "object") {
         throw new PosterResourceError("invalid-json", "Invalid share response");
       }
-      const next = readPosterFile(JSON.stringify(payload.document)); onImport(next);
+      const next = readPosterFile(JSON.stringify(payload.document));
+      if (latestDocKeyRef.current !== startDocKey) {
+        setError(rawText.text(rawLocale, "loadDraftChanged"));
+        return;
+      }
+      onImport(next);
       setShare({ key: JSON.stringify(posterSnapshot(next)), code, url: `${window.location.origin}/manual?tab=poster&code=${code}` });
       setNotice(rawText.text(rawLocale, "loaded")); setError("");
     } catch (e) {
@@ -216,15 +241,14 @@ export default function PosterWorkbench({ document: doc, onChange, onImport, onS
       setError(rawText.text(rawLocale, "exportUnavailable"));
       return;
     }
+    const exportId = ++exportRequestIdRef.current;
+    const isExportActive = () => mountedRef.current && exportId === exportRequestIdRef.current;
     exportingRef.current = true;
     setExporting(true);
     const savedLoading: Array<{ image: HTMLImageElement; attr: string | null }> = [];
     try {
-      const [{ default: html2canvas }, { downloadCanvasImage }] = await withPosterTimeout(
-        Promise.all([import("html2canvas-pro"), import("@/schedule-image")]),
-        15_000,
-      );
-      if (!mountedRef.current) return;
+      const { default: html2canvas } = await withPosterTimeout(import("html2canvas-pro"), 15_000);
+      if (!isExportActive()) return;
       // A missing font subset must not prevent exporting an otherwise usable
       // poster. Use the system CJK fallback in the clone when any face fails.
       const fontText = board.textContent ?? "";
@@ -234,27 +258,21 @@ export default function PosterWorkbench({ document: doc, onChange, onImport, onS
       ).catch(() => null);
       const fontsReady = Boolean(fontResults?.every(entry => entry.status === "fulfilled"))
         && await withPosterTimeout(document.fonts.ready, 4_000).then(() => true, () => false);
+      if (!isExportActive()) return;
       const images = Array.from(board.querySelectorAll("img"));
       for (const image of images) {
         savedLoading.push({ image, attr: image.getAttribute("loading") });
         // Export also needs portraits outside the scroll viewport.
         image.loading = "eager";
       }
-      const imageResults = await Promise.all(images.map(image =>
-        withPosterTimeout(image.decode(), 8_000).then(() => true, () => false),
-      ));
+      const imageResults = await Promise.all(images.map(image => decodeBoardImageWithRetry(image, isExportActive)));
+      if (!isExportActive()) return;
       const missingImages = new Set(imageResults.flatMap((ok, index) => ok ? [] : [index]));
       let backgroundReady = true;
       if (background) {
-        const image = new Image();
-        image.src = background;
-        backgroundReady = await withPosterTimeout(
-          image.decode(),
-          8_000,
-          () => { image.src = ""; },
-        ).then(() => true, () => false);
+        backgroundReady = await decodeBackgroundWithRetry(background, isExportActive);
       }
-      if (!mountedRef.current) return;
+      if (!isExportActive()) return;
       const canvas = await withPosterTimeout(html2canvas(board, { scale: 1, width: 1920, height: 1080, windowWidth: 1920, windowHeight: 1080, logging: false, useCORS: true, onclone(clone) {
         const poster = clone.querySelector<HTMLElement>("[data-schedule-poster]");
         // Move out of scaled/animated workbench ancestors before rasterizing.
@@ -270,22 +288,22 @@ export default function PosterWorkbench({ document: doc, onChange, onImport, onS
           }
         }
       } }), 30_000);
-      if (!mountedRef.current) return;
-      await withPosterTimeout(
-        downloadCanvasImage(canvas, `${posterDisplayTitle(doc, rawLocale) || rawText.text(rawLocale, "filename")}.png`),
-        15_000,
-      );
-      if (!mountedRef.current) return;
+      if (!isExportActive()) return;
+      const pngBlob = await withPosterTimeout(encodeCanvasPng(canvas), 15_000);
+      if (!isExportActive()) return;
+      triggerBlobDownload(pngBlob, `${posterDisplayTitle(doc, rawLocale) || rawText.text(rawLocale, "filename")}.png`);
       setNotice(rawText.text(rawLocale, !fontsReady || missingImages.size || !backgroundReady ? "imageExportedWithFallback" : "imageExported"));
     } catch {
-      if (mountedRef.current) setError(rawText.text(rawLocale, "exportUnavailable"));
+      if (isExportActive()) setError(rawText.text(rawLocale, "exportUnavailable"));
     } finally {
       for (const { image, attr } of savedLoading) {
         if (attr === null) image.removeAttribute("loading");
         else image.setAttribute("loading", attr);
       }
-      exportingRef.current = false;
-      if (mountedRef.current) setExporting(false);
+      if (exportId === exportRequestIdRef.current) {
+        exportingRef.current = false;
+        if (mountedRef.current) setExporting(false);
+      }
     }
   }
   function download() { try { downloadText(`${doc.meta.title || rawText.text(rawLocale, "filename")}.riic.json`, serializePosterFileDownload(doc)); } catch (e) { setError(e instanceof Error ? e.message : String(e)); } }
@@ -348,7 +366,7 @@ export default function PosterWorkbench({ document: doc, onChange, onImport, onS
         <div className="flex flex-wrap items-center gap-3"><Field title={rawText.text(rawLocale, "backgroundColor")}><Input type="color" className="w-20" value={doc.presentation.backgroundColor} onChange={e => onChange({ ...doc, presentation: { ...doc.presentation, backgroundColor: e.target.value } })} /></Field><Field title={rawText.text(rawLocale, "replaceBackgroundImage")}><Input type="file" accept="image/png,image/jpeg,image/webp" onChange={e => { const file = e.target.files?.[0]; if (file) { if (file.size > 10 * 1024 * 1024) { setError(rawText.text(rawLocale, "backgroundTooLarge")); return; } setBackground(URL.createObjectURL(file)); } }} /></Field><Button variant="ghost" onClick={() => setBackground(null)}>{rawText.text(rawLocale, "clearBackground")}</Button></div>
         <p className="text-xs text-muted-foreground">{rawText.text(rawLocale, "theBackgroundImageIsUsedOnlyForThisExport")}</p>
       </div></details>
-      <details className="min-w-64 flex-1"><summary className="cursor-pointer text-sm">{rawText.text(rawLocale, "loadScheduleCodeAndQrDestination")}</summary><div className="mt-3 grid gap-3"><Field title={rawText.text(rawLocale, "qrDestinationUrl")}><Input value={shareOrigin} onChange={e => { setShareOrigin(e.target.value); setShare(null); }} /></Field><p className="text-xs text-muted-foreground">{rawText.text(rawLocale, "theQrCodeContainsOnlyTheUrlAnd12")}</p><p className="text-xs text-muted-foreground">{rawText.text(rawLocale, "forLocalPhoneScanningEnterThisComputerSLan")}</p><div className="flex gap-2"><Input aria-label={rawText.text(rawLocale, "scheduleCode")} placeholder={rawText.text(rawLocale, "12CharacterScheduleCode")} value={codeInput} onChange={e => setCodeInput(e.target.value)} maxLength={12} disabled={loadingCode} /><Button variant="outline" disabled={loadingCode} onClick={() => void openCode()}>{loadingCode ? rawText.text(rawLocale, "loadingSchedule") : rawText.text(rawLocale, "loadSchedule")}</Button></div></div></details>
+      <details className="min-w-64 flex-1"><summary className="cursor-pointer text-sm">{rawText.text(rawLocale, "loadScheduleCodeAndQrDestination")}</summary><div className="mt-3 grid gap-3"><Field title={rawText.text(rawLocale, "qrDestinationUrl")}><Input value={shareOrigin} onChange={e => { const nextOrigin = e.target.value; latestShareOriginRef.current = nextOrigin; setShareOrigin(nextOrigin); setShare(null); cancelInFlightShare(); }} /></Field><p className="text-xs text-muted-foreground">{rawText.text(rawLocale, "theQrCodeContainsOnlyTheUrlAnd12")}</p><p className="text-xs text-muted-foreground">{rawText.text(rawLocale, "forLocalPhoneScanningEnterThisComputerSLan")}</p><div className="flex gap-2"><Input aria-label={rawText.text(rawLocale, "scheduleCode")} placeholder={rawText.text(rawLocale, "12CharacterScheduleCode")} value={codeInput} onChange={e => setCodeInput(e.target.value)} maxLength={12} disabled={loadingCode} /><Button variant="outline" disabled={loadingCode} onClick={() => void openCode()}>{loadingCode ? rawText.text(rawLocale, "loadingSchedule") : rawText.text(rawLocale, "loadSchedule")}</Button></div></div></details>
     </div>
     {error ? <p role="alert" className="whitespace-pre-line text-sm text-destructive">{localizedOperationError(error, rawLocale)}</p> : null}
     {notice ? <p role="status" className="text-sm text-muted-foreground">{notice}</p> : null}
@@ -366,3 +384,52 @@ export default function PosterWorkbench({ document: doc, onChange, onImport, onS
   </div>;
 }
 function posterSnapshot(doc: SchedulePosterDocument) { return { ...doc, draft: { ...doc.draft, activeShift: 0 } }; }
+function normalizeShareOrigin(raw: string): string | null {
+  try {
+    const parsed = new URL(raw);
+    return ["http:", "https:"].includes(parsed.protocol) ? parsed.origin : null;
+  } catch {
+    return null;
+  }
+}
+function decodeImageUrlOnce(url: string, timeoutMs: number, crossOrigin?: string | null): Promise<boolean> {
+  const image = new Image();
+  if (crossOrigin) image.crossOrigin = crossOrigin;
+  image.src = url;
+  return withPosterTimeout(
+    image.decode(),
+    timeoutMs,
+    () => { image.src = ""; },
+  ).then(() => true, () => false);
+}
+async function decodeBoardImageWithRetry(image: HTMLImageElement, isActive: () => boolean): Promise<boolean> {
+  const firstOk = await withPosterTimeout(image.decode(), 8_000).then(() => true, () => false);
+  if (firstOk || !isActive()) return firstOk;
+  const url = image.currentSrc || image.getAttribute("src");
+  if (!url) return false;
+  return await decodeImageUrlOnce(url, 5_000, image.crossOrigin);
+}
+async function decodeBackgroundWithRetry(url: string, isActive: () => boolean): Promise<boolean> {
+  const firstOk = await decodeImageUrlOnce(url, 8_000);
+  if (firstOk || !isActive()) return firstOk;
+  return await decodeImageUrlOnce(url, 5_000);
+}
+function encodeCanvasPng(canvas: HTMLCanvasElement): Promise<Blob> {
+  return new Promise<Blob>((resolve, reject) => {
+    canvas.toBlob(value => value ? resolve(value) : reject(new Error("PNG encoding failed")), "image/png");
+  });
+}
+function triggerBlobDownload(blob: Blob, fileName: string): void {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.download = fileName;
+  link.href = url;
+  document.body.appendChild(link);
+  try {
+    link.click();
+  } finally {
+    link.remove();
+    // Keep the URL alive while the browser starts saving the file.
+    window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  }
+}

@@ -54,9 +54,34 @@ test("standard 4-dorm vertical read/write compacts empty beds and round-trips th
 
   const decoded = readPosterFile(JSON.stringify(posterDataOnly(createPosterDocument(layout252, edited))));
   assert.deepEqual(posterDormOperators(layout252, decoded.draft, 0), names.slice(0, 6));
-  const roundTrip = applyScheduleText(scheduleDraftToText(layout252, edited), layout252, edited, new Set(names));
+
+  // Verify text round-trip against a fresh blank draft of the same shifts (never reusing `edited`).
+  const roundTrip = applyScheduleText(
+    scheduleDraftToText(layout252, edited),
+    layout252,
+    createManualScheduleDraft([12, 12]),
+    new Set(names),
+  );
   assert.deepEqual(roundTrip.errors, []);
-  assert.equal(manualScheduleToMaa(edited, layout252, false).plans[0]!.rooms.dormitory?.length, 4);
+  for (const roomId of ["dorm_1", "dorm_2", "dorm_3", "dorm_4"] as const) {
+    const expectedBeds = Array.from({ length: 5 }, (_, slot) => edited.shifts[0]!.rooms[roomId]?.operators[slot] ?? null);
+    const actualBeds = Array.from({ length: 5 }, (_, slot) => roundTrip.draft.shifts[0]!.rooms[roomId]?.operators[slot] ?? null);
+    assert.deepEqual(actualBeds, expectedBeds, `${roomId} mismatch after text round-trip`);
+  }
+  const exportedMaa = manualScheduleToMaa(roundTrip.draft, layout252, false);
+  assert.equal(exportedMaa.plans[0]!.rooms.dormitory?.length, 4);
+  assert.deepEqual(
+    exportedMaa.plans[0]!.rooms.dormitory?.map(room => room.operators),
+    [[names[0], names[4]], [names[1], names[5]], [names[2]], [names[3]]],
+  );
+
+  // Regular posterDormSlotTargets must all be non-legacy with pairwise-distinct (roomId, slotIndex).
+  for (const targetDraft of [createManualScheduleDraft([12, 12]), edited]) {
+    const targets = posterDormSlotTargets(layout252, targetDraft, 0);
+    assert.equal(targets.length, POSTER_DORM_SLOTS);
+    assert.ok(targets.every(target => target.isLegacyHanger === false));
+    assert.equal(new Set(targets.map(target => `${target.roomId}:${target.slotIndex}`)).size, POSTER_DORM_SLOTS);
+  }
 });
 
 test("editing poster cards with >6 dorm occupants preserves occupants #7+ and dormLocks", () => {
@@ -210,6 +235,7 @@ test("legacyHanger blocks same-shift conflicts and migrates cleanly when non-con
   conflictingDraft.shifts[0]!.rooms.dorm_1 = { operators: ["森蚺", null, null, null, null], autofill: false };
 
   assert.deepEqual(posterDormOperators(layout252, conflictingDraft, 0, "阿米娅"), ["森蚺", null, null, null, null, null]);
+  assert.ok(posterDormSlotTargets(layout252, conflictingDraft, 0, "阿米娅").every(target => target.isLegacyHanger === false));
   const editedWithConflictingLegacy = assignPosterDormOperator({
     layout: layout252,
     draft: conflictingDraft,
@@ -228,6 +254,12 @@ test("legacyHanger blocks same-shift conflicts and migrates cleanly when non-con
   // 2. Non-conflicting legacyHanger surfaces on the last card and migrates into its mapped empty bed on edit.
   const cleanDraft = createManualScheduleDraft([24]);
   cleanDraft.shifts[0]!.rooms.dorm_1 = { operators: ["森蚺", null, null, null, null], autofill: false };
+  const legacyTargets = posterDormSlotTargets(layout252, cleanDraft, 0, "锡兰");
+  assert.equal(legacyTargets.length, POSTER_DORM_SLOTS);
+  assert.equal(new Set(legacyTargets.map(target => `${target.roomId}:${target.slotIndex}`)).size, POSTER_DORM_SLOTS);
+  assert.ok(legacyTargets.slice(0, -1).every(target => target.isLegacyHanger === false));
+  assert.equal(legacyTargets[POSTER_DORM_SLOTS - 1]!.isLegacyHanger, true);
+  assert.equal(legacyTargets[POSTER_DORM_SLOTS - 1]!.operator, "锡兰");
   assert.deepEqual(posterDormOperators(layout252, cleanDraft, 0, "锡兰"), ["森蚺", null, null, null, null, "锡兰"]);
 
   const migrated = assignPosterDormOperator({

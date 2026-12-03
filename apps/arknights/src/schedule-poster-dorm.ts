@@ -19,6 +19,7 @@ export type PosterDormSlotTarget = PosterDormPosition & {
   posterSlot: number;
   operator: string | null;
   source: "dorm" | "legacy-hanger" | "empty";
+  isLegacyHanger: boolean;
 };
 
 function dormPositions(layout: BaseBlueprint): PosterDormPosition[] {
@@ -83,6 +84,7 @@ export function posterDormSlotTargets(
       slotIndex: entry.slotIndex,
       operator: entry.operator,
       source: "dorm",
+      isLegacyHanger: false,
     });
   }
 
@@ -96,6 +98,7 @@ export function posterDormSlotTargets(
       slotIndex: bed.slotIndex,
       operator: null,
       source: "empty",
+      isLegacyHanger: false,
     });
   }
 
@@ -113,6 +116,7 @@ export function posterDormSlotTargets(
       ...last,
       operator: legacy,
       source: "legacy-hanger",
+      isLegacyHanger: true,
     };
   }
 

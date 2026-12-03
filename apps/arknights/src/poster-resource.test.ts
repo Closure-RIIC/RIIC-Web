@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { fetchPosterPayload, isPosterAbortError, PosterResourceError, withPosterTimeout } from "./poster-resource.ts";
 
 test("idempotent GET and HEAD (case-insensitive) retry once after a network failure with backoff", async (t) => {
-  for (const method of [undefined, "GET", "get", "head", "HEAD"] as const) {
+  for (const method of [undefined, "GET", "get"] as const) {
     let calls = 0;
     const timestamps: number[] = [];
     t.mock.method(globalThis, "fetch", async () => {
@@ -20,6 +20,27 @@ test("idempotent GET and HEAD (case-insensitive) retry once after a network fail
     assert.equal(calls, 2);
     assert.ok(timestamps[1]! - timestamps[0]! >= 20, `expected retry backoff for ${method ?? "default GET"}`);
   }
+
+  for (const method of ["head", "HEAD"] as const) {
+    let calls = 0;
+    const timestamps: number[] = [];
+    t.mock.method(globalThis, "fetch", async () => {
+      timestamps.push(Date.now());
+      if (++calls === 1) throw new TypeError("Failed to fetch");
+      return new Response(null, { status: 200 });
+    });
+
+    const payload = await fetchPosterPayload("/api/schedule-posters?code=abcdef012345", {
+      method,
+      retryDelayMs: 30,
+    });
+    assert.equal(payload, null);
+    assert.equal(calls, 2);
+    assert.ok(timestamps[1]! - timestamps[0]! >= 20, `expected retry backoff for ${method}`);
+  }
+
+  t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 204 }));
+  assert.equal(await fetchPosterPayload("/api/schedule-posters?code=abcdef012345"), null);
 });
 
 test("non-idempotent methods (POST/post/PUT) never retry even when maxAttempts > 1", async (t) => {
@@ -66,6 +87,76 @@ test("5xx on GET cancels the failed response body before retrying and preserves 
   );
   assert.equal(calls, 2);
   assert.equal(canceledCount, 1);
+});
+
+test("5xx retry does not stall when response.body.cancel() never resolves", async (t) => {
+  let calls = 0;
+  let cancelCalled = 0;
+  t.mock.method(globalThis, "fetch", async () => {
+    calls++;
+    if (calls === 1) {
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode("unavailable"));
+        },
+        cancel() {
+          cancelCalled++;
+          return new Promise<void>(() => {});
+        },
+      });
+      return new Response(stream, { status: 503 });
+    }
+    return Response.json({ ok: true });
+  });
+
+  const payload = await fetchPosterPayload("/api/schedule-posters?code=abcdef012345", { retryDelayMs: 10, timeoutMs: 500 });
+  assert.deepEqual(payload, { ok: true });
+  assert.equal(calls, 2);
+  assert.equal(cancelCalled, 1);
+});
+
+test("unclosed 2xx stream with complete JSON still rejects on caller abort and on timeout", async (t) => {
+  // 1. Caller AbortSignal must throw AbortError instead of resolving buffered JSON.
+  let abortCanceled = 0;
+  const outer = new AbortController();
+  t.mock.method(globalThis, "fetch", async () => {
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('{"ok":true}'));
+        setTimeout(() => outer.abort("unmounted"), 20);
+      },
+      cancel() {
+        abortCanceled++;
+      },
+    });
+    return new Response(stream, { status: 200, headers: { "Content-Type": "application/json" } });
+  });
+
+  await assert.rejects(
+    fetchPosterPayload("/api/schedule-posters?code=abcdef012345", { signal: outer.signal, timeoutMs: 5_000 }),
+    (error: unknown) => isPosterAbortError(error),
+  );
+  assert.equal(abortCanceled, 1);
+
+  // 2. Per-attempt timeout must throw PosterResourceError("timeout") instead of resolving buffered JSON.
+  let timeoutCanceled = 0;
+  t.mock.method(globalThis, "fetch", async () => {
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('{"ok":true}'));
+      },
+      cancel() {
+        timeoutCanceled++;
+      },
+    });
+    return new Response(stream, { status: 200, headers: { "Content-Type": "application/json" } });
+  });
+
+  await assert.rejects(
+    fetchPosterPayload("/api/schedule-posters?code=abcdef012345", { timeoutMs: 25, maxAttempts: 1 }),
+    (error: unknown) => error instanceof PosterResourceError && error.kind === "timeout",
+  );
+  assert.equal(timeoutCanceled, 1);
 });
 
 test("stalled 2xx response body respects timeoutMs and cancels the stream", async (t) => {

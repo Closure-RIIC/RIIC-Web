@@ -87,9 +87,7 @@
 .poster-efficiency-pair i { font-size:12px; line-height:18px; font-style:normal; font-weight:500; color:#596650; }
 .poster-production .poster-shift { justify-content:flex-start; padding:4px 6px; gap:2px; }
 .poster-production-heading { display:flex; align-items:center; gap:8px; min-height:26px; }
-.poster-production-heading .poster-shift-label { line-height:26px; }
-.poster-production-heading .poster-shift-label { flex:1; min-width:0; margin:0; justify-content:flex-start; }
-.poster-production-heading .poster-shift-label>span { margin-left:auto; }
+.poster-production-heading .poster-shift-label { flex:1; min-width:0; margin:0; line-height:26px; justify-content:flex-start; }
 .poster-production-heading .poster-shift-label>span { display:none; }
 .poster-production-content { display:grid; grid-template-columns:max-content minmax(0,1fr); align-content:start; align-items:start; gap:8px; flex:1; min-width:0; }
 .poster-production .poster-members { margin:0; padding:0; gap:6px; }
@@ -129,9 +127,9 @@
 .schedule-poster[data-shift-count='2'] { --poster-control-scale:.80; --poster-production-scale:.80; --poster-support-scale:.74; }
 .schedule-poster[data-shift-count='2']:has(.poster-header-no-instructions) { --poster-support-scale:.80; }
 .schedule-poster[data-shift-count='2'] .poster-control .poster-members { row-gap:20px; }
-.schedule-poster[data-shift-count='2'] .poster-single .poster-shift,.schedule-poster[data-shift-count='2'] .poster-pair .poster-shift { flex-direction:column; gap:0; }
-.schedule-poster[data-shift-count='2'] .poster-single .poster-shift-label,.schedule-poster[data-shift-count='2'] .poster-pair .poster-shift-label { font-size:16px; line-height:24px; }
-.schedule-poster[data-shift-count='2'] .poster-single .poster-members { margin:0; }
+.schedule-poster:is([data-shift-count='1'],[data-shift-count='2']) .poster-single .poster-shift,.schedule-poster:is([data-shift-count='1'],[data-shift-count='2']) .poster-pair .poster-shift { flex-direction:column; gap:0; }
+.schedule-poster:is([data-shift-count='1'],[data-shift-count='2']) .poster-single .poster-shift-label,.schedule-poster:is([data-shift-count='1'],[data-shift-count='2']) .poster-pair .poster-shift-label { font-size:16px; line-height:24px; }
+.schedule-poster:is([data-shift-count='1'],[data-shift-count='2']) .poster-single .poster-members { margin:0; }
 .schedule-poster[data-shift-count='2'] .poster-production-content { grid-template-columns:minmax(0,1fr); align-content:start; gap:5px; }
 .schedule-poster[data-shift-count='2'] .poster-efficiency-panel { justify-self:start; }
 .schedule-poster[data-shift-count='2'] .poster-efficiency-pair { flex-direction:row; align-items:flex-start; gap:14px; font-size:16px; line-height:24px; }
