@@ -38,6 +38,8 @@ export interface AccountCloudWorkspaceInput {
   setLocalLayoutBackup: Dispatch<SetStateAction<BaseBlueprint | null>>;
   rotationProfile: RotationProfile;
   setRotationProfile: Dispatch<SetStateAction<RotationProfile>>;
+  rotationSelection?: string;
+  setRotationSelection?: Dispatch<SetStateAction<string>>;
   fiammettaEnabled: boolean;
   setFiammettaEnabled: Dispatch<SetStateAction<boolean>>;
   result: PublicPlanData | null;
@@ -63,6 +65,7 @@ export function useAccountCloudWorkspace(value: AccountCloudWorkspaceInput | nul
     setPreset,
     setResult,
     setRotationProfile,
+    setRotationSelection,
   } = input;
   const [cloudWorkspaceData, setCloudWorkspaceData] = useState<CloudWorkspaceData | null>(null);
   const [cloudSyncStatus, setCloudSyncStatus] = useState<CloudSyncStatus>("idle");
@@ -76,13 +79,13 @@ export function useAccountCloudWorkspace(value: AccountCloudWorkspaceInput | nul
       layoutDirty: input.layoutDirty,
       layoutSource: input.layoutSource,
       localLayoutBackup: input.localLayoutBackup,
-      rotationProfile: input.rotationProfile,
+      rotationProfile: (input.rotationSelection ?? input.rotationProfile) as RotationProfile,
       fiammettaEnabled: input.fiammettaEnabled,
       activeShift: input.activeShift,
     },
     operbox: input.boxSource === "maa" ? input.operbox : null,
     result: input.boxSource === "maa" ? input.result : null,
-  }), [input.activeShift, input.boxSource, input.fiammettaEnabled, input.fileName, input.layout, input.layoutDirty, input.layoutSource, input.localLayoutBackup, input.operbox, input.preset.label, input.result, input.rotationProfile]);
+  }), [input.activeShift, input.boxSource, input.fiammettaEnabled, input.fileName, input.layout, input.layoutDirty, input.layoutSource, input.localLayoutBackup, input.operbox, input.preset.label, input.result, input.rotationProfile, input.rotationSelection]);
 
   const applyWorkspace = useCallback((cloud: CloudWorkspaceData) => {
     if (!cloud.exists || !cloud.state) return;
@@ -95,7 +98,11 @@ export function useAccountCloudWorkspace(value: AccountCloudWorkspaceInput | nul
     setLayoutDirty(state.layoutDirty);
     setLayoutSource(state.layoutSource);
     setLocalLayoutBackup(state.localLayoutBackup ? structuredClone(state.localLayoutBackup) : null);
-    setRotationProfile(state.rotationProfile);
+    if (setRotationSelection) {
+      setRotationSelection(state.rotationProfile);
+    } else {
+      setRotationProfile(state.rotationProfile);
+    }
     setFiammettaEnabled(state.fiammettaEnabled);
     setResult(cloud.result);
     setActiveShift(cloud.result ? state.activeShift : 0);
@@ -113,6 +120,7 @@ export function useAccountCloudWorkspace(value: AccountCloudWorkspaceInput | nul
     setPreset,
     setResult,
     setRotationProfile,
+    setRotationSelection,
   ]);
 
   const handleWorkspaceChanged = useCallback((cloud: CloudWorkspaceData | null) => {

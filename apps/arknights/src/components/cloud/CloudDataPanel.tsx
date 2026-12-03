@@ -199,7 +199,7 @@ export function CloudDataPanel({
                           size="sm"
                           variant="ghost"
                           className={CLOUD_PLAN_BUTTON_CLASS}
-                          disabled={busy !== null || !plan.calculationContext || !plan.boxMatchesWorkspace}
+                          disabled={busy !== null || syncStatus === "pending" || syncStatus === "syncing" || !plan.calculationContext || !plan.boxMatchesWorkspace}
                           aria-label={intl("components_cloud_CloudDataPanel.restorePlan", { title: plan.title })}
                           onClick={() => onRestorePlan?.(plan)}
                         >

@@ -600,14 +600,17 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
   const [inputErrorCode, setInputErrorCode] = useState<DisplayError["code"]>("AIC-BOX-1101");
   const [sampleLoading, setSampleLoading] = useState(false);
   const sampleTrialInFlightRef = useRef(false);
-  const [result, setResult] = useState<PublicPlanData | null>(null);
+  const [canonicalResult, setCanonicalResult] = useState<PublicPlanData | null>(null);
+  const canonicalResultRef = useRef<PublicPlanData | null>(null);
+  const workspaceMutationEpochRef = useRef(0);
+  const [comparisonBaseline, setComparisonBaseline] = useState<PublicPlanData | null>(null);
+  const [maaDisplayOverrides, setMaaDisplayOverrides] = useState<Record<string, MaaJson>>({});
   const [agentArtifactNotice, setAgentArtifactNotice] = useState<AgentArtifactHandoff | null>(null);
   const [agentArtifactLoading, setAgentArtifactLoading] = useState(false);
   const [agentArtifactApplied, setAgentArtifactApplied] = useState<{ preset: string } | null>(null);
   const [agentArtifactError, setAgentArtifactError] = useState(false);
   const [manualDroneShifts, setManualDroneShifts] = useState<Record<number, boolean>>({});
   const automaticMaaRef = useRef<{ diagnosticId: string; maa: MaaJson } | null>(null);
-  const [upgradeComparison, setUpgradeComparison] = useState<{ baseline: PublicPlanData; trial: PublicPlanData } | null>(null);
   const [scheduleVariant, setScheduleVariant] = useState<"baseline" | "trial">("baseline");
   const [loading, setLoading] = useState(false);
   const [progressionAdjustmentActivity, setProgressionAdjustmentActivity] = useState<{
@@ -672,25 +675,59 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
     setUserSettings(loadUserSettings(window.localStorage));
   }, []);
 
+  function presentPlanResult(
+    source: PublicPlanData | null,
+    overrides: Readonly<Record<string, MaaJson>>,
+  ): PublicPlanData | null {
+    if (!source) return null;
+    const overrideMaa = overrides[source.diagnosticId];
+    return withDefaultDormAutofill(overrideMaa ? { ...source, maa: overrideMaa } : source);
+  }
+
+  function commitCanonicalResult(
+    next: PublicPlanData | null,
+    options?: { baseline?: PublicPlanData | null; variant?: "baseline" | "trial" },
+  ) {
+    canonicalResultRef.current = next;
+    setCanonicalResult(next);
+    setComparisonBaseline(options?.baseline ?? null);
+    setScheduleVariant(options?.variant ?? "baseline");
+    setMaaDisplayOverrides({});
+    setManualDroneShifts({});
+    automaticMaaRef.current = next ? { diagnosticId: next.diagnosticId, maa: structuredClone(next.maa) } : null;
+  }
+
+  const applyCloudResult = useCallback<Dispatch<SetStateAction<PublicPlanData | null>>>((next) => {
+    workspaceMutationEpochRef.current += 1;
+    setCanonicalResult((current) => {
+      const resolved = typeof next === "function" ? next(current) : next;
+      canonicalResultRef.current = resolved;
+      automaticMaaRef.current = resolved ? { diagnosticId: resolved.diagnosticId, maa: structuredClone(resolved.maa) } : null;
+      return resolved;
+    });
+    setComparisonBaseline(null);
+    setScheduleVariant("baseline");
+    setMaaDisplayOverrides({});
+    setManualDroneShifts({});
+  }, []);
+
   const planTask = usePlanTask({
     onDone: (rawResult) => {
       agentRuntime.flush();
       agentHistoryStore.startNew();
-      const finalizedResult = withDefaultDormAutofill(rawResult);
+      workspaceMutationEpochRef.current += 1;
       setCliReady(true);
       setActiveShift(0);
-      automaticMaaRef.current = { diagnosticId: finalizedResult.diagnosticId, maa: structuredClone(finalizedResult.maa) };
-      setManualDroneShifts({});
-      setResult(finalizedResult);
+      commitCanonicalResult(rawResult);
       setLoading(false);
       if (currentBoxSourceRef.current !== "sample") completeOnboarding();
-      setLayout((current) => resolvePlanPresentationLayout(current, finalizedResult));
+      setLayout((current) => resolvePlanPresentationLayout(current, rawResult));
       trackTelemetry({ type: "interaction", name: "plan_response", page: "calculator" });
       trackTelemetry({
         type: "performance",
         name: "plan_result",
         page: "calculator",
-        durationMs: typeof finalizedResult.durationMs === "number" ? finalizedResult.durationMs : undefined,
+        durationMs: typeof rawResult.durationMs === "number" ? rawResult.durationMs : undefined,
       });
     },
     onFailed: (message) => {
@@ -713,16 +750,18 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
     setLoading(Boolean(planTask.taskId));
   }, [planTask.taskId]);
 
-  // 调整练度试算不覆盖原求解结果；两份完整班表在此处切换展示。
-  const scheduleResult = scheduleVariant === "trial" && upgradeComparison?.baseline === result
-    ? upgradeComparison.trial
-    : result;
-  useEffect(() => {
-    if (upgradeComparison && upgradeComparison.baseline !== result) {
-      setUpgradeComparison(null);
-      setScheduleVariant("baseline");
-    }
-  }, [result, upgradeComparison]);
+  const displayCanonical = useMemo(
+    () => presentPlanResult(canonicalResult, maaDisplayOverrides),
+    [canonicalResult, maaDisplayOverrides],
+  );
+  const displayBaseline = useMemo(
+    () => presentPlanResult(comparisonBaseline, maaDisplayOverrides),
+    [comparisonBaseline, maaDisplayOverrides],
+  );
+  // 调整练度试算原子晋升为当前权威结果，原方案仅保留在内存用于切换对比。
+  const scheduleResult = scheduleVariant === "baseline" && displayBaseline
+    ? displayBaseline
+    : displayCanonical;
   const activePlan = scheduleResult?.maa.plans?.[activeShift];
   const activeDronePlan = (() => {
     const plans = scheduleResult?.maa.plans ?? [];
@@ -756,7 +795,7 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
     return () => { cancelled = true; };
   }, [baseRows]);
   const rows = presentedRows?.source === baseRows ? presentedRows.rows : baseRows;
-  const automaticAgentContextInput = useMemo(() => ({ layout, result, scheduleResult, activeShift, rows }), [activeShift, layout, result, rows, scheduleResult]);
+  const automaticAgentContextInput = useMemo(() => ({ layout, result: displayCanonical, scheduleResult, activeShift, rows }), [activeShift, displayCanonical, layout, rows, scheduleResult]);
   const publishAgentPageContext = useCallback((sourcePage: AgentPageContext["page"], context: AgentPageContext | null) => {
     if (page !== sourcePage) return;
     if (sourcePage === "manual") setManualAgentPageContext((current) => sameAgentPageContext(current, context) ? current : context);
@@ -892,12 +931,13 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
     operbox: operbox ?? [],
     rotation: activeRotationProfile,
     fiammettaEnabled,
-    resultId: result?.diagnosticId ?? null,
+    resultId: canonicalResult?.diagnosticId ?? null,
     taskQueueEnabled,
     failureMessage: intl("components_pages_TrainingAdvice.syncFailed"),
     onSynced: (session) => {
       // Refresh progression without replacing the user's layout or existing schedule.
       if (!session.scheduleSnapshot || currentBoxSourceRef.current !== "skland" || currentOperboxRef.current !== operbox) return;
+      workspaceMutationEpochRef.current += 1;
       setSklandScheduleSnapshot(session.scheduleSnapshot);
       setSklandStatusSnapshot(session.statusSnapshot ?? null);
       setOperbox(normalizeOperboxEntries(session.scheduleSnapshot.operbox));
@@ -936,10 +976,12 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
     setLocalLayoutBackup,
     rotationProfile: activeRotationProfile,
     setRotationProfile: applyCloudRotationProfile,
+    rotationSelection: rotationKey,
+    setRotationSelection: setRotationKey,
     fiammettaEnabled,
     setFiammettaEnabled,
-    result,
-    setResult,
+    result: canonicalResult,
+    setResult: applyCloudResult,
     activeShift,
     setActiveShift,
   } : null);
@@ -1051,6 +1093,8 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
         const restoredBoxSource = restoreAsLocalImport ? "maa" : restored.boxSource;
         const restoredSourceName = restoreAsLocalImport ? (languageEffectRef.current.intl("App.savedOperatorData")) : restored.sourceName;
         const restoredLayoutSource = CLIENT_SKLAND_ENABLED ? restored.layoutSource : "local";
+        const restoredResult = restoreAsLocalImport ? null : restored.result;
+        workspaceMutationEpochRef.current += 1;
         setOperbox(restoredOperbox);
         setFileName(restoredSourceName);
         setBoxSource(restoredBoxSource);
@@ -1058,11 +1102,10 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
         setLayoutSource(restoredLayoutSource);
         setLocalLayoutBackup(CLIENT_SKLAND_ENABLED ? restored.localLayoutBackup : null);
         // 选中值与自定义时长一起恢复，避免刷新后回到默认换班方式。
-      setRotationKey(restored.rotationSelection ?? restored.rotationProfile);
+        setRotationKey(restored.rotationSelection ?? restored.rotationProfile);
         setFiammettaEnabled(Boolean(restored.fiammettaEnabled));
-        setResult(restored.result);
-        automaticMaaRef.current = restored.result ? { diagnosticId: restored.result.diagnosticId, maa: structuredClone(restored.result.maa) } : null;
-        setActiveShift(restored.activeShift);
+        commitCanonicalResult(restoredResult);
+        setActiveShift(restoredResult ? restored.activeShift : 0);
         initialLayoutForRestore.current = restoredLayout;
         initialBoxSource.current = restoredBoxSource;
         initialOperbox.current = restoredOperbox;
@@ -1103,11 +1146,9 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
       setRotationKey(isRotationProfile(session.rotationProfile) ? session.rotationProfile : DEFAULT_ROTATION_PROFILE);
       setFiammettaEnabled(Boolean(session.fiammettaEnabled));
       const artifactResult = (session.result ?? null) as PublicPlanData | null;
-      setResult(artifactResult);
-      automaticMaaRef.current = artifactResult ? { diagnosticId: artifactResult.diagnosticId, maa: structuredClone(artifactResult.maa) } : null;
+      workspaceMutationEpochRef.current += 1;
+      commitCanonicalResult(artifactResult);
       setActiveShift(0);
-      setUpgradeComparison(null);
-      setScheduleVariant("baseline");
       initialLayoutForRestore.current = restoredLayout;
       initialBoxSource.current = restoredBoxSource;
       initialOperbox.current = restoredOperbox;
@@ -1174,14 +1215,14 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
         rotationSelection: rotationKey,
         customRotation,
         fiammettaEnabled,
-        result,
+        result: canonicalResult,
         activeShift,
       });
       setStorageNotice(null);
     } catch {
       reportPersistenceFailure();
     }
-  }, [hasRestoredSession, preset, layout, operbox, fileName, boxSource, layoutDirty, layoutSource, localLayoutBackup, rotationKey, activeRotationProfile, customRotation, fiammettaEnabled, result, activeShift]);
+  }, [hasRestoredSession, preset, layout, operbox, fileName, boxSource, layoutDirty, layoutSource, localLayoutBackup, rotationKey, activeRotationProfile, customRotation, fiammettaEnabled, canonicalResult, activeShift]);
 
   useEffect(() => {
     let cancelled = false;
@@ -1366,6 +1407,7 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
           setSklandScheduleSnapshot(session.scheduleSnapshot);
           if (!isPosterSklandWriteBlocked() && !restore.fromPosterSync) {
             if (currentBoxSourceRef.current === "skland" || !currentOperboxRef.current?.length) {
+              workspaceMutationEpochRef.current += 1;
               setOperbox(normalizeOperboxEntries(session.scheduleSnapshot.operbox));
               setFileName(session.scheduleSnapshot.sourceName);
               setBoxSource("skland");
@@ -1375,6 +1417,7 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
               && (initialBoxSource.current === "skland" || !initialOperbox.current)
               && session.scheduleSnapshot.infrastructure.layoutSuggestion
             ) {
+              workspaceMutationEpochRef.current += 1;
               const suggestion = session.scheduleSnapshot.infrastructure.layoutSuggestion;
               setLayout(mergeSklandLayout(initialLayoutForRestore.current, suggestion));
               setLocalLayoutBackup(
@@ -1476,8 +1519,7 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
       setFileName(file.name);
       setBoxSource("maa");
       setInputError(null);
-      setResult(null);
-      clearIssueState();
+      clearPlanResult();
     } catch (error) {
       if (signal?.aborted) throw error;
       setInputErrorCode("AIC-BOX-1101");
@@ -1986,6 +2028,10 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
     if (!operbox) throw new Error(intl("App.importOperatorDataFirst"));
     if (!trialOperbox.some((entry) => entry.own)) throw new Error(intl("App.selectAtLeastOneOperatorForTheSimulation"));
     const normalizedTrialOperbox = normalizeOperboxEntries(trialOperbox);
+    const submittedMutationEpoch = workspaceMutationEpochRef.current;
+    const submittedBoxSource = boxSource;
+    const submittedBaseline = canonicalResultRef.current;
+    const nextBoxSource = upgradeSimulationBoxSource(submittedBoxSource);
     setProgressionAdjustmentActivity({ active: true, loading: true, completed: false, error: null });
     trackTelemetry({ type: "interaction", name: "upgrade_simulation_submit", page: "calculator" });
     try {
@@ -1994,7 +2040,7 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
         operbox: normalizedTrialOperbox,
         sourceName: intl("App.progressionAdjustmentBoxJson"),
         // 示例数据的替代 BOX 不能沿用 sample；森空岛来源则保留其数据归属标签。
-        boxSource: upgradeSimulationBoxSource(boxSource),
+        boxSource: nextBoxSource,
         rotation: resolvedRotation ?? activeRotationProfile,
         fiammetta_enable: effectiveFiammettaSetting(trialOperbox, activeRotationProfile, fiammettaEnabled),
         supportCombinationsEnable: supportCombinationsEnabled,
@@ -2002,10 +2048,17 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
       const response = taskQueueEnabled
         ? await progressionAdjustmentTask.run(await submitPlanTask(payload))
         : await computePlan(payload);
-      // 求解成功后再同步，避免失败的试算覆盖用户当前 BOX。
-      setOperbox(normalizedTrialOperbox);
-      setFileName(intl("App.progressionAdjustedBox"));
-      setInputMode("manual");
+      // 若等待期间工作区已变更，放弃写回避免旧试算覆盖新工作区状态。
+      if (workspaceMutationEpochRef.current === submittedMutationEpoch) {
+        workspaceMutationEpochRef.current += 1;
+        setOperbox(normalizedTrialOperbox);
+        setFileName(intl("App.progressionAdjustedBox"));
+        setBoxSource(nextBoxSource);
+        setInputMode("manual");
+        commitCanonicalResult(response, { baseline: submittedBaseline, variant: "trial" });
+        setActiveShift(0);
+        setLayout((current) => resolvePlanPresentationLayout(current, response));
+      }
       setProgressionAdjustmentActivity({ active: true, loading: false, completed: true, error: null, maa: response.maa });
       trackTelemetry({ type: "interaction", name: "upgrade_simulation_response", page: "calculator" });
       return response;
@@ -2027,7 +2080,8 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
     sampleTrialInFlightRef.current = true;
     setSampleLoading(true);
     setInputError(null);
-    setResult(null);
+    workspaceMutationEpochRef.current += 1;
+    commitCanonicalResult(null);
     clearIssueState();
     try {
       const sample = await getSampleOperbox();
@@ -2064,25 +2118,21 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
 
   function handleSwapCalculatorOperators(row: RoomRow, firstSlotIndex: number, secondSlotIndex: number) {
     if (row.group !== "trading" && row.group !== "manufacture") return;
+    const target = scheduleResult;
+    if (!target || firstSlotIndex === secondSlotIndex) return;
     const group = row.group;
-    const swap = (current: PublicPlanData | null) => {
-      if (!current) return current;
-      const next = structuredClone(current);
-      const rooms = next.maa.plans[activeShift]?.rooms[group];
+    setMaaDisplayOverrides((current) => {
+      const baseMaa = current[target.diagnosticId] ?? target.maa;
+      const nextMaa = structuredClone(baseMaa);
+      const rooms = nextMaa.plans[activeShift]?.rooms[group];
       const room = rooms?.[row.index];
-      if (!room || firstSlotIndex === secondSlotIndex) return current;
-      if (!room.operators[firstSlotIndex] || !room.operators[secondSlotIndex]) return current;
+      if (!room || !room.operators[firstSlotIndex] || !room.operators[secondSlotIndex]) return current;
       [room.operators[firstSlotIndex], room.operators[secondSlotIndex]] = [
         room.operators[secondSlotIndex],
         room.operators[firstSlotIndex],
       ];
-      return next;
-    };
-    if (scheduleVariant === "trial" && upgradeComparison?.baseline === result) {
-      setUpgradeComparison((current) => current ? { ...current, trial: swap(current.trial)! } : current);
-    } else {
-      setResult(swap);
-    }
+      return { ...current, [target.diagnosticId]: nextMaa };
+    });
   }
 
   async function handleDownloadScheduleImage() {
@@ -2305,7 +2355,7 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
       trainingRoomShifts: scheduleResult.trainingRoom?.shifts,
       source: {
         kind: "calculator",
-        variant: scheduleVariant === "trial" && upgradeComparison?.baseline === result
+        variant: displayBaseline && scheduleVariant === "trial"
           ? "progression-adjusted"
           : "baseline",
         createdAt: new Date().toISOString(),
@@ -2345,7 +2395,7 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
 
   function handlePerformanceIssue() {
     if (feedbackDisabledForSampleBox) return;
-    if (!result?.diagnosticId) return;
+    if (!canonicalResult?.diagnosticId) return;
     setIssueDraftKind("performance_issue");
     setIssueDraftRow(null);
     setIssueDraftNote(intl("App.thisSolveTookNoticeablyLongerThanExpected"));
@@ -2355,7 +2405,7 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
 
   async function handleSaveIssue() {
     if (!issueDraftNote.trim() || (issueDraftKind === "room_issue" && !issueDraftRow)) return;
-    if (!result?.diagnosticId) {
+    if (!canonicalResult?.diagnosticId) {
       setApiError(displayError("AIC-FEEDBACK-4001", intl("App.generateAScheduleBeforeSubmittingAnIssue")));
       return;
     }
@@ -2364,7 +2414,7 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
       return;
     }
 
-    const environment = intl("App.environmentDetails", { duration: Math.round(result.durationMs), shift: activeShift + 1, rotation: activeRotationProfile, layout: preset.label });
+    const environment = intl("App.environmentDetails", { duration: Math.round(canonicalResult.durationMs), shift: activeShift + 1, rotation: activeRotationProfile, layout: preset.label });
     const note = `${issueDraftNote.trim()}\n\n[${intl("App.environment")}] ${environment}`;
     const reproduction = {
       layout: structuredClone(layout),
@@ -2381,7 +2431,7 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
       if (issueDraftKind === "performance_issue") {
         response = await saveFeedback({
           kind: "performance_issue",
-          diagnosticId: result.diagnosticId,
+          diagnosticId: canonicalResult.diagnosticId,
           note,
           consent: true,
           reproduction,
@@ -2391,7 +2441,7 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
         if (!row) return;
         response = await saveFeedback({
           kind: "room_issue",
-          diagnosticId: result.diagnosticId,
+          diagnosticId: canonicalResult.diagnosticId,
           room: {
             id: row.roomId,
             title: row.title,
@@ -2424,7 +2474,8 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
   }
 
   function clearPlanResult() {
-    setResult(null);
+    workspaceMutationEpochRef.current += 1;
+    commitCanonicalResult(null);
     setUpgradeSimulationOpen(false);
     setActiveShift(0);
     clearIssueState();
@@ -2485,7 +2536,7 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
   }
 
   function showResultClearNotice(label: string | undefined) {
-    if (resultClearWarningDismissed || !result) return;
+    if (resultClearWarningDismissed || !canonicalResult) return;
     setResultClearNotice(label ? (intl("App.changedTo", { label: label })) : (intl("App.settingsChanged")));
   }
 
@@ -2496,7 +2547,7 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
 
   function requestScheduleProductChange(change: ProductChange) {
     if (loading || pendingProductChange) return;
-    if (!result) {
+    if (!canonicalResult) {
       requestProductChange(change);
       return;
     }
@@ -2584,23 +2635,21 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
   }
 
   function handleScheduleDroneTargetChange(row: RoomRow) {
+    const target = scheduleResult;
+    if (!target) return;
     setManualDroneShifts((current) => ({ ...current, [activeShift]: true }));
-    setResult((current) => {
-      if (!current) return current;
-      if (automaticMaaRef.current?.diagnosticId !== current.diagnosticId) {
-        automaticMaaRef.current = { diagnosticId: current.diagnosticId, maa: structuredClone(current.maa) };
-      }
+    setMaaDisplayOverrides((current) => {
       const room = layout.rooms.find((candidate) => candidate.id === row.roomId);
       if (!room || (room.kind !== "trade_post" && room.kind !== "factory")) return current;
       const group = room.kind === "trade_post" ? "trading" : "manufacture";
       const index = layout.rooms.filter((candidate) => candidate.kind === room.kind).findIndex((candidate) => candidate.id === room.id) + 1;
-      const next = structuredClone(current);
-      const plan = next.maa.plans[droneStoragePlanIndex(activeShift, next.maa.plans.length)];
+      const nextMaa = structuredClone(current[target.diagnosticId] ?? target.maa);
+      const plan = nextMaa.plans[droneStoragePlanIndex(activeShift, nextMaa.plans.length)];
       if (!plan) return current;
       plan.drones = plan.drones?.room === group && plan.drones.index === index
         ? undefined
         : { enable: true, room: group, index, rule: "all", order: "pre" };
-      return next;
+      return { ...current, [target.diagnosticId]: nextMaa };
     });
   }
 
@@ -2609,16 +2658,20 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
   }
 
   function handleAutoDroneAllocation() {
+    const target = scheduleResult;
     setManualDroneShifts((current) => ({ ...current, [activeShift]: false }));
-    setResult((current) => {
-      if (!current || automaticMaaRef.current?.diagnosticId !== current.diagnosticId) return current;
-      const next = structuredClone(current);
-      const automaticPlans = automaticMaaRef.current.maa.plans;
-      const planIndex = droneStoragePlanIndex(activeShift, next.maa.plans.length);
-      const plan = next.maa.plans[planIndex];
-      if (!plan) return current;
-      plan.drones = structuredClone(automaticPlans[planIndex]?.drones);
-      return next;
+    if (!target) return;
+    const canonicalSource = target === displayBaseline ? comparisonBaseline : canonicalResult;
+    setMaaDisplayOverrides((current) => {
+      const baseMaa = current[target.diagnosticId];
+      if (!baseMaa) return current;
+      const nextMaa = structuredClone(baseMaa);
+      const planIndex = droneStoragePlanIndex(activeShift, nextMaa.plans.length);
+      const plan = nextMaa.plans[planIndex];
+      const automaticPlan = canonicalSource?.maa.plans[planIndex];
+      if (!plan || !automaticPlan) return current;
+      plan.drones = structuredClone(automaticPlan.drones);
+      return { ...current, [target.diagnosticId]: nextMaa };
     });
   }
 
@@ -3173,7 +3226,7 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
       const retainedPreset = clearsLayout
         ? resolvePreset(PRESETS.find((item) => item.label === retainedLayout.template))
         : preset;
-      const retainedResult = clearsBox || clearsLayout ? null : result;
+      const retainedResult = clearsBox || clearsLayout ? null : canonicalResult;
       try {
         persistSession(window.localStorage, {
           presetLabel: retainedPreset.label,
@@ -3185,6 +3238,8 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
           layoutSource: "local",
           localLayoutBackup: null,
           rotationProfile: activeRotationProfile,
+          rotationSelection: rotationKey,
+          customRotation,
           result: retainedResult,
           activeShift: retainedResult ? activeShift : 0,
         });
@@ -3201,19 +3256,21 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
       setSklandScheduleSnapshot(null);
       setSklandStatusSnapshot(null);
       if (clearsBox) {
+        workspaceMutationEpochRef.current += 1;
         setOperbox(null);
         setFileName(null);
         setBoxSource("sample");
-        setResult(null);
+        commitCanonicalResult(null);
         setActiveShift(0);
       }
       if (clearsLayout) {
+        workspaceMutationEpochRef.current += 1;
         setPreset(retainedPreset);
         setLayout(retainedLayout);
         setLayoutSource("local");
         setLocalLayoutBackup(null);
         setLayoutDirty(false);
-        setResult(null);
+        commitCanonicalResult(null);
         setActiveShift(0);
       }
       clearIssueState();
@@ -3247,7 +3304,8 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
       setRotationKey(DEFAULT_ROTATION_PROFILE);
       setSupportCombinationsEnabled(false);
       setFiammettaEnabled(false);
-      setResult(null);
+      workspaceMutationEpochRef.current += 1;
+      commitCanonicalResult(null);
       setActiveShift(0);
       setResultClearWarningDismissed(false);
       setOnboardingPreference("active");
@@ -3337,17 +3395,17 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
     buffered: progressionAdjustmentActivity.active ? progressionAdjustmentTask.status === "buffered" : planTask.status === "buffered",
   });
   useEffect(() => {
-    if (page !== "calculator" || !result?.maa) return;
+    if (page !== "calculator" || !scheduleResult?.maa) return;
     let cancelled = false;
     let cancelPreload: (() => void) | undefined;
     void import("@/schedule-portrait-preload").then((module) => {
-      if (!cancelled) cancelPreload = module.scheduleNextShiftPortraitPreload(result.maa, activeShift);
+      if (!cancelled) cancelPreload = module.scheduleNextShiftPortraitPreload(scheduleResult.maa, activeShift);
     });
     return () => {
       cancelled = true;
       cancelPreload?.();
     };
-  }, [activeShift, page, result?.maa]);
+  }, [activeShift, page, scheduleResult?.maa]);
   const animateEmptyScheduleEntrance = page === "calculator" && hasRenderedCalculator.current;
   const healthOperators = useMemo(() => boxSource === "skland"
     ? sklandStatusSnapshot && sklandStatusSnapshot.player.uid === activeSklandAccount?.selectedUid
@@ -3366,7 +3424,7 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
     healthOperators,
     calculator: {
       layout,
-      result,
+      result: displayCanonical,
       scheduleResult,
       activeShift,
       rows,
@@ -3422,12 +3480,11 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
       onManualDroneAllocation: handleManualDroneAllocation,
       manualDroneSelection: Boolean(manualDroneShifts[activeShift]),
       onSimulateUpgrades: handleSimulateUpgrades,
-      upgradeComparison: upgradeComparison?.baseline === result ? { trial: upgradeComparison.trial } : null,
+      upgradeComparison: displayBaseline && displayCanonical ? { trial: displayCanonical } : null,
       scheduleVariant,
       onScheduleVariantChange: setScheduleVariant,
       onUpgradeTrialReady: (trial: PublicPlanData) => {
-        if (!result) return;
-        setUpgradeComparison({ baseline: result, trial: withDefaultDormAutofill(trial) });
+        if (canonicalResultRef.current?.diagnosticId !== trial.diagnosticId) return;
         setScheduleVariant("trial");
         setActiveShift(0);
       },
@@ -3527,8 +3584,8 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
     training: {
       operbox: accountCanUseCurrentBox ? operbox : null,
       layout,
-      profile: accountCanUseCurrentBox ? sklandTrainingSync?.data?.profile ?? result?.profile : null,
-      trainingAdvice: accountCanUseCurrentBox ? (sklandTrainingSync?.data ? sklandTrainingSync.data.trainingAdvice ?? null : result?.trainingAdvice ?? null) : null,
+      profile: accountCanUseCurrentBox ? sklandTrainingSync?.data?.profile ?? canonicalResult?.profile : null,
+      trainingAdvice: accountCanUseCurrentBox ? (sklandTrainingSync?.data ? sklandTrainingSync.data.trainingAdvice ?? null : canonicalResult?.trainingAdvice ?? null) : null,
       sync: sklandTrainingSync ?? undefined,
       requiresAccount: !accountCanUseCurrentBox,
       onOpenCalculator: () => navigateToPage("calculator"),
@@ -3577,7 +3634,8 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
           setLocalLayoutBackup(null);
           setRotationKey(context.rotationProfile);
           setFiammettaEnabled(context.fiammettaEnabled);
-          setResult(saved.result);
+          workspaceMutationEpochRef.current += 1;
+          commitCanonicalResult(saved.result);
           setActiveShift(0);
           router.push(workbenchHref("calculator"));
         },
@@ -3702,7 +3760,7 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
         statuses={onboardingStatuses}
         visitedPages={onboardingVisits} onNavigate={navigateToPage}
         generating={loading || sampleLoading} generateDisabled={!canRun || loading || sampleLoading || planRetryCountdown > 0} plannerReady={cliReady}
-        showSample={!result && shouldShowAnonymousSampleTrial({ authenticated: Boolean(websiteSession), hasPersonalBox, onboardingActive: onboardingPreference === "active" })}
+        showSample={!canonicalResult && shouldShowAnonymousSampleTrial({ authenticated: Boolean(websiteSession), hasPersonalBox, onboardingActive: onboardingPreference === "active" })}
         sampleDisabled={sampleLoading || loading || !cliReady || planRetryCountdown > 0}
         onSample={() => { navigateToPage("calculator"); void handleRunSampleTrial(); }}
         onSignIn={() => requestWebsiteAccount("setup")} onImport={handleProtectedSetup}
