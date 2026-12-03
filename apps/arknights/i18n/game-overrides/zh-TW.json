@@ -27,7 +27,10 @@
     "佩德洛": "佩德洛",
     "珊比": "珊比",
     "时隙": "時隙",
-    "嘉辛塔": "嘉辛塔"
+    "嘉辛塔": "嘉辛塔",
+    "莫菲丝": "莫菲絲",
+    "罗兰": "羅蘭",
+    "初旬": "初旬"
   },
   "buildingSkills": {
     "power_rec_spd_018": {
@@ -281,6 +284,34 @@
     "workshop_proc_probability_050": {
       "name": "理論革新",
       "description": "進駐加工站加工<@cc.kw>任意類材料</>時，副產品的產出機率提升<@cc.vup>80%</>"
+    },
+    "dorm_rec_all_015": {
+      "name": "面面俱到",
+      "description": "進駐宿舍時，該宿舍內所有幹員的心情每小時恢復<@cc.vup>+0.15</>（同種效果取最高）"
+    },
+    "dorm_rec_all_031": {
+      "name": "無微不至",
+      "description": "進駐宿舍時，該宿舍內所有幹員的心情每小時恢復<@cc.vup>+0.2</>（同種效果取最高）"
+    },
+    "hire_spd_cost_240": {
+      "name": "社會化訓練·α",
+      "description": "進駐人力辦公室時，人脈資源的聯絡速度<@cc.vup>+30%</>，心情每小時消耗<@cc.vdown>+1</>"
+    },
+    "hire_spd_cost_250": {
+      "name": "社會化訓練·β",
+      "description": "進駐人力辦公室時，人脈資源的聯絡速度<@cc.vup>+45%</>，心情每小時消耗<@cc.vdown>+1</>"
+    },
+    "meet_spd_notOwned_005": {
+      "name": "茶會邀約",
+      "description": "進駐會客室時，更容易獲得線索板上尚未擁有的線索"
+    },
+    "trade_ord_spd&limit&bd_001": {
+      "name": "去吧！卡爾頓",
+      "description": "進駐貿易站時，訂單獲取效率<@cc.vup>+20%</>"
+    },
+    "trade_ord_spd&limit&bd_002": {
+      "name": "去吧！卡爾頓們",
+      "description": "進駐貿易站時，訂單獲取效率<@cc.vup>+25%</>，同時每有1層<$cc.bd_a1_a2><@cc.rem>夢境</></>，則訂單獲取效率額外<@cc.vup>+3%</>"
     }
   },
   "itemNames": {

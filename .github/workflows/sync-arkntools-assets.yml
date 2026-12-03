@@ -63,25 +63,23 @@ jobs:
           persist-credentials: false
 
       - name: Checkout public arkntools data
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          repository: arkntools/arknights-toolbox-data
-          path: .tmp/arkntools-data
-          fetch-depth: 1
-          persist-credentials: false
-          sparse-checkout-cone-mode: false
-          sparse-checkout: |
-            /assets/data/character.json
-            /assets/data/building.json
-            /assets/locales/cn/character.json
-            /assets/locales/cn/building.json
-            /assets/locales/cn/term.json
-            /assets/img/building_skill
-            /assets/img/avatar
-            /assets/img/item/2003.png
-            /assets/img/item/4001.png
-            /LICENSE
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --filter=blob:none --no-checkout --sparse https://gitlab.com/arkntools/arknights-toolbox-data.git .tmp/arkntools-data
+          git -C .tmp/arkntools-data sparse-checkout set --no-cone \
+            /assets/data/character.json \
+            /assets/data/building.json \
+            /assets/locales/cn/character.json \
+            /assets/locales/cn/building.json \
+            /assets/locales/cn/term.json \
+            /assets/img/building_skill \
+            /assets/img/avatar \
+            /assets/img/item/2003.png \
+            /assets/img/item/4001.png \
+            /LICENSE \
             /package.json
+          git -C .tmp/arkntools-data checkout
 
       - name: Checkout game resource avatars
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6

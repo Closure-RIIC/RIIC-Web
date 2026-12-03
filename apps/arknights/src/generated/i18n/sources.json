@@ -12,7 +12,7 @@
     "apps/arknights/src/generated/building-skill-english.json": "9bf697ec02013f0685654eba6a546afb05a538243c1ae959c45a81a5cf2e6d23",
     "apps/arknights/src/generated/building-skill-english-manual.json": "bf42ababa9313cbf4af3d743e3c57560ce732df0f01ab0c0654fe6d7291d214c",
     "apps/arknights/i18n/game-overrides/en.json": "5aefb8ed09231bf014f33b349d9ac962da13cef19fb3f6a6bd974df658986c78",
-    "apps/arknights/i18n/game-overrides/zh-TW.json": "5262d66cfdac8e3ef32975cc0f613ccaee36ec1fcfef8a5c98d8ee9941df5322"
+    "apps/arknights/i18n/game-overrides/zh-TW.json": "eb6b27f54e059409f264b381bb4d98e725033f0cfcee4a33d39f0687443f7607"
   },
   "inputs": {
     "assets/data/building.json": "89afdf933db5b0da99c41b37d8f8929f9e902238cbf860a320e3e00067505ce1",
@@ -65,7 +65,7 @@
         "id": "char_4152_morphs",
         "source": "莫菲丝",
         "translation": "莫菲絲",
-        "resolution": "converted-draft"
+        "resolution": "manual"
       },
       {
         "kind": "operator",
@@ -177,14 +177,14 @@
         "id": "char_4240_roland",
         "source": "罗兰",
         "translation": "羅蘭",
-        "resolution": "converted-draft"
+        "resolution": "manual"
       },
       {
         "kind": "operator",
         "id": "char_4241_renatu",
         "source": "初旬",
         "translation": "初旬",
-        "resolution": "converted-draft"
+        "resolution": "manual"
       },
       {
         "kind": "operator",
@@ -232,12 +232,12 @@
       {
         "kind": "skill",
         "id": "dorm_rec_all_015",
-        "resolution": "converted-draft"
+        "resolution": "manual"
       },
       {
         "kind": "skill",
         "id": "dorm_rec_all_031",
-        "resolution": "converted-draft"
+        "resolution": "manual"
       },
       {
         "kind": "skill",
@@ -277,12 +277,12 @@
       {
         "kind": "skill",
         "id": "hire_spd_cost_240",
-        "resolution": "converted-draft"
+        "resolution": "manual"
       },
       {
         "kind": "skill",
         "id": "hire_spd_cost_250",
-        "resolution": "converted-draft"
+        "resolution": "manual"
       },
       {
         "kind": "skill",
@@ -322,7 +322,7 @@
       {
         "kind": "skill",
         "id": "meet_spd_notOwned_005",
-        "resolution": "converted-draft"
+        "resolution": "manual"
       },
       {
         "kind": "skill",
@@ -422,12 +422,12 @@
       {
         "kind": "skill",
         "id": "trade_ord_spd&limit&bd_001",
-        "resolution": "converted-draft"
+        "resolution": "manual"
       },
       {
         "kind": "skill",
         "id": "trade_ord_spd&limit&bd_002",
-        "resolution": "converted-draft"
+        "resolution": "manual"
       },
       {
         "kind": "skill",
