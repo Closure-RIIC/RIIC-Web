@@ -13,9 +13,9 @@ export const RECYCLING_ROOM = recyclingRoom();
 export type EditableRoom = BlueprintRoom | typeof RECYCLING_ROOM;
 
 export function manualEditableRooms(layout: BaseBlueprint, recyclingLevel?: number): EditableRoom[] {
-  // 预设布局已自带回收站；只有缺失时才补一座，避免出现两个同 id 的房间。
-  if (layout.rooms.some((room) => room.kind === "recycle")) return [...layout.rooms];
-  return [...layout.rooms, recyclingRoom(recyclingLevel)];
+  void recyclingLevel;
+  // 严格遵守真实 layout.rooms：布局不含回收站时不再注入虚拟回收站。
+  return [...layout.rooms];
 }
 
 /** 往求解器布局里补一座回收站；已存在则不重复添加。 */

@@ -221,7 +221,20 @@ function buildEvaluatedMaaImportRawJson(
   }
   try {
     const parsed = JSON.parse(draft.maaImport) as {
-      original?: { plans?: Array<{ rooms?: Record<string, unknown> }> };
+      original?: {
+        planTimes?: unknown;
+        plans?: Array<{
+          duration?: unknown;
+          period?: unknown;
+          rooms?: Record<string, unknown>;
+        }>;
+      };
+      baseline?: {
+        plans?: Array<{
+          duration?: unknown;
+          period?: unknown;
+        }>;
+      };
       sourceIndexes?: Array<number | null>;
       plans?: Array<{ rooms?: Record<string, unknown> }>;
     };
@@ -231,26 +244,63 @@ function buildEvaluatedMaaImportRawJson(
       && Array.isArray(parsed.original?.plans)
       && Array.isArray(parsed.sourceIndexes)
     ) {
+      const origPlans = parsed.original.plans;
+      const basePlans = Array.isArray(parsed.baseline?.plans) ? parsed.baseline.plans : undefined;
       const sourceIndexes = parsed.sourceIndexes;
-      const plansWithKeptTraining = new Set<number>();
-      draft.shifts.forEach((shift, shiftIdx) => {
-        const si = sourceIndexes[shiftIdx];
-        if (typeof si === "number" && shift.maaTraining) {
-          plansWithKeptTraining.add(si);
+      const refsBySi = new Map<number, number[]>();
+      sourceIndexes.forEach((si, shiftIdx) => {
+        if (typeof si === "number" && si >= 0 && si < origPlans.length) {
+          const list = refsBySi.get(si) ?? [];
+          list.push(shiftIdx);
+          refsBySi.set(si, list);
         }
       });
+
       let changed = false;
-      draft.shifts.forEach((shift, shiftIdx) => {
-        if (shift.maaTraining) return;
-        const si = sourceIndexes[shiftIdx];
-        if (typeof si !== "number" || plansWithKeptTraining.has(si)) return;
-        const origPlan = parsed.original?.plans?.[si];
-        if (origPlan?.rooms && "training" in origPlan.rooms) {
-          delete origPlan.rooms.training;
+      const nextOriginalPlans: typeof origPlans = [];
+      const nextSourceIndexes = [...sourceIndexes];
+      origPlans.forEach((origPlan, oldSi) => {
+        const refs = refsBySi.get(oldSi) ?? [];
+        const hasOriginalTraining = Boolean(origPlan?.rooms && "training" in origPlan.rooms);
+        const hasCleared = refs.some((idx) => !draft.shifts[idx]?.maaTraining);
+        const hasKept = refs.some((idx) => Boolean(draft.shifts[idx]?.maaTraining));
+        if (hasOriginalTraining && refs.length > 1 && hasCleared && hasKept) {
+          for (const shiftIdx of refs) {
+            const segPlan = structuredClone(origPlan);
+            const basePlan = basePlans?.[shiftIdx];
+            if (basePlan) {
+              if (typeof basePlan.duration === "number") segPlan.duration = basePlan.duration;
+              if (Array.isArray(basePlan.period)) segPlan.period = structuredClone(basePlan.period);
+              else delete segPlan.period;
+            }
+            if (!draft.shifts[shiftIdx]?.maaTraining && segPlan.rooms && "training" in segPlan.rooms) {
+              delete segPlan.rooms.training;
+            }
+            const newSi = nextOriginalPlans.length;
+            nextOriginalPlans.push(segPlan);
+            nextSourceIndexes[shiftIdx] = newSi;
+          }
+          changed = true;
+          return;
+        }
+        const newSi = nextOriginalPlans.length;
+        const cloned = structuredClone(origPlan);
+        if (hasOriginalTraining && hasCleared && !hasKept && cloned?.rooms && "training" in cloned.rooms) {
+          delete cloned.rooms.training;
           changed = true;
         }
+        nextOriginalPlans.push(cloned);
+        for (const shiftIdx of refs) {
+          nextSourceIndexes[shiftIdx] = newSi;
+        }
       });
-      return changed ? JSON.stringify(parsed) : draft.maaImport;
+      if (!changed) return draft.maaImport;
+      if (nextOriginalPlans.length !== origPlans.length && "planTimes" in parsed.original) {
+        delete parsed.original.planTimes;
+      }
+      parsed.original.plans = nextOriginalPlans;
+      parsed.sourceIndexes = nextSourceIndexes;
+      return JSON.stringify(parsed);
     }
     if (
       parsed

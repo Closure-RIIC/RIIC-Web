@@ -62,6 +62,7 @@ import { rememberMaaImport } from "@/maa-import-export";
 import { maaToMowerPlan, mowerPlanToMaa } from "@/mower-plan";
 import {
   assignManualOperator,
+  buildManualEditorRows,
   canonicalJsonStringify,
   clearManualRoom,
   clearManualShift,
@@ -94,8 +95,7 @@ import {
 } from "@/manual-schedule";
 import { BUILDING_SKILL_CATALOG, OPERATOR_CATALOG, operatorPortraitFor, operatorPresentationFor } from "@/operatorPortraits";
 import { addOperatorPresentations } from "@/schedule-presentation";
-import { planToRows, type RoomRow } from "@/schedule";
-import { manualEditableRooms, withRecyclingRoom } from "@/recycling-room";
+import { type RoomRow } from "@/schedule";
 import type { BaseBlueprint, MaaJson, MaaOperatorSlot, MaaRoom, OperBoxEntry } from "@riic/arknights-domain/types";
 import { DEFAULT_MANUAL_SHIFT_START_TIME, MIN_MANUAL_SETUP_SHIFT_COUNT } from "@/manual-schedule-config";
 
@@ -655,35 +655,16 @@ export function ManualSchedulePage({
     return names;
   }, [activeShift, dormRooms, draft.shifts]);
   const rows = useMemo(
-    () => addOperatorPresentations(withRecyclingRoom(planToRows(activePlan, activeEvaluationShift, layout, activeTrainingRoomShift), recyclingRoomLevel).map((row) => {
-      const assignment = draft.shifts[activeShift]?.rooms[row.roomId];
-      const room = manualEditableRooms(layout, recyclingRoomLevel).find((candidate) => candidate.id === row.roomId);
-      const capacity = room ? manualRoomCapacity(room) : 0;
-      const visibleSlots = row.group === "control" ? 5 : row.group === "trading" || row.group === "manufacture" ? 3 : capacity;
-      return {
-        ...row,
-        ...(row.group === "recycle" ? {
-          operators: (assignment?.operators ?? []).filter((name): name is string => Boolean(name)),
-          operatorSlots: (assignment?.operators ?? []).flatMap((name) => name ? [{ name, label: name }] : []),
-        } : {}),
-        ...(row.positionSlots ? {} : {
-          slotAssignments: Array.from(
-            { length: visibleSlots },
-            (_, index) => {
-              const name = index < capacity ? assignment?.operators[index] : undefined;
-              return name ? { name, label: name } : undefined;
-            },
-          ),
-          unavailableSlotIndices: Array.from({ length: Math.max(0, visibleSlots - capacity) }, (_, index) => capacity + index),
-        }),
-        autofill: Boolean(assignment?.autofill || assignment?.autofillSlots?.length),
-        autofillSlotIndices: assignment?.autofillSlots,
-        ...(room?.kind === "trade_post" || room?.kind === "factory" || room?.kind === "power_plant"
-          ? { manualSkillEfficiencyPct: assignment?.manualSkillEfficiencyPct }
-          : {}),
-      };
+    () => addOperatorPresentations(buildManualEditorRows({
+      layout,
+      draft,
+      activeShift,
+      activePlan,
+      activeEvaluationShift,
+      activeTrainingRoomShift,
+      recyclingRoomLevel,
     })),
-    [activeEvaluationShift, activePlan, activeShift, activeTrainingRoomShift, draft.shifts, layout, recyclingRoomLevel],
+    [activeEvaluationShift, activePlan, activeShift, activeTrainingRoomShift, draft, layout, recyclingRoomLevel],
   );
   useEffect(() => {
     if (!restored) return;

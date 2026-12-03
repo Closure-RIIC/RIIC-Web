@@ -16,6 +16,7 @@ import { prepareMaaForExport } from "@riic/arknights-domain/maa-safety";
 
 import {
   assignManualOperator,
+  buildManualEditorRows,
   clearManualRoom,
   clearManualShift,
   createManualScheduleDraft,
@@ -1806,30 +1807,82 @@ test("R13 #2: union of candidate group slots conflicts with autofill_slots in di
   assert.equal("autofill_slots" in (rawPlan.rooms.dormitory?.[0] ?? {}), false);
 });
 
-test("R13 #3: legacy layout without recycling_station never emits recycling_station in manual evaluate or mood simulate requests", () => {
+test("R13 #3 + R14 #2: legacy layout without recycling_station never generates virtual editor row, local MAA export, or request rooms", () => {
   // Confirm fixture layout genuinely has no recycle room.
   assert.equal(layout.rooms.some((room) => room.kind === "recycle"), false);
 
-  // 1. Personal draft without maaImport: reconcile populates virtual recycling_station in draft, but request builders must omit it.
+  // 1. Personal draft without maaImport: reconcile, assignManualOperator, editor rows, local export, post-eval export, and requests all omit recycling_station.
   let draftNoImport = reconcileManualScheduleDraft(createManualScheduleDraft([12, 12]), layout, box);
+  assert.equal("recycling_station" in (draftNoImport.shifts[0]?.rooms ?? {}), false);
   draftNoImport = assignManualOperator({ draft: draftNoImport, layout, shiftIndex: 0, roomId: "recycling_station", slotIndex: 0, operator: "菲亚梅塔" }).draft;
-  assert.ok(draftNoImport.shifts[0]?.rooms.recycling_station);
+  assert.equal("recycling_station" in (draftNoImport.shifts[0]?.rooms ?? {}), false);
 
-  const evalReqNoImport = buildManualEvaluateRequest({ draft: draftNoImport, layout, operbox: box, mode: "schedule" });
+  const localMaaNoImport = manualScheduleToMaa(draftNoImport, layout, false);
+  assert.equal("recycle" in (localMaaNoImport.plans[0]?.rooms ?? {}), false);
+  const editorRowsNoImport = buildManualEditorRows({
+    layout,
+    draft: draftNoImport,
+    activeShift: 0,
+    activePlan: localMaaNoImport.plans[0],
+  });
+  assert.equal(editorRowsNoImport.some((row) => row.group === "recycle" || row.roomId === "recycling_station"), false);
+
+  // Even if an old persisted draft still carries recycling_station, local MAA export, post-eval download, and requests stay consistent and omit recycle.
+  const staleLegacyDraft = structuredClone(draftNoImport);
+  staleLegacyDraft.shifts[0]!.rooms.recycling_station = { operators: ["菲亚梅塔", null] };
+  assert.equal("recycling_station" in (reconcileManualScheduleDraft(staleLegacyDraft, layout, box).shifts[0]?.rooms ?? {}), false);
+  const staleLocalMaa = manualScheduleToMaa(staleLegacyDraft, layout, false);
+  assert.equal("recycle" in (staleLocalMaa.plans[0]?.rooms ?? {}), false);
+  const stalePreEvalDownload = resolveManualMaaExport({
+    result: null,
+    resultOutdated: false,
+    maaDraft: staleLegacyDraft,
+    currentMaa: staleLocalMaa,
+    strictMaaOperatorOrder: true,
+    allowReplacementOperatorSort: false,
+    layout,
+  });
+  assert.equal("recycle" in (stalePreEvalDownload.plans[0]?.rooms ?? {}), false);
+  const postEvalDownload = resolveManualMaaExport({
+    result: {
+      kind: "manual",
+      revision: 1,
+      mode: "schedule",
+      layout,
+      maa: staleLocalMaa,
+      maaLossyNotes: [],
+      effectiveDormLocks: [],
+      droneAccounting: { per_shift: [], total_lmd_per_day: 0, total_pure_gold_per_day: 0, total_battle_records_per_day: 0 },
+      rotation: { profile: "abc_12_12_12", shifts: [], daily: { trade: 0, manufacture: 0, power: 0, production: { lmd: 0, pure_gold: 0, battle_records: 0, originium_shards: 0, orundum: 0 }, drone_production: { lmd: 0, pure_gold: 0, battle_records: 0 } } },
+      roomsByShift: [[], []],
+      warnings: [],
+      elapsedMs: 1,
+    },
+    resultOutdated: false,
+    maaDraft: staleLegacyDraft,
+    currentMaa: staleLocalMaa,
+    strictMaaOperatorOrder: true,
+    allowReplacementOperatorSort: false,
+    layout,
+  });
+  assert.deepEqual(postEvalDownload, stalePreEvalDownload);
+  assert.equal("recycle" in (postEvalDownload.plans[0]?.rooms ?? {}), false);
+
+  const evalReqNoImport = buildManualEvaluateRequest({ draft: staleLegacyDraft, layout, operbox: box, mode: "schedule" });
   assert.equal("recycling_station" in (evalReqNoImport.shifts[0]?.rooms ?? {}), false);
   assert.equal(evalReqNoImport.layout.rooms.some((room) => room.kind === "recycle"), false);
 
   const moodReqNoImport = buildMoodSimulateRequest({
     layout,
     operbox: box,
-    draft: draftNoImport,
+    draft: staleLegacyDraft,
     settings: defaultMoodSettings(),
     fiammettaEnabled: false,
     inputVersion: "v1:legacy-no-import",
   });
   assert.equal("recycling_station" in (moodReqNoImport.shifts[0]?.rooms ?? {}), false);
 
-  // 2. Imported draft with maaImport on legacy layout without recycling_station: must NOT emit recycling_station with skip:false/candidates:[].
+  // 2. Imported draft with maaImport on legacy layout without recycling_station: editor, local export, and requests all omit recycling_station.
   const source = parseMaaScheduleText(JSON.stringify({
     plans: [
       { name: "班次 1", duration: 720, rooms: { trading: [{ operators: ["但书"] }] } },
@@ -1851,8 +1904,15 @@ test("R13 #3: legacy layout without recycling_station never emits recycling_stat
     [],
     true,
   );
-  draftWithImport.maaImport = rememberMaaImport(source, manualScheduleToMaa(draftWithImport, layout, false), indexes);
-  assert.ok(draftWithImport.shifts[0]?.rooms.recycling_station);
+  const importCurrentMaa = manualScheduleToMaa(draftWithImport, layout, false);
+  draftWithImport.maaImport = rememberMaaImport(source, importCurrentMaa, indexes);
+  assert.equal("recycling_station" in (draftWithImport.shifts[0]?.rooms ?? {}), false);
+  assert.equal(
+    buildManualEditorRows({ layout, draft: draftWithImport, activeShift: 0, activePlan: importCurrentMaa.plans[0] })
+      .some((row) => row.group === "recycle" || row.roomId === "recycling_station"),
+    false,
+  );
+  assert.equal("recycle" in (downloadManualMaa(draftWithImport, importCurrentMaa, true, false, layout).plans[0]?.rooms ?? {}), false);
 
   const evalReqWithImport = buildManualEvaluateRequest({ draft: draftWithImport, layout, operbox: box, mode: "schedule" });
   assert.equal("recycling_station" in (evalReqWithImport.shifts[0]?.rooms ?? {}), false);
@@ -1978,21 +2038,94 @@ test("R13 #5: clearing imported room then re-assigning primary clears use_groups
   assert.deepEqual(downloaded.plans[0]?.rooms.trading?.[0]?.operators, ["甲"]);
   assert.deepEqual(downloaded.plans[0]?.rooms.training?.[0], { operatorsB: [], operatorsA: ["丙"] });
 
-  // Multi-segment shared original plan: if shift 1 still retains maaTraining, original.plans[0].rooms.training is NOT scrubbed.
+  // Multi-segment shared original plan: split per segment in request copy so cleared segment drops training candidates while untouched segment keeps them.
   const sharedDraft = structuredClone(draft);
-  sharedDraft.shifts[1]!.maaTraining = [{ operatorsA: ["丁", "乙"], operatorsB: ["银灰"], skip: false }];
+  sharedDraft.shifts[1]!.rooms.training_room = { operators: ["银灰", "丁"] };
+  sharedDraft.shifts[1]!.maaTraining = [{ operatorsA: ["丁", "乙"], operatorsB: ["银灰"], skip: true }];
   sharedDraft.maaImport = JSON.stringify({
     ...readMaaImport(originalImportSnapshot),
     sourceIndexes: [0, 0],
   });
   const sharedReq = buildManualEvaluateRequest({ draft: sharedDraft, layout, operbox: [], mode: "schedule" });
+  const sharedSentImport = readMaaImport(sharedReq.maa_import!.raw_json!);
+  assert.notEqual(sharedSentImport.sourceIndexes[0], sharedSentImport.sourceIndexes[1]);
+  assert.equal(sharedSentImport.original.plans[sharedSentImport.sourceIndexes[0]!]?.rooms.training, undefined);
   assert.deepEqual(
-    readMaaImport(sharedReq.maa_import!.raw_json!).original.plans[0]?.rooms.training,
+    sharedSentImport.original.plans[sharedSentImport.sourceIndexes[1]!]?.rooms.training,
     [{ operatorsA: ["丁", "乙"], operatorsB: ["银灰"], skip: true }],
   );
+  const sharedDownloaded = downloadManualMaa(sharedDraft, manualScheduleToMaa(sharedDraft, layout, false), true, false, layout);
+  assert.deepEqual(sharedDownloaded.plans[0]?.rooms.training?.[0], { operatorsB: [], operatorsA: ["丙"] });
+  assert.deepEqual(sharedDownloaded.plans[1]?.rooms.training?.[0], { operatorsB: ["银灰"], operatorsA: ["丁", "乙"], skip: true });
+
+  // Authentic multi-segment period import ([08:00-11:59, 20:00-23:59] + [12:00-19:59] + [00:00-07:59] -> sourceIndexes [0, 1, 0, 2]):
+  // clearing training on segment 0 and assigning 丙 keeps segment 2's [丁, 乙] in both local download and request payload copy.
+  const periodSource = parseMaaScheduleText(JSON.stringify({
+    planTimes: "3班",
+    plans: [
+      {
+        name: "主计划",
+        period: [["08:00", "11:59"], ["20:00", "23:59"]],
+        rooms: {
+          training: [{ operatorsA: ["丁", "乙"], operatorsB: ["银灰"], skip: true }],
+        },
+      },
+      {
+        name: "中段",
+        period: [["12:00", "19:59"]],
+        rooms: {},
+      },
+      {
+        name: "夜段",
+        period: [["00:00", "07:59"]],
+        rooms: {},
+      },
+    ],
+  }));
+  const periodIndexes: number[] = [];
+  const periodNormalized = normalizeMaaScheduleForManualImport(periodSource, periodIndexes);
+  assert.deepEqual(periodIndexes, [0, 1, 0, 2]);
+  let periodDraft = reconcileManualScheduleDraft(
+    createManualScheduleDraftFromCalculator({
+      layout,
+      maa: periodNormalized,
+      fallbackDurations: [],
+      fiammettaEnabled: false,
+      preferMaaTiming: true,
+      preserveExternalOperators: true,
+    }),
+    layout,
+    [],
+    true,
+  );
+  const periodBaseline = manualScheduleToMaa(periodDraft, layout, false);
+  periodDraft.maaImport = rememberMaaImport(periodSource, periodBaseline, periodIndexes);
+  const periodImportBefore = periodDraft.maaImport;
+
+  periodDraft = clearManualRoom(periodDraft, layout, 0, "training_room");
+  periodDraft = assignManualOperator({ draft: periodDraft, layout, shiftIndex: 0, roomId: "training_room", slotIndex: 1, operator: "丙" }).draft;
+
+  const periodReq = buildManualEvaluateRequest({ draft: periodDraft, layout, operbox: [], mode: "schedule" });
+  assert.equal(periodDraft.maaImport, periodImportBefore);
+  const periodSent = readMaaImport(periodReq.maa_import!.raw_json!);
+  const si0 = periodSent.sourceIndexes[0]!;
+  const si2 = periodSent.sourceIndexes[2]!;
+  assert.notEqual(si0, si2);
+  assert.equal(periodSent.original.planTimes, undefined);
+  assert.equal(periodSent.original.plans[si0]?.rooms.training, undefined);
+  assert.equal(periodSent.original.plans[si0]?.duration, periodSent.baseline.plans[0]?.duration);
+  assert.deepEqual(periodSent.original.plans[si0]?.period, periodSent.baseline.plans[0]?.period);
+  assert.deepEqual(periodSent.original.plans[si2]?.rooms.training, [{ operatorsA: ["丁", "乙"], operatorsB: ["银灰"], skip: true }]);
+  assert.equal(periodSent.original.plans[si2]?.duration, periodSent.baseline.plans[2]?.duration);
+  assert.deepEqual(periodSent.original.plans[si2]?.period, periodSent.baseline.plans[2]?.period);
+
+  const periodDownloaded = downloadManualMaa(periodDraft, manualScheduleToMaa(periodDraft, layout, false), true, false, layout);
+  assert.equal(periodDownloaded.planTimes, "4班");
+  assert.deepEqual(periodDownloaded.plans[0]?.rooms.training?.[0], { operatorsB: [], operatorsA: ["丙"] });
+  assert.deepEqual(periodDownloaded.plans[2]?.rooms.training?.[0], { operatorsB: ["银灰"], operatorsA: ["丁", "乙"], skip: true });
 });
 
-test("R13 #6: resizing shifts 3 -> 2 -> 3 emits string planTimes for numeric and omitted original planTimes", () => {
+test("R13 #6 + R14 #4: shrinking 3 -> 2 emits '2班' directly and expanding 3 -> 2 -> 3 emits '3班' for numeric and omitted original planTimes", () => {
   for (const planTimesInput of [3, undefined] as const) {
     const source = parseMaaScheduleText(JSON.stringify({
       title: "数字或缺失planTimes",
@@ -2021,9 +2154,100 @@ test("R13 #6: resizing shifts 3 -> 2 -> 3 emits string planTimes for numeric and
     imported.maaImport = rememberMaaImport(source, manualScheduleToMaa(imported, layout, false), indexes);
 
     const shrunk = resizeManualScheduleDraft(imported, resizeManualShiftDurations([12, 6, 6], 2));
+    assert.equal(readMaaImport(shrunk.maaImport!).original.planTimes, "2班");
+    const shrunkExport = downloadManualMaa(shrunk, manualScheduleToMaa(shrunk, layout, false), true, false, layout);
+    assert.equal(shrunkExport.plans.length, 2);
+    assert.equal(shrunkExport.planTimes, "2班");
+
     const expanded = resizeManualScheduleDraft(shrunk, resizeManualShiftDurations(shrunk.shifts.map((s) => s.durationHours), 3));
     const exported = downloadManualMaa(expanded, manualScheduleToMaa(expanded, layout, false), true, false, layout);
     assert.equal(exported.plans.length, 3);
     assert.equal(exported.planTimes, "3班");
   }
+});
+
+test("R14 #1: clearing a room whose baseline downgraded conflicting group then re-assigning primary never resurrects group references", () => {
+  const twoBedLayout: BaseBlueprint = {
+    ...structuredClone(layout),
+    rooms: layout.rooms.map((room) => (room.id === "dorm_1" ? { ...room, dorm_beds: 2 } : room)),
+  };
+  const source = parseMaaScheduleText(JSON.stringify({
+    plans: [
+      {
+        name: "班次 1",
+        duration: 720,
+        groups: [
+          { name: "G1", operators: ["甲"] },
+          { name: "G2", operators: ["乙", "丙"] },
+        ],
+        rooms: {
+          dormitory: [{ operators: ["G1", "G2"], use_operator_groups: true, autofill: true, autofill_slots: [1] }],
+        },
+      },
+      { name: "班次 2", duration: 720, rooms: {} },
+    ],
+  }));
+  const indexes: number[] = [];
+  const normalized = normalizeMaaScheduleForManualImport(source, indexes);
+  let draft = reconcileManualScheduleDraft(
+    createManualScheduleDraftFromCalculator({
+      layout: twoBedLayout,
+      maa: normalized,
+      fallbackDurations: [],
+      fiammettaEnabled: false,
+      preferMaaTiming: true,
+      preserveExternalOperators: true,
+    }),
+    twoBedLayout,
+    [],
+    true,
+  );
+  const baseline = manualScheduleToMaa(draft, twoBedLayout, false);
+  assert.equal("use_operator_groups" in (baseline.plans[0]?.rooms.dormitory?.[0] ?? {}), false);
+  assert.deepEqual(baseline.plans[0]?.rooms.dormitory?.[0]?.operators, ["甲"]);
+  draft.maaImport = rememberMaaImport(source, baseline, indexes);
+
+  // Clear dorm_1 (removes maaSource, autofill_slots, and autofill) and re-assign only primary 甲.
+  draft = clearManualRoom(draft, twoBedLayout, 0, "dorm_1");
+  draft = assignManualOperator({ draft, layout: twoBedLayout, shiftIndex: 0, roomId: "dorm_1", slotIndex: 0, operator: "甲" }).draft;
+  assert.equal(draft.shifts[0]?.rooms.dorm_1?.maaSource, undefined);
+
+  const evalReq = buildManualEvaluateRequest({ draft, layout: twoBedLayout, operbox: [], mode: "schedule" });
+  assert.equal(evalReq.shifts[0]?.rooms?.dorm_1?.use_groups, false);
+
+  const currentMaa = manualScheduleToMaa(draft, twoBedLayout, false);
+  const preEvalDownload = downloadManualMaa(draft, currentMaa, true, false, twoBedLayout);
+  const dormPre = preEvalDownload.plans[0]?.rooms.dormitory?.[0];
+  assert.equal("use_operator_groups" in (dormPre ?? {}), false);
+  assert.deepEqual(dormPre?.operators, ["甲"]);
+
+  // Also verify without passing layout (single-shift clear fallback) and post-evaluation download via resolveManualMaaExport.
+  const preEvalNoLayout = downloadManualMaa(draft, currentMaa);
+  assert.equal("use_operator_groups" in (preEvalNoLayout.plans[0]?.rooms.dormitory?.[0] ?? {}), false);
+  assert.deepEqual(preEvalNoLayout.plans[0]?.rooms.dormitory?.[0]?.operators, ["甲"]);
+
+  const postEvalDownload = resolveManualMaaExport({
+    result: {
+      kind: "manual",
+      revision: 1,
+      mode: "schedule",
+      layout: twoBedLayout,
+      maa: currentMaa,
+      maaLossyNotes: [],
+      effectiveDormLocks: [],
+      droneAccounting: { per_shift: [], total_lmd_per_day: 0, total_pure_gold_per_day: 0, total_battle_records_per_day: 0 },
+      rotation: { profile: "abc_12_12_12", shifts: [], daily: { trade: 0, manufacture: 0, power: 0, production: { lmd: 0, pure_gold: 0, battle_records: 0, originium_shards: 0, orundum: 0 }, drone_production: { lmd: 0, pure_gold: 0, battle_records: 0 } } },
+      roomsByShift: [[], []],
+      warnings: [],
+      elapsedMs: 1,
+    },
+    resultOutdated: false,
+    maaDraft: draft,
+    currentMaa,
+    strictMaaOperatorOrder: true,
+    allowReplacementOperatorSort: false,
+    layout: twoBedLayout,
+  });
+  assert.equal("use_operator_groups" in (postEvalDownload.plans[0]?.rooms.dormitory?.[0] ?? {}), false);
+  assert.deepEqual(postEvalDownload.plans[0]?.rooms.dormitory?.[0]?.operators, ["甲"]);
 });

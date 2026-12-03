@@ -13,6 +13,7 @@ import type {
   MaaRooms,
   OperBoxEntry,
   RoomKind,
+  RotationShift,
   TrainingRoomShift,
 } from "@riic/arknights-domain/types";
 import {
@@ -24,7 +25,8 @@ import {
 } from "./manual-schedule-config.ts";
 import { factoryRecipeFromMaaProduct, normalizeProductForLevel } from "@riic/arknights-domain/factory-recipes";
 import { droneTargetShiftIndex } from "@riic/arknights-domain/drone-plan-mapping";
-import { RECYCLING_ROOM_ID, manualEditableRooms, type EditableRoom } from "./recycling-room.ts";
+import { RECYCLING_ROOM_ID, manualEditableRooms, withRecyclingRoom, type EditableRoom } from "./recycling-room.ts";
+import { planToRows, type RoomRow } from "./schedule.ts";
 
 export {
   DEFAULT_MANUAL_SHIFT_DURATIONS,
@@ -1069,6 +1071,7 @@ function resizeMaaImport(raw: string, normalizedDurations: readonly number[]): s
   let original: MaaJson;
   let baseline: MaaJson;
   let sourceIndexes: (number | null)[];
+  let originalPlanCount: number | undefined;
   try {
     const record = JSON.parse(raw);
     original = parseMaaScheduleText(JSON.stringify(record.original));
@@ -1082,6 +1085,13 @@ function resizeMaaImport(raw: string, normalizedDurations: readonly number[]): s
       return raw;
     }
     sourceIndexes = indexes;
+    if (
+      typeof record.originalPlanCount === "number"
+      && Number.isInteger(record.originalPlanCount)
+      && record.originalPlanCount >= original.plans.length
+    ) {
+      originalPlanCount = record.originalPlanCount;
+    }
   } catch {
     return raw;
   }
@@ -1110,15 +1120,14 @@ function resizeMaaImport(raw: string, normalizedDurations: readonly number[]): s
 
     const nextSourceIndexes = slicedIndexes.map((si) => (si === null ? null : (indexRemap.get(si) ?? null)));
     const nextOriginal: MaaJson = { ...original, plans: nextOriginalPlans };
-    if (nextOriginal.planTimes !== undefined && nextOriginalPlans.length !== original.plans.length) {
-      nextOriginal.planTimes = typeof original.planTimes === "string"
-        ? `${nextOriginalPlans.length}班`
-        : nextOriginalPlans.length;
+    if (nextOriginalPlans.length !== original.plans.length) {
+      nextOriginal.planTimes = `${nextOriginalPlans.length}班`;
     }
     return JSON.stringify({
       original: nextOriginal,
       baseline: { ...baseline, plans: nextBaselinePlans },
       sourceIndexes: nextSourceIndexes,
+      originalPlanCount: originalPlanCount ?? original.plans.length,
     });
   }
 
@@ -1136,6 +1145,7 @@ function resizeMaaImport(raw: string, normalizedDurations: readonly number[]): s
     original,
     baseline: { ...baseline, plans: nextBaselinePlans },
     sourceIndexes: nextSourceIndexes,
+    ...(originalPlanCount !== undefined ? { originalPlanCount } : {}),
   });
 }
 
@@ -1789,14 +1799,18 @@ export function manualScheduleToMaa(
         lockedByDormRoom.set(room.id, locked);
       }
       const rooms: MaaPlan["rooms"] = {};
-      const recyclingRoom = manualEditableRooms(layout).find(room => room.kind === "recycle")!;
-      const recycling = shift.rooms[recyclingRoom.id];
-      if (recycling?.operators.some(Boolean) || recycling?.maaSource || recycling?.autofill || recycling?.autofillSlots?.length) {
-        rooms.recycle = [maaRoom(recyclingRoom, recycling, {
-          planGroups: shift.maaGroups,
-          allDormLockedInShift,
-        })];
-      } else if (shift.emptyRecycle) rooms.recycle = [];
+      const recyclingRoom = manualEditableRooms(layout).find(room => room.kind === "recycle");
+      if (recyclingRoom) {
+        const recycling = shift.rooms[recyclingRoom.id];
+        if (recycling?.operators.some(Boolean) || recycling?.maaSource || recycling?.autofill || recycling?.autofillSlots?.length) {
+          rooms.recycle = [maaRoom(recyclingRoom, recycling, {
+            planGroups: shift.maaGroups,
+            allDormLockedInShift,
+          })];
+        } else if (shift.emptyRecycle) rooms.recycle = [];
+      } else if (shift.emptyRecycle) {
+        rooms.recycle = [];
+      }
       const trainingRoom = layout.rooms.find(room => room.kind === "training_room");
       const positions = trainingRoom && shift.rooms[trainingRoom.id]?.operators;
       if (positions?.some(Boolean) || shift.maaTraining?.length) {
@@ -1833,4 +1847,51 @@ export function manualScheduleToMaa(
       };
     }),
   };
+}
+
+export function buildManualEditorRows(input: {
+  layout: BaseBlueprint;
+  draft: ManualScheduleDraft;
+  activeShift: number;
+  activePlan: MaaPlan | undefined;
+  activeEvaluationShift?: RotationShift;
+  activeTrainingRoomShift?: TrainingRoomShift;
+  recyclingRoomLevel?: number;
+}): RoomRow[] {
+  const { layout, draft, activeShift, activePlan, activeEvaluationShift, activeTrainingRoomShift, recyclingRoomLevel = 3 } = input;
+  const recycleRoom = layout.rooms.find((room) => room.kind === "recycle");
+  const baseRows = planToRows(activePlan, activeEvaluationShift, layout, activeTrainingRoomShift);
+  const editableRows = recycleRoom
+    ? withRecyclingRoom(baseRows, recycleRoom.level ?? recyclingRoomLevel)
+    : baseRows.filter((row) => row.group !== "recycle");
+  const editableRooms = manualEditableRooms(layout, recyclingRoomLevel);
+  return editableRows.map((row) => {
+    const assignment = draft.shifts[activeShift]?.rooms[row.roomId];
+    const room = editableRooms.find((candidate) => candidate.id === row.roomId)
+      ?? (row.group === "recycle" ? recycleRoom : undefined);
+    const capacity = room ? manualRoomCapacity(room) : 0;
+    const visibleSlots = row.group === "control" ? 5 : row.group === "trading" || row.group === "manufacture" ? 3 : capacity;
+    return {
+      ...row,
+      ...(row.group === "recycle" ? {
+        operators: (assignment?.operators ?? []).filter((name): name is string => Boolean(name)),
+        operatorSlots: (assignment?.operators ?? []).flatMap((name) => name ? [{ name, label: name }] : []),
+      } : {}),
+      ...(row.positionSlots ? {} : {
+        slotAssignments: Array.from(
+          { length: visibleSlots },
+          (_, index) => {
+            const name = index < capacity ? assignment?.operators[index] : undefined;
+            return name ? { name, label: name } : undefined;
+          },
+        ),
+        unavailableSlotIndices: Array.from({ length: Math.max(0, visibleSlots - capacity) }, (_, index) => capacity + index),
+      }),
+      autofill: Boolean(assignment?.autofill || assignment?.autofillSlots?.length),
+      autofillSlotIndices: assignment?.autofillSlots,
+      ...(room?.kind === "trade_post" || room?.kind === "factory" || room?.kind === "power_plant"
+        ? { manualSkillEfficiencyPct: assignment?.manualSkillEfficiencyPct }
+        : {}),
+    };
+  });
 }

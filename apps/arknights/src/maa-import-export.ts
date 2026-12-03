@@ -13,7 +13,7 @@ import {
 } from "./manual-schedule.ts";
 import { manualEditableRooms } from "./recycling-room.ts";
 
-type ImportRecord = { original: MaaJson; baseline: MaaJson; sourceIndexes: (number | null)[] };
+type ImportRecord = { original: MaaJson; baseline: MaaJson; sourceIndexes: (number | null)[]; originalPlanCount?: number };
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
 const MAA_ROOM_MAX_CAPACITY: Partial<Record<keyof MaaPlan["rooms"], number>> = {
@@ -144,7 +144,17 @@ export function readMaaImport(text: string): ImportRecord {
     const indexes: unknown = record.sourceIndexes;
     if (Array.isArray(indexes) && indexes.length === baseline.plans.length
       && indexes.every(i => i === null || (Number.isInteger(i) && i >= 0 && i < original.plans.length))) {
-      return { original, baseline, sourceIndexes: indexes };
+      const originalPlanCount = typeof record.originalPlanCount === "number"
+        && Number.isInteger(record.originalPlanCount)
+        && record.originalPlanCount >= original.plans.length
+        ? record.originalPlanCount
+        : undefined;
+      return {
+        original,
+        baseline,
+        sourceIndexes: indexes,
+        ...(originalPlanCount !== undefined ? { originalPlanCount } : {}),
+      };
     }
   } catch { /* Report corrupt history consistently for uploaded work files. */ }
   throw new Error("作业文件中的 MAA 导入记录无效。");
@@ -281,15 +291,47 @@ export function downloadManualMaa(
     });
     return exported;
   }
-  const { original, baseline, sourceIndexes } = readMaaImport(draft.maaImport);
+  const { original, baseline, sourceIndexes, originalPlanCount } = readMaaImport(draft.maaImport);
+  const roomsByGroup = layoutRoomsByMaaGroup(layout);
   const projected = current.plans.flatMap((plan, i) =>
     sourceIndexes[i] === null && same(baseline.plans[i], plan) ? [] : [{ plan, index: i }]);
   const edited = projected.map(({ plan, index: i }) => {
     const sourceIndex = sourceIndexes[i];
     const source = typeof sourceIndex === "number" ? original.plans[sourceIndex] : undefined;
-    return source && baseline.plans[i]
+    const merged = source && baseline.plans[i]
       ? editedPlan(source, baseline.plans[i]!, plan)
       : structuredClone(plan);
+    const shift = draft.shifts[i];
+    if (shift) {
+      const shiftHasAnyGroupMeta = Object.values(shift.rooms).some((entry) => entry.maaSource?.useGroups);
+      for (const kind of Object.keys(merged.rooms) as (keyof MaaPlan["rooms"])[]) {
+        if (kind === "training") continue;
+        const rooms = merged.rooms[kind];
+        if (!Array.isArray(rooms)) continue;
+        const layoutRooms = roomsByGroup[kind];
+        rooms.forEach((room, roomIndex) => {
+          if (!room.use_operator_groups) return;
+          const layoutRoom = layoutRooms?.[roomIndex];
+          const assignment = layoutRoom ? shift.rooms[layoutRoom.id] : undefined;
+          const groupDisallowed = layoutRoom
+            ? !assignment?.maaSource?.useGroups
+            : !shiftHasAnyGroupMeta;
+          if (!groupDisallowed) return;
+          const concreteRoom = plan.rooms[kind]?.[roomIndex];
+          if (concreteRoom && !concreteRoom.use_operator_groups) {
+            room.operators = structuredClone(concreteRoom.operators);
+          } else if (layoutRoom) {
+            const ops = assignment?.operators ?? [];
+            const capacity = roomCapacityFor(kind, roomIndex, capacitiesByKind);
+            const trimmed = ops.slice(0, capacity);
+            while (trimmed.length > 0 && !trimmed[trimmed.length - 1]) trimmed.pop();
+            room.operators = trimmed;
+          }
+          delete room.use_operator_groups;
+        });
+      }
+    }
+    return merged;
   });
   const editedByIndex = new Map(projected.map(({ index }, offset) => [index, edited[offset]!]));
   // Keep the original order, inactive plans, overlapping windows and midnight boundaries
@@ -316,7 +358,6 @@ export function downloadManualMaa(
       return updated;
     });
   const output = sanitizeMaaJson({ ...original, plans });
-  const roomsByGroup = layoutRoomsByMaaGroup(layout);
   output.plans.forEach((plan, planIndex) => {
     const shiftIndex = keepTiming
       ? sourceIndexes.findIndex((si) => si === planIndex)
@@ -392,7 +433,7 @@ export function downloadManualMaa(
     }
     sanitizePlanAutofillSlots(plan, capacitiesByKind);
   });
-  if (!keepTiming && (plans.length !== original.plans.length || projected.some(({ index }) => sourceIndexes[index] === null))) {
+  if (!keepTiming && (plans.length !== (originalPlanCount ?? original.plans.length) || projected.some(({ index }) => sourceIndexes[index] === null))) {
     output.planTimes = `${plans.length}班`;
   }
   return output;
