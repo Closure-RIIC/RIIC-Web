@@ -1,5 +1,6 @@
 "use client";
 
+import type { ManualSchedulePageProps } from "@/components/pages/ManualSchedulePage";
 import { lazyWithMessages } from "@/i18n/features-client";
 import { useLocale as useRawLocale } from "use-intl";
 import { createLocalizer as createRawLocalizer, richValue } from "@riic/arknights-domain/i18n/localize";
@@ -22,6 +23,8 @@ import {
 import {
   canonicalJsonStringify,
   manualScheduleDraftContentEqual,
+  reconcileManualScheduleDraft,
+  resizeManualScheduleDraft,
   type ManualScheduleDraft,
   type ManualScheduleMode,
 } from "@/manual-schedule";
@@ -65,17 +68,23 @@ export function ManualScheduleRoute() {
   const posterLastDraftRef = useRef<ManualScheduleDraft | null>(null);
   const prevPosterRef = useRef<SchedulePosterDocument | null>(null);
   const { getPosterContextRevision, onRegisterPosterEvalInvalidator } = manual;
+  const invalidatePosterEval = useCallback(() => {
+    invalidateManualEvaluation(posterEvalGuardRef.current, { bumpContextRevision: true });
+    lastClearedContextRevisionRef.current = posterEvalGuardRef.current.contextRevision;
+    setPosterEvaluationPending(false);
+  }, []);
   useLayoutEffect(() => {
     callbacks.current = manual;
     posterEvalGuardRef.current.getExternalRevision = getPosterContextRevision;
   }, [getPosterContextRevision, manual]);
   useEffect(() => {
     return onRegisterPosterEvalInvalidator?.(() => {
-      invalidateManualEvaluation(posterEvalGuardRef.current, { bumpContextRevision: true });
+      invalidatePosterEval();
     });
-  }, [onRegisterPosterEvalInvalidator]);
+  }, [invalidatePosterEval, onRegisterPosterEvalInvalidator]);
   const clearPosterWorkingCopy = useCallback(() => {
     const shared = callbacks.current;
+    shared.onPosterWorkingDocumentChange?.(null);
     shared.onPosterWorkingBoxChange?.(null);
     shared.onPosterWorkingLayoutChange?.(null);
     shared.onPosterWorkingDraftChange?.(null);
@@ -118,9 +127,11 @@ export function ManualScheduleRoute() {
     setPosterShiftStartTime(startTime);
     setPosterScheduleMode(document.draft.scheduleMode);
     setPosterFiammettaEnabled(document.draft.fiammettaEnabled);
-    setPoster({ ...document, operators });
+    const nextDocument = { ...document, operators };
+    setPoster(nextDocument);
     setRevision(value => value + 1);
     const shared = callbacks.current;
+    shared.onPosterWorkingDocumentChange?.(nextDocument);
     shared.onPosterWorkingBoxChange?.(operators);
     shared.onPosterWorkingLayoutChange?.(clonedLayout);
     shared.onPosterWorkingDraftChange?.(nextInitial);
@@ -129,6 +140,52 @@ export function ManualScheduleRoute() {
     shared.onPosterWorkingScheduleModeChange?.(document.draft.scheduleMode);
     shared.onPosterWorkingFiammettaEnabledChange?.(document.draft.fiammettaEnabled);
   }
+  const applyResumedPoster = useCallback((resumed: NonNullable<ReturnType<NonNullable<ManualSchedulePageProps["consumePendingPosterResume"]>>>) => {
+    const operators = structuredClone(resumed.box);
+    const clonedLayout = structuredClone(resumed.layout);
+    const resizedDraft = resizeManualScheduleDraft(
+      structuredClone(resumed.draft),
+      resumed.shiftDurations,
+      resumed.draft.startTime === "" && resumed.shiftStartTime === DEFAULT_MANUAL_SHIFT_START_TIME
+        ? ""
+        : resumed.shiftStartTime,
+    );
+    const nextInitial: ManualScheduleDraft = {
+      ...reconcileManualScheduleDraft(resizedDraft, clonedLayout, operators),
+      scheduleMode: resumed.scheduleMode,
+      fiammettaEnabled: resumed.fiammettaEnabled,
+    };
+    const durations = [...resumed.shiftDurations];
+    const startTime = resumed.shiftStartTime || DEFAULT_MANUAL_SHIFT_START_TIME;
+    const nextDocument: SchedulePosterDocument = {
+      ...structuredClone(resumed.document),
+      layout: clonedLayout,
+      draft: nextInitial,
+      operators,
+    };
+    invalidateManualEvaluation(posterEvalGuardRef.current, { bumpContextRevision: true, resetContextKey: true });
+    lastClearedContextRevisionRef.current = posterEvalGuardRef.current.contextRevision;
+    posterLastDraftRef.current = null;
+    setPosterEvaluationPending(false);
+    setInitial(nextInitial);
+    setPosterResultState(null);
+    setPosterLayout(clonedLayout);
+    setPosterShiftDurations(durations);
+    setPosterShiftStartTime(startTime);
+    setPosterScheduleMode(resumed.scheduleMode);
+    setPosterFiammettaEnabled(resumed.fiammettaEnabled);
+    setPoster(nextDocument);
+    setRevision(value => value + 1);
+    const shared = callbacks.current;
+    shared.onPosterWorkingDocumentChange?.(nextDocument);
+    shared.onPosterWorkingBoxChange?.(operators);
+    shared.onPosterWorkingLayoutChange?.(clonedLayout);
+    shared.onPosterWorkingDraftChange?.(nextInitial);
+    shared.onPosterWorkingShiftDurationsChange?.(durations);
+    shared.onPosterWorkingShiftStartTimeChange?.(startTime);
+    shared.onPosterWorkingScheduleModeChange?.(resumed.scheduleMode);
+    shared.onPosterWorkingFiammettaEnabledChange?.(resumed.fiammettaEnabled);
+  }, []);
   useEffect(() => {
     if (!manual.restorationReady) return;
     const targetKey = code ? `code:${code}` : "local";
@@ -138,6 +195,7 @@ export function ManualScheduleRoute() {
       activeImportIdRef.current += 1;
       restoreAbortRef.current?.abort();
       restoreAbortRef.current = null;
+      completedTargetRef.current = null;
       invalidateManualEvaluation(posterEvalGuardRef.current, { bumpContextRevision: true, resetContextKey: true });
       lastClearedContextRevisionRef.current = posterEvalGuardRef.current.contextRevision;
       posterLastDraftRef.current = null;
@@ -155,6 +213,7 @@ export function ManualScheduleRoute() {
       setReady(false);
       setRevision(value => value + 1);
       clearPosterWorkingCopy();
+      callbacks.current.onPosterTargetSwitched?.(targetKey);
     }
     previousTargetRef.current = targetKey;
 
@@ -163,15 +222,28 @@ export function ManualScheduleRoute() {
     restoreAbortRef.current = controller;
     async function restore() {
       try {
+        if (callbacks.current.peekPendingPosterResume?.(targetKey)) {
+          await Promise.resolve();
+          if (controller.signal.aborted || !mountedRef.current || activeRestoreIdRef.current !== restoreId) return;
+          const resumed = callbacks.current.consumePendingPosterResume?.(targetKey) ?? null;
+          if (resumed) {
+            applyResumedPoster(resumed);
+            completedTargetRef.current = targetKey;
+            return;
+          }
+        }
         const handoffKey = `${POSTER_HANDOFF_KEY}.manual`;
         const handoff = code ? null : window.sessionStorage.getItem(handoffKey);
         if (!code && !handoff) {
+          callbacks.current.consumePendingPosterResume?.(targetKey);
+          callbacks.current.onPosterTargetCleared?.();
           if (!controller.signal.aborted && mountedRef.current && activeRestoreIdRef.current === restoreId) {
             completedTargetRef.current = targetKey;
             setReady(true);
           }
           return;
         }
+        callbacks.current.consumePendingPosterResume?.(targetKey);
         const { readPosterFile } = await import("@/schedule-poster-document");
         if (controller.signal.aborted || !mountedRef.current || activeRestoreIdRef.current !== restoreId) return;
         if (code) {
@@ -194,6 +266,7 @@ export function ManualScheduleRoute() {
         }
       } catch (e) {
         if (controller.signal.aborted || !mountedRef.current || activeRestoreIdRef.current !== restoreId) return;
+        callbacks.current.onPosterTargetCleared?.();
         completedTargetRef.current = targetKey;
         setError(e instanceof Error ? e.message : "@manual:loadFailed");
       } finally {
@@ -209,7 +282,7 @@ export function ManualScheduleRoute() {
       activeImportIdRef.current += 1;
       if (restoreAbortRef.current === controller) restoreAbortRef.current = null;
     };
-  }, [clearPosterWorkingCopy, code, manual.restorationReady]);
+  }, [applyResumedPoster, clearPosterWorkingCopy, code, manual.restorationReady]);
   const activePosterLayout = poster
     ? (manual.posterWorkingLayout ?? posterLayout ?? poster.layout)
     : manual.layout;
@@ -263,6 +336,7 @@ export function ManualScheduleRoute() {
   return <>
     {error ? <p role="alert" className="mb-3 text-sm text-destructive">{error === "@manual:invalidCode" ? rawText.text(rawLocale, "invalidCode") : error === "@manual:loadFailed" ? rawText.text(rawLocale, "loadFailed") : error}</p> : null}
     {poster ? <div className="mb-3 flex flex-wrap items-center gap-3 border-y py-2 text-xs text-muted-foreground"><span>{rawText.rich(rawLocale, "scheduleCopyUsesTheScheduleSTrainingLevelsWhich", { part1: richValue((poster.meta.title)) })}</span><Button size="sm" variant="ghost" onClick={() => {
+      manual.onExitPosterWorkingCopy?.();
       clearPosterWorkingCopy();
       window.location.href = "/manual";
     }}>{rawText.text(rawLocale, "backToPersonalDraft")}</Button></div> : null}
@@ -281,31 +355,33 @@ export function ManualScheduleRoute() {
             fiammettaEnabled: activePosterFiammettaEnabled,
             onImportedLayoutChange: (nextLayout) => {
               const cloned = structuredClone(nextLayout);
-              invalidateManualEvaluation(posterEvalGuardRef.current);
+              invalidatePosterEval();
               setPosterLayout(cloned);
               manual.onPosterWorkingLayoutChange?.(cloned);
             },
             onShiftDurationsChange: (durations) => {
-              invalidateManualEvaluation(posterEvalGuardRef.current);
+              invalidatePosterEval();
               setPosterShiftDurations(durations);
               manual.onPosterWorkingShiftDurationsChange?.(durations);
             },
             onShiftStartTimeChange: (startTime) => {
+              invalidatePosterEval();
               setPosterShiftStartTime(startTime);
               manual.onPosterWorkingShiftStartTimeChange?.(startTime);
             },
             onScheduleModeChange: (mode) => {
+              invalidatePosterEval();
               setPosterScheduleMode(mode);
               manual.onPosterWorkingScheduleModeChange?.(mode);
             },
             onFiammettaEnabledChange: (enabled) => {
-              invalidateManualEvaluation(posterEvalGuardRef.current);
+              invalidatePosterEval();
               setPosterFiammettaEnabled(enabled);
               manual.onPosterWorkingFiammettaEnabledChange?.(enabled);
             },
             onDraftChange: (nextDraft) => {
               if (posterLastDraftRef.current !== null && !manualScheduleDraftContentEqual(posterLastDraftRef.current, nextDraft)) {
-                invalidateManualEvaluation(posterEvalGuardRef.current);
+                invalidatePosterEval();
               }
               posterLastDraftRef.current = nextDraft;
               manual.onPosterWorkingDraftChange?.(nextDraft);
@@ -334,6 +410,7 @@ export function ManualScheduleRoute() {
               } finally {
                 if (
                   posterEvalGuardRef.current.latestSeq === token.seq
+                  && posterEvalGuardRef.current.version === token.version
                   && posterEvalGuardRef.current.contextRevision === token.contextRevision
                   && (token.externalRevision === undefined || posterEvalGuardRef.current.getExternalRevision?.() === token.externalRevision)
                 ) {
@@ -358,6 +435,7 @@ export function ManualScheduleRoute() {
               } finally {
                 if (
                   posterEvalGuardRef.current.latestSeq === token.seq
+                  && posterEvalGuardRef.current.version === token.version
                   && posterEvalGuardRef.current.contextRevision === token.contextRevision
                   && (token.externalRevision === undefined || posterEvalGuardRef.current.getExternalRevision?.() === token.externalRevision)
                 ) {

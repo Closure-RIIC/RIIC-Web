@@ -129,6 +129,7 @@ export interface ManualSchedulePageProps {
   persistDraft?: boolean;
   initialPosterDocument?: SchedulePosterDocument | null;
   onImportPoster?: (document: SchedulePosterDocument) => void;
+  onPosterWorkingDocumentChange?: (document: SchedulePosterDocument | null) => void;
   onPosterWorkingBoxChange?: (operators: OperBoxEntry[] | null) => void;
   posterWorkingLayout?: BaseBlueprint | null;
   onPosterWorkingLayoutChange?: (layout: BaseBlueprint | null) => void;
@@ -142,6 +143,22 @@ export interface ManualSchedulePageProps {
   onPosterWorkingScheduleModeChange?: (mode: ManualScheduleMode | null) => void;
   posterWorkingFiammettaEnabled?: boolean | null;
   onPosterWorkingFiammettaEnabledChange?: (enabled: boolean | null) => void;
+  peekPendingPosterResume?: (targetKey: string) => boolean;
+  consumePendingPosterResume?: (targetKey: string) => {
+    returnHref: string;
+    targetKey: string;
+    document: SchedulePosterDocument;
+    box: OperBoxEntry[];
+    layout: BaseBlueprint;
+    draft: ManualScheduleDraft;
+    shiftDurations: number[];
+    shiftStartTime: string;
+    scheduleMode: ManualScheduleMode;
+    fiammettaEnabled: boolean;
+  } | null;
+  onPosterTargetSwitched?: (nextTargetKey: string) => void;
+  onPosterTargetCleared?: () => void;
+  onExitPosterWorkingCopy?: () => void;
   layout: BaseBlueprint;
   operbox: OperBoxEntry[] | null;
   /** R4.2 个人 Box 继承预留接入口（合流树负责最终连线）。 */
