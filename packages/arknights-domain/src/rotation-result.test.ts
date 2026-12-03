@@ -720,6 +720,58 @@ test("isValidRotationTimingOutput enforces live rotation.profile contract, separ
     },
   }), false);
 
+  // 2b. 精确请求命名预设或响应声明命名预设时，实际 shifts 与 auto_rotation.timing 同样禁止 1e-6 偏移
+  assert.equal(isValidRotationTimingOutput({
+    requested: "main_backup_12_12",
+    rotation: {
+      profile: "main_backup_12_12",
+      shifts: [{ index: 0, duration_hours: 12.0000005 }, { index: 1, duration_hours: 12 }],
+    },
+  }), false);
+  assert.equal(isValidRotationTimingOutput({
+    requested: { topology: "main_backup", shift_hours: [12, 12] },
+    rotation: {
+      profile: "main_backup_12_12",
+      shifts: [{ index: 0, duration_hours: 12.0000005 }, { index: 1, duration_hours: 12 }],
+    },
+  }), false);
+  assert.equal(isValidRotationTimingOutput({
+    requested: { topology: "main_backup", shift_hours: [12, 12] },
+    rotation: {
+      profile: "generic_main_backup",
+      shifts: [{ index: 0, duration_hours: 12.0000005 }, { index: 1, duration_hours: 12 }],
+    },
+  }), true);
+  assert.equal(isValidRotationTimingOutput({
+    requested: "abc_12_6_6",
+    rotation: {
+      profile: "abc_12_6_6",
+      shifts: [
+        { index: 0, duration_hours: 12.0000005 },
+        { index: 1, duration_hours: 6 },
+        { index: 2, duration_hours: 6 },
+      ],
+    },
+  }), false);
+  assert.equal(isValidRotationTimingOutput({
+    requested: "auto",
+    rotation: {
+      profile: "main_backup_24_24",
+      rotation_mode: "auto_rotation",
+      auto_rotation: { mode: "auto_rotation", timing: { shift_hours: [24.0000005, 24] }, rooms: [] },
+      shifts: [{ index: 0, duration_hours: 24 }, { index: 1, duration_hours: 24 }],
+    },
+  }), false);
+  assert.equal(isValidRotationTimingOutput({
+    requested: { topology: "auto", shift_hours: [24, 24] },
+    rotation: {
+      profile: "main_backup_24_24",
+      rotation_mode: "auto_rotation",
+      auto_rotation: { mode: "auto_rotation", timing: { shift_hours: [24.0000005, 24] }, rooms: [] },
+      shifts: [{ index: 0, duration_hours: 24.0000005 }, { index: 1, duration_hours: 24 }],
+    },
+  }), false);
+
   // 3. 显式非法 duration_hours（0 / null / -1 / "12" / NaN）不得被静默修复
   for (const invalidDuration of [0, -1, null, "12", Number.NaN]) {
     const invalidShifts = [

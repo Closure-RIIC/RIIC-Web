@@ -814,11 +814,67 @@ test("legacy V4 sessions without rotationSelection migrate idempotently across t
     const first = loadPersistedSession(storage, now);
     assert.ok(first?.result);
     assert.equal(first.rotationSelection, undefined);
+    assert.equal("inferredShiftDurations" in first.result, false);
     assert.equal(first.result.diagnosticId, `legacy-${scenario.name}`);
     assert.deepEqual(first.result.rotation.shifts.map((shift) => shift.duration_hours), scenario.expectedDisplayDurations);
     const second = loadPersistedSession(storage, now);
     assert.equal(second?.rotationSelection, undefined);
     assert.deepEqual(second, first);
+  }
+
+  // 3b-v5. 原生 V5（无 rotationSelection、generic_main_backup、完整原始 [16, 8] + 2 份 MAA）加载后仍应重建 custom_zb_16_8；
+  //        但存在显式 rotationSelection 时仍保持严格校验（不匹配时长或缺失时长仍清空 result）
+  {
+    const storage = new MemoryStorage();
+    const nativeV5Result = structuredClone(resultWithShifts(2, "generic_main_backup")) as unknown as Record<string, unknown>;
+    nativeV5Result.diagnosticId = "native-v5-16-8";
+    ((nativeV5Result.rotation as Record<string, unknown>).shifts as Array<Record<string, unknown>>)[0]!.duration_hours = 16;
+    ((nativeV5Result.rotation as Record<string, unknown>).shifts as Array<Record<string, unknown>>)[1]!.duration_hours = 8;
+    storage.setItem(SESSION_KEY_V5, JSON.stringify({
+      version: 5,
+      savedAt: new Date(now).toISOString(),
+      expiresAt: new Date(now + SESSION_TTL_MS).toISOString(),
+      presetLabel: "243",
+      layout,
+      operbox,
+      sourceName: "示例",
+      boxSource: "sample",
+      layoutDirty: false,
+      layoutSource: "local",
+      localLayoutBackup: null,
+      rotationProfile: "abc_12_6_6",
+      result: nativeV5Result,
+      activeShift: 0,
+    }));
+
+    const first = loadPersistedSession(storage, now);
+    assert.equal(first?.rotationSelection, "custom_zb_16_8");
+    assert.equal(first?.inferredShiftDurations, undefined);
+    assert.equal(first?.result?.diagnosticId, "native-v5-16-8");
+    assert.deepEqual(first?.result?.rotation.shifts.map((shift) => shift.duration_hours), [16, 8]);
+    assert.deepEqual(loadPersistedSession(storage, now), first);
+
+    const strictMismatchStorage = new MemoryStorage();
+    strictMismatchStorage.setItem(SESSION_KEY_V5, JSON.stringify({
+      version: 5,
+      savedAt: new Date(now).toISOString(),
+      expiresAt: new Date(now + SESSION_TTL_MS).toISOString(),
+      presetLabel: "243",
+      layout,
+      operbox,
+      sourceName: "示例",
+      boxSource: "sample",
+      layoutDirty: false,
+      layoutSource: "local",
+      localLayoutBackup: null,
+      rotationProfile: "abc_12_6_6",
+      rotationSelection: "custom_zb_18_6",
+      result: nativeV5Result,
+      activeShift: 0,
+    }));
+    const strictRestored = loadPersistedSession(strictMismatchStorage, now);
+    assert.equal(strictRestored?.rotationSelection, "custom_zb_18_6");
+    assert.equal(strictRestored?.result, null);
   }
 
   // 3c. 对比正例：原始班次明确携带 [18, 6] 的旧 generic_main_backup 会话仍推导出 custom_zb_18_6 且两次读取相等

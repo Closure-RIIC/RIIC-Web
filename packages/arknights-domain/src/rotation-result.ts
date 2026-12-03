@@ -116,6 +116,15 @@ function exactShiftHoursMatch(actual: unknown, expected: readonly number[]): boo
   return expected.every((hour, index) => actual[index] === hour);
 }
 
+function isNamedTimedPreset(profile: RotationProfile | null | undefined): boolean {
+  return Boolean(
+    profile
+    && profile !== "auto"
+    && profile !== "generic_main_backup"
+    && profile !== "generic_abc",
+  );
+}
+
 export function hasExplicitInvalidShiftDuration(shifts: unknown): boolean {
   if (!Array.isArray(shifts)) return false;
   return shifts.some((shift) => {
@@ -296,15 +305,19 @@ export function isValidRotationTimingOutput(input: {
     return false;
   }
   if (expectedShiftHours) {
+    const resolvedProfile = resolveRawRotationProfile(rotation, profile);
+    const compareShiftHours = isNamedTimedPreset(expectedProfile) || isNamedTimedPreset(resolvedProfile)
+      ? exactShiftHoursMatch
+      : shiftHoursMatch;
     if (rotation.auto_rotation !== undefined && rotation.auto_rotation !== null) {
       const autoTiming = isObject(rotation.auto_rotation) && isObject(rotation.auto_rotation.timing)
         ? rotation.auto_rotation.timing.shift_hours
         : undefined;
-      if (!shiftHoursMatch(autoTiming, expectedShiftHours)) {
+      if (!compareShiftHours(autoTiming, expectedShiftHours)) {
         return false;
       }
     }
-    if (!shiftHoursMatch(shiftDurations, expectedShiftHours)) {
+    if (!compareShiftHours(shiftDurations, expectedShiftHours)) {
       return false;
     }
   }

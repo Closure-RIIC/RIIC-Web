@@ -571,6 +571,44 @@ test("named timed presets strictly validate per-shift duration_hours against pre
       { topology: "main_backup", shift_hours: [12.0000005, 12] },
     ),
   );
+
+  // 精确请求命名预设 main_backup_12_12 时，响应即使保留 profile: "main_backup_12_12"，实际班时 [12.0000005, 12] 也必须被拒收
+  assert.throws(
+    () =>
+      assertCompleteSolverOutput(
+        makeValidPayload({
+          profile: "main_backup_12_12",
+          shifts: [
+            { index: 0, duration_hours: 12.0000005 },
+            { index: 1, duration_hours: 12 },
+          ],
+        }),
+        "main_backup_12_12",
+      ),
+    /incomplete or mismatched rotation/,
+  );
+
+  // 响应声明 main_backup_24_24 时，auto_rotation.timing.shift_hours 存在 1e-6 偏差同样必须被拒收
+  assert.throws(
+    () =>
+      assertCompleteSolverOutput(
+        makeValidPayload(
+          {
+            profile: "main_backup_24_24",
+            rotation_mode: "auto_rotation",
+            auto_rotation: { mode: "auto_rotation", timing: { shift_hours: [24.0000005, 24] }, rooms: [] },
+            shifts: [
+              { index: 0, duration_hours: 24 },
+              { index: 1, duration_hours: 24 },
+            ],
+          },
+          2,
+          { rotation_mode: "auto_rotation" },
+        ),
+        "auto",
+      ),
+    /incomplete or mismatched rotation/,
+  );
 });
 
 test("assertValidManualEvaluateResponse, assertValidMoodSimulateResponse, and assertCompleteSolverOutput fail closed on unknown facility or mood event enum", () => {

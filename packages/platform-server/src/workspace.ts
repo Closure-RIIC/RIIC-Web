@@ -237,10 +237,11 @@ async function storeSavedPlan(
       : null;
     const normalizedSha = normalized ? publicPlanSha256(normalized) : null;
     const resultMatchesStored = Boolean(
-      normalizedSha
+      storedReprojectedPersisted
+      && normalizedSha
       && (
         (storedResult && normalizedSha === publicPlanSha256(storedResult))
-        || (storedReprojectedPersisted && normalizedSha === publicPlanSha256(storedReprojectedPersisted))
+        || normalizedSha === publicPlanSha256(storedReprojectedPersisted)
       ),
     );
     const activeBinding = activeOperboxBinding(

@@ -1721,4 +1721,140 @@ test("workspace PUT rejects explicit invalid shift durations without advancing r
   } finally {
     await db.delete(schema.user).where(eq(schema.user.id, autoMissingDurUserId));
   }
+
+  // 3. 历史旧附件自身无法通过严格投影（如仅 rotation.profile 为未知字符串而 profile.rotation_profile 合法为 abc_12_6_6）：
+  //    GET 报 AIC-SYS-5000，客户端回写合法归一化副本时 PUT 必须拒收且不推进 revision 或改写 currentSavedPlanId
+  const invalidStoredProfileUserId = `ws-invalid-stored-profile-${randomUUID()}`;
+  await db.insert(schema.user).values({
+    id: invalidStoredProfileUserId,
+    name: "Invalid Stored Profile",
+    email: `${invalidStoredProfileUserId}@example.test`,
+    emailVerified: true,
+  });
+  try {
+    await acceptAccountDataConsent(invalidStoredProfileUserId, {
+      termsAccepted: true,
+      privacyAccepted: true,
+      termsVersion: TERMS_VERSION,
+      privacyVersion: PRIVACY_VERSION,
+    });
+    const operboxContentHmac = planOperboxContentHmac({ userId: invalidStoredProfileUserId, operbox, masterKey: activeKey });
+    const snapshotId = randomUUID();
+    await db.insert(schema.operboxSnapshot).values({
+      id: snapshotId,
+      userId: invalidStoredProfileUserId,
+      sourceType: "maa",
+      ...encryptOperboxSnapshot({ userId: invalidStoredProfileUserId, snapshotId, plaintext: JSON.stringify(operbox), activeVersion, masterKey: activeKey }),
+      createdAt: now,
+      expiresAt,
+    });
+    const state = {
+      presetLabel: "243",
+      layout,
+      sourceName: "未知存档profile",
+      boxSource: "maa",
+      layoutDirty: false,
+      layoutSource: "local",
+      localLayoutBackup: null,
+      rotationProfile: "abc_12_6_6",
+      fiammettaEnabled: false,
+      activeShift: 0,
+    };
+    const calculationContext = {
+      presetLabel: "243",
+      layout,
+      rotationProfile: "abc_12_6_6",
+      fiammettaEnabled: false,
+    };
+    const invalidProfileSavedId = randomUUID();
+    const invalidProfileDiagId = randomUUID();
+    const legacyUnknownRotationProfileResult = {
+      diagnosticId: invalidProfileDiagId,
+      durationMs: 25,
+      profile: {
+        schema_version: 4,
+        rotation_profile: "abc_12_6_6",
+        layout_label: "243",
+        operbox_label: "未知存档profile",
+        baseline_label: "产品推荐基准",
+        summary: { owned: 1, tier_up_owned: 1, trade_pool_ready: 1 },
+        domains: [],
+        rotation: {},
+        baseline_rotation: {},
+        actions: [],
+        flags: [],
+        narration_hints: [],
+      },
+      maa: {
+        title: "可露希尔基建终端 · 243",
+        plans: [
+          { name: "B1", rooms: { control: [{ operators: ["阿米娅"] }] } },
+          { name: "B2", rooms: { control: [{ operators: ["阿米娅"] }] } },
+          { name: "B3", rooms: { control: [{ operators: ["阿米娅"] }] } },
+        ],
+      },
+      rotation: {
+        profile: "unknown_profile",
+        shifts: [
+          { index: 0, duration_hours: 12, active_teams: [], resting_team: "", scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 0, weighted_manu: 0, weighted_power: 0 },
+          { index: 1, duration_hours: 6, active_teams: [], resting_team: "", scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 0, weighted_manu: 0, weighted_power: 0 },
+          { index: 2, duration_hours: 6, active_teams: [], resting_team: "", scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 0, weighted_manu: 0, weighted_power: 0 },
+        ],
+        daily: { trade: 0, manufacture: 0, power: 0 },
+      },
+    };
+    await db.insert(schema.savedPlan).values({
+      id: invalidProfileSavedId,
+      userId: invalidStoredProfileUserId,
+      diagnosticId: invalidProfileDiagId,
+      title: "243 · 未知存档profile",
+      publicResult: legacyUnknownRotationProfileResult,
+      calculationContext,
+      operboxContentHmac,
+      operboxHmacKeyVersion: activeVersion,
+      pinned: false,
+      createdAt: now,
+      updatedAt: now,
+      expiresAt,
+    });
+    await db.insert(schema.userWorkspace).values({
+      userId: invalidStoredProfileUserId,
+      currentRevision: 1,
+      state,
+      operboxSnapshotId: snapshotId,
+      currentSavedPlanId: invalidProfileSavedId,
+      createdAt: now,
+      updatedAt: now,
+      syncedAt: now,
+    });
+
+    await assert.rejects(getWorkspace(invalidStoredProfileUserId), { code: "AIC-SYS-5000" });
+
+    const validNormalizedCopy = normalizePersistedPlanData(legacyUnknownRotationProfileResult, "abc_12_6_6");
+    assert.ok(validNormalizedCopy);
+    assert.equal(validNormalizedCopy.rotation.profile, "abc_12_6_6");
+
+    await assert.rejects(
+      putWorkspace(invalidStoredProfileUserId, {
+        baseRevision: 1,
+        state: { ...state, sourceName: "尝试用归一化副本覆盖" },
+        operbox,
+        result: validNormalizedCopy,
+      }),
+      { code: "AIC-DATA-8003" },
+    );
+
+    const [wsRow] = await db.select({
+      currentRevision: schema.userWorkspace.currentRevision,
+      currentSavedPlanId: schema.userWorkspace.currentSavedPlanId,
+      state: schema.userWorkspace.state,
+    })
+      .from(schema.userWorkspace)
+      .where(eq(schema.userWorkspace.userId, invalidStoredProfileUserId));
+    assert.equal(wsRow?.currentRevision, 1);
+    assert.equal(wsRow?.currentSavedPlanId, invalidProfileSavedId);
+    assert.equal(wsRow?.state?.sourceName, "未知存档profile");
+  } finally {
+    await db.delete(schema.user).where(eq(schema.user.id, invalidStoredProfileUserId));
+  }
 });

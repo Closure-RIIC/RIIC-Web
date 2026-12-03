@@ -52,6 +52,8 @@ export interface PersistedSessionV5 {
   rotationProfile: RotationProfile;
   /** 换班方式的字符串 key：named profile 或 custom_zb_16_8 一类的编码。 */
   rotationSelection?: string;
+  /** 历史会话缺失部分班次时长并由兼容逻辑补全时置为 true，防止二次读取把补全值误升级为显式 rotationSelection。 */
+  inferredShiftDurations?: boolean;
   /** 自定义二/三班时长，仅当 rotationSelection 为 "custom" 时生效。 */
   customRotation?: CustomRotation;
   fiammettaEnabled?: boolean;
@@ -356,8 +358,20 @@ function normalizeSession(value: unknown, now: number): PersistedSessionV5 | nul
       explicitSelection ?? rotationProfile,
       explicitSelection !== undefined ? { requestedRotation: explicitSelection } : {},
     );
+  const rawHours = rawShiftDurationsFromResult(value.result);
+  const hasCompleteRawDurations = Boolean(
+    rawHours
+    && isPositiveFiniteHours(rawHours, rawHours.length),
+  );
+  const inferredShiftDurations = Boolean(
+    explicitSelection === undefined
+    && result
+    && (value.inferredShiftDurations === true || !hasCompleteRawDurations),
+  );
   const rotationSelection = explicitSelection
-    ?? (value.version !== 5 && result ? deriveSelectionFromValidResult(result, rotationProfile, value.result) : undefined);
+    ?? (result && !inferredShiftDurations
+      ? deriveSelectionFromValidResult(result, rotationProfile, value.result)
+      : undefined);
   const layoutDirty = Boolean(value.layoutDirty);
   return {
     version: 5,
@@ -382,6 +396,7 @@ function normalizeSession(value: unknown, now: number): PersistedSessionV5 | nul
     localLayoutBackup: localLayoutBackup ? structuredClone(localLayoutBackup) : null,
     rotationProfile,
     ...(rotationSelection !== undefined ? { rotationSelection } : {}),
+    ...(inferredShiftDurations ? { inferredShiftDurations: true } : {}),
     customRotation,
     fiammettaEnabled: Boolean(value.fiammettaEnabled),
     result,
@@ -453,13 +468,25 @@ export function persistSession(
       fallbackRotation,
       hasExplicitSelection ? { requestedRotation: fallbackRotation } : {},
     );
+  const { inferredShiftDurations: inputInferred, ...restInput } = input;
+  const rawHours = rawShiftDurationsFromResult(input.result);
+  const hasCompleteRawDurations = Boolean(
+    rawHours
+    && isPositiveFiniteHours(rawHours, rawHours.length),
+  );
+  const inferredShiftDurations = Boolean(
+    !hasExplicitSelection
+    && result
+    && (inputInferred === true || !hasCompleteRawDurations),
+  );
   const value: PersistedSessionV5 = {
-    ...input,
+    ...restInput,
     localLayoutBackup: input.localLayoutBackup ? structuredClone(input.localLayoutBackup) : null,
     sourceName: input.boxSource === "skland" ? SKLAND_SOURCE_NAME : input.sourceName,
     version: 5,
     savedAt: new Date(now).toISOString(),
     expiresAt: new Date(now + SESSION_TTL_MS).toISOString(),
+    ...(inferredShiftDurations ? { inferredShiftDurations: true } : {}),
     result,
     activeShift: clampActiveShift(input.activeShift, result),
   };
