@@ -14,7 +14,7 @@ The wish page uses Long Cang and ZCOOL QingKe HuangYou from the `zhe-pian-da-di-
 
 ## arkntools data and building-skill assets
 
-Operator metadata, building-skill icons, and the generated presentation catalogs under the following paths come from the public [`arkntools/arknights-toolbox-data`](https://github.com/arkntools/arknights-toolbox-data) repository:
+Operator metadata, building-skill icons, and the generated presentation catalogs under the following paths come from the public [`arkntools/arknights-toolbox-data`](https://gitlab.com/arkntools/arknights-toolbox-data) repository:
 
 - `apps/arknights/public/images/building-skills`
 - `packages/arknights-domain/src/generated/arkntools`
@@ -57,7 +57,7 @@ The `Sync arkntools assets` GitHub Actions workflow performs shallow sparse chec
 For a local, explicitly reviewed update:
 
 ```powershell
-git clone --depth 1 --filter=blob:none --sparse https://github.com/arkntools/arknights-toolbox-data.git .tmp/arkntools-data
+git clone --depth 1 --filter=blob:none --sparse https://gitlab.com/arkntools/arknights-toolbox-data.git .tmp/arkntools-data
 git -C .tmp/arkntools-data sparse-checkout set --no-cone /assets/data/character.json /assets/data/building.json /assets/locales/cn/character.json /assets/locales/cn/building.json /assets/locales/cn/term.json /assets/img/building_skill /LICENSE /package.json
 git clone --depth 1 --filter=blob:none --sparse https://github.com/yuanyan3060/ArknightsGameResource.git .tmp/arknights-game-resource
 git -C .tmp/arknights-game-resource sparse-checkout set --no-cone /avatar/char_*.png
