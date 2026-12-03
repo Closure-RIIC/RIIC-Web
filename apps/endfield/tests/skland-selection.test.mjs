@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  applyRecoveryAuthError,
   classifyDirectSyncError,
   classifyRecoveryError,
   createSavedSelection,
@@ -375,4 +376,23 @@ test("recovery chain clears entire website session on mid-flow 401 AIC-AUTH-2008
   assert.equal(emptyAccounts.state.activeSelected, "");
   assert.equal(emptyAccounts.state.saved, null);
   assert.equal(emptyAccounts.state.loginOpen, true);
+});
+
+test("disconnect 401 applies recovery auth error handling for both account-scoped and session-scoped failures", () => {
+  const accountExpired = createHarness();
+  const signal = new AbortController().signal;
+  applyRecoveryAuthError(accountExpired.ctrl, "acct-b", new FakeSklandError(401, "AIC-AUTH-2001"), signal);
+  assert.equal(accountExpired.state.snapshot, null);
+  assert.deepEqual(accountExpired.state.roles, []);
+  assert.equal(accountExpired.state.activeSelected, "");
+  assert.equal(accountExpired.state.saved, null);
+  assert.equal(accountExpired.state.owner, "owner-1");
+
+  const sessionExpired = createHarness();
+  applyRecoveryAuthError(sessionExpired.ctrl, "acct-b", new FakeSklandError(401, "AIC-AUTH-2008"), signal);
+  assert.equal(sessionExpired.state.owner, "");
+  assert.deepEqual(sessionExpired.state.accounts, []);
+  assert.equal(sessionExpired.state.activeAccountId, "");
+  assert.equal(sessionExpired.state.snapshot, null);
+  assert.equal(sessionExpired.state.saved, null);
 });

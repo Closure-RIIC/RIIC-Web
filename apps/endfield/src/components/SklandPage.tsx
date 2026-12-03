@@ -232,7 +232,12 @@ export function SklandPage() {
               const targetAccountId = activeAccountId.current;
               if (!targetAccountId) return;
               clearData(true); void perform(async signal => {
-                await api("disconnect", signal, { accountId: targetAccountId });
+                try {
+                  await api("disconnect", signal, { accountId: targetAccountId });
+                } catch (cause) {
+                  applyRecoveryAuthError(recoveryController, targetAccountId, cause, signal);
+                  throw cause;
+                }
                 if (signal.aborted) return;
                 const saved = savedSelection();
                 const { clearSaved } = removeDisconnectedAccount([], targetAccountId, saved);

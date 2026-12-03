@@ -44,6 +44,7 @@ import { SkeletonSuspense } from "@/components/ui/skeleton-swap";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { downloadJson } from "@/download";
 import type { SchedulePosterDocument } from "@/schedule-poster-document";
+import { assignPosterDormOperator } from "@/schedule-poster-dorm";
 import { defaultPosterOperator, posterOperators } from "@/schedule-poster-operators";
 import { POSTER_STORAGE_KEY } from "@/schedule-poster-storage";
 import type { PosterTarget } from "@/components/schedule-poster/SchedulePoster";
@@ -213,7 +214,7 @@ export interface ManualSchedulePageProps {
 }
 
 type PickerTarget =
-  | { kind: "slot"; roomId: string; slotIndex: number }
+  | { kind: "slot"; roomId: string; slotIndex: number; posterDormSlot?: number }
   | { kind: "poster-hanger"; shift: number }
   | { kind: "fiammetta" };
 
@@ -927,34 +928,75 @@ export function ManualSchedulePage({
       setPicker(null);
       return;
     }
-    const result = assignManualOperator({
-      draft,
-      layout,
-      shiftIndex: activeShift,
-      roomId: picker.roomId,
-      slotIndex: picker.slotIndex,
-      operator,
-    });
+    const isPosterDormSlot = picker.posterDormSlot !== undefined;
+    const legacyHanger = posterSettings?.presentation.dormHangerOperators[activeShift] ?? null;
+    const result = isPosterDormSlot
+      ? assignPosterDormOperator({
+          layout,
+          draft,
+          shiftIndex: activeShift,
+          posterSlot: picker.posterDormSlot!,
+          operator,
+          legacyHanger,
+        })
+      : assignManualOperator({
+          draft,
+          layout,
+          shiftIndex: activeShift,
+          roomId: picker.roomId,
+          slotIndex: picker.slotIndex,
+          operator,
+        });
     if (result.conflict && operator) {
       setPendingMove({ operator, target: picker, conflict: result.conflict });
       setPicker(null);
       return;
     }
     setDraft(result.draft);
+    if (isPosterDormSlot && legacyHanger) {
+      setPosterSettings((current) => {
+        if (!current?.presentation.dormHangerOperators[activeShift]) return current;
+        const dormHangerOperators = [...current.presentation.dormHangerOperators];
+        dormHangerOperators[activeShift] = null;
+        return { ...current, presentation: { ...current.presentation, dormHangerOperators } };
+      });
+    }
     setPicker(null);
   }
 
   function confirmMove() {
     if (!pendingMove) return;
-    setDraft((current) => assignManualOperator({
-      draft: current,
-      layout,
-      shiftIndex: activeShift,
-      roomId: pendingMove.target.roomId,
-      slotIndex: pendingMove.target.slotIndex,
-      operator: pendingMove.operator,
-      moveExisting: true,
-    }).draft);
+    const isPosterDormSlot = pendingMove.target.posterDormSlot !== undefined;
+    const legacyHanger = posterSettings?.presentation.dormHangerOperators[activeShift] ?? null;
+    setDraft((current) => (
+      isPosterDormSlot
+        ? assignPosterDormOperator({
+            layout,
+            draft: current,
+            shiftIndex: activeShift,
+            posterSlot: pendingMove.target.posterDormSlot!,
+            operator: pendingMove.operator,
+            legacyHanger,
+            moveExisting: true,
+          })
+        : assignManualOperator({
+            draft: current,
+            layout,
+            shiftIndex: activeShift,
+            roomId: pendingMove.target.roomId,
+            slotIndex: pendingMove.target.slotIndex,
+            operator: pendingMove.operator,
+            moveExisting: true,
+          })
+    ).draft);
+    if (isPosterDormSlot && legacyHanger) {
+      setPosterSettings((current) => {
+        if (!current?.presentation.dormHangerOperators[activeShift]) return current;
+        const dormHangerOperators = [...current.presentation.dormHangerOperators];
+        dormHangerOperators[activeShift] = null;
+        return { ...current, presentation: { ...current.presentation, dormHangerOperators } };
+      });
+    }
     setPendingMove(null);
   }
 
@@ -1102,7 +1144,12 @@ export function ManualSchedulePage({
       return;
     }
     setActiveShift(target.shift);
-    setPicker({ kind: "slot", roomId: target.roomId, slotIndex: target.slot ?? 0 });
+    setPicker({
+      kind: "slot",
+      roomId: target.roomId,
+      slotIndex: target.slot ?? 0,
+      ...(target.posterDormSlot !== undefined ? { posterDormSlot: target.posterDormSlot } : {}),
+    });
   }
   const calculationAuthPending = Boolean(authPending || authenticated === undefined);
   const evalSeqRef = useRef(0);

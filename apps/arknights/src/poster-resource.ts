@@ -68,9 +68,12 @@ function waitWithSignal(ms: number, signal?: AbortSignal | null): Promise<void> 
 
 function sanitizeServerMessage(raw: unknown): string | undefined {
   if (typeof raw !== "string") return undefined;
-  const normalized = raw
-    .replace(/\r\n?/g, "\n")
-    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, "")
+  const normalized = Array.from(raw.replace(/\r\n?/g, "\n"))
+    .filter((ch) => {
+      const code = ch.charCodeAt(0);
+      return code === 9 || code === 10 || (code >= 32 && code !== 127);
+    })
+    .join("")
     .trim();
   if (!normalized) return undefined;
   return normalized.length > MAX_SERVER_ERROR_MESSAGE_LENGTH

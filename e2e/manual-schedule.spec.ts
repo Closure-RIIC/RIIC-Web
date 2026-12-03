@@ -1010,3 +1010,60 @@ test("manual scheduling previews and imports an external MAA schedule file", asy
   await expect(setup.locator('[data-facility-group="trade"] [data-slot="setup-room-row"]').first().getByRole("button", { name: "开采协力" })).toHaveAttribute("aria-pressed", "true");
   await expect(setup.locator('[data-facility-group="factory"] [data-slot="setup-room-row"]').first().getByRole("button", { name: "作战记录" })).toHaveAttribute("aria-pressed", "true");
 });
+
+test("clearing poster dorm slot 0 preserves dorm occupants 7-20, autofill metadata, and dormLocks", async ({ page }) => {
+  await page.addInitScript(() => {
+    if (localStorage.getItem("arknights-infra-manual-schedule-v1")) return;
+    localStorage.setItem("arknights-infra-manual-schedule-v1", JSON.stringify({
+      version: 3,
+      scheduleMode: "sequential",
+      startTime: "08:00",
+      activeShift: 0,
+      fiammettaEnabled: false,
+      dormLocks: ["0:阿米娅", "0:凯尔希"],
+      shifts: [
+        {
+          durationHours: 12,
+          rooms: {
+            dorm_1: {
+              operators: ["阿米娅", "银灰", "能天使", "陈", "星熊"],
+              autofill: true,
+              autofillSlots: [2],
+            },
+            dorm_2: {
+              operators: ["赛雷娅", "凯尔希", "夜莺", "闪灵", "推王"],
+              autofill: true,
+              autofillSlots: [4],
+            },
+          },
+        },
+        { durationHours: 12, rooms: {} },
+      ],
+    }));
+  });
+  await page.goto("/manual?tab=poster");
+  const workbench = page.locator("[data-poster-workbench]");
+  const poster = workbench.locator("[data-schedule-poster]");
+  await expect(workbench).toBeVisible();
+  const dormCards = poster.locator('[data-poster-room="dorm_1"] [data-poster-shift="0"] .poster-member');
+  await expect(dormCards.first()).toContainText("阿米娅");
+  await dormCards.first().getByRole("button").click();
+  const picker = page.getByRole("dialog");
+  await picker.getByRole("button", { name: "清空槽位" }).click();
+  await expect.poll(() => page.evaluate(() => {
+    const saved = JSON.parse(localStorage.getItem("arknights-infra-manual-schedule-v1")!);
+    return {
+      dorm1Ops: saved.shifts[0].rooms.dorm_1.operators,
+      dorm1Autofill: saved.shifts[0].rooms.dorm_1.autofill,
+      dorm1AutofillSlots: saved.shifts[0].rooms.dorm_1.autofillSlots,
+      dorm2Ops: saved.shifts[0].rooms.dorm_2.operators,
+      dormLocks: saved.dormLocks,
+    };
+  })).toEqual({
+    dorm1Ops: [null, "银灰", "能天使", "陈", "星熊"],
+    dorm1Autofill: true,
+    dorm1AutofillSlots: [2],
+    dorm2Ops: ["赛雷娅", "凯尔希", "夜莺", "闪灵", "推王"],
+    dormLocks: ["0:阿米娅", "0:凯尔希"],
+  });
+});

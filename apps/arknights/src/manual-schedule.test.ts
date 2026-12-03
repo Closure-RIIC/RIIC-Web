@@ -10044,3 +10044,34 @@ test("R33 #4: unedited empty preceding skipped dorm without autofill_slots prese
   assert.ok(nonEmptyDorm0);
   assert.equal("candidates" in nonEmptyDorm0, false);
 });
+
+test("#830 & #822: single 24h timed MAA plan keeps 1 shift [24] and legacyMaaShiftHours parses Shift/本班 titles", () => {
+  const normalizedFullDay = normalizeMaaScheduleForManualImport(parseMaaScheduleText(JSON.stringify({
+    plans: [
+      { period: [["00:00", "23:59"]], rooms: { control: [{ operators: ["阿米娅"] }] } },
+    ],
+  })));
+  const fullDayDraft = createManualScheduleDraftFromCalculator({
+    layout,
+    maa: normalizedFullDay,
+    fallbackDurations: [12, 6, 6],
+    fiammettaEnabled: false,
+    preferMaaTiming: true,
+  });
+  assert.deepEqual(fullDayDraft.shifts.map(shift => shift.durationHours), [24]);
+
+  const legacyMaa = parseMaaScheduleText(JSON.stringify({
+    plans: [
+      { name: "Shift 1 · 16h", rooms: { control: [{ operators: ["阿米娅"] }] } },
+      { name: "第二班", description: "本班 8 小时", rooms: { control: [{ operators: ["凯尔希"] }] } },
+    ],
+  }));
+  const legacyDraft = createManualScheduleDraftFromCalculator({
+    layout,
+    maa: legacyMaa,
+    fallbackDurations: [],
+    fiammettaEnabled: false,
+    preferMaaTiming: true,
+  });
+  assert.deepEqual(legacyDraft.shifts.map(shift => shift.durationHours), [16, 8]);
+});

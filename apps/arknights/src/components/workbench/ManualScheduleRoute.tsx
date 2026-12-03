@@ -28,7 +28,8 @@ import {
   type ManualScheduleDraft,
   type ManualScheduleMode,
 } from "@/manual-schedule";
-import type { SchedulePosterDocument } from "@/schedule-poster-document";
+import { posterDraftForPersonalBox, type SchedulePosterDocument } from "@/schedule-poster-document";
+import { mergePosterOperatorsWithPersonalBox } from "@/schedule-poster-operators";
 import { POSTER_HANDOFF_KEY } from "@/schedule-poster-storage";
 import { DEFAULT_MANUAL_SHIFT_START_TIME } from "@/manual-schedule-config";
 import { useWorkbench } from "@/workbench-context";
@@ -399,15 +400,41 @@ export function ManualScheduleRoute() {
       setPosterResultState((current) => (current && current.contextKey !== posterEvalContextKey ? null : current));
     }
   }, [poster, posterEvalContextKey]);
+  function inheritPersonalBox() {
+    if (!poster || !manual.personalOperbox?.length) return;
+    const currentDraft = manual.posterWorkingDraft ?? posterLastDraftRef.current ?? poster.draft;
+    const sourceDoc: SchedulePosterDocument = {
+      ...poster,
+      layout: activePosterLayout,
+      draft: structuredClone(currentDraft),
+      efficiencyMode: activePosterEfficiencyMode,
+    };
+    const nextOperators = mergePosterOperatorsWithPersonalBox(sourceDoc, manual.personalOperbox);
+    const nextDraft = posterDraftForPersonalBox(sourceDoc, manual.personalOperbox, activePosterLayout);
+    const nextDocument: SchedulePosterDocument = {
+      ...sourceDoc,
+      operators: nextOperators,
+      draft: nextDraft,
+    };
+    invalidatePosterEval();
+    posterLastDraftRef.current = null;
+    setInitial(nextDraft);
+    setPosterResultState(null);
+    setPoster(nextDocument);
+    setRevision((value) => value + 1);
+    const shared = callbacks.current;
+    shared.onPosterWorkingDocumentChange?.(nextDocument);
+    shared.onPosterWorkingBoxChange?.(nextOperators);
+    shared.onPosterWorkingDraftChange?.(nextDraft);
+  }
   if (!ready) return <ManualScheduleLoading />;
   return <>
     {error ? <p role="alert" className="mb-3 text-sm text-destructive">{error === "@manual:invalidCode" ? rawText.text(rawLocale, "invalidCode") : error === "@manual:loadFailed" ? rawText.text(rawLocale, "loadFailed") : error}</p> : null}
-    {poster ? <div className="mb-3 flex flex-wrap items-center gap-3 border-y py-2 text-xs text-muted-foreground"><span>{rawText.rich(rawLocale, "scheduleCopyUsesTheScheduleSTrainingLevelsWhich", { part1: richValue((poster.meta.title)) })}</span><Button size="sm" variant="ghost" onClick={() => {
+    {poster ? <div className="mb-3 flex flex-wrap items-center gap-3 border-y py-2 text-xs text-muted-foreground"><span>{rawText.rich(rawLocale, "scheduleCopyUsesTheScheduleSTrainingLevelsWhich", { part1: richValue((poster.meta.title)) })}</span>{manual.personalOperbox?.length ? <Button size="sm" variant="outline" data-poster-inherit-personal-box onClick={inheritPersonalBox}>{rawText.text(rawLocale, "inheritPersonalBox")}</Button> : null}<Button size="sm" variant="ghost" onClick={() => {
       manual.onExitPosterWorkingCopy?.();
       clearPosterWorkingCopy();
       window.location.href = "/manual";
     }}>{rawText.text(rawLocale, "backToPersonalDraft")}</Button></div> : null}
-    {/* R4.2 integration hook: wt-web-integrate wires personalOperbox inheritance action onto poster/copied schedules here. */}
     <ManualSchedulePage
       key={revision}
       {...manual}
@@ -420,6 +447,7 @@ export function ManualScheduleRoute() {
             shiftStartTime: activePosterShiftStartTime,
             scheduleMode: activePosterScheduleMode,
             fiammettaEnabled: activePosterFiammettaEnabled,
+            onInheritPersonalBox: manual.personalOperbox?.length ? inheritPersonalBox : undefined,
             onImportedLayoutChange: (nextLayout) => {
               const cloned = structuredClone(nextLayout);
               invalidatePosterEval();

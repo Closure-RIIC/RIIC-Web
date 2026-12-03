@@ -311,3 +311,44 @@ test("dorm lock does not block Fiammetta mood swap", () => {
     assert.equal(at["阿米娅"], 24);
   }
 });
+
+test("#822: specified Fiammetta mode without a named target does not fall back to previous dorm occupant", () => {
+  const input = fiammettaLockInput("0:0:none");
+  input.draft.shifts = input.draft.shifts.map(shift => ({ ...shift, fiammettaTarget: null }));
+  const result = simulate(input);
+  assert.equal(result.events.some(event => event.kind === "entry"), false);
+  const at = pointAt(result, 12);
+  assert.equal(at["菲亚梅塔"], 24);
+});
+
+test("#830: engine accepts 24/36/48 hour cycles and rejects 64 hour cycles", () => {
+  const makeCycleInput = (durations: number[]): MoodSimulationInput => ({
+    layout: {
+      template: "243",
+      drone_cap: 200,
+      scenario: {},
+      rooms: [{ id: "dorm", kind: "dormitory", level: 5, dorm_beds: 5 }],
+    },
+    operbox: [{ id: "阿米娅", name: "阿米娅", own: true, elite: 2, level: 30, potential: 0, rarity: 5 }],
+    fiammettaEnabled: false,
+    settings: { ...defaultMoodSettings(), cycles: 1 },
+    draft: {
+      version: 3,
+      scheduleMode: "sequential",
+      externalOperatorNames: [],
+      startTime: "08:00",
+      activeShift: 0,
+      fiammettaEnabled: false,
+      shifts: durations.map(durationHours => ({
+        durationHours,
+        fiammettaTarget: null,
+        droneTargetRoomId: null,
+        rooms: { dorm: { operators: ["阿米娅"] } },
+      })),
+    },
+  });
+
+  assert.equal(simulate(makeCycleInput([12, 12, 12])).total, 36);
+  assert.equal(simulate(makeCycleInput([24, 24])).total, 48);
+  assert.throws(() => simulate(makeCycleInput([32, 32])), /24\/36\/48/);
+});

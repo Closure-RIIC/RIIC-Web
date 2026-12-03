@@ -9,7 +9,7 @@ import type RawMessages from "../../../messages/zh-CN/AK_Raw_components_schedule
 const rawText = createRawLocalizer<typeof RawMessages>("AK_Raw_components_schedule_poster_PosterWorkbench");
 
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Download, FileText, ImageDown, Link2, Upload, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -79,9 +79,11 @@ export default function PosterWorkbench({ document: doc, onChange, onImport, onS
   const exportAbortRef = useRef<AbortController | null>(null);
   const snapshotKey = JSON.stringify(posterSnapshot(doc));
   const latestDocKeyRef = useRef(snapshotKey);
-  latestDocKeyRef.current = snapshotKey;
   const latestShareOriginRef = useRef(shareOrigin);
-  latestShareOriginRef.current = shareOrigin;
+  useLayoutEffect(() => {
+    latestDocKeyRef.current = snapshotKey;
+    latestShareOriginRef.current = shareOrigin;
+  }, [shareOrigin, snapshotKey]);
   const validShare = share?.key === snapshotKey ? share : null;
   const supported = doc.draft.shifts.length >= 1 && doc.draft.shifts.length <= 4;
   useEffect(() => { setShareOrigin(window.location.origin); }, []);

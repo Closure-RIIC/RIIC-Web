@@ -675,6 +675,7 @@ test("buildMoodSimulateRequest expands dorm_locks across cycles and carries inpu
   assert.equal(req.input_version, "v1:42");
   assert.deepEqual(req.dorm_locks, ["0:0:夜莺", "1:0:夜莺"]);
   assert.deepEqual(req.fiammetta_rules?.["0"], { enabled: true, mode: "auto", wait: true });
+  assert.deepEqual(req.fiammetta_rules?.["1"], { enabled: false, mode: "specified", wait: false });
   assert.deepEqual(req.idle_rules?.["0:1:砾"], { enabled: false, dorm: "dorm_1" });
 });
 
@@ -1156,6 +1157,7 @@ test("ManualScheduleRoute & ManualSchedulePage isolate poster copies from person
                 || sub === "mood-view-store"
                 || sub === "workbench-context"
                 || sub === "schedule-poster-document"
+                || sub === "schedule-poster-dorm"
                 || sub === "schedule-poster-operators"
                 || sub === "schedule-poster-storage"
                 || sub === "api"
@@ -2084,10 +2086,12 @@ async function withWorkbenchAppHarness(
                 "workbench-context": "src/workbench-context.tsx",
                 "workbench-routes": "src/workbench-routes.ts",
                 "schedule-poster-document": "src/schedule-poster-document.ts",
+                "schedule-poster-dorm": "src/schedule-poster-dorm.ts",
                 "schedule-poster-model": "src/schedule-poster-model.ts",
                 "schedule-poster-operators": "src/schedule-poster-operators.ts",
                 "schedule-poster-storage": "src/schedule-poster-storage.ts",
                 "schedule-poster-text": "src/schedule-poster-text.ts",
+                "poster-resource": "src/poster-resource.ts",
                 "maa-import-export": "src/maa-import-export.ts",
                 "mower-plan": "src/mower-plan.ts",
                 "recycling-room": "src/recycling-room.ts",
@@ -2258,6 +2262,7 @@ async function withWorkbenchAppHarness(
                     export const downloadJson = (...args) => {
                       if (typeof globalThis.__TEST_DOWNLOAD_JSON__ === "function") return globalThis.__TEST_DOWNLOAD_JSON__(...args);
                     };
+                    export const downloadText = () => {};
                     export const copyText = () => {};
                   `,
                 };
@@ -2275,7 +2280,9 @@ async function withWorkbenchAppHarness(
                 return {
                   contents: `
                     export class ApiClientError extends Error { constructor(opts) { super(opts?.message || "err"); this.code = opts?.code || "ERR"; this.retryable = Boolean(opts?.retryable); } }
-                    export const computePlan = async () => { throw new Error("unused"); };
+                    export const computePlan = async (...args) => typeof globalThis.__TEST_COMPUTE_PLAN__ === "function"
+                      ? globalThis.__TEST_COMPUTE_PLAN__(...args)
+                      : (() => { throw new Error("unused"); })();
                     export const deleteAllSklandAccountData = async () => {};
                     export const deleteSklandAccount = async (...args) => typeof globalThis.__TEST_DELETE_SKLAND_ACCOUNT__ === "function"
                       ? globalThis.__TEST_DELETE_SKLAND_ACCOUNT__(...args)
@@ -3911,13 +3918,20 @@ function makePersonalCalcResult(diagnosticId = "calc-diag-1") {
           Fiammetta: { enable: false, target: "", order: "pre" },
           rooms: {},
         },
+        {
+          name: "第 3 班",
+          description: "",
+          Fiammetta: { enable: false, target: "", order: "pre" },
+          rooms: {},
+        },
       ],
     },
     rotation: {
       profile: "abc_12_6_6",
       shifts: [
         { index: 0, duration_hours: 12, rooms: [] },
-        { index: 1, duration_hours: 12, rooms: [] },
+        { index: 1, duration_hours: 6, rooms: [] },
+        { index: 2, duration_hours: 6, rooms: [] },
       ],
       warnings: [],
     },
@@ -6290,10 +6304,10 @@ test("navigating directly from /skland to /manual?code=Q invalidates in-flight r
     const codeQ = "2222bbbb0002";
     globalThis.fetch = (async (url: unknown) => {
       if (String(url).includes(`/api/schedule-posters?code=${codeP}`)) {
-        return { ok: true, json: async () => ({ document: docP }) } as Response;
+        return new Response(JSON.stringify({ document: docP }), { status: 200, headers: { "Content-Type": "application/json" } });
       }
       if (String(url).includes(`/api/schedule-posters?code=${codeQ}`)) {
-        return { ok: true, json: async () => ({ document: docQ }) } as Response;
+        return new Response(JSON.stringify({ document: docQ }), { status: 200, headers: { "Content-Type": "application/json" } });
       }
       throw new Error(`Unexpected fetch: ${String(url)}`);
     }) as typeof fetch;
@@ -6836,10 +6850,10 @@ test("direct navigation from /skland to /manual?code=Q blocks late role-switch a
     const codeQ = "bbbb22220002";
     globalThis.fetch = (async (url: unknown) => {
       if (String(url).includes(`/api/schedule-posters?code=${codeP}`)) {
-        return { ok: true, json: async () => ({ document: docP }) } as Response;
+        return new Response(JSON.stringify({ document: docP }), { status: 200, headers: { "Content-Type": "application/json" } });
       }
       if (String(url).includes(`/api/schedule-posters?code=${codeQ}`)) {
-        return { ok: true, json: async () => ({ document: docQ }) } as Response;
+        return new Response(JSON.stringify({ document: docQ }), { status: 200, headers: { "Content-Type": "application/json" } });
       }
       throw new Error(`Unexpected fetch: ${String(url)}`);
     }) as typeof fetch;
@@ -7186,10 +7200,10 @@ test("in-place poster document import on same URL rejects late skland role-switc
     const codeQ = "2222dddd0002";
     globalThis.fetch = (async (url: unknown) => {
       if (String(url).includes(`/api/schedule-posters?code=${codeP}`)) {
-        return { ok: true, json: async () => ({ document: docP }) } as Response;
+        return new Response(JSON.stringify({ document: docP }), { status: 200, headers: { "Content-Type": "application/json" } });
       }
       if (String(url).includes(`/api/schedule-posters?code=${codeQ}`)) {
-        return { ok: true, json: async () => ({ document: docQ }) } as Response;
+        return new Response(JSON.stringify({ document: docQ }), { status: 200, headers: { "Content-Type": "application/json" } });
       }
       throw new Error(`Unexpected fetch: ${String(url)}`);
     }) as typeof fetch;
@@ -8662,6 +8676,639 @@ test("R19 #3: ManualSchedulePage exportMaa renders localized MAA errors and non-
       }
     } finally {
       globalHooks.__TEST_DOWNLOAD_JSON__ = originalDownloadHook;
+    }
+  });
+});
+
+test("Wave 2 UI integrations: MoodSimulationPanel (#822/#830), ManualScheduleRoute (R4.2 inherit), CloudDataPanel (#828 pending/syncing guard), and useAccountCloudWorkspace (rotationSelection)", async () => {
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  const tempDir = await mkdtemp(path.join(root, ".wave2-ui-test-"));
+  const originalWindow = (globalThis as Record<string, unknown>).window;
+  const originalLocalStorage = (globalThis as Record<string, unknown>).localStorage;
+  const originalActEnv = (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT;
+  (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+
+  try {
+    const entry = path.join(tempDir, "bundle.mjs");
+    await build({
+      stdin: {
+        contents: `
+          export { default as MoodSimulationPanel } from ${JSON.stringify(path.join(root, "src/components/manual-mood/MoodSimulationPanel.tsx"))};
+          export { ManualScheduleRoute } from ${JSON.stringify(path.join(root, "src/components/workbench/ManualScheduleRoute.tsx"))};
+          export { WorkbenchContext } from ${JSON.stringify(path.join(root, "src/workbench-context.tsx"))};
+          export { CloudDataPanel } from ${JSON.stringify(path.join(root, "src/components/cloud/CloudDataPanel.tsx"))};
+          export { useAccountCloudWorkspace } from ${JSON.stringify(path.join(root, "src/components/cloud/useAccountCloudWorkspace.tsx"))};
+        `,
+        resolveDir: root,
+        loader: "ts",
+      },
+      outfile: entry,
+      bundle: true,
+      platform: "node",
+      format: "esm",
+      packages: "external",
+      jsx: "automatic",
+      plugins: [
+        {
+          name: "wave2-ui-test-stubs",
+          setup(builder) {
+            builder.onResolve({ filter: /^react$/, namespace: "stub" }, (args) => ({ path: args.path, external: true }));
+            builder.onResolve({ filter: /^@riic\/arknights-domain\/(.*)$/ }, (args) => {
+              const sub = args.path.slice("@riic/arknights-domain/".length);
+              if (sub === "i18n/localize") return { path: args.path, external: true };
+              if (sub.startsWith("messages/")) return { path: path.join(root, "../../packages/arknights-domain", sub) };
+              return { path: path.join(root, "../../packages/arknights-domain/src", sub.endsWith(".json") ? sub : `${sub}.ts`) };
+            });
+            builder.onResolve({ filter: /^@\/(.*)$/ }, (args) => {
+              const sub = args.path.slice(2);
+              const real = new Set([
+                "manual-schedule",
+                "manual-schedule-config",
+                "manual-plan-result",
+                "manual-evaluation-cache",
+                "mood-view-store",
+                "workbench-context",
+                "schedule-poster-document",
+                "schedule-poster-dorm",
+                "schedule-poster-operators",
+                "schedule-poster-storage",
+                "poster-resource",
+                "maa-import-export",
+                "mower-plan",
+                "recycling-room",
+                "schedule",
+                "schedule-presentation",
+                "agent-page-context",
+                "agent-page-context-shared",
+                "building-rooms",
+                "cloud-sync",
+                "mood-simulation/presentation",
+                "mood-simulation/settings",
+                "mood-simulation/types",
+                "components/manual-mood/MoodSimulationPanel",
+                "components/pages/ManualSchedulePage",
+                "components/workbench/ManualScheduleRoute",
+                "components/cloud/CloudDataPanel",
+                "components/cloud/useAccountCloudWorkspace",
+              ]);
+              if (real.has(sub)) {
+                const isTsx = sub.startsWith("components/") || sub === "workbench-context";
+                return { path: path.join(root, "src", `${sub}.${isTsx ? "tsx" : "ts"}`) };
+              }
+              return { path: args.path, namespace: "stub" };
+            });
+            builder.onResolve({ filter: /^\.\/CloudDataSync$/ }, () => ({ path: "./CloudDataSync", namespace: "stub" }));
+            builder.onResolve({ filter: /^(lucide-react|recharts|motion\/react)$/ }, (args) => ({ path: args.path, namespace: "stub" }));
+            builder.onLoad({ filter: /.*/, namespace: "stub" }, (args) => {
+              if (args.path === "@/i18n/features-client") {
+                return { contents: `import { lazy } from "react"; export const lazyWithMessages = (loader) => lazy(loader);` };
+              }
+              if (args.path === "@/i18n/game-data-client") {
+                return { contents: `export const useGameCatalog = () => ({ operators: {}, buildingSkills: {}, rooms: {} });` };
+              }
+              if (args.path === "@/i18n/game-data") {
+                return { contents: `export const localizedOperatorName = (n) => n; export const localizedRoomTitle = (t) => t; export const localizedBuildingSkill = (_i,_l,f) => f;` };
+              }
+              if (args.path === "@/operatorPortraits") {
+                return { contents: `export const BUILDING_SKILL_CATALOG = {}; export const OPERATOR_CATALOG = [{ id: "op_0", name: "但书", rarity: 5 }, { id: "op_3", name: "菲亚梅塔", rarity: 6 }]; export const operatorPortraitFor = () => null; export const operatorPresentationFor = () => ({ portrait: null, operator: null });` };
+              }
+              if (args.path === "@/hooks/use-mobile") return { contents: `export const useIsMobile = () => false;` };
+              if (args.path === "@/download") return { contents: `export const downloadJson = () => {}; export const downloadText = () => {};` };
+              if (args.path === "@/operation-error-presentation") return { contents: `export const localizedOperationError = (e) => e;` };
+              if (args.path === "@/navigation") {
+                return { contents: `export const useSearchParams = () => new URLSearchParams(globalThis.window?.location?.search ?? "");` };
+              }
+              if (args.path === "@/api") {
+                return {
+                  contents: `
+                    export class ApiClientError extends Error {}
+                    export const simulateMood = async () => { throw new Error("unused"); };
+                    export const getAccountDataConsent = async () => ({ current: true, cloudSyncEnabled: true, termsVersion: "1", privacyVersion: "1", acceptedAt: "2026-01-01T00:00:00Z", revokedAt: null });
+                    export const getAccountSavedPlans = async () => globalThis.__TEST_SAVED_PLANS__ ?? { plans: [] };
+                    export const deleteAccountSavedPlan = async () => {};
+                    export const updateAccountSavedPlan = async () => {};
+                    export const revokeAccountDataConsent = async () => {};
+                  `,
+                };
+              }
+              if (args.path === "./CloudDataSync") {
+                return {
+                  contents: `
+                    import { createElement } from "react";
+                    export const CloudDataSync = (props) => {
+                      globalThis.__TEST_CLOUD_SYNC_PROPS__ = props;
+                      return createElement("div", { "data-cloud-sync-stub": "true" });
+                    };
+                  `,
+                };
+              }
+              return {
+                contents: `
+                  import { createElement } from "react";
+                  const passthrough = ({ children, ...props }) => createElement("div", props, typeof children === "function" ? null : (children ?? null));
+                  export default passthrough;
+                  export const Button = ({ children, ...props }) => createElement("button", props, children ?? null);
+                  export const Input = (props) => createElement("input", props);
+                  export const Label = ({ children, ...props }) => createElement("label", props, children ?? null);
+                  export const Switch = (props) => createElement("input", { type: "checkbox", ...props });
+                  export const Skeleton = () => null;
+                  export const SkeletonSuspense = ({ children }) => createElement("div", null, children ?? null);
+                  export const ScrollArea = passthrough;
+                  export const TooltipProvider = passthrough;
+                  export const Dialog = ({ open, children }) => open ? createElement("div", null, children ?? null) : null;
+                  export const DialogBody = passthrough;
+                  export const DialogContent = passthrough;
+                  export const DialogDescription = passthrough;
+                  export const DialogFooter = passthrough;
+                  export const DialogHeader = passthrough;
+                  export const DialogTitle = passthrough;
+                  export const Accordion = passthrough;
+                  export const AccordionItem = passthrough;
+                  export const AccordionPanel = passthrough;
+                  export const AccordionTrigger = passthrough;
+                  export const Alert = passthrough;
+                  export const AlertDescription = passthrough;
+                  export const HoldToConfirm = ({ children, ...props }) => createElement("div", props, children ?? null);
+                  export const InfraTechnicalCard = passthrough;
+                  export const InfraTechnicalHeading = passthrough;
+                  export const Combobox = ({ value, inputValue, children }) => createElement("div", { "data-combobox-value": value && typeof value === "object" ? value.value : (value ?? ""), "data-combobox-label": inputValue ?? "" }, children ?? null);
+                  export const ComboboxContent = passthrough;
+                  export const ComboboxEmpty = passthrough;
+                  export const ComboboxInput = (props) => createElement("input", props);
+                  export const ComboboxItem = passthrough;
+                  export const ComboboxList = passthrough;
+                  export const Tabs = passthrough;
+                  export const TabsList = passthrough;
+                  export const TabsTrigger = ({ children, ...props }) => createElement("button", props, children ?? null);
+                  export const ChartContainer = passthrough;
+                  export const ChartLegend = () => null;
+                  export const ChartLegendContent = () => null;
+                  export const ChartTooltip = () => null;
+                  export const ChartTooltipContent = () => null;
+                  export const CartesianGrid = () => null;
+                  export const Line = () => null;
+                  export const LineChart = passthrough;
+                  export const ReferenceArea = () => null;
+                  export const ReferenceLine = () => null;
+                  export const XAxis = () => null;
+                  export const YAxis = () => null;
+                  export const OperatorSlot = () => null;
+                  export const ScheduleBoard = passthrough;
+                  export const ShiftTabs = () => null;
+                  export const FiammettaTargetChip = () => null;
+                  export const DroneTargetPicker = () => null;
+                  export const FileUploadDialog = ({ trigger }) => trigger ?? null;
+                  export const ManualProductionSummary = passthrough;
+                  export const PlanSupportSummary = () => null;
+                  export const ManualScheduleRoomActions = () => null;
+                  export const OperatorRarityFilter = () => null;
+                  export const OperatorSearch = () => null;
+                  export const Pagination = () => null;
+                  export const SkillFilterRow = passthrough;
+                  export const SkillRoomTagBar = () => null;
+                  export const SkillTagBar = () => null;
+                  export const MaaImportDialog = () => null;
+                  export const PosterWorkbench = passthrough;
+                  export const Cloud = () => null;
+                  export const Pause = () => null;
+                  export const Play = () => null;
+                  export const RotateCcw = () => null;
+                  export const ArrowLeft = () => null;
+                  export const Download = () => null;
+                  export const Ellipsis = () => null;
+                  export const Lock = () => null;
+                  export const LockOpen = () => null;
+                  export const Search = () => null;
+                  export const Settings2 = () => null;
+                  export const Sparkles = () => null;
+                  export const Trash2 = () => null;
+                  export const Upload = () => null;
+                  export const X = () => null;
+                `,
+              };
+            });
+          },
+        },
+      ],
+    });
+
+    const { MoodSimulationPanel, ManualScheduleRoute, WorkbenchContext, CloudDataPanel, useAccountCloudWorkspace } = await import(pathToFileURL(entry).href);
+    const messages = await loadMessages("zh-CN");
+
+    const lsStore = new Map<string, string>();
+    const ssStore = new Map<string, string>();
+    const makeStorage = (map: Map<string, string>) => ({
+      getItem: (key: string) => map.get(key) ?? null,
+      setItem: (key: string, value: string) => { map.set(key, String(value)); },
+      removeItem: (key: string) => { map.delete(key); },
+      clear: () => { map.clear(); },
+    });
+    const localStorageMock = makeStorage(lsStore);
+    const sessionStorageMock = makeStorage(ssStore);
+    (globalThis as Record<string, unknown>).localStorage = localStorageMock;
+    (globalThis as Record<string, unknown>).window = {
+      location: { search: "", href: "http://localhost/manual" },
+      localStorage: localStorageMock,
+      sessionStorage: sessionStorageMock,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      requestAnimationFrame: (cb: FrameRequestCallback) => { cb(0); return 1; },
+      matchMedia: () => ({ matches: false }),
+    };
+
+    // 1. MoodSimulationPanel: 36h draft shows 36:00 fallback total, and specified without target disables switch + shows noNamedTarget.
+    const draft36 = reconcileManualScheduleDraft(createManualScheduleDraft([12, 12, 12]), layout, operbox);
+    let moodRenderer!: ReturnType<typeof create>;
+    await act(async () => {
+      moodRenderer = create(
+        React.createElement(
+          IntlProvider,
+          {
+            locale: "zh-CN",
+            messages,
+            timeZone: "Asia/Shanghai",
+            children: React.createElement(MoodSimulationPanel, {
+              layout,
+              operbox,
+              draft: draft36,
+              fiammettaEnabled: true,
+              onFiammettaEnabledChange: () => {},
+              onTargetChange: () => {},
+              renderBoard: () => null,
+              settingsOpen: true,
+              onSettingsOpenChange: () => {},
+              authenticated: true,
+              authPending: false,
+              persistSettings: false,
+              simulateRunner: () => new Promise(() => {}),
+            }),
+          },
+        ),
+      );
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    const timeOutput = moodRenderer.root.find((n) => n.props["data-mood-time"] !== undefined);
+    assert.match(timeOutput.children.join(""), /\+1d 20:00$/);
+    const shift0Switch = moodRenderer.root.find((n) => n.type === "input" && n.props.type === "checkbox" && String(n.props.id).endsWith("-shift-0"));
+    assert.equal(shift0Switch.props.checked, false);
+    assert.equal(shift0Switch.props.disabled, true);
+    const targetComboboxes = moodRenderer.root.findAll((n) => n.props["data-combobox-value"] === "");
+    assert.ok(targetComboboxes.length >= 1);
+    assert.ok(JSON.stringify(moodRenderer.toJSON()).includes("未指定干员"));
+    await act(async () => { moodRenderer.unmount(); });
+
+    // 2. ManualScheduleRoute R4.2 onInheritPersonalBox merges personal box training levels while keeping schedule & dormLocks.
+    const posterDraft = reconcileManualScheduleDraft(createManualScheduleDraft([12, 12]), layout, operbox);
+    posterDraft.dormLocks = ["0:夜莺"];
+    const posterDoc = createPosterDocument(
+      layout,
+      assignManualOperator({ draft: posterDraft, layout, shiftIndex: 0, roomId: "trade_1", slotIndex: 0, operator: "但书" }).draft,
+      [{ id: "op_0", name: "但书", own: true, elite: 1, level: 30, potential: 1, rarity: 5 }],
+    );
+    const personalBox: OperBoxEntry[] = [{ id: "op_0", name: "但书", own: true, elite: 2, level: 80, potential: 1, rarity: 5 }];
+    let workingBox: OperBoxEntry[] | null = null;
+    ssStore.set(`${POSTER_HANDOFF_KEY}.manual`, JSON.stringify(posterDoc));
+    let routeRenderer!: ReturnType<typeof create>;
+    await act(async () => {
+      routeRenderer = create(
+        React.createElement(
+          IntlProvider,
+          {
+            locale: "zh-CN",
+            messages,
+            timeZone: "Asia/Shanghai",
+            children: React.createElement(
+              WorkbenchContext.Provider,
+              {
+                value: {
+                  inventory: { identityKey: "u1", pending: false },
+                  healthOperators: [],
+                  calculator: {},
+                  training: {},
+                  trainingPlanner: { operbox: personalBox, operators: [], identityKey: "u1" },
+                  mastery: {},
+                  recruitment: {},
+                  account: { authenticated: true, pending: false },
+                  settings: { value: {}, onChange: () => {} },
+                  skland: null,
+                  agent: { onPageContextChange: () => {} },
+                  manual: {
+                    layout,
+                    operbox: workingBox ?? personalBox,
+                    personalOperbox: personalBox,
+                    authenticated: true,
+                    authPending: false,
+                    sourceName: "Personal",
+                    shiftDurations: [12, 12],
+                    shiftStartTime: "08:00",
+                    scheduleMode: "sequential",
+                    fiammettaEnabled: false,
+                    initialDraft: null,
+                    restorationReady: true,
+                    onInitialDraftConsumed: () => {},
+                    result: null,
+                    evaluationPending: false,
+                    onEvaluate: async () => undefined,
+                    onPaperEvaluate: async () => undefined,
+                    onRestoreEvaluation: () => {},
+                    onOpenCalculator: () => {},
+                    onShiftDurationsChange: () => {},
+                    onShiftStartTimeChange: () => {},
+                    onScheduleModeChange: () => {},
+                    onImportedLayoutChange: () => {},
+                    onFiammettaEnabledChange: () => {},
+                    onOpenSetup: () => {},
+                    onPosterWorkingBoxChange: (next: OperBoxEntry[] | null) => { workingBox = next; },
+                    strictMaaOperatorOrder: false,
+                    allowReplacementOperatorSort: false,
+                  },
+                } as never,
+                children: React.createElement(React.Suspense, { fallback: null }, React.createElement(ManualScheduleRoute)),
+              },
+            ),
+          },
+        ),
+      );
+      await new Promise((r) => setTimeout(r, 80));
+    });
+    const inheritBtns = routeRenderer.root.findAll((n) => n.type === "button" && n.props["data-poster-inherit-personal-box"] !== undefined);
+    assert.equal(inheritBtns.length, 1, `buttons=${routeRenderer.root.findAllByType("button").map(b => Object.keys(b.props).join(",")).join(" | ")} alerts=${routeRenderer.root.findAll(n => n.props?.role === "alert").map(a => a.children.join("")).join(";")} loading=${routeRenderer.root.findAll(n => n.props?.["data-manual-schedule-loading"] !== undefined).length}`);
+    const inheritBtn = inheritBtns[0]!;
+    await act(async () => {
+      inheritBtn.props.onClick();
+      await Promise.resolve();
+    });
+    const updatedWorkingBox = workingBox as OperBoxEntry[] | null;
+    assert.ok(updatedWorkingBox);
+    assert.equal(updatedWorkingBox.find((e) => e.name === "但书")?.elite, 2);
+    assert.equal(updatedWorkingBox.find((e) => e.name === "但书")?.level, 80);
+    await act(async () => { routeRenderer.unmount(); });
+
+    // 3. CloudDataPanel disables "恢复" while syncStatus is "pending" or "syncing".
+    (globalThis as Record<string, unknown>).__TEST_SAVED_PLANS__ = {
+      plans: [{
+        id: "plan-1",
+        title: "Plan 1",
+        pinned: false,
+        updatedAt: "2026-01-01T00:00:00Z",
+        result: { diagnosticId: "d1" },
+        boxMatchesWorkspace: true,
+        calculationContext: { presetLabel: "243", layout, rotationProfile: "abc_12_6_6", fiammettaEnabled: false },
+      }],
+    };
+    for (const status of ["pending", "syncing", "synced"] as const) {
+      let cloudRenderer!: ReturnType<typeof create>;
+      await act(async () => {
+        cloudRenderer = create(
+          React.createElement(
+            IntlProvider,
+            {
+              locale: "zh-CN",
+              messages,
+              timeZone: "Asia/Shanghai",
+              children: React.createElement(CloudDataPanel, {
+                userId: "u1",
+                syncStatus: status,
+                onRestorePlan: () => {},
+              }),
+            },
+          ),
+        );
+        await new Promise((r) => setTimeout(r, 20));
+      });
+      const restoreBtn = cloudRenderer.root.find((n) => n.type === "button" && String(n.props["aria-label"] ?? "").includes("Plan 1") && n.children.some((c) => String(c).includes("恢复")));
+      assert.equal(Boolean(restoreBtn.props.disabled), status !== "synced");
+      await act(async () => { cloudRenderer.unmount(); });
+    }
+
+    // 4. useAccountCloudWorkspace passes rotationSelection to workspace & restores custom rotation through setRotationSelection.
+    let latestSelection = "custom_zb_16_8";
+    function HookProbe() {
+      const [rotationSelection, setRotationSelection] = React.useState("custom_zb_16_8");
+      latestSelection = rotationSelection;
+      const ws = useAccountCloudWorkspace({
+        userId: "u1",
+        hasRestoredSession: true,
+        hasLocalSession: false,
+        preset: { label: "243", defaultRooms: {} } as never,
+        setPreset: () => {},
+        layout,
+        setLayout: () => {},
+        operbox: null,
+        setOperbox: () => {},
+        fileName: null,
+        setFileName: () => {},
+        boxSource: "sample",
+        setBoxSource: () => {},
+        layoutDirty: false,
+        setLayoutDirty: () => {},
+        layoutSource: "local",
+        setLayoutSource: () => {},
+        localLayoutBackup: null,
+        setLocalLayoutBackup: () => {},
+        rotationProfile: "abc_12_6_6",
+        setRotationProfile: () => {},
+        rotationSelection,
+        setRotationSelection,
+        fiammettaEnabled: false,
+        setFiammettaEnabled: () => {},
+        result: null,
+        setResult: () => {},
+        activeShift: 0,
+        setActiveShift: () => {},
+      });
+      return ws.syncElement;
+    }
+    let hookRenderer!: ReturnType<typeof create>;
+    await act(async () => {
+      hookRenderer = create(React.createElement(HookProbe));
+      await Promise.resolve();
+    });
+    const syncProps = (globalThis as Record<string, unknown>).__TEST_CLOUD_SYNC_PROPS__ as {
+      workspace: { state: { rotationProfile: string } };
+      onApply: (cloud: unknown) => void;
+    };
+    assert.equal(syncProps.workspace.state.rotationProfile, "custom_zb_16_8");
+    await act(async () => {
+      syncProps.onApply({
+        exists: true,
+        revision: 2,
+        updatedAt: "2026-01-01T00:00:00Z",
+        state: {
+          presetLabel: "243",
+          layout,
+          sourceName: null,
+          boxSource: "sample",
+          layoutDirty: false,
+          layoutSource: "local",
+          localLayoutBackup: null,
+          rotationProfile: "custom_zb_12_12",
+          fiammettaEnabled: false,
+          activeShift: 0,
+        },
+        operbox: null,
+        result: null,
+      });
+      await Promise.resolve();
+    });
+    assert.equal(latestSelection, "custom_zb_12_12");
+    await act(async () => { hookRenderer.unmount(); });
+  } finally {
+    (globalThis as Record<string, unknown>).window = originalWindow;
+    (globalThis as Record<string, unknown>).localStorage = originalLocalStorage;
+    (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = originalActEnv;
+    delete (globalThis as Record<string, unknown>).__TEST_SAVED_PLANS__;
+    delete (globalThis as Record<string, unknown>).__TEST_CLOUD_SYNC_PROPS__;
+    await rm(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("#828: App keeps canonicalResult pure under withDefaultDormAutofill/swaps, atomically promotes trial upgrades, and discards stale in-flight upgrade simulations", async () => {
+  await withWorkbenchAppHarness(async ({
+    WorkbenchApp,
+    SetupDialog,
+    useWorkbench,
+    lsStore,
+    navState,
+    messages,
+  }) => {
+    const baseResult = makePersonalCalcResult("calc-baseline-sample");
+    (baseResult.maa.plans[0]!.rooms as Record<string, unknown>).dormitory = [{ operators: ["夜莺"], candidates: ["砾"], autofill: false }];
+    const trialResult = makePersonalCalcResult("calc-trial-promoted");
+    const staleTrialResult = makePersonalCalcResult("calc-trial-stale");
+
+    const sampleBox: OperBoxEntry[] = [
+      { id: "char_personal", name: "但书", own: true, elite: 1, level: 50, potential: 1, rarity: 5 },
+    ];
+    const trialBox: OperBoxEntry[] = [
+      { id: "char_personal", name: "但书", own: true, elite: 2, level: 80, potential: 1, rarity: 5 },
+    ];
+    const staleBox: OperBoxEntry[] = [
+      { id: "char_stale", name: "巫恋", own: true, elite: 2, level: 80, potential: 1, rarity: 5 },
+    ];
+
+    lsStore.set(SESSION_KEY_V5, JSON.stringify({
+      version: 5,
+      savedAt: new Date().toISOString(),
+      expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+      presetLabel: "243",
+      layout,
+      operbox: sampleBox,
+      sourceName: "sample.json",
+      boxSource: "sample",
+      layoutDirty: false,
+      layoutSource: "local",
+      localLayoutBackup: null,
+      rotationProfile: "abc_12_6_6",
+      fiammettaEnabled: false,
+      result: baseResult,
+      activeShift: 0,
+    }));
+    navState.pathname = "/calculator";
+    navState.search = "";
+    (globalThis.window as { location: { pathname: string; search: string; href: string } }).location = {
+      pathname: "/calculator",
+      search: "",
+      href: "http://localhost/calculator",
+    };
+
+    let latestCtx: Record<string, unknown> | null = null;
+    function CalcHost() {
+      latestCtx = useWorkbench();
+      return null;
+    }
+
+    let renderer: ReturnType<typeof create> | undefined;
+    try {
+      await act(async () => {
+        renderer = create(
+          React.createElement(
+            IntlProvider,
+            {
+              locale: "zh-CN",
+              messages,
+              timeZone: "Asia/Shanghai",
+              children: React.createElement(WorkbenchApp, null, React.createElement(CalcHost)),
+            },
+          ),
+        );
+        await new Promise((r) => setTimeout(r, 40));
+      });
+
+      const calc = () => (latestCtx as {
+        calculator: {
+          result: { diagnosticId: string; maa: { plans: Array<{ rooms: { dormitory?: Array<{ autofill?: boolean; candidates?: string[] }> } }> } } | null;
+          scheduleResult: { diagnosticId: string } | null;
+          upgradeComparison: { trial: { diagnosticId: string } } | null;
+          scheduleVariant: "baseline" | "trial";
+          onScheduleVariantChange: (variant: "baseline" | "trial") => void;
+          onSimulateUpgrades: (box: OperBoxEntry[]) => Promise<unknown>;
+          onOpenSetup: () => void;
+        };
+      });
+
+      // 1) Display result has withDefaultDormAutofill, while persisted canonicalResult preserves original candidates & autofill=false.
+      assert.equal(calc().calculator.result?.maa.plans[0]?.rooms.dormitory?.[0]?.autofill, true);
+      const persistedBefore = JSON.parse(lsStore.get(SESSION_KEY_V5)!);
+      assert.equal(persistedBefore.result?.diagnosticId, "calc-baseline-sample");
+      assert.equal(persistedBefore.result?.maa?.plans?.[0]?.rooms?.dormitory?.[0]?.autofill, false);
+      assert.deepEqual(persistedBefore.result?.maa?.plans?.[0]?.rooms?.dormitory?.[0]?.candidates, ["砾"]);
+
+      // 2) Atomic upgrade simulation promotes trial result -> canonicalResult, demotes baseline -> memory-only comparisonBaseline, and upgrades boxSource "sample" -> "maa".
+      (globalThis as Record<string, unknown>).__TEST_COMPUTE_PLAN__ = async () => trialResult;
+      await act(async () => {
+        await calc().calculator.onSimulateUpgrades(trialBox);
+        await new Promise((r) => setTimeout(r, 20));
+      });
+      assert.equal(calc().calculator.scheduleVariant, "trial");
+      assert.equal(calc().calculator.upgradeComparison?.trial.diagnosticId, "calc-trial-promoted");
+      assert.equal(calc().calculator.scheduleResult?.diagnosticId, "calc-trial-promoted");
+      const persistedAfterPromote = JSON.parse(lsStore.get(SESSION_KEY_V5)!);
+      assert.equal(persistedAfterPromote.boxSource, "maa");
+      assert.deepEqual(persistedAfterPromote.operbox.map((e: OperBoxEntry) => e.name), ["但书"]);
+      assert.equal(persistedAfterPromote.operbox[0]?.elite, 2);
+      assert.equal(persistedAfterPromote.result?.diagnosticId, "calc-trial-promoted");
+
+      // Switching UI variant to "baseline" shows demoted baseline in memory without overwriting persisted canonicalResult.
+      await act(async () => {
+        calc().calculator.onScheduleVariantChange("baseline");
+        await Promise.resolve();
+      });
+      assert.equal(calc().calculator.scheduleResult?.diagnosticId, "calc-baseline-sample");
+      assert.equal(JSON.parse(lsStore.get(SESSION_KEY_V5)!).result?.diagnosticId, "calc-trial-promoted");
+
+      // 3) Stale in-flight upgrade simulation must NOT overwrite workspace after a workspace mutation (workspaceMutationEpochRef guard).
+      let resolveStale!: (value: unknown) => void;
+      (globalThis as Record<string, unknown>).__TEST_COMPUTE_PLAN__ = () => new Promise((resolve) => {
+        resolveStale = resolve;
+      });
+      let stalePromise!: Promise<unknown>;
+      await act(async () => {
+        stalePromise = calc().calculator.onSimulateUpgrades(staleBox);
+        await Promise.resolve();
+      });
+      await act(async () => {
+        calc().calculator.onOpenSetup();
+        await new Promise((r) => setTimeout(r, 20));
+      });
+      await act(async () => {
+        (renderer!.root.findByType(SetupDialog).props.onFiammettaEnabledChange as (enabled: boolean) => void)(true);
+        await Promise.resolve();
+      });
+      await act(async () => {
+        resolveStale(staleTrialResult);
+        await stalePromise;
+        await new Promise((r) => setTimeout(r, 20));
+      });
+      const persistedAfterRace = JSON.parse(lsStore.get(SESSION_KEY_V5)!);
+      assert.equal(persistedAfterRace.result, null);
+      assert.equal(persistedAfterRace.operbox[0]?.name, "但书");
+      assert.equal(persistedAfterRace.fiammettaEnabled, true);
+    } finally {
+      delete (globalThis as Record<string, unknown>).__TEST_COMPUTE_PLAN__;
+      if (renderer) {
+        await act(async () => { renderer!.unmount(); });
+      }
     }
   });
 });
