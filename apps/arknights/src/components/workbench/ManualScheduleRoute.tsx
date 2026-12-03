@@ -51,6 +51,7 @@ export function ManualScheduleRoute() {
   const [posterShiftStartTime, setPosterShiftStartTime] = useState<string | null>(null);
   const [posterScheduleMode, setPosterScheduleMode] = useState<ManualScheduleMode | null>(null);
   const [posterFiammettaEnabled, setPosterFiammettaEnabled] = useState<boolean | null>(null);
+  const [posterEfficiencyMode, setPosterEfficiencyMode] = useState<"native" | "manual" | null>(null);
   const [posterEvaluationPending, setPosterEvaluationPending] = useState(false);
   const [revision, setRevision] = useState(0);
   const [ready, setReady] = useState(false);
@@ -127,6 +128,7 @@ export function ManualScheduleRoute() {
     setPosterShiftStartTime(startTime);
     setPosterScheduleMode(document.draft.scheduleMode);
     setPosterFiammettaEnabled(document.draft.fiammettaEnabled);
+    setPosterEfficiencyMode(document.efficiencyMode);
     const nextDocument = { ...document, operators };
     setPoster(nextDocument);
     setRevision(value => value + 1);
@@ -150,18 +152,45 @@ export function ManualScheduleRoute() {
         ? ""
         : resumed.shiftStartTime,
     );
+    const ownedNames = new Set(operators.filter((entry) => entry.own).map((entry) => entry.name));
+    const draftReferencedNames = new Set<string>(
+      resizedDraft.shifts.flatMap((shift) => [
+        ...Object.values(shift.rooms).flatMap((room) => room.operators),
+        shift.fiammettaTarget,
+      ]).filter((name): name is string => Boolean(name)),
+    );
+    resizedDraft.externalOperatorNames = [...new Set([
+      ...resizedDraft.externalOperatorNames,
+      ...[...draftReferencedNames].filter((name) => !ownedNames.has(name)),
+    ])];
     const nextInitial: ManualScheduleDraft = {
       ...reconcileManualScheduleDraft(resizedDraft, clonedLayout, operators),
       scheduleMode: resumed.scheduleMode,
       fiammettaEnabled: resumed.fiammettaEnabled,
     };
+    const nextDocumentOperators = [...operators];
+    const resumedOperatorByName = new Map(resumed.document.operators.map((entry) => [entry.name, entry]));
+    const seenNames = new Set(operators.map((entry) => entry.name));
+    const extraDocumentNames = [
+      ...draftReferencedNames,
+      ...resumed.document.presentation.dormHangerOperators.filter((name): name is string => Boolean(name)),
+      ...(resumed.fiammettaEnabled ? ["菲亚梅塔"] : []),
+    ];
+    for (const name of extraDocumentNames) {
+      if (seenNames.has(name)) continue;
+      const existing = resumedOperatorByName.get(name);
+      if (existing) {
+        nextDocumentOperators.push(structuredClone(existing));
+        seenNames.add(name);
+      }
+    }
     const durations = [...resumed.shiftDurations];
     const startTime = resumed.shiftStartTime || DEFAULT_MANUAL_SHIFT_START_TIME;
     const nextDocument: SchedulePosterDocument = {
       ...structuredClone(resumed.document),
       layout: clonedLayout,
       draft: nextInitial,
-      operators,
+      operators: nextDocumentOperators,
     };
     invalidateManualEvaluation(posterEvalGuardRef.current, { bumpContextRevision: true, resetContextKey: true });
     lastClearedContextRevisionRef.current = posterEvalGuardRef.current.contextRevision;
@@ -174,6 +203,7 @@ export function ManualScheduleRoute() {
     setPosterShiftStartTime(startTime);
     setPosterScheduleMode(resumed.scheduleMode);
     setPosterFiammettaEnabled(resumed.fiammettaEnabled);
+    setPosterEfficiencyMode(nextDocument.efficiencyMode);
     setPoster(nextDocument);
     setRevision(value => value + 1);
     const shared = callbacks.current;
@@ -208,6 +238,7 @@ export function ManualScheduleRoute() {
       setPosterShiftStartTime(null);
       setPosterScheduleMode(null);
       setPosterFiammettaEnabled(null);
+      setPosterEfficiencyMode(null);
       setInitial(null);
       setError("");
       setReady(false);
@@ -298,15 +329,20 @@ export function ManualScheduleRoute() {
   const activePosterFiammettaEnabled = poster
     ? (manual.posterWorkingFiammettaEnabled ?? posterFiammettaEnabled ?? poster.draft.fiammettaEnabled)
     : manual.fiammettaEnabled;
+  const activePosterEfficiencyMode = poster
+    ? (posterEfficiencyMode ?? poster.efficiencyMode)
+    : "native";
+  const buildPosterEvalContextKey = (efficiencyMode: "native" | "manual") => canonicalJsonStringify([
+    activePosterLayout,
+    manual.operbox,
+    activePosterShiftDurations,
+    activePosterShiftStartTime,
+    activePosterScheduleMode,
+    activePosterFiammettaEnabled,
+    efficiencyMode,
+  ]);
   const posterEvalContextKey = poster
-    ? canonicalJsonStringify([
-        activePosterLayout,
-        manual.operbox,
-        activePosterShiftDurations,
-        activePosterShiftStartTime,
-        activePosterScheduleMode,
-        activePosterFiammettaEnabled,
-      ])
+    ? buildPosterEvalContextKey(activePosterEfficiencyMode)
     : null;
   const posterResult = posterResultState && posterResultState.contextKey === posterEvalContextKey
     ? posterResultState.result
@@ -379,6 +415,10 @@ export function ManualScheduleRoute() {
               setPosterFiammettaEnabled(enabled);
               manual.onPosterWorkingFiammettaEnabledChange?.(enabled);
             },
+            onPosterEfficiencyModeChange: (nextMode) => {
+              invalidatePosterEval();
+              setPosterEfficiencyMode(nextMode);
+            },
             onDraftChange: (nextDraft) => {
               if (posterLastDraftRef.current !== null && !manualScheduleDraftContentEqual(posterLastDraftRef.current, nextDraft)) {
                 invalidatePosterEval();
@@ -394,6 +434,11 @@ export function ManualScheduleRoute() {
             evaluationPending: posterEvaluationPending,
             onRestoreEvaluation: () => {},
             onEvaluate: async (input) => {
+              const targetContextKey = buildPosterEvalContextKey("native");
+              if (activePosterEfficiencyMode !== "native") {
+                setPosterEfficiencyMode("native");
+              }
+              posterEvalGuardRef.current.contextKey = targetContextKey;
               const token = beginManualEvaluation(posterEvalGuardRef.current);
               setPosterEvaluationPending(true);
               try {
@@ -403,7 +448,7 @@ export function ManualScheduleRoute() {
                   persistCache: false,
                 });
                 if (res && canCommitManualEvaluation(posterEvalGuardRef.current, token)) {
-                  setPosterResultState({ result: res, contextKey: token.contextKey ?? posterEvalContextKey });
+                  setPosterResultState({ result: res, contextKey: token.contextKey ?? targetContextKey });
                   return res;
                 }
                 return undefined;
@@ -419,6 +464,11 @@ export function ManualScheduleRoute() {
               }
             },
             onPaperEvaluate: async (input) => {
+              const targetContextKey = buildPosterEvalContextKey("manual");
+              if (activePosterEfficiencyMode !== "manual") {
+                setPosterEfficiencyMode("manual");
+              }
+              posterEvalGuardRef.current.contextKey = targetContextKey;
               const token = beginManualEvaluation(posterEvalGuardRef.current);
               setPosterEvaluationPending(true);
               try {
@@ -428,7 +478,7 @@ export function ManualScheduleRoute() {
                   persistCache: false,
                 });
                 if (res && canCommitManualEvaluation(posterEvalGuardRef.current, token)) {
-                  setPosterResultState({ result: res, contextKey: token.contextKey ?? posterEvalContextKey });
+                  setPosterResultState({ result: res, contextKey: token.contextKey ?? targetContextKey });
                   return res;
                 }
                 return undefined;

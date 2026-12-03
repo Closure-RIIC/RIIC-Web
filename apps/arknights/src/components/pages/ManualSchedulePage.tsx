@@ -143,6 +143,7 @@ export interface ManualSchedulePageProps {
   onPosterWorkingScheduleModeChange?: (mode: ManualScheduleMode | null) => void;
   posterWorkingFiammettaEnabled?: boolean | null;
   onPosterWorkingFiammettaEnabledChange?: (enabled: boolean | null) => void;
+  onPosterEfficiencyModeChange?: (mode: "native" | "manual") => void;
   peekPendingPosterResume?: (targetKey: string) => boolean;
   consumePendingPosterResume?: (targetKey: string) => {
     returnHref: string;
@@ -309,7 +310,9 @@ export function ManualSchedulePage({
   persistDraft = true,
   initialPosterDocument,
   onImportPoster,
+  onPosterWorkingDocumentChange,
   onPosterWorkingBoxChange,
+  onPosterEfficiencyModeChange,
   layout,
   operbox: sourceOperbox,
   authenticated,
@@ -399,7 +402,7 @@ export function ManualSchedulePage({
   useEffect(() => {
     if (authenticated) setCalculationAuthRequired(false);
   }, [authenticated]);
-  const assignedNamesKey = JSON.stringify([...new Set(draft.shifts.flatMap(shift => Object.values(shift.rooms).flatMap(room => room.operators)).filter(Boolean))]);
+  const assignedNamesKey = JSON.stringify([...new Set(draft.shifts.flatMap(shift => Object.values(shift.rooms).flatMap(room => room.operators).concat(shift.fiammettaTarget)).filter(Boolean))]);
   const operbox = useMemo(() => {
     const entries = new Map((sourceOperbox ?? []).map(operator => [operator.name, operator]));
     const names = new Set<string>(JSON.parse(assignedNamesKey));
@@ -445,6 +448,10 @@ export function ManualSchedulePage({
       meta: /^\d{3} [一二两三四1234]班轮换$/.test(posterSettings.meta.title) ? { ...posterSettings.meta, title: `${layout.template} ${draft.shifts.length}班轮换` } : posterSettings.meta,
     };
   }, [layout, draft, operbox, posterSettings]);
+  useEffect(() => {
+    if (!initialPosterDocument || !posterDocument) return;
+    onPosterWorkingDocumentChange?.(posterDocument);
+  }, [initialPosterDocument, onPosterWorkingDocumentChange, posterDocument]);
 
   const ensurePosterReady = useCallback(async () => {
     setPosterVisited(true);
@@ -1028,7 +1035,11 @@ export function ManualSchedulePage({
   }
 
   function updatePoster(next: SchedulePosterDocument) {
+    if (posterSettings && next.efficiencyMode !== posterSettings.efficiencyMode) {
+      onPosterEfficiencyModeChange?.(next.efficiencyMode);
+    }
     setPosterSettings(next);
+    if (initialPosterDocument) onPosterWorkingDocumentChange?.(next);
     setDraft(next.draft);
     if (JSON.stringify(next.draft.shifts.map(shift => shift.durationHours)) !== JSON.stringify(shiftDurations)) onShiftDurationsChange(next.draft.shifts.map(shift => shift.durationHours));
     const nextStartTime = next.draft.startTime || DEFAULT_MANUAL_SHIFT_START_TIME;

@@ -571,11 +571,13 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
   const posterSklandSyncRef = useRef<{ returnHref: string } | null>(null);
   const [posterSklandSyncActive, setPosterSklandSyncActive] = useState(false);
   const posterSklandSessionOnlyRef = useRef(false);
+  const sklandMutationEpochRef = useRef(0);
   const reopenPosterSetupOnMountRef = useRef(false);
   const prevAppPageRef = useRef<AppPage>(page);
   const sklandFullRestore = useRef<{
     generation: number;
     reloadKey: number;
+    fromPosterSync: boolean;
     result: Promise<SklandFullRestoreResult>;
   } | null>(null);
   const sklandFullRestorePending = useRef(false);
@@ -1307,6 +1309,7 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
       restore = {
         generation,
         reloadKey: websiteAuthReloadKey,
+        fromPosterSync: Boolean(posterSklandSyncRef.current),
         result: getSklandAccounts()
           .then((session) => ({ session }))
           .catch((error: unknown) => ({ error })),
@@ -1328,7 +1331,7 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
         setSklandStatusSnapshot(session.statusSnapshot ?? null);
         if (session.authenticated && session.scheduleSnapshot) {
           setSklandScheduleSnapshot(session.scheduleSnapshot);
-          if (!isPosterSklandWriteBlocked()) {
+          if (!isPosterSklandWriteBlocked() && !restore.fromPosterSync) {
             if (currentBoxSourceRef.current === "skland" || !currentOperboxRef.current?.length) {
               setOperbox(normalizeOperboxEntries(session.scheduleSnapshot.operbox));
               setFileName(session.scheduleSnapshot.sourceName);
@@ -1420,9 +1423,13 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
     }
   }
 
-  function applySklandSnapshot(snapshot: SklandScheduleSnapshot, applyLayoutWhenClean = true) {
+  function applySklandSnapshot(
+    snapshot: SklandScheduleSnapshot,
+    applyLayoutWhenClean = true,
+    options?: { fromPosterSync?: boolean },
+  ) {
     setSklandScheduleSnapshot(snapshot);
-    if (posterSklandSyncRef.current) {
+    if (posterSklandSyncRef.current || options?.fromPosterSync) {
       posterSklandSessionOnlyRef.current = true;
       return;
     }
@@ -1441,12 +1448,18 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
     }
   }
 
-  function applySklandSession(session: SklandSessionData, applyLayoutWhenClean = true) {
+  function applySklandSession(
+    session: SklandSessionData,
+    applyLayoutWhenClean = true,
+    options?: { fromPosterSync?: boolean },
+  ) {
+    const fromPosterSync = Boolean(posterSklandSyncRef.current || options?.fromPosterSync);
     // Role changes and sign-out are authoritative for this restore generation.
     // Route renders must not start another restore over the completed mutation.
     sklandFullRestore.current = {
       generation: sklandRestoreGuard.current.current(),
       reloadKey: websiteAuthReloadKey,
+      fromPosterSync,
       result: Promise.resolve({ session }),
     };
     setSklandAccounts(session.accounts);
@@ -1454,11 +1467,11 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
     setSklandBindingSummary(bindingSummaryFromSession(session));
     setSklandStatusSnapshot(session.statusSnapshot ?? null);
     if (session.authenticated && session.scheduleSnapshot) {
-      applySklandSnapshot(session.scheduleSnapshot, applyLayoutWhenClean);
+      applySklandSnapshot(session.scheduleSnapshot, applyLayoutWhenClean, { fromPosterSync });
       return;
     }
     setSklandScheduleSnapshot(null);
-    if (posterSklandSyncRef.current) return;
+    if (fromPosterSync) return;
     if (boxSource === "skland") {
       setOperbox(null);
       setFileName(null);
@@ -1613,49 +1626,85 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
   }
 
   async function handleSklandRole(accountId: string, uid: string) {
+    const initiatedFromPosterSync = Boolean(posterSklandSyncRef.current);
+    const mutationEpoch = ++sklandMutationEpochRef.current;
     const generation = beginSklandStateChange();
     setSklandBusy(true);
     setSklandError(null);
     try {
       const session = await selectSklandRole(accountId, uid);
-      if (!sklandRestoreGuard.current.isCurrent(generation)) return;
+      if (
+        !sklandRestoreGuard.current.isCurrent(generation)
+        || sklandMutationEpochRef.current !== mutationEpoch
+        || (initiatedFromPosterSync && !posterSklandSyncRef.current)
+      ) return;
       if (!session.authenticated || !session.scheduleSnapshot) throw new Error(intl("App.couldNotSwitchCharacter"));
       sklandRestoreGuard.current.acceptFull(generation);
-      applySklandSession(session, false);
+      applySklandSession(session, false, { fromPosterSync: initiatedFromPosterSync });
     } catch (error) {
-      if (!sklandRestoreGuard.current.isCurrent(generation)) return;
+      if (
+        !sklandRestoreGuard.current.isCurrent(generation)
+        || sklandMutationEpochRef.current !== mutationEpoch
+        || (initiatedFromPosterSync && !posterSklandSyncRef.current)
+      ) return;
       const normalized = toDisplayError(error, intl("App.couldNotSwitchCharacterTryAgainLater"));
       setSklandError(normalized);
       try {
         const current = await getSklandAccounts();
-        if (!sklandRestoreGuard.current.acceptFull(generation)) return;
+        if (
+          !sklandRestoreGuard.current.acceptFull(generation)
+          || sklandMutationEpochRef.current !== mutationEpoch
+          || (initiatedFromPosterSync && !posterSklandSyncRef.current)
+        ) return;
         setSklandAccounts(current.accounts);
         setSklandActiveAccountId(current.activeAccountId);
         setSklandStatusSnapshot(current.statusSnapshot ?? null);
-        if (current.authenticated && current.scheduleSnapshot) applySklandSnapshot(current.scheduleSnapshot, false);
+        if (current.authenticated && current.scheduleSnapshot) {
+          applySklandSnapshot(current.scheduleSnapshot, false, { fromPosterSync: initiatedFromPosterSync });
+        }
       } catch {
         // 保留上一份成功快照，等待用户再次操作。
       }
     } finally {
-      if (sklandRestoreGuard.current.isCurrent(generation)) setSklandBusy(false);
+      if (
+        sklandRestoreGuard.current.isCurrent(generation)
+        && sklandMutationEpochRef.current === mutationEpoch
+      ) {
+        setSklandBusy(false);
+      }
     }
   }
 
   async function handleSklandLogout() {
     if (!sklandActiveAccountId) return;
+    const initiatedFromPosterSync = Boolean(posterSklandSyncRef.current);
+    const mutationEpoch = ++sklandMutationEpochRef.current;
     const generation = beginSklandStateChange();
     setSklandBusy(true);
     setSklandError(null);
     try {
       const session = await deleteSklandAccount(sklandActiveAccountId);
-      if (!sklandRestoreGuard.current.acceptFull(generation)) return;
-      applySklandSession(session, false);
+      if (
+        !sklandRestoreGuard.current.acceptFull(generation)
+        || sklandMutationEpochRef.current !== mutationEpoch
+        || (initiatedFromPosterSync && !posterSklandSyncRef.current)
+      ) return;
+      applySklandSession(session, false, { fromPosterSync: initiatedFromPosterSync });
     } catch (error) {
-      if (!sklandRestoreGuard.current.isCurrent(generation)) return;
+      if (
+        !sklandRestoreGuard.current.isCurrent(generation)
+        || sklandMutationEpochRef.current !== mutationEpoch
+        || (initiatedFromPosterSync && !posterSklandSyncRef.current)
+      ) return;
       const normalized = toDisplayError(error, intl("App.couldNotSignOutOfSklandTryAgainLater"));
       setSklandError(normalized);
     } finally {
-      if (sklandRestoreGuard.current.isCurrent(generation)) setSklandBusy(false);
+      if (
+        sklandRestoreGuard.current.isCurrent(generation)
+        && sklandMutationEpochRef.current === mutationEpoch
+      ) {
+        setSklandBusy(false);
+      }
     }
   }
 
@@ -2552,6 +2601,10 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
   }, []);
 
   const handleExitPosterWorkingCopy = useCallback(() => {
+    if (posterSklandSyncRef.current) {
+      sklandMutationEpochRef.current += 1;
+      setSklandBusy(false);
+    }
     reopenPosterSetupOnMountRef.current = false;
     pendingPosterResumeRef.current = null;
     posterSklandSyncRef.current = null;
@@ -2562,6 +2615,10 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
     const prevPage = prevAppPageRef.current;
     prevAppPageRef.current = page;
     if (prevPage === "skland" && page !== "skland") {
+      if (posterSklandSyncRef.current) {
+        sklandMutationEpochRef.current += 1;
+        setSklandBusy(false);
+      }
       posterSklandSyncRef.current = null;
       setPosterSklandSyncActive(false);
       if (page !== "manual") {
@@ -2569,6 +2626,10 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
         pendingPosterResumeRef.current = null;
       }
     } else if (page !== "skland" && page !== "manual") {
+      if (posterSklandSyncRef.current) {
+        sklandMutationEpochRef.current += 1;
+        setSklandBusy(false);
+      }
       posterSklandSyncRef.current = null;
       setPosterSklandSyncActive(false);
       reopenPosterSetupOnMountRef.current = false;
@@ -2799,11 +2860,12 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
     setManualPosterBox(normalizeOperboxEntries(sklandScheduleSnapshot.operbox));
   }
 
-  function handleSklandAuthenticated(session: SklandSessionData) {
+  function handleSklandAuthenticated(session: SklandSessionData, options?: { fromPosterSync?: boolean }) {
+    const fromPosterSync = Boolean(posterSklandSyncRef.current || options?.fromPosterSync);
     const generation = beginSklandStateChange();
     sklandRestoreGuard.current.acceptFull(generation);
     setSklandError(null);
-    applySklandSession(session);
+    applySklandSession(session, true, { fromPosterSync });
   }
 
   function handleRetrySklandStatus() {
@@ -3133,6 +3195,7 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
       posterWorkingEpoch: manualPosterSessionEpoch,
       getPosterContextRevision,
       onRegisterPosterEvalInvalidator: registerPosterEvalInvalidator,
+      onPosterEfficiencyModeChange: () => invalidatePersonalManualEval(),
       shiftDurations: manualShiftDurations,
       shiftStartTime: manualShiftStartTime,
       scheduleMode: manualScheduleMode,
@@ -3249,7 +3312,9 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
         disabledReason: sklandDisabledReason,
         busy: sklandBusy,
         error: sklandError,
-        onAuthenticated: handleSklandAuthenticated,
+        onAuthenticated: (session: SklandSessionData) => handleSklandAuthenticated(session, {
+          fromPosterSync: Boolean(posterSklandSyncRef.current) || posterSklandSyncActive,
+        }),
         onRoleChange: handleSklandRole,
         onLogout: handleSklandLogout,
         onRetryStatus: handleRetrySklandStatus,
@@ -3259,6 +3324,8 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
         onContinueSetup: () => {
           const posterSync = posterSklandSyncRef.current;
           if (posterSync) {
+            sklandMutationEpochRef.current += 1;
+            setSklandBusy(false);
             posterSklandSyncRef.current = null;
             setPosterSklandSyncActive(false);
             reopenPosterSetupOnMountRef.current = true;
@@ -3268,6 +3335,11 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
           setSetupOpen(true);
         },
         onOpenCalculator: () => {
+          if (posterSklandSyncRef.current) {
+            sklandMutationEpochRef.current += 1;
+            setSklandBusy(false);
+            beginSklandStateChange();
+          }
           pendingPosterResumeRef.current = null;
           posterSklandSyncRef.current = null;
           setPosterSklandSyncActive(false);
