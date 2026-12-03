@@ -732,6 +732,16 @@ function maaPeriodDurationMinutes(period: MaaPeriod[] | undefined): number | nul
   return total > 0 && total <= MINUTES_PER_DAY ? total : null;
 }
 
+function legacyMaaShiftHours(plan: MaaPlan | undefined): number | undefined {
+  if (!plan) return undefined;
+  const text = [plan.name, plan.description].filter((value): value is string => typeof value === "string").join("\n");
+  if (!text) return undefined;
+  const match = /(?:本班\s*(\d+(?:\.\d+)?)\s*小[时時]|(?:第\s*\d+\s*班|Shift\s*\d+)\s*[·•:-]?\s*(\d+(?:\.\d+)?)\s*h\b)/i.exec(text);
+  const raw = match?.[1] ?? match?.[2];
+  const hours = raw ? Number(raw) : NaN;
+  return Number.isFinite(hours) && hours > 0 ? Math.round(hours * 100) / 100 : undefined;
+}
+
 /** Keep quoted URLs and escaped quotes intact when reading an annotated example. */
 export function parseScheduleJson(text: string): unknown {
   return JSON.parse(text.replace(/^\uFEFF/, "").replace(/"(?:\\.|[^"\\])*"|\/\/[^\r\n]*|\/\*[\s\S]*?\*\//g,
@@ -919,8 +929,27 @@ export function createManualScheduleDraftFromCalculator(input: {
   preserveExternalOperators?: boolean;
 }): ManualScheduleDraft {
   const planCount = input.maa?.plans.length ?? 0;
+  const firstPlan = input.maa?.plans[0];
+  const firstPeriodMinutes = maaPeriodDurationMinutes(firstPlan?.period);
+  const firstMaaHours = finitePositive(
+    firstPeriodMinutes === null ? undefined : firstPeriodMinutes / 60,
+    finitePositive(
+      typeof firstPlan?.duration === "number" ? firstPlan.duration / 60 : undefined,
+      legacyMaaShiftHours(firstPlan) ?? 0,
+    ),
+  );
+  const hasSingleFullDayPlan = planCount === 1
+    && (
+      firstPeriodMinutes === MINUTES_PER_DAY
+      || firstPlan?.duration === MINUTES_PER_DAY
+      || Math.abs(firstMaaHours - 24) < 1e-6
+    )
+    && (Boolean(input.preferMaaTiming) || input.fallbackDurations.length <= 1);
+  const shiftCount = hasSingleFullDayPlan
+    ? 1
+    : Math.max(planCount, input.fallbackDurations.length, MIN_MANUAL_SHIFT_COUNT);
   const durations = Array.from(
-    { length: Math.max(planCount, input.fallbackDurations.length, MIN_MANUAL_SHIFT_COUNT) },
+    { length: shiftCount },
     (_, index) => {
       const plan = input.maa?.plans[index];
       const periodMinutes = maaPeriodDurationMinutes(plan?.period);
@@ -928,7 +957,7 @@ export function createManualScheduleDraftFromCalculator(input: {
         periodMinutes === null ? undefined : periodMinutes / 60,
         finitePositive(
           typeof plan?.duration === "number" ? plan.duration / 60 : undefined,
-          12,
+          legacyMaaShiftHours(plan) ?? 12,
         ),
       );
       return input.preferMaaTiming

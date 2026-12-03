@@ -1,9 +1,18 @@
-import { defaultMoodSettings, type MoodSettings } from "./types.ts";
+import { defaultMoodSettings, type FiammettaRule, type MoodSettings } from "./types.ts";
 
 export { MOOD_STORAGE_KEY } from "../manual-schedule-config.ts";
+export function resolveFiammettaRule(
+  rule: FiammettaRule | undefined,
+  fiammettaTarget: string | null | undefined,
+): { enabled: boolean; mode: "specified" | "previous" | "auto"; wait: boolean } {
+  const mode = rule?.mode ?? "specified";
+  const hasTarget = Boolean(fiammettaTarget?.trim());
+  const enabled = mode === "specified" && !hasTarget ? false : (rule?.enabled ?? true);
+  return { enabled, mode, wait: rule?.wait ?? false };
+}
 export function pruneSettings(settings: MoodSettings, shiftCount: number, names: ReadonlySet<string>, rooms: ReadonlySet<string>): MoodSettings {
   return {...settings,
-    fiammetta:Object.fromEntries(Object.entries(settings.fiammetta).filter(([key]) => Number(key)<shiftCount)),
+    fiammetta:Object.fromEntries(Object.entries(settings.fiammetta).filter(([key]) => Number.isInteger(Number(key)) && Number(key)>=0 && Number(key)<shiftCount)),
     idle:Object.fromEntries(Object.entries(settings.idle).filter(([key]) => {
       const [cycle,shift,...name]=key.split(":");
       return Number(cycle)<settings.cycles && Number(shift)<shiftCount && names.has(name.join(":"));
@@ -23,9 +32,14 @@ export function readSettings(raw: string | null, signature: string): MoodSetting
     out.cycles=value.cycles;out.idleEnabled=value.idleEnabled;
     for (const [key,r] of Object.entries(value.fiammetta)) {
       const row=r as Record<string,unknown>;
-      if (Number.isInteger(Number(key)) && Number(key)>=0 && typeof row?.enabled === "boolean" &&
-          typeof row.wait === "boolean" && ["specified","previous","auto"].includes(String(row.mode)))
-        out.fiammetta[Number(key)]={enabled:row.enabled,wait:row.wait,mode:row.mode as "specified"|"previous"|"auto"};
+      if (Number.isInteger(Number(key)) && Number(key)>=0 &&
+          (row?.enabled === undefined || typeof row.enabled === "boolean") &&
+          typeof row?.wait === "boolean" && ["specified","previous","auto"].includes(String(row.mode)))
+        out.fiammetta[Number(key)]={
+          ...(typeof row.enabled === "boolean" ? {enabled:row.enabled} : {}),
+          wait:row.wait,
+          mode:row.mode as "specified"|"previous"|"auto",
+        };
     }
     for (const [key,r] of Object.entries(value.idle)) {
       const row=r as Record<string,unknown>;

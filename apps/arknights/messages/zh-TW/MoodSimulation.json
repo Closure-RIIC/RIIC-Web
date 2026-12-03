@@ -56,6 +56,7 @@
   "shift": "第 {n} 班",
   "targetMode": "第 {n} 班目標模式",
   "target": "第 {n} 班指定目標",
+  "noNamedTarget": "未指定幹員",
   "specified": "指定幹員",
   "previous": "同宿舍前一位",
   "autoTarget": "全基建最低心情",

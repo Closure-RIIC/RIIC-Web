@@ -29,8 +29,8 @@ import { useGameCatalog } from "@/i18n/game-data-client";
 import { ApiClientError, simulateMood } from "@/api";
 import type { MoodSimulateRequest, MoodSimulateResponse } from "@riic/contracts/solver-http";
 import { moodSummary, segmentAt, shiftMoodSummaries } from "@/mood-simulation/presentation";
-import { MOOD_STORAGE_KEY, pruneSettings, readSettings } from "@/mood-simulation/settings";
-import { defaultMoodSettings, type MoodSettings, type MoodSimulationInput, type MoodSimulationResult } from "@/mood-simulation/types";
+import { MOOD_STORAGE_KEY, pruneSettings, readSettings, resolveFiammettaRule } from "@/mood-simulation/settings";
+import { defaultMoodSettings, type FiammettaRule, type MoodSettings, type MoodSimulationInput, type MoodSimulationResult } from "@/mood-simulation/types";
 import {
   MoodDetailStore,
   MoodPlaybackStore,
@@ -145,13 +145,13 @@ const MoodCurrentTime = memo(function MoodCurrentTime({playback,clock,total}: {p
   return <output className="ml-auto font-number text-sm" data-mood-time>{clock(cursor)} / {clock(total)}</output>;
 });
 
-const MoodPlaybackToolbar = memo(function MoodPlaybackToolbar({playback,result,valid,settings,setSettings,playing,setPlaying,speed,setSpeed,setMode,clock}: {
-  playback:MoodPlaybackStore; result:AdaptedMoodSimulation|null; valid:boolean; settings:MoodSettings;
+const MoodPlaybackToolbar = memo(function MoodPlaybackToolbar({playback,result,fallbackTotal,valid,settings,setSettings,playing,setPlaying,speed,setSpeed,setMode,clock}: {
+  playback:MoodPlaybackStore; result:AdaptedMoodSimulation|null; fallbackTotal:number; valid:boolean; settings:MoodSettings;
   setSettings:(updater:(current:MoodSettings) => MoodSettings) => void; playing:boolean; setPlaying:(updater:(playing:boolean) => boolean) => void;
   speed:number; setSpeed:(speed:number) => void; setMode:(mode:string) => void; clock:(hours:number) => string;
 }) {
   const t=useTranslations("MoodSimulation");
-  const total=result?.total ?? settings.cycles*24;
+  const total=result?.total ?? fallbackTotal;
   return <div className="flex flex-wrap items-center gap-2" data-mood-playback-controls>
     <div className="flex items-center gap-2 text-sm"><span>{t("cycles")}</span><MoodSelect label={t("cycles")} className="w-20" value={String(settings.cycles)} onChange={value => setSettings(current => ({...current,cycles:Number(value)}))} options={[1,2,3,4,5,6,7].map(n => ({value:String(n),label:String(n)}))}/></div>
     <Button disabled={!valid} onClick={() => {setMode("simulation");if (playback.getCursor()>=total) playback.setCursor(0);setPlaying(v => !v);}}>{playing?<Pause/>:<Play/>}{playing?t("pause"):t("play")}</Button>
@@ -319,6 +319,7 @@ export default function MoodSimulationPanel({
     try {localStorage.setItem(MOOD_STORAGE_KEY,JSON.stringify({signature,settings}));} catch {setStorageWarning(true);}
   },[persistSettings,ready,signature,settings]);
   const input=useMemo<MoodSimulationInput>(() => ({layout,operbox,draft,settings,fiammettaEnabled}),[layout,operbox,draft,settings,fiammettaEnabled]);
+  const fallbackTotal=useMemo(() => draft.shifts.reduce((sum,shift) => sum + shift.durationHours, 0) * settings.cycles,[draft.shifts,settings.cycles]);
   // The active editor tab and display start clock must not trigger a new calculation.
   const calculationKey=useMemo(() => JSON.stringify({...input,draft:{...draft,activeShift:0,startTime:"00:00"}}),[input,draft]);
   const runner=simulateRunner ?? simulateMood;
@@ -472,8 +473,8 @@ export default function MoodSimulationPanel({
     )}
     <MoodFrameWriter playback={playback} result={result} store={moodStore} moodAt={moodAt} selected={selected}/>
     <MoodDetailRequester playback={playback} result={result} selected={selected} pending={pending} detailStore={detailStore}/>
-    <MoodPlaybackToolbar playback={playback} result={result} valid={canInspectExisting} settings={settings} setSettings={setSettings} playing={playing} setPlaying={setPlaying} speed={speed} setSpeed={setSpeed} setMode={setMode} clock={clock}/>
-    <MoodTimelineSlider playback={playback} total={result?.total ?? settings.cycles*24} valid={canInspectExisting} setMode={setMode} setPlaying={setPlaying}/>
+    <MoodPlaybackToolbar playback={playback} result={result} fallbackTotal={fallbackTotal} valid={canInspectExisting} settings={settings} setSettings={setSettings} playing={playing} setPlaying={setPlaying} speed={speed} setSpeed={setSpeed} setMode={setMode} clock={clock}/>
+    <MoodTimelineSlider playback={playback} total={result?.total ?? fallbackTotal} valid={canInspectExisting} setMode={setMode} setPlaying={setPlaying}/>
     {mode==="simulation" && canInspectExisting && result && segment && <div className="space-y-5">
       {result.effectiveDormLocks.length > 0 ? (
         <p className="text-xs text-muted-foreground" data-mood-effective-dorm-locks>
@@ -509,13 +510,19 @@ export default function MoodSimulationPanel({
         <div className="flex min-h-11 items-center justify-between gap-4"><Label htmlFor={`${controlId}-fiammetta`} className="leading-5">{t("fiammettaEnabled")}</Label><Switch id={`${controlId}-fiammetta`} checked={fiammettaEnabled} onCheckedChange={onFiammettaEnabledChange}/></div>
         <p className="text-xs text-muted-foreground">{t("simulationOnly")}</p>
         {draft.shifts.map((s,i) => {
-          const rule=settings.fiammetta[i] ?? {enabled:true,mode:"specified" as const,wait:false};
-          const update=(patch: Partial<typeof rule>) => setSettings(current => ({...current,fiammetta:{...current.fiammetta,[i]:{...rule,...patch}}}));
+          const rule=resolveFiammettaRule(settings.fiammetta[i], s.fiammettaTarget);
+          const missingSpecifiedTarget=rule.mode==="specified" && !s.fiammettaTarget?.trim();
+          const update=(patch: Partial<FiammettaRule>) => setSettings(current => {
+            const base: FiammettaRule=current.fiammetta[i] ?? {mode:"specified",wait:false};
+            const next: FiammettaRule={...base,...patch};
+            if (next.mode==="specified" && patch.mode==="specified" && patch.enabled===undefined) delete next.enabled;
+            return {...current,fiammetta:{...current.fiammetta,[i]:next}};
+          });
           return <div key={i} className="space-y-3 rounded-lg border p-3">
-            <div className="flex min-h-9 items-center justify-between gap-4"><Label htmlFor={`${controlId}-shift-${i}`}>{t("shift",{n:i+1})}</Label><Switch id={`${controlId}-shift-${i}`} checked={rule.enabled} onCheckedChange={enabled => update({enabled})}/></div>
+            <div className="flex min-h-9 items-center justify-between gap-4"><Label htmlFor={`${controlId}-shift-${i}`}>{t("shift",{n:i+1})}</Label><Switch id={`${controlId}-shift-${i}`} checked={rule.enabled} disabled={missingSpecifiedTarget} onCheckedChange={enabled => update({enabled})}/></div>
             <div className="flex flex-wrap gap-3">
-            <MoodSelect label={t("targetMode",{n:i+1})} value={rule.mode} onChange={value => update({mode:value as typeof rule.mode})} options={[{value:"specified",label:t("specified")},{value:"previous",label:t("previous")},{value:"auto",label:t("autoTarget")}]}/>
-            {rule.mode==="specified" && <MoodSelect label={t("target",{n:i+1})} value={s.fiammettaTarget ?? ""} onChange={value => onTargetChange(i,value || null)} options={[{value:"",label:t("previous")},...targetOptions]}/>}
+            <MoodSelect label={t("targetMode",{n:i+1})} value={rule.mode} onChange={value => update({mode:value as FiammettaRule["mode"]})} options={[{value:"specified",label:t("specified")},{value:"previous",label:t("previous")},{value:"auto",label:t("autoTarget")}]}/>
+            {rule.mode==="specified" && <MoodSelect label={t("target",{n:i+1})} value={s.fiammettaTarget ?? ""} onChange={value => onTargetChange(i,value || null)} options={[{value:"",label:t("noNamedTarget")},...targetOptions]}/>}
             </div>
             <div className="flex min-h-9 items-center justify-between gap-4"><Label htmlFor={`${controlId}-wait-${i}`} className="leading-5">{t("wait")}</Label><Switch id={`${controlId}-wait-${i}`} checked={rule.wait} onCheckedChange={wait => update({wait})}/></div>
           </div>;

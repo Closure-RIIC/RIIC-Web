@@ -56,6 +56,7 @@
   "shift": "Shift {n}",
   "targetMode": "Shift {n} target mode",
   "target": "Shift {n} named target",
+  "noNamedTarget": "No operator selected",
   "specified": "Named operator",
   "previous": "Previous dorm occupant",
   "autoTarget": "Lowest morale in the base",

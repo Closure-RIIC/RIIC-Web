@@ -22,6 +22,7 @@ import {
   normalizedAutofillSlots,
   type ManualScheduleDraft,
 } from "./manual-schedule.ts";
+import { resolveFiammettaRule } from "./mood-simulation/settings.ts";
 import type {
   IdleCandidate,
   MoodContribution,
@@ -452,13 +453,14 @@ export function buildMoodSimulateRequest(input: {
   });
 
   const fiammettaRules: Record<string, MoodFiammettaRuleInput> = {};
-  for (const [key, rule] of Object.entries(input.settings.fiammetta)) {
-    fiammettaRules[key] = {
+  input.draft.shifts.forEach((shift, index) => {
+    const rule = resolveFiammettaRule(input.settings.fiammetta[index], shift.fiammettaTarget);
+    fiammettaRules[String(index)] = {
       enabled: rule.enabled,
       mode: rule.mode,
       wait: rule.wait,
     };
-  }
+  });
 
   const idleRules: Record<string, MoodIdleRuleInput> = {};
   for (const [key, rule] of Object.entries(input.settings.idle)) {
