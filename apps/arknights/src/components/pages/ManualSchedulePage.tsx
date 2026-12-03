@@ -159,6 +159,7 @@ export interface ManualSchedulePageProps {
   } | null;
   onPosterTargetSwitched?: (nextTargetKey: string) => void;
   onPosterTargetCleared?: () => void;
+  onPosterDocumentReplacing?: () => void;
   onExitPosterWorkingCopy?: () => void;
   layout: BaseBlueprint;
   operbox: OperBoxEntry[] | null;
@@ -312,6 +313,7 @@ export function ManualSchedulePage({
   onImportPoster,
   onPosterWorkingDocumentChange,
   onPosterWorkingBoxChange,
+  onPosterDocumentReplacing,
   onPosterEfficiencyModeChange,
   layout,
   operbox: sourceOperbox,
@@ -1055,6 +1057,7 @@ export function ManualSchedulePage({
   }
   function importPoster(next: SchedulePosterDocument) {
     if (onImportPoster) { onImportPoster(next); return; }
+    onPosterDocumentReplacing?.();
     const operators = posterOperators(next);
     const seenNames = new Set(operators.map((entry) => entry.name));
     const docOperatorByName = new Map(next.operators.map((entry) => [entry.name, entry]));

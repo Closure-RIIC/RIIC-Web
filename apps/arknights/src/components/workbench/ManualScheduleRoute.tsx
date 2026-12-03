@@ -541,6 +541,7 @@ export function ManualScheduleRoute() {
         activeRestoreIdRef.current += 1;
         restoreAbortRef.current?.abort();
         restoreAbortRef.current = null;
+        callbacks.current.onPosterDocumentReplacing?.();
         void importPoster(document).catch(error => { if (mountedRef.current) setError(error instanceof Error ? error.message : rawText.text(rawLocale, "loadFailed")); });
       }}
     />
