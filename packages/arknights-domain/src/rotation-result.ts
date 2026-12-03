@@ -111,6 +111,24 @@ function shiftHoursMatch(actual: unknown, expected: readonly number[]): boolean 
   });
 }
 
+function exactShiftHoursMatch(actual: unknown, expected: readonly number[]): boolean {
+  if (!Array.isArray(actual) || actual.length !== expected.length) return false;
+  return expected.every((hour, index) => actual[index] === hour);
+}
+
+export function hasExplicitInvalidShiftDuration(shifts: unknown): boolean {
+  if (!Array.isArray(shifts)) return false;
+  return shifts.some((shift) => {
+    if (!isObject(shift)) return true;
+    if (!Object.prototype.hasOwnProperty.call(shift, "duration_hours") || shift.duration_hours === undefined) {
+      return false;
+    }
+    return typeof shift.duration_hours !== "number"
+      || !Number.isFinite(shift.duration_hours)
+      || shift.duration_hours <= 0;
+  });
+}
+
 export function isValidRotationAutoContract(input: {
   rotation: Record<string, unknown>;
   profile?: unknown;
@@ -118,6 +136,9 @@ export function isValidRotationAutoContract(input: {
   expectedMode?: "auto_rotation" | "timed";
 }): boolean {
   const { rotation, profile, topLevelMode, expectedMode } = input;
+  if (rotation.shifts !== undefined && hasExplicitInvalidShiftDuration(rotation.shifts)) {
+    return false;
+  }
   if (
     topLevelMode !== undefined
     && topLevelMode !== null
@@ -181,24 +202,24 @@ function allowedCustomTimingProfiles(
   custom: Exclude<RotationTiming, string>,
 ): readonly RotationProfile[] {
   if (custom.topology === "main_backup") {
-    if (shiftHoursMatch(custom.shift_hours, [12, 12])) {
+    if (exactShiftHoursMatch(custom.shift_hours, [12, 12])) {
       return ["generic_main_backup", "main_backup_12_12"];
     }
-    if (shiftHoursMatch(custom.shift_hours, [24, 24])) {
+    if (exactShiftHoursMatch(custom.shift_hours, [24, 24])) {
       return ["generic_main_backup", "main_backup_24_24"];
     }
     return ["generic_main_backup"];
   }
   if (custom.topology === "abc") {
-    if (shiftHoursMatch(custom.shift_hours, [12, 6, 6])) {
+    if (exactShiftHoursMatch(custom.shift_hours, [12, 6, 6])) {
       return ["generic_abc", "abc_12_6_6"];
     }
-    if (shiftHoursMatch(custom.shift_hours, [12, 12, 12])) {
+    if (exactShiftHoursMatch(custom.shift_hours, [12, 12, 12])) {
       return ["generic_abc", "abc_12_12_12"];
     }
     return ["generic_abc"];
   }
-  return shiftHoursMatch(custom.shift_hours, [24, 24])
+  return exactShiftHoursMatch(custom.shift_hours, [24, 24])
     ? ["auto", "generic_main_backup", "main_backup_24_24"]
     : ["auto", "generic_main_backup"];
 }
@@ -240,18 +261,30 @@ export function isValidRotationTimingOutput(input: {
   if (expectedProfile !== null || allowedCustomProfiles !== null) {
     const allowedProfiles = expectedProfile !== null ? [expectedProfile] : allowedCustomProfiles!;
     if (allowLegacyProfileAlias) {
+      if (rotation.profile !== undefined && !isRotationProfile(rotation.profile)) return false;
+      if (rotation.profile === undefined && rotation.rotation !== undefined && !isRotationProfile(rotation.rotation)) {
+        return false;
+      }
       const resolved = resolveRawRotationProfile(rotation, profile);
       if (resolved !== undefined && !allowedProfiles.includes(resolved)) return false;
     } else if (typeof rotation.profile !== "string" || !allowedProfiles.includes(rotation.profile as RotationProfile)) {
       return false;
     }
   } else if (allowedAutoProfiles !== null) {
-    const explicitRotationProfile = isRotationProfile(rotation.profile)
-      ? rotation.profile
-      : isRotationProfile(rotation.rotation)
-        ? rotation.rotation
-        : undefined;
-    if (explicitRotationProfile !== undefined && !allowedAutoProfiles.includes(explicitRotationProfile)) {
+    if (allowLegacyProfileAlias) {
+      if (rotation.profile !== undefined && !isRotationProfile(rotation.profile)) return false;
+      if (rotation.profile === undefined && rotation.rotation !== undefined && !isRotationProfile(rotation.rotation)) {
+        return false;
+      }
+      const explicitRotationProfile = isRotationProfile(rotation.profile)
+        ? rotation.profile
+        : isRotationProfile(rotation.rotation)
+          ? rotation.rotation
+          : undefined;
+      if (explicitRotationProfile !== undefined && !allowedAutoProfiles.includes(explicitRotationProfile)) {
+        return false;
+      }
+    } else if (typeof rotation.profile !== "string" || !allowedAutoProfiles.includes(rotation.profile as RotationProfile)) {
       return false;
     }
   }
@@ -606,6 +639,9 @@ export function normalizeRotationResult({
     ? "auto"
     : rawProfile;
   const rawShifts = shifts ?? (Array.isArray(rotation.shifts) ? rotation.shifts : []);
+  if (hasExplicitInvalidShiftDuration(rawShifts)) {
+    throw new Error("Invalid shift duration_hours.");
+  }
   const fallbackDurations = explicitFallbackDurations?.length
     ? explicitFallbackDurations
     : autoRotation

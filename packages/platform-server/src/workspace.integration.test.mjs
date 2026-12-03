@@ -1406,3 +1406,319 @@ test("legacy cloud saves with rooms:{} or missing duration_hours + backend_note 
     await db.delete(schema.user).where(eq(schema.user.id, nullCtxUserId));
   }
 });
+
+test("workspace PUT rejects explicit invalid shift durations without advancing revision and legacy auto_16_8 missing shift duration supports GET -> PUT -> restore", async () => {
+  const db = getDatabase();
+  const layout = {
+    template: "243",
+    drone_cap: 235,
+    scenario: {},
+    rooms: [
+      { id: "control", kind: "control_center", level: 5 },
+      { id: "power", kind: "power_plant", level: 3 },
+    ],
+  };
+  const operbox = [{ id: "char_002_amiya", name: "阿米娅", elite: 2, level: 80, own: true, potential: 6, rarity: 5 }];
+  const { activeVersion, keys } = workspaceMasterKeys();
+  const activeKey = keys.get(activeVersion);
+  assert.ok(activeKey);
+  const now = new Date();
+  const expiresAt = new Date(now.getTime() + 60 * 60 * 1000);
+
+  // 1. 合法 abc_12_6_6 结果绑定后，将首班 duration_hours 篡改为 0 / null / "12"，PUT 均被拒收且 revision 不变
+  const invalidDurUserId = `ws-invalid-dur-${randomUUID()}`;
+  await db.insert(schema.user).values({
+    id: invalidDurUserId,
+    name: "Invalid Duration User",
+    email: `${invalidDurUserId}@example.test`,
+    emailVerified: true,
+  });
+  try {
+    await acceptAccountDataConsent(invalidDurUserId, {
+      termsAccepted: true,
+      privacyAccepted: true,
+      termsVersion: TERMS_VERSION,
+      privacyVersion: PRIVACY_VERSION,
+    });
+    const operboxContentHmac = planOperboxContentHmac({ userId: invalidDurUserId, operbox, masterKey: activeKey });
+    const snapshotId = randomUUID();
+    await db.insert(schema.operboxSnapshot).values({
+      id: snapshotId,
+      userId: invalidDurUserId,
+      sourceType: "maa",
+      ...encryptOperboxSnapshot({ userId: invalidDurUserId, snapshotId, plaintext: JSON.stringify(operbox), activeVersion, masterKey: activeKey }),
+      createdAt: now,
+      expiresAt,
+    });
+    const state = {
+      presetLabel: "243",
+      layout,
+      sourceName: "非法时长校验",
+      boxSource: "maa",
+      layoutDirty: false,
+      layoutSource: "local",
+      localLayoutBackup: null,
+      rotationProfile: "abc_12_6_6",
+      fiammettaEnabled: false,
+      activeShift: 0,
+    };
+    const calculationContext = {
+      presetLabel: "243",
+      layout,
+      rotationProfile: "abc_12_6_6",
+      fiammettaEnabled: false,
+    };
+    const validDiagId = randomUUID();
+    const validSavedId = randomUUID();
+    const validAbcResult = {
+      diagnosticId: validDiagId,
+      durationMs: 25,
+      profile: {
+        schema_version: 4,
+        rotation_profile: "abc_12_6_6",
+        layout_label: "243",
+        operbox_label: "非法时长校验",
+        baseline_label: "产品推荐基准",
+        summary: { owned: 1, tier_up_owned: 1, trade_pool_ready: 1 },
+        domains: [],
+        rotation: {},
+        baseline_rotation: {},
+        actions: [],
+        flags: [],
+        narration_hints: [],
+      },
+      maa: {
+        title: "可露希尔基建终端 · 243",
+        plans: [
+          { name: "B1", rooms: { control: [{ operators: ["阿米娅"] }] } },
+          { name: "B2", rooms: { control: [{ operators: ["阿米娅"] }] } },
+          { name: "B3", rooms: { control: [{ operators: ["阿米娅"] }] } },
+        ],
+      },
+      rotation: {
+        profile: "abc_12_6_6",
+        shifts: [
+          { index: 0, duration_hours: 12, active_teams: [], resting_team: "", scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 0, weighted_manu: 0, weighted_power: 0 },
+          { index: 1, duration_hours: 6, active_teams: [], resting_team: "", scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 0, weighted_manu: 0, weighted_power: 0 },
+          { index: 2, duration_hours: 6, active_teams: [], resting_team: "", scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 0, weighted_manu: 0, weighted_power: 0 },
+        ],
+        daily: { trade: 0, manufacture: 0, power: 0 },
+      },
+    };
+    await db.insert(schema.savedPlan).values({
+      id: validSavedId,
+      userId: invalidDurUserId,
+      diagnosticId: validDiagId,
+      title: "243 · 非法时长校验",
+      publicResult: validAbcResult,
+      calculationContext,
+      operboxContentHmac,
+      operboxHmacKeyVersion: activeVersion,
+      pinned: false,
+      createdAt: now,
+      updatedAt: now,
+      expiresAt,
+    });
+    await db.insert(schema.userWorkspace).values({
+      userId: invalidDurUserId,
+      currentRevision: 1,
+      state,
+      operboxSnapshotId: snapshotId,
+      currentSavedPlanId: validSavedId,
+      createdAt: now,
+      updatedAt: now,
+      syncedAt: now,
+    });
+
+    for (const badDuration of [0, null, "12"]) {
+      const tampered = globalThis.structuredClone(validAbcResult);
+      tampered.rotation.shifts[0].duration_hours = badDuration;
+      await assert.rejects(
+        putWorkspace(invalidDurUserId, {
+          baseRevision: 1,
+          state,
+          operbox,
+          result: tampered,
+        }),
+        { code: "AIC-DATA-8003" },
+      );
+      const [wsRow] = await db.select({ currentRevision: schema.userWorkspace.currentRevision })
+        .from(schema.userWorkspace)
+        .where(eq(schema.userWorkspace.userId, invalidDurUserId));
+      assert.equal(wsRow?.currentRevision, 1);
+    }
+  } finally {
+    await db.delete(schema.user).where(eq(schema.user.id, invalidDurUserId));
+  }
+
+  // 2. 历史 auto_16_8（上下文与 auto_rotation.timing 为 [16, 8]，仅首班 rotation.shifts[0].duration_hours 缺失）：
+  //    支持 GET -> list -> PUT -> restoreRevisionId -> GET 闭环，且篡改字段仍被 AIC-DATA-8003 拒收
+  const autoMissingDurUserId = `ws-auto-missing-dur-${randomUUID()}`;
+  await db.insert(schema.user).values({
+    id: autoMissingDurUserId,
+    name: "Auto Missing Duration",
+    email: `${autoMissingDurUserId}@example.test`,
+    emailVerified: true,
+  });
+  try {
+    await acceptAccountDataConsent(autoMissingDurUserId, {
+      termsAccepted: true,
+      privacyAccepted: true,
+      termsVersion: TERMS_VERSION,
+      privacyVersion: PRIVACY_VERSION,
+    });
+    const operboxContentHmac = planOperboxContentHmac({ userId: autoMissingDurUserId, operbox, masterKey: activeKey });
+    const snapshotId = randomUUID();
+    await db.insert(schema.operboxSnapshot).values({
+      id: snapshotId,
+      userId: autoMissingDurUserId,
+      sourceType: "maa",
+      ...encryptOperboxSnapshot({ userId: autoMissingDurUserId, snapshotId, plaintext: JSON.stringify(operbox), activeVersion, masterKey: activeKey }),
+      createdAt: now,
+      expiresAt,
+    });
+    const autoState = {
+      presetLabel: "243",
+      layout,
+      sourceName: "历史自动轮换缺时长",
+      boxSource: "maa",
+      layoutDirty: false,
+      layoutSource: "local",
+      localLayoutBackup: null,
+      rotationProfile: "auto_16_8",
+      fiammettaEnabled: false,
+      activeShift: 0,
+    };
+    const autoContext = {
+      presetLabel: "243",
+      layout,
+      rotationProfile: "auto_16_8",
+      fiammettaEnabled: false,
+    };
+    const autoSavedId = randomUUID();
+    const autoDiagId = randomUUID();
+    const legacyAutoMissingDurResult = {
+      diagnosticId: autoDiagId,
+      durationMs: 28,
+      profile: {
+        schema_version: 4,
+        rotation_profile: "auto",
+        layout_label: "243",
+        operbox_label: "历史自动轮换缺时长",
+        baseline_label: "产品推荐基准",
+        summary: { owned: 1, tier_up_owned: 1, trade_pool_ready: 1, backend_note: "auto-missing-dur-secret" },
+        domains: [],
+        rotation: {},
+        baseline_rotation: {},
+        actions: [],
+        flags: [],
+        narration_hints: [],
+      },
+      maa: {
+        title: "可露希尔基建终端 · 243",
+        plans: [
+          { name: "B1", rooms: { control: [{ operators: ["阿米娅"] }] } },
+          { name: "B2", rooms: { control: [{ operators: ["阿米娅"] }] } },
+        ],
+      },
+      rotation: {
+        profile: "auto",
+        rotation_mode: "auto_rotation",
+        auto_rotation: {
+          mode: "auto_rotation",
+          timing: { shift_hours: [16, 8] },
+          rooms: [],
+        },
+        shifts: [
+          { index: 0, active_teams: [], resting_team: "", scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 0, weighted_manu: 0, weighted_power: 0 },
+          { index: 1, duration_hours: 8, active_teams: [], resting_team: "", scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 0, weighted_manu: 0, weighted_power: 0 },
+        ],
+        daily: { trade: 0, manufacture: 0, power: 0 },
+      },
+    };
+    await db.insert(schema.savedPlan).values({
+      id: autoSavedId,
+      userId: autoMissingDurUserId,
+      diagnosticId: autoDiagId,
+      title: "243 · 历史自动轮换缺时长",
+      publicResult: legacyAutoMissingDurResult,
+      calculationContext: autoContext,
+      operboxContentHmac,
+      operboxHmacKeyVersion: activeVersion,
+      pinned: false,
+      createdAt: now,
+      updatedAt: now,
+      expiresAt,
+    });
+    const autoRev1Id = randomUUID();
+    await db.insert(schema.workspaceRevision).values({
+      id: autoRev1Id,
+      userId: autoMissingDurUserId,
+      revision: 1,
+      state: autoState,
+      operboxSnapshotId: snapshotId,
+      savedPlanId: autoSavedId,
+      createdAt: now,
+      expiresAt,
+    });
+    await db.insert(schema.userWorkspace).values({
+      userId: autoMissingDurUserId,
+      currentRevision: 2,
+      state: autoState,
+      operboxSnapshotId: snapshotId,
+      currentSavedPlanId: autoSavedId,
+      createdAt: now,
+      updatedAt: now,
+      syncedAt: now,
+    });
+
+    const ws = await getWorkspace(autoMissingDurUserId);
+    assert.ok(ws.result);
+    assert.equal(ws.result.rotation.profile, "auto");
+    assert.equal(ws.result.rotation.rotation_mode, "auto_rotation");
+    assert.deepEqual(ws.result.rotation.shifts.map((shift) => shift.duration_hours), [16, 8]);
+    assert.doesNotMatch(JSON.stringify(ws.result), /backend_note|auto-missing-dur-secret/);
+
+    const listed = await listSavedPlans(autoMissingDurUserId);
+    assert.equal(listed.plans.length, 1);
+    assert.deepEqual(listed.plans[0]?.result, ws.result);
+
+    const putBack = await putWorkspace(autoMissingDurUserId, {
+      baseRevision: 2,
+      state: { ...autoState, sourceName: "自动轮换已回写" },
+      operbox,
+      result: ws.result,
+    });
+    assert.equal(putBack.revision, 3);
+    assert.deepEqual(putBack.result, ws.result);
+
+    const restored = await putWorkspace(autoMissingDurUserId, {
+      baseRevision: 3,
+      restoreRevisionId: autoRev1Id,
+    });
+    assert.equal(restored.revision, 4);
+    assert.deepEqual(restored.result, ws.result);
+    assert.equal(restored.state?.sourceName, "历史自动轮换缺时长");
+
+    const afterRestore = await getWorkspace(autoMissingDurUserId);
+    assert.equal(afterRestore.revision, 4);
+    assert.deepEqual(afterRestore.result, ws.result);
+
+    const [wsRow] = await db.select({ currentSavedPlanId: schema.userWorkspace.currentSavedPlanId })
+      .from(schema.userWorkspace)
+      .where(eq(schema.userWorkspace.userId, autoMissingDurUserId));
+    assert.equal(wsRow?.currentSavedPlanId, autoSavedId);
+
+    await assert.rejects(
+      putWorkspace(autoMissingDurUserId, {
+        baseRevision: 4,
+        state: autoState,
+        operbox,
+        result: { ...ws.result, durationMs: 9999 },
+      }),
+      { code: "AIC-DATA-8003" },
+    );
+  } finally {
+    await db.delete(schema.user).where(eq(schema.user.id, autoMissingDurUserId));
+  }
+});

@@ -235,12 +235,12 @@ async function storeSavedPlan(
     const storedReprojectedPersisted = storedReprojected && calculationContext
       ? normalizePersistedPlanData(storedReprojected, calculationContext.rotationProfile)
       : null;
+    const normalizedSha = normalized ? publicPlanSha256(normalized) : null;
     const resultMatchesStored = Boolean(
-      storedResult
-      && normalized
+      normalizedSha
       && (
-        publicPlanSha256(normalized) === publicPlanSha256(storedResult)
-        || (storedReprojectedPersisted && publicPlanSha256(normalized) === publicPlanSha256(storedReprojectedPersisted))
+        (storedResult && normalizedSha === publicPlanSha256(storedResult))
+        || (storedReprojectedPersisted && normalizedSha === publicPlanSha256(storedReprojectedPersisted))
       ),
     );
     const activeBinding = activeOperboxBinding(

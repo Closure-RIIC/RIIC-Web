@@ -21,7 +21,12 @@ import {
   normalizeRotationProfile,
   type CustomRotation,
 } from "./rotation-settings.ts";
-import { isValidRotationAutoContract, isValidRotationTimingOutput, normalizeRotationResult } from "./rotation-result.ts";
+import {
+  hasExplicitInvalidShiftDuration,
+  isValidRotationAutoContract,
+  isValidRotationTimingOutput,
+  normalizeRotationResult,
+} from "./rotation-result.ts";
 
 export const SESSION_KEY_V4 = "arknights-infra-calc-session-v4";
 export const SESSION_KEY_V5 = "arknights-infra-calc-session-v5";
@@ -168,6 +173,7 @@ export function normalizePersistedPlanData(
   const rotation = value.rotation ?? value.rotationJson;
   if (!isObject(profile) || !isObject(maa) || !isObject(rotation)) return null;
   if (!hasValidMaaShape(maa) || !Array.isArray(rotation.shifts)) return null;
+  if (hasExplicitInvalidShiftDuration(rotation.shifts)) return null;
 
   const topLevelMode = value.rotation_mode;
   const effectiveFallbackKey = options.requestedRotation ?? fallbackProfile;
@@ -251,28 +257,47 @@ function clampActiveShift(value: unknown, result: PublicPlanData | null): number
   return Math.max(0, Math.min(Math.max(0, shiftCount - 1), Number(value)));
 }
 
+function rawShiftDurationsFromResult(rawResult: unknown): unknown[] | null {
+  if (!isObject(rawResult)) return null;
+  const rawRotation = rawResult.rotation ?? rawResult.rotationJson;
+  if (!isObject(rawRotation) || !Array.isArray(rawRotation.shifts)) return null;
+  return rawRotation.shifts.map((shift) => (isObject(shift) ? shift.duration_hours : undefined));
+}
+
+function isPositiveFiniteHours(hours: unknown[] | null, expectedLength: number): hours is number[] {
+  return Boolean(
+    hours
+    && hours.length === expectedLength
+    && hours.every((hour) => typeof hour === "number" && Number.isFinite(hour) && hour > 0),
+  );
+}
+
 /** 从已验证的历史结果重建精确的 rotationSelection；若结果不足以唯一证明完整轮换形态则返回 undefined，避免把回退值伪装成用户显式选择。 */
 function deriveSelectionFromValidResult(
   result: PublicPlanData,
   fallbackProfile: RotationProfile,
+  rawResult: unknown,
 ): string | undefined {
   let candidate: string | undefined;
+  const rawHours = rawShiftDurationsFromResult(rawResult);
   if (result.rotation.rotation_mode === "auto_rotation" && result.rotation.auto_rotation) {
     const hours = result.rotation.auto_rotation.timing.shift_hours;
     candidate = hours[0] === 24 && hours[1] === 24 && fallbackProfile === "auto"
       ? "auto"
       : encodeRotationKey({ topology: "auto", shift_hours: hours });
   } else if (result.rotation.profile === "generic_main_backup" && result.rotation.shifts.length === 2) {
-    const hours = result.rotation.shifts.map((shift) => shift.duration_hours);
-    if (hours.every((hour) => typeof hour === "number" && Number.isFinite(hour) && hour > 0)) {
-      candidate = encodeRotationKey({ topology: "main_backup", shift_hours: [hours[0]!, hours[1]!] });
+    if (isPositiveFiniteHours(rawHours, 2)) {
+      candidate = encodeRotationKey({ topology: "main_backup", shift_hours: [rawHours[0]!, rawHours[1]!] });
     }
   } else if (result.rotation.profile === "generic_abc" && result.rotation.shifts.length === 3) {
-    const hours = result.rotation.shifts.map((shift) => shift.duration_hours);
-    if (hours.every((hour) => typeof hour === "number" && Number.isFinite(hour) && hour > 0)) {
-      candidate = encodeRotationKey({ topology: "abc", shift_hours: [hours[0]!, hours[1]!, hours[2]!] });
+    if (isPositiveFiniteHours(rawHours, 3)) {
+      candidate = encodeRotationKey({ topology: "abc", shift_hours: [rawHours[0]!, rawHours[1]!, rawHours[2]!] });
     }
-  } else if (isRotationProfile(result.rotation.profile)) {
+  } else if (
+    isRotationProfile(result.rotation.profile)
+    && result.rotation.profile !== "generic_main_backup"
+    && result.rotation.profile !== "generic_abc"
+  ) {
     candidate = result.rotation.profile;
   }
   if (!candidate) return undefined;
@@ -331,7 +356,8 @@ function normalizeSession(value: unknown, now: number): PersistedSessionV5 | nul
       explicitSelection ?? rotationProfile,
       explicitSelection !== undefined ? { requestedRotation: explicitSelection } : {},
     );
-  const rotationSelection = explicitSelection ?? (result ? deriveSelectionFromValidResult(result, rotationProfile) : undefined);
+  const rotationSelection = explicitSelection
+    ?? (value.version !== 5 && result ? deriveSelectionFromValidResult(result, rotationProfile, value.result) : undefined);
   const layoutDirty = Boolean(value.layoutDirty);
   return {
     version: 5,

@@ -1241,3 +1241,68 @@ test("safeDisplayName, toPublicPlanData, and sanitizePublicPlanOutput never spli
   assert.equal(safeDisplayName(`可露希尔基建终端 · ${"A".repeat(68)}𠮷`, "fallback", 80), `可露希尔基建终端 · ${"A".repeat(68)}`);
   assert.equal(safeDisplayName(`可露希尔基建终端 · ${"A".repeat(67)} 𠮷`, "fallback", 80), `可露希尔基建终端 · ${"A".repeat(67)}`);
 });
+
+test("toPublicPlanData rejects missing or unknown rotation.profile while sanitizePublicPlanOutput separates legacy alias compatibility", () => {
+  const autoRaw = internalResult();
+  autoRaw.maaJson!.plans = [
+    autoRaw.maaJson!.plans[0]!,
+    { ...structuredClone(autoRaw.maaJson!.plans[0]!), name: "班次 2" },
+  ];
+  autoRaw.trainingRoomJson = {
+    schema_version: 1,
+    shifts: [{ trainee: "能天使", trainer: "德克萨斯" }, { trainee: null, trainer: null }],
+  };
+  (autoRaw.profileJson as unknown as Record<string, unknown>).rotation_profile = "auto";
+  autoRaw.rotationJson = {
+    rotation_mode: "auto_rotation",
+    auto_rotation: { mode: "auto_rotation", timing: { shift_hours: [16, 8] }, rooms: [] },
+    shifts: [
+      { index: 0, duration_hours: 16, active_teams: [], resting_team: "", scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 0, weighted_manu: 0, weighted_power: 0 },
+      { index: 1, duration_hours: 8, active_teams: [], resting_team: "", scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 0, weighted_manu: 0, weighted_power: 0 },
+    ],
+    daily: { trade: 0, manufacture: 0, power: 0 },
+  } as never;
+
+  for (const badProfile of [undefined, "unknown_profile", null] as const) {
+    const candidate = structuredClone(autoRaw);
+    if (badProfile === undefined) {
+      delete (candidate.rotationJson as unknown as Record<string, unknown>).profile;
+    } else {
+      (candidate.rotationJson as unknown as Record<string, unknown>).profile = badProfile;
+    }
+    assert.throws(
+      () => toPublicPlanData(candidate, { layoutLabel: "243", sourceName: "示例", rotationKey: "auto_16_8" }, "req-bad-live-profile"),
+      (error: unknown) => error instanceof PublicApiError && error.code === "AIC-PLAN-3004",
+    );
+  }
+
+  const aliasOnlyLive = structuredClone(autoRaw);
+  (aliasOnlyLive.rotationJson as unknown as Record<string, unknown>).rotation = "auto";
+  assert.throws(
+    () => toPublicPlanData(aliasOnlyLive, { layoutLabel: "243", sourceName: "示例", rotationKey: "auto_16_8" }, "req-alias-live"),
+    (error: unknown) => error instanceof PublicApiError && error.code === "AIC-PLAN-3004",
+  );
+
+  // 历史缓存 / 存档兼容路径仍可接受 rotation.rotation="auto" 别名，但拒绝显式未知字符串
+  const legacyCached = {
+    diagnosticId: "legacy-auto-16-8",
+    durationMs: 5,
+    profile: aliasOnlyLive.profileJson,
+    maa: {
+      title: "排班",
+      plans: [
+        { name: "B1", rooms: { control: [{ operators: ["阿米娅"] }] } },
+        { name: "B2", rooms: { control: [{ operators: ["阿米娅"] }] } },
+      ],
+    },
+    rotation: aliasOnlyLive.rotationJson,
+  };
+  assert.equal(sanitizePublicPlanOutput(legacyCached, { rotationKey: "auto_16_8" })?.rotation.profile, "auto");
+  assert.equal(
+    sanitizePublicPlanOutput({
+      ...legacyCached,
+      rotation: { ...(legacyCached.rotation as Record<string, unknown>), profile: "unknown_profile" },
+    }, { rotationKey: "auto_16_8" }),
+    null,
+  );
+});

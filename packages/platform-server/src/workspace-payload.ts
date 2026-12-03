@@ -1,6 +1,7 @@
 import { validateLayoutJson } from "@riic/arknights-domain/layout-validation";
 import { assertOperbox } from "@riic/arknights-domain/operbox";
 import { normalizePersistedPlanData } from "@riic/arknights-domain/persistence";
+import { hasExplicitInvalidShiftDuration } from "@riic/arknights-domain/rotation-result";
 import { effectiveFiammettaSetting } from "@riic/arknights-domain/plan-presentation";
 import { decodeRotationKey } from "@riic/arknights-domain/rotation-settings";
 import type {
@@ -201,9 +202,19 @@ export function validateWorkspacePutRequest(value: unknown): ValidatedWorkspaceP
   } else if (value.operbox !== null && value.operbox !== undefined) {
     return invalidWorkspace(state.boxSource === "skland" ? "森空岛 Box 禁止写入云端工作区。" : "样例 Box 不需要写入云端工作区。");
   }
-  const result = state.boxSource === "skland" || value.result === null || value.result === undefined
-    ? null
-    : normalizePersistedPlanData(value.result, state.rotationProfile);
+  let result: PublicPlanData | null = null;
+  if (state.boxSource !== "skland" && value.result !== null && value.result !== undefined) {
+    if (!isObject(value.result)) return invalidWorkspace("排班结果无效。");
+    const rawRotation = isObject(value.result.rotation)
+      ? value.result.rotation
+      : isObject(value.result.rotationJson)
+        ? value.result.rotationJson
+        : null;
+    if (!rawRotation || hasExplicitInvalidShiftDuration(rawRotation.shifts)) {
+      return invalidWorkspace("排班结果无效。");
+    }
+    result = normalizePersistedPlanData(value.result, state.rotationProfile);
+  }
   if (state.boxSource !== "skland" && value.result != null && !result) return invalidWorkspace("排班结果无效。");
   return { baseRevision, state, operbox, result };
 }

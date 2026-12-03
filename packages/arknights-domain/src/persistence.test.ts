@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import type { PublicPlanData, RotationProfile } from "./types.ts";
-import { DEFAULT_ROTATION_PROFILE } from "./rotation-settings.ts";
+import { DEFAULT_ROTATION_PROFILE, rotationDurations } from "./rotation-settings.ts";
 import {
   applyLocalLayoutPatch,
   clearLocalProductData,
@@ -80,7 +80,12 @@ const result = {
 };
 
 function resultWithShifts(count: number, rotationProfile: RotationProfile = DEFAULT_ROTATION_PROFILE): PublicPlanData {
-  const durations = count === 4 ? [8, 8, 4, 4] : Array.from({ length: count }, () => 12);
+  const presetDurations = rotationDurations(rotationProfile);
+  const durations = presetDurations.length === count
+    ? presetDurations
+    : count === 4
+      ? [8, 8, 4, 4]
+      : Array.from({ length: count }, () => 12);
   return {
     ...result,
     profile: {
@@ -730,12 +735,15 @@ test("legacy V4 sessions without rotationSelection migrate idempotently across t
     assert.deepEqual(loadPersistedSession(storage, now), first);
   }
 
-  // 3. V4 缺 rotationSelection 且历史 abc_12_6_6 结果仅含 2 班 MAA：首轮兼容保留结果且不伪造强制 selection，二次读取幂等
+  // 3. V4 缺 rotationSelection 且历史 abc_12_6_6 结果时长精确为 [12, 6, 6] 仅缺第 3 份 MAA：
+  //    独立证明缺 MAA 分支时首轮兼容保留结果且不伪造强制 selection，二次读取幂等
   {
     const storage = new MemoryStorage();
     const partialLegacy = resultWithShifts(3, "abc_12_6_6");
     partialLegacy.diagnosticId = "legacy-partial-abc-2maa";
     partialLegacy.maa.plans = partialLegacy.maa.plans.slice(0, 2);
+    assert.deepEqual(partialLegacy.rotation.shifts.map((shift) => shift.duration_hours), [12, 6, 6]);
+    assert.equal(partialLegacy.maa.plans.length, 2);
     storage.setItem(SESSION_KEY_V4, JSON.stringify({
       version: 4,
       savedAt: new Date(now).toISOString(),
@@ -755,6 +763,96 @@ test("legacy V4 sessions without rotationSelection migrate idempotently across t
     assert.equal(first?.rotationSelection, undefined);
     assert.equal(first?.result?.diagnosticId, "legacy-partial-abc-2maa");
     assert.deepEqual(loadPersistedSession(storage, now), first);
+  }
+
+  // 3b. 无显式 rotationSelection 的旧 generic_main_backup / generic_abc 会话缺班次时长时，
+  //     仅做兼容展示补值而不反推生成 custom_zb_* / custom_abc_* 持久化为显式选择
+  for (const scenario of [
+    {
+      name: "both-missing",
+      profile: "generic_main_backup" as const,
+      shifts: [{ index: 0 }, { index: 1 }],
+      expectedDisplayDurations: [12, 6],
+    },
+    {
+      name: "second-missing-18",
+      profile: "generic_main_backup" as const,
+      shifts: [{ index: 0, duration_hours: 18 }, { index: 1 }],
+      expectedDisplayDurations: [18, 6],
+    },
+    {
+      name: "abc-middle-missing",
+      profile: "generic_abc" as const,
+      shifts: [{ index: 0, duration_hours: 10 }, { index: 1 }, { index: 2, duration_hours: 6 }],
+      expectedDisplayDurations: [10, 6, 6],
+    },
+  ]) {
+    const storage = new MemoryStorage();
+    const baseGeneric = structuredClone(resultWithShifts(scenario.shifts.length, scenario.profile)) as unknown as Record<string, unknown>;
+    baseGeneric.diagnosticId = `legacy-${scenario.name}`;
+    const baseShifts = (baseGeneric.rotation as Record<string, unknown>).shifts as Array<Record<string, unknown>>;
+    (baseGeneric.rotation as Record<string, unknown>).shifts = scenario.shifts.map((patch, index) => {
+      const next = { ...baseShifts[index]!, ...patch };
+      if (!("duration_hours" in patch)) delete next.duration_hours;
+      return next;
+    });
+    storage.setItem(SESSION_KEY_V4, JSON.stringify({
+      version: 4,
+      savedAt: new Date(now).toISOString(),
+      expiresAt: new Date(now + SESSION_TTL_MS).toISOString(),
+      presetLabel: "243",
+      layout,
+      operbox,
+      sourceName: "示例",
+      boxSource: "sample",
+      layoutDirty: false,
+      rotationProfile: "abc_12_6_6",
+      result: baseGeneric,
+      activeShift: 0,
+    }));
+
+    const first = loadPersistedSession(storage, now);
+    assert.ok(first?.result);
+    assert.equal(first.rotationSelection, undefined);
+    assert.equal(first.result.diagnosticId, `legacy-${scenario.name}`);
+    assert.deepEqual(first.result.rotation.shifts.map((shift) => shift.duration_hours), scenario.expectedDisplayDurations);
+    const second = loadPersistedSession(storage, now);
+    assert.equal(second?.rotationSelection, undefined);
+    assert.deepEqual(second, first);
+  }
+
+  // 3c. 对比正例：原始班次明确携带 [18, 6] 的旧 generic_main_backup 会话仍推导出 custom_zb_18_6 且两次读取相等
+  {
+    const storage = new MemoryStorage();
+    const explicit18_6 = structuredClone(resultWithShifts(2, "generic_main_backup")) as unknown as Record<string, unknown>;
+    explicit18_6.diagnosticId = "legacy-explicit-18-6";
+    ((explicit18_6.rotation as Record<string, unknown>).shifts as Array<Record<string, unknown>>)[0]!.duration_hours = 18;
+    ((explicit18_6.rotation as Record<string, unknown>).shifts as Array<Record<string, unknown>>)[1]!.duration_hours = 6;
+    storage.setItem(SESSION_KEY_V4, JSON.stringify({
+      version: 4,
+      savedAt: new Date(now).toISOString(),
+      expiresAt: new Date(now + SESSION_TTL_MS).toISOString(),
+      presetLabel: "243",
+      layout,
+      operbox,
+      sourceName: "示例",
+      boxSource: "sample",
+      layoutDirty: false,
+      rotationProfile: "abc_12_6_6",
+      result: explicit18_6,
+      activeShift: 0,
+    }));
+
+    const first = loadPersistedSession(storage, now);
+    assert.equal(first?.rotationSelection, "custom_zb_18_6");
+    assert.deepEqual(loadPersistedSession(storage, now), first);
+  }
+
+  // 3d. normalizePersistedPlanData 严禁把显式 0 / null / 字符串 duration_hours 修复为合法时长
+  for (const badDuration of [0, -2, null, "12"]) {
+    const corrupted = structuredClone(resultWithShifts(3, "abc_12_6_6")) as unknown as Record<string, unknown>;
+    ((corrupted.rotation as Record<string, unknown>).shifts as Array<Record<string, unknown>>)[0]!.duration_hours = badDuration;
+    assert.equal(normalizePersistedPlanData(corrupted, "abc_12_6_6"), null);
   }
 
   // 4. 若旧会话已显式携带相互矛盾的 rotationSelection="auto" 配 [16, 8] 结果，首轮即裁决清空且二次读取幂等

@@ -129,6 +129,38 @@ test("bare 'auto' accepts both new HTTP auto_rotation contract and legacy auto_p
       ),
     /incomplete or mismatched rotation/,
   );
+
+  // 1f. 实时响应校验要求明确合法的字符串 rotation.profile，禁止缺失、未知字符串或仅靠 rotation.rotation 别名放行
+  for (const invalidAutoRotation of [
+    {
+      rotation_mode: "auto_rotation",
+      auto_rotation: { mode: "auto_rotation", timing: { shift_hours: [24, 24] }, rooms: [] },
+      shifts: [{ index: 0, duration_hours: 24 }, { index: 1, duration_hours: 24 }],
+    },
+    {
+      profile: "unknown_profile",
+      rotation_mode: "auto_rotation",
+      auto_rotation: { mode: "auto_rotation", timing: { shift_hours: [24, 24] }, rooms: [] },
+      shifts: [{ index: 0, duration_hours: 24 }, { index: 1, duration_hours: 24 }],
+    },
+    {
+      profile: null,
+      rotation_mode: "auto_rotation",
+      auto_rotation: { mode: "auto_rotation", timing: { shift_hours: [24, 24] }, rooms: [] },
+      shifts: [{ index: 0, duration_hours: 24 }, { index: 1, duration_hours: 24 }],
+    },
+    {
+      rotation: "auto",
+      rotation_mode: "auto_rotation",
+      auto_rotation: { mode: "auto_rotation", timing: { shift_hours: [24, 24] }, rooms: [] },
+      shifts: [{ index: 0, duration_hours: 24 }, { index: 1, duration_hours: 24 }],
+    },
+  ]) {
+    assert.throws(
+      () => assertCompleteSolverOutput(makeValidPayload(invalidAutoRotation, 2, { rotation_mode: "auto_rotation" }), "auto"),
+      /incomplete or mismatched rotation/,
+    );
+  }
 });
 
 test("explicit { topology: 'auto', shift_hours: [24, 24] } requires auto_rotation mode and rejects timed payloads", () => {
@@ -510,6 +542,34 @@ test("named timed presets strictly validate per-shift duration_hours against pre
         "abc_12_6_6",
       ),
     /incomplete or mismatched rotation/,
+  );
+
+  // [12.0000005, 12] 不得误判为命名预设 main_backup_12_12，仅可返回 generic_main_backup
+  assert.throws(
+    () =>
+      assertCompleteSolverOutput(
+        makeValidPayload({
+          profile: "main_backup_12_12",
+          shifts: [
+            { index: 0, duration_hours: 12.0000005 },
+            { index: 1, duration_hours: 12 },
+          ],
+        }),
+        { topology: "main_backup", shift_hours: [12.0000005, 12] },
+      ),
+    /incomplete or mismatched rotation/,
+  );
+  assert.doesNotThrow(() =>
+    assertCompleteSolverOutput(
+      makeValidPayload({
+        profile: "generic_main_backup",
+        shifts: [
+          { index: 0, duration_hours: 12.0000005 },
+          { index: 1, duration_hours: 12 },
+        ],
+      }),
+      { topology: "main_backup", shift_hours: [12.0000005, 12] },
+    ),
   );
 });
 

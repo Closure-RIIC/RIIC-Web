@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  hasExplicitInvalidShiftDuration,
   isValidAutoRotationShape,
   isValidRotationAutoContract,
   isValidRotationTimingOutput,
@@ -623,4 +624,116 @@ test("auto_rotation strict contract rejects missing/null metadata, mode conflict
       shifts: [{ index: 0, duration_hours: 12 }, { index: 1, duration_hours: 6 }, { index: 2, duration_hours: 6 }],
     },
   }), false);
+});
+
+test("isValidRotationTimingOutput enforces live rotation.profile contract, separates legacy aliases, and uses exact named preset durations", () => {
+  // 1. 实时校验 (allowLegacyProfileAlias=false) 在 auto / auto_* 下不得放行缺失、未知或仅靠 rotation.rotation 别名的结果
+  for (const requested of ["auto", { topology: "auto", shift_hours: [16, 8] }] as const) {
+    const validHours = requested === "auto" ? [24, 24] : [16, 8];
+    const baseAutoRotation = {
+      rotation_mode: "auto_rotation",
+      auto_rotation: { mode: "auto_rotation", timing: { shift_hours: validHours }, rooms: [] },
+      shifts: [
+        { index: 0, duration_hours: validHours[0] },
+        { index: 1, duration_hours: validHours[1] },
+      ],
+    };
+    assert.equal(isValidRotationTimingOutput({ requested, rotation: { ...baseAutoRotation } }), false);
+    assert.equal(isValidRotationTimingOutput({ requested, rotation: { ...baseAutoRotation, profile: "unknown_profile" } }), false);
+    assert.equal(isValidRotationTimingOutput({ requested, rotation: { ...baseAutoRotation, profile: null } }), false);
+    assert.equal(isValidRotationTimingOutput({ requested, rotation: { ...baseAutoRotation, profile: 123 } }), false);
+    assert.equal(isValidRotationTimingOutput({ requested, rotation: { ...baseAutoRotation, rotation: "auto" } }), false);
+    assert.equal(isValidRotationTimingOutput({ requested, rotation: { ...baseAutoRotation, profile: "auto" } }), true);
+    assert.equal(isValidRotationTimingOutput({ requested, rotation: { ...baseAutoRotation, profile: "generic_main_backup" } }), true);
+
+    // 历史别名仅在 allowLegacyProfileAlias=true 时接受无 profile + rotation.rotation="auto"，但仍拒收显式未知字符串
+    assert.equal(isValidRotationTimingOutput({
+      requested,
+      rotation: { ...baseAutoRotation, rotation: "auto" },
+      allowLegacyProfileAlias: true,
+    }), true);
+    assert.equal(isValidRotationTimingOutput({
+      requested,
+      rotation: { ...baseAutoRotation, profile: "unknown_profile" },
+      allowLegacyProfileAlias: true,
+    }), false);
+  }
+
+  // 2. 命名预设精确相等（去除 1e-6 容差，与 Rust rotation_types.rs:446 对齐）
+  assert.equal(isValidRotationTimingOutput({
+    requested: { topology: "main_backup", shift_hours: [12, 12] },
+    rotation: {
+      profile: "main_backup_12_12",
+      shifts: [{ index: 0, duration_hours: 12 }, { index: 1, duration_hours: 12 }],
+    },
+  }), true);
+  assert.equal(isValidRotationTimingOutput({
+    requested: { topology: "main_backup", shift_hours: [12.0000005, 12] },
+    rotation: {
+      profile: "main_backup_12_12",
+      shifts: [{ index: 0, duration_hours: 12.0000005 }, { index: 1, duration_hours: 12 }],
+    },
+  }), false);
+  assert.equal(isValidRotationTimingOutput({
+    requested: { topology: "main_backup", shift_hours: [12.0000005, 12] },
+    rotation: {
+      profile: "generic_main_backup",
+      shifts: [{ index: 0, duration_hours: 12.0000005 }, { index: 1, duration_hours: 12 }],
+    },
+  }), true);
+  assert.equal(isValidRotationTimingOutput({
+    requested: { topology: "main_backup", shift_hours: [24.0000005, 24] },
+    rotation: {
+      profile: "main_backup_24_24",
+      shifts: [{ index: 0, duration_hours: 24.0000005 }, { index: 1, duration_hours: 24 }],
+    },
+  }), false);
+  assert.equal(isValidRotationTimingOutput({
+    requested: { topology: "auto", shift_hours: [24.0000005, 24] },
+    rotation: {
+      profile: "main_backup_24_24",
+      rotation_mode: "auto_rotation",
+      auto_rotation: { mode: "auto_rotation", timing: { shift_hours: [24.0000005, 24] }, rooms: [] },
+      shifts: [{ index: 0, duration_hours: 24.0000005 }, { index: 1, duration_hours: 24 }],
+    },
+  }), false);
+  assert.equal(isValidRotationTimingOutput({
+    requested: { topology: "abc", shift_hours: [12.0000005, 6, 6] },
+    rotation: {
+      profile: "abc_12_6_6",
+      shifts: [
+        { index: 0, duration_hours: 12.0000005 },
+        { index: 1, duration_hours: 6 },
+        { index: 2, duration_hours: 6 },
+      ],
+    },
+  }), false);
+  assert.equal(isValidRotationTimingOutput({
+    requested: { topology: "abc", shift_hours: [12.0000005, 12, 12] },
+    rotation: {
+      profile: "abc_12_12_12",
+      shifts: [
+        { index: 0, duration_hours: 12.0000005 },
+        { index: 1, duration_hours: 12 },
+        { index: 2, duration_hours: 12 },
+      ],
+    },
+  }), false);
+
+  // 3. 显式非法 duration_hours（0 / null / -1 / "12" / NaN）不得被静默修复
+  for (const invalidDuration of [0, -1, null, "12", Number.NaN]) {
+    const invalidShifts = [
+      { index: 0, duration_hours: invalidDuration },
+      { index: 1, duration_hours: 6 },
+      { index: 2, duration_hours: 6 },
+    ];
+    assert.equal(hasExplicitInvalidShiftDuration(invalidShifts), true);
+    assert.equal(isValidRotationAutoContract({
+      rotation: { profile: "abc_12_6_6", shifts: invalidShifts },
+    }), false);
+    assert.throws(() => normalizeRotationResult({
+      source: { profile: "abc_12_6_6", shifts: invalidShifts },
+      fallbackProfile: "abc_12_6_6",
+    }));
+  }
 });

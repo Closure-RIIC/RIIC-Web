@@ -1375,7 +1375,6 @@ export function toPublicPlanData(
         requested: decodedKey,
         profile: result.profileJson,
         topLevelMode: result.rotation_mode,
-        allowLegacyProfileAlias: true,
       })
     : isValidRotationAutoContract({
         rotation: enrichedRotationSource,
