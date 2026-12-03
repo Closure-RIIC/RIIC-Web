@@ -8932,8 +8932,16 @@ test("R31 #4: without-layout download after clearing multiple same-kind rooms wi
     0,
     { preserveFreshBackendCandidates: true },
   );
-  assert.equal("candidates" in (exportedClearedBoth.plans[0]?.rooms.trading?.[0] ?? {}), false);
-  assert.equal("candidates" in (exportedClearedBoth.plans[0]?.rooms.trading?.[1] ?? {}), false);
+  const clearedBothTrading = exportedClearedBoth.plans[0]?.rooms.trading;
+  assert.equal(clearedBothTrading?.length, 2);
+  const clearedTrade0 = clearedBothTrading?.[0];
+  const clearedTrade1 = clearedBothTrading?.[1];
+  assert.ok(clearedTrade0);
+  assert.ok(clearedTrade1);
+  assert.deepEqual(clearedTrade0.operators, []);
+  assert.deepEqual(clearedTrade1.operators, []);
+  assert.equal("candidates" in clearedTrade0, false);
+  assert.equal("candidates" in clearedTrade1, false);
 
   // Control: clearing only trade_2 keeps candidates: [] on unedited trade_1 while dropping it on trade_2.
   const clearedSecondOnly = clearManualRoom(draft, twoTradeLayout, 0, "trade_2");
@@ -8946,7 +8954,491 @@ test("R31 #4: without-layout download after clearing multiple same-kind rooms wi
     0,
     { preserveFreshBackendCandidates: true },
   );
-  assert.equal("candidates" in (exportedSecondCleared.plans[0]?.rooms.trading?.[0] ?? {}), true);
-  assert.deepEqual(exportedSecondCleared.plans[0]?.rooms.trading?.[0]?.candidates, []);
-  assert.equal("candidates" in (exportedSecondCleared.plans[0]?.rooms.trading?.[1] ?? {}), false);
+  const secondClearedTrading = exportedSecondCleared.plans[0]?.rooms.trading;
+  assert.equal(secondClearedTrading?.length, 2);
+  const keptTrade0 = secondClearedTrading?.[0];
+  const clearedOnlyTrade1 = secondClearedTrading?.[1];
+  assert.ok(keptTrade0);
+  assert.ok(clearedOnlyTrade1);
+  assert.deepEqual(keptTrade0.operators, ["甲"]);
+  assert.deepEqual(clearedOnlyTrade1.operators, []);
+  assert.equal("candidates" in keptTrade0, true);
+  assert.deepEqual(keptTrade0.candidates, []);
+  assert.equal("candidates" in clearedOnlyTrade1, false);
+});
+
+test("R32 #1: cleared-and-reassigned recycle with fresh empty/omitted rooms.recycle rebuilds verified slots without restoring old candidates or skip", async () => {
+  const layoutWithRecycle: BaseBlueprint = {
+    ...structuredClone(layout),
+    template: "243",
+    rooms: [
+      { id: "control", kind: "control_center", level: 5 },
+      { id: "dorm_1", kind: "dormitory", level: 5, dorm_beds: 5 },
+      { id: "recycling_station", kind: "recycle", level: 2 },
+    ],
+  };
+  const sparseMetaSource = parseMaaScheduleText(JSON.stringify({
+    plans: [
+      {
+        name: "班次 1",
+        duration: 720,
+        rooms: {
+          recycle: [{ operators: [null, "阿米娅"], candidates: ["银灰"], skip: true }],
+        },
+      },
+      { name: "班次 2", duration: 720, rooms: {} },
+    ],
+  }));
+  const idx: number[] = [];
+  const importedDraft = reconcileManualScheduleDraft(
+    createManualScheduleDraftFromCalculator({
+      layout: layoutWithRecycle,
+      maa: normalizeMaaScheduleForManualImport(sparseMetaSource, idx),
+      fallbackDurations: [],
+      fiammettaEnabled: false,
+      preferMaaTiming: true,
+      preserveExternalOperators: true,
+    }),
+    layoutWithRecycle,
+    [],
+    true,
+  );
+  importedDraft.maaImport = rememberMaaImport(
+    sparseMetaSource,
+    manualScheduleToMaa(importedDraft, layoutWithRecycle, false),
+    idx,
+  );
+
+  const clearedDraft = clearManualRoom(importedDraft, layoutWithRecycle, 0, "recycling_station");
+  const reassignedSameSlot = assignManualOperator({
+    draft: clearedDraft,
+    layout: layoutWithRecycle,
+    shiftIndex: 0,
+    roomId: "recycling_station",
+    slotIndex: 1,
+    operator: "阿米娅",
+  }).draft;
+
+  const makeEvalResponse = (rooms: ManualEvaluateResponse["maa_plan"]["plans"][number]["rooms"]): ManualEvaluateResponse => ({
+    mode: "schedule",
+    daily: { trade: 0, manufacture: 0, power: 0, production: { lmd: 0, pure_gold: 0, battle_records: 0, originium_shards: 0, orundum: 0 } },
+    drone_accounting: { per_shift: [], total_lmd_per_day: 0, total_pure_gold_per_day: 0, total_battle_records_per_day: 0 },
+    effective_dorm_locks: [],
+    elapsed_ms: 1,
+    maa_lossy_notes: [],
+    maa_plan: {
+      title: "手动排班 · 243",
+      plans: [
+        { name: "班次 1", duration: 720, Fiammetta: { enable: false, order: "pre", target: "" }, rooms },
+        { name: "班次 2", duration: 720, Fiammetta: { enable: false, order: "pre", target: "" }, rooms: {} },
+      ],
+    },
+    rooms_by_shift: [[], []],
+    shifts: [
+      { index: 0, duration_hours: 12, trade_efficiency: 0, manufacture_efficiency: 0, power_efficiency: 0, weighted_trade: 0, weighted_manufacture: 0, weighted_power: 0 },
+      { index: 1, duration_hours: 12, trade_efficiency: 0, manufacture_efficiency: 0, power_efficiency: 0, weighted_trade: 0, weighted_manufacture: 0, weighted_power: 0 },
+    ],
+    warnings: [],
+  });
+
+  const evalKey = buildManualEvaluationKey({ layout: layoutWithRecycle, draft: reassignedSameSlot, operbox: [], mode: "native" });
+  const freshRoomVariants: ManualEvaluateResponse["maa_plan"]["plans"][number]["rooms"][] = [{ recycle: [] }, {}];
+  for (const freshRooms of freshRoomVariants) {
+    const freshResult = await assembleNativeManualPlanResult({
+      draft: reassignedSameSlot,
+      layout: layoutWithRecycle,
+      operbox: [],
+      evaluationKey: evalKey,
+      evaluator: async () => makeEvalResponse(freshRooms),
+    });
+    const resolved = resolveManualMaaExport({
+      result: freshResult,
+      resultOutdated: false,
+      maaDraft: reassignedSameSlot,
+      currentMaa: manualScheduleToMaa(reassignedSameSlot, layoutWithRecycle, false),
+      strictMaaOperatorOrder: true,
+      allowReplacementOperatorSort: false,
+      layout: layoutWithRecycle,
+    });
+    const recycleRoom = resolved.plans[0]?.rooms.recycle?.[0];
+    assert.ok(recycleRoom);
+    assert.deepEqual(recycleRoom.operators, [null, "阿米娅"]);
+    assert.equal(recycleRoom.skip, false);
+    assert.equal("candidates" in recycleRoom, false);
+  }
+});
+
+test("R32 #2: unedited skipped recycle [null, 阿米娅] with skip: true preserves second slot under compact skip: true projection", () => {
+  const layoutWithRecycle: BaseBlueprint = {
+    ...structuredClone(layout),
+    template: "243",
+    rooms: [
+      { id: "control", kind: "control_center", level: 5 },
+      { id: "dorm_1", kind: "dormitory", level: 5, dorm_beds: 5 },
+      { id: "recycling_station", kind: "recycle", level: 2 },
+    ],
+  };
+  const lv1RecycleLayout: BaseBlueprint = {
+    ...structuredClone(layoutWithRecycle),
+    rooms: layoutWithRecycle.rooms.map((room) => (room.kind === "recycle" ? { ...room, level: 1 } : room)),
+  };
+  const source = parseMaaScheduleText(JSON.stringify({
+    plans: [
+      {
+        name: "班次 1",
+        duration: 720,
+        rooms: {
+          recycle: [{ operators: [null, "阿米娅"], skip: true }],
+        },
+      },
+      { name: "班次 2", duration: 720, rooms: {} },
+    ],
+  }));
+  const idx: number[] = [];
+  const draft = reconcileManualScheduleDraft(
+    createManualScheduleDraftFromCalculator({
+      layout: layoutWithRecycle,
+      maa: normalizeMaaScheduleForManualImport(source, idx),
+      fallbackDurations: [],
+      fiammettaEnabled: false,
+      preferMaaTiming: true,
+      preserveExternalOperators: true,
+    }),
+    layoutWithRecycle,
+    [],
+    true,
+  );
+  const baseline = manualScheduleToMaa(draft, layoutWithRecycle, false);
+  draft.maaImport = rememberMaaImport(source, baseline, idx);
+
+  const compactSkippedProjection = parseMaaScheduleText(JSON.stringify({
+    plans: [
+      {
+        name: "班次 1",
+        duration: 720,
+        rooms: {
+          recycle: [{ operators: ["阿米娅"], skip: true }],
+        },
+      },
+      { name: "班次 2", duration: 720, rooms: {} },
+    ],
+  }));
+
+  for (const options of [undefined, { preserveFreshBackendCandidates: true }] as const) {
+    const exported = downloadManualMaa(
+      draft,
+      structuredClone(compactSkippedProjection),
+      true,
+      false,
+      layoutWithRecycle,
+      0,
+      options,
+    );
+    const recycleRoom = exported.plans[0]?.rooms.recycle?.[0];
+    assert.ok(recycleRoom);
+    assert.deepEqual(recycleRoom.operators, [null, "阿米娅"]);
+    assert.equal(recycleRoom.skip, true);
+  }
+
+  // Control: level 1 layout (capacity 1) compacts to ["阿米娅"] while preserving skip: true.
+  const exportedLv1 = downloadManualMaa(
+    draft,
+    structuredClone(compactSkippedProjection),
+    true,
+    false,
+    lv1RecycleLayout,
+  );
+  const lv1Recycle = exportedLv1.plans[0]?.rooms.recycle?.[0];
+  assert.ok(lv1Recycle);
+  assert.deepEqual(lv1Recycle.operators, ["阿米娅"]);
+  assert.equal(lv1Recycle.skip, true);
+});
+
+test("R32 #3: omitted dormitory section in fresh response preserves unedited explicit candidates: [] during lock reconstruction without backfilling non-empty candidates", async () => {
+  const twoDormLayout: BaseBlueprint = {
+    ...structuredClone(layout),
+    template: "243",
+    rooms: [
+      { id: "control", kind: "control_center", level: 5 },
+      { id: "dorm_1", kind: "dormitory", level: 5, dorm_beds: 5 },
+      { id: "dorm_2", kind: "dormitory", level: 5, dorm_beds: 5 },
+    ],
+  };
+  const makeSourceWithDorm0Candidates = (candidates: string[]) => parseMaaScheduleText(JSON.stringify({
+    plans: [
+      {
+        name: "班次 1",
+        duration: 720,
+        rooms: {
+          dormitory: [
+            { skip: true, operators: [], candidates, autofill: true, autofill_slots: [1] },
+            { operators: ["乙"], autofill: false },
+          ],
+        },
+      },
+      { name: "班次 2", duration: 720, rooms: {} },
+    ],
+  }));
+  const importDraft = (source: ReturnType<typeof parseMaaScheduleText>) => {
+    const idx: number[] = [];
+    const draft = reconcileManualScheduleDraft(
+      createManualScheduleDraftFromCalculator({
+        layout: twoDormLayout,
+        maa: normalizeMaaScheduleForManualImport(source, idx),
+        fallbackDurations: [],
+        fiammettaEnabled: false,
+        preferMaaTiming: true,
+        preserveExternalOperators: true,
+      }),
+      twoDormLayout,
+      [],
+      true,
+    );
+    draft.dormLocks = ["0:乙"];
+    const baseline = manualScheduleToMaa(draft, twoDormLayout, false);
+    draft.maaImport = rememberMaaImport(source, baseline, idx);
+    return { draft, baseline };
+  };
+  const emptyEvalResponse = (): ManualEvaluateResponse => ({
+    mode: "schedule",
+    daily: { trade: 0, manufacture: 0, power: 0, production: { lmd: 0, pure_gold: 0, battle_records: 0, originium_shards: 0, orundum: 0 } },
+    drone_accounting: { per_shift: [], total_lmd_per_day: 0, total_pure_gold_per_day: 0, total_battle_records_per_day: 0 },
+    effective_dorm_locks: ["0:0:乙"],
+    elapsed_ms: 1,
+    maa_lossy_notes: [],
+    maa_plan: {
+      title: "手动排班 · 243",
+      plans: [
+        { name: "班次 1", duration: 720, Fiammetta: { enable: false, order: "pre", target: "" }, rooms: {} },
+        { name: "班次 2", duration: 720, Fiammetta: { enable: false, order: "pre", target: "" }, rooms: {} },
+      ],
+    },
+    rooms_by_shift: [[], []],
+    shifts: [
+      { index: 0, duration_hours: 12, trade_efficiency: 0, manufacture_efficiency: 0, power_efficiency: 0, weighted_trade: 0, weighted_manufacture: 0, weighted_power: 0 },
+      { index: 1, duration_hours: 12, trade_efficiency: 0, manufacture_efficiency: 0, power_efficiency: 0, weighted_trade: 0, weighted_manufacture: 0, weighted_power: 0 },
+    ],
+    warnings: [],
+  });
+
+  // 1. Unedited dorm_1 with candidates: [] and fresh rooms: {} preserves candidates: [] and autofill_slots: [1].
+  const { draft, baseline } = importDraft(makeSourceWithDorm0Candidates([]));
+  const evalKey = buildManualEvaluationKey({ layout: twoDormLayout, draft, operbox: [], mode: "native" });
+  const freshResult = await assembleNativeManualPlanResult({
+    draft,
+    layout: twoDormLayout,
+    operbox: [],
+    evaluationKey: evalKey,
+    evaluator: async () => emptyEvalResponse(),
+  });
+  const resolved = resolveManualMaaExport({
+    result: freshResult,
+    resultOutdated: false,
+    maaDraft: draft,
+    currentMaa: baseline,
+    strictMaaOperatorOrder: true,
+    allowReplacementOperatorSort: false,
+    layout: twoDormLayout,
+  });
+  assert.equal(resolved.plans[0]?.rooms.dormitory?.length, 2);
+  const dorm0 = resolved.plans[0]?.rooms.dormitory?.[0];
+  const dorm1 = resolved.plans[0]?.rooms.dormitory?.[1];
+  assert.ok(dorm0);
+  assert.ok(dorm1);
+  assert.equal("candidates" in dorm0, true);
+  assert.deepEqual(dorm0.candidates, []);
+  assert.deepEqual((dorm0 as MaaRoom & { autofill_slots?: number[] }).autofill_slots, [1]);
+  assert.equal(dorm0.skip, true);
+  assert.equal(dorm0.autofill, true);
+  assert.deepEqual(dorm1.operators, ["乙"]);
+
+  // 2. Control 1: cleared dorm_1 (re-enabling autofill + autofill_slots) drops candidates under rooms: {}.
+  const clearedDraft = setManualDormAutofill(
+    clearManualRoom(draft, twoDormLayout, 0, "dorm_1"),
+    twoDormLayout,
+    0,
+    "dorm_1",
+    true,
+  );
+  clearedDraft.shifts[0]!.rooms.dorm_1!.autofillSlots = [1];
+  const clearedKey = buildManualEvaluationKey({ layout: twoDormLayout, draft: clearedDraft, operbox: [], mode: "native" });
+  const clearedResult = await assembleNativeManualPlanResult({
+    draft: clearedDraft,
+    layout: twoDormLayout,
+    operbox: [],
+    evaluationKey: clearedKey,
+    evaluator: async () => emptyEvalResponse(),
+  });
+  const resolvedCleared = resolveManualMaaExport({
+    result: clearedResult,
+    resultOutdated: false,
+    maaDraft: clearedDraft,
+    currentMaa: manualScheduleToMaa(clearedDraft, twoDormLayout, false),
+    strictMaaOperatorOrder: true,
+    allowReplacementOperatorSort: false,
+    layout: twoDormLayout,
+  });
+  const clearedDorm0 = resolvedCleared.plans[0]?.rooms.dormitory?.[0];
+  assert.ok(clearedDorm0);
+  assert.equal("candidates" in clearedDorm0, false);
+  assert.deepEqual((clearedDorm0 as MaaRoom & { autofill_slots?: number[] }).autofill_slots, [1]);
+
+  // 3. Control 2: unedited dorm_1 with non-empty candidates: ["丙"] does NOT backfill ["丙"] or emit candidates: [] under rooms: {}.
+  const { draft: nonEmptyDraft, baseline: nonEmptyBaseline } = importDraft(makeSourceWithDorm0Candidates(["丙"]));
+  const nonEmptyKey = buildManualEvaluationKey({ layout: twoDormLayout, draft: nonEmptyDraft, operbox: [], mode: "native" });
+  const nonEmptyResult = await assembleNativeManualPlanResult({
+    draft: nonEmptyDraft,
+    layout: twoDormLayout,
+    operbox: [],
+    evaluationKey: nonEmptyKey,
+    evaluator: async () => emptyEvalResponse(),
+  });
+  const resolvedNonEmpty = resolveManualMaaExport({
+    result: nonEmptyResult,
+    resultOutdated: false,
+    maaDraft: nonEmptyDraft,
+    currentMaa: nonEmptyBaseline,
+    strictMaaOperatorOrder: true,
+    allowReplacementOperatorSort: false,
+    layout: twoDormLayout,
+  });
+  const nonEmptyDorm0 = resolvedNonEmpty.plans[0]?.rooms.dormitory?.[0];
+  assert.ok(nonEmptyDorm0);
+  assert.equal("candidates" in nonEmptyDorm0, false);
+});
+
+test("R32 #4: without-layout clear-room attribution does not strip sibling room on partial draft and drops candidates after clearing & reassigning both rooms", () => {
+  const twoTradeLayout: BaseBlueprint = {
+    ...structuredClone(layout),
+    template: "243",
+    rooms: [
+      { id: "control", kind: "control_center", level: 5 },
+      { id: "trade_1", kind: "trade_post", level: 3, product: { trade: { order: "gold" } } },
+      { id: "trade_2", kind: "trade_post", level: 3, product: { trade: { order: "gold" } } },
+      { id: "dorm_1", kind: "dormitory", level: 5, dorm_beds: 5 },
+    ],
+  };
+  const source = parseMaaScheduleText(JSON.stringify({
+    plans: [
+      {
+        name: "班次 1",
+        duration: 720,
+        rooms: {
+          trading: [
+            { operators: ["甲"], candidates: [], autofill: false },
+            { operators: ["乙"], candidates: [], autofill: false },
+          ],
+        },
+      },
+      { name: "班次 2", duration: 720, rooms: {} },
+    ],
+  }));
+  const idx: number[] = [];
+  const draft = reconcileManualScheduleDraft(
+    createManualScheduleDraftFromCalculator({
+      layout: twoTradeLayout,
+      maa: normalizeMaaScheduleForManualImport(source, idx),
+      fallbackDurations: [],
+      fiammettaEnabled: false,
+      preferMaaTiming: true,
+      preserveExternalOperators: true,
+    }),
+    twoTradeLayout,
+    [],
+    true,
+  );
+  draft.maaImport = rememberMaaImport(source, manualScheduleToMaa(draft, twoTradeLayout, false), idx);
+
+  // 1. Partial draft missing trade_1 and clearing only trade_2 keeps candidates: [] on trading[0] and drops it on trading[1].
+  const partialClearedSecond = clearManualRoom(draft, twoTradeLayout, 0, "trade_2");
+  delete partialClearedSecond.shifts[0]!.rooms.trade_1;
+  const freshPartialProjection = parseMaaScheduleText(JSON.stringify({
+    plans: [
+      {
+        name: "班次 1",
+        duration: 720,
+        rooms: {
+          trading: [
+            { operators: ["甲"] },
+            { skip: false, operators: [] },
+          ],
+        },
+      },
+      { name: "班次 2", duration: 720, rooms: {} },
+    ],
+  }));
+  const exportedPartial = downloadManualMaa(
+    partialClearedSecond,
+    freshPartialProjection,
+    true,
+    false,
+    undefined,
+    0,
+    { preserveFreshBackendCandidates: true },
+  );
+  const partialTrading = exportedPartial.plans[0]?.rooms.trading;
+  assert.equal(partialTrading?.length, 2);
+  assert.ok(partialTrading?.[0]);
+  assert.ok(partialTrading?.[1]);
+  assert.deepEqual(partialTrading[0].operators, ["甲"]);
+  assert.equal("candidates" in partialTrading[0], true);
+  assert.deepEqual(partialTrading[0].candidates, []);
+  assert.deepEqual(partialTrading[1].operators, []);
+  assert.equal("candidates" in partialTrading[1], false);
+
+  // 2. Clearing both trade_1 and trade_2 then reassigning new operators drops candidates on both rooms.
+  let clearedAndReassigned = clearManualRoom(
+    clearManualRoom(draft, twoTradeLayout, 0, "trade_1"),
+    twoTradeLayout,
+    0,
+    "trade_2",
+  );
+  clearedAndReassigned = assignManualOperator({
+    draft: clearedAndReassigned,
+    layout: twoTradeLayout,
+    shiftIndex: 0,
+    roomId: "trade_1",
+    slotIndex: 0,
+    operator: "丙",
+  }).draft;
+  clearedAndReassigned = assignManualOperator({
+    draft: clearedAndReassigned,
+    layout: twoTradeLayout,
+    shiftIndex: 0,
+    roomId: "trade_2",
+    slotIndex: 0,
+    operator: "丁",
+  }).draft;
+  const freshReassignedProjection = parseMaaScheduleText(JSON.stringify({
+    plans: [
+      {
+        name: "班次 1",
+        duration: 720,
+        rooms: {
+          trading: [
+            { operators: ["丙"] },
+            { operators: ["丁"] },
+          ],
+        },
+      },
+      { name: "班次 2", duration: 720, rooms: {} },
+    ],
+  }));
+  const exportedReassigned = downloadManualMaa(
+    clearedAndReassigned,
+    freshReassignedProjection,
+    true,
+    false,
+    undefined,
+    0,
+    { preserveFreshBackendCandidates: true },
+  );
+  const reassignedTrading = exportedReassigned.plans[0]?.rooms.trading;
+  assert.equal(reassignedTrading?.length, 2);
+  assert.ok(reassignedTrading?.[0]);
+  assert.ok(reassignedTrading?.[1]);
+  assert.deepEqual(reassignedTrading[0].operators, ["丙"]);
+  assert.deepEqual(reassignedTrading[1].operators, ["丁"]);
+  assert.equal("candidates" in reassignedTrading[0], false);
+  assert.equal("candidates" in reassignedTrading[1], false);
 });
