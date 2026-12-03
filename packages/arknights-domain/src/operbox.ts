@@ -70,8 +70,49 @@ export function assertOperbox(value: unknown): OperBoxEntry[] {
       if (level > maxLevel)
         throw new Error(`${name}（${rarity} 星、精英 ${elite}）的 level 不能超过 ${maxLevel}。`);
     }
+    let mainSkillLevel: number | undefined;
+    if (row.mainSkillLevel !== undefined) {
+      mainSkillLevel = Number(row.mainSkillLevel);
+      const minSkillLevel = owned ? 1 : 0;
+      if (!Number.isInteger(mainSkillLevel) || mainSkillLevel < minSkillLevel || mainSkillLevel > 7) {
+        throw new Error(`${name} 的 mainSkillLevel 必须是 ${minSkillLevel}–7 的整数。`);
+      }
+    }
+    let skills: OperBoxEntry["skills"];
+    if (row.skills !== undefined) {
+      if (!Array.isArray(row.skills) || row.skills.length > 3) {
+        throw new Error(`${name} 的 skills 最多包含 3 个技能。`);
+      }
+      const skillIndices = new Set<number>();
+      skills = row.skills.map((item) => {
+        if (!item || typeof item !== "object" || Array.isArray(item)) {
+          throw new Error(`${name} 的技能专精项无效。`);
+        }
+        const skillRow = item as Record<string, unknown>;
+        const indexValue = Number(skillRow.index);
+        const specializeLevel = Number(skillRow.specializeLevel);
+        if (!Number.isInteger(indexValue) || indexValue < 1 || indexValue > 3 || skillIndices.has(indexValue)) {
+          throw new Error(`${name} 的技能序号必须是唯一的 1–3 整数。`);
+        }
+        if (!Number.isInteger(specializeLevel) || specializeLevel < 0 || specializeLevel > 3) {
+          throw new Error(`${name} 的技能专精等级必须是 0–3 的整数。`);
+        }
+        skillIndices.add(indexValue);
+        return { index: indexValue, specializeLevel };
+      });
+    }
     seen.add(id);
-    return { id, name, elite, level, own: row.own, potential, rarity: validatedRarity };
+    return {
+      id,
+      name,
+      elite,
+      level,
+      own: row.own,
+      potential,
+      rarity: validatedRarity,
+      ...(mainSkillLevel !== undefined ? { mainSkillLevel } : {}),
+      ...(skills !== undefined ? { skills } : {}),
+    };
   });
   return normalizeOperboxEntries(entries);
 }

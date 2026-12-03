@@ -145,3 +145,106 @@ test("poster store scans .json snapshots only on cold start and API enforces 256
     await rm(storage, { recursive: true, force: true });
   }
 });
+
+test("poster store enforces capacity across independent store instances sharing a directory", async () => {
+  const storage = await mkdtemp(path.join(os.tmpdir(), "riic-poster-multi-"));
+  const document = sampleDocument();
+  await writeFile(path.join(storage, "000000000001.json"), JSON.stringify(document), "utf8");
+  await writeFile(path.join(storage, "000000000002.json"), JSON.stringify(document), "utf8");
+
+  const storeA = createPosterStore({ directory: () => storage, maxCount: 3 });
+  const storeB = createPosterStore({ directory: () => storage, maxCount: 3 });
+  try {
+    const outcomes = await Promise.allSettled([
+      storeA.savePosterSnapshot(document),
+      storeB.savePosterSnapshot(document),
+    ]);
+    const fulfilled = outcomes.filter((item) => item.status === "fulfilled");
+    const rejected = outcomes.filter((item) => item.status === "rejected");
+    assert.equal(fulfilled.length, 1);
+    assert.equal(rejected.length, 1);
+    assert.match((rejected[0] as PromiseRejectedResult).reason.message, /本地作业库已满/);
+    assert.equal(await countPosterSnapshots(storage), 3);
+
+    const storeC = createPosterStore({ directory: () => storage, maxCount: 3 });
+    await assert.rejects(() => storeC.savePosterSnapshot(document), /本地作业库已满/);
+    assert.equal(await countPosterSnapshots(storage), 3);
+  } finally {
+    await rm(storage, { recursive: true, force: true });
+  }
+});
+
+test("poster API enforces 256 KiB after schema normalization and redacts filesystem errors", async () => {
+  const storage = await mkdtemp(path.join(os.tmpdir(), "riic-poster-boundary-"));
+  const store = createPosterStore({ directory: () => storage });
+  const handlers = createSchedulePosterHandlers(store);
+  try {
+    const base = sampleDocument();
+    // Omit defaulted presentation fields so normalized JSON grows beyond raw bytes.
+    const rawDraftText = JSON.stringify({
+      ...base,
+      presentation: { hiddenFacilities: [], backgroundColor: "#eff0ec" },
+      meta: { ...base.meta, notes: "" },
+      operators: Array.from({ length: 1000 }, (_, idx) => ({
+        id: `char_${String(idx).padStart(4, "0")}_${"x".repeat(70)}`,
+        name: `op_${String(idx).padStart(4, "0")}_${"y".repeat(70)}`,
+        elite: 2,
+        level: 90,
+        own: true,
+        potential: 6,
+        rarity: 6,
+        mainSkillLevel: 7,
+        skills: [
+          { index: 1, specializeLevel: 3 },
+          { index: 2, specializeLevel: 3 },
+          { index: 3, specializeLevel: 3 },
+        ],
+      })),
+    });
+    const trimmedDoc = JSON.parse(rawDraftText) as {
+      operators: Array<{ id: string; name: string; elite: number; level: number; own: boolean; potential: number; rarity: number }>;
+      meta: { instructions: string; notes: string };
+    };
+    while (Buffer.byteLength(JSON.stringify(trimmedDoc), "utf8") > POSTER_MAX_BYTES - 40) {
+      trimmedDoc.operators.pop();
+    }
+    const fillerNeeded = POSTER_MAX_BYTES - Buffer.byteLength(JSON.stringify(trimmedDoc), "utf8");
+    assert.ok(fillerNeeded >= 40 && fillerNeeded <= 450);
+    // Pad instructions (<=240), notes (<=120), and layout.scenario.base_workforce if needed so raw bytes == POSTER_MAX_BYTES.
+    const instructionsPad = Math.min(240, fillerNeeded);
+    trimmedDoc.meta.instructions = "a".repeat(instructionsPad);
+    const notesPad = Math.min(120, fillerNeeded - instructionsPad);
+    trimmedDoc.meta.notes = "b".repeat(notesPad);
+    const remaining = fillerNeeded - instructionsPad - notesPad;
+    if (remaining > 0) {
+      const mutable = trimmedDoc as typeof trimmedDoc & { draft: { externalOperatorNames: string[] } };
+      mutable.draft.externalOperatorNames = ["x".repeat(remaining - 2)];
+    }
+    const boundaryRaw = JSON.stringify(trimmedDoc);
+    assert.equal(Buffer.byteLength(boundaryRaw, "utf8"), POSTER_MAX_BYTES);
+
+    const rejectedNormalized = await handlers.createSchedulePoster(new Request("http://localhost/api/schedule-posters", {
+      method: "POST",
+      headers: { Origin: "http://localhost" },
+      body: boundaryRaw,
+    }));
+    assert.equal(rejectedNormalized.status, 413);
+
+    // Point store to a regular file path so mkdir fails with EEXIST/ENOTDIR containing the server path.
+    const brokenPath = path.join(storage, "not-a-directory");
+    await writeFile(brokenPath, "blocking-file", "utf8");
+    const brokenHandlers = createSchedulePosterHandlers(createPosterStore({ directory: () => brokenPath }));
+    const failedResponse = await brokenHandlers.createSchedulePoster(new Request("http://localhost/api/schedule-posters", {
+      method: "POST",
+      headers: { Origin: "http://localhost" },
+      body: JSON.stringify(base),
+    }));
+    assert.equal(failedResponse.status, 500);
+    const failedBody = await failedResponse.json() as { error: string };
+    assert.equal(failedBody.error, "保存失败，请稍后重试。");
+    assert.equal(failedBody.error.includes(storage), false);
+    assert.equal(failedBody.error.includes("not-a-directory"), false);
+  } finally {
+    await rm(storage, { recursive: true, force: true });
+  }
+});

@@ -7,6 +7,17 @@ import type { BaseBlueprint, OperBoxEntry } from "@riic/arknights-domain/types";
 
 export { POSTER_STORAGE_KEY, POSTER_HANDOFF_KEY } from "./schedule-poster-storage.ts";
 export const POSTER_MAX_BYTES = 256 * 1024;
+
+export class SchedulePosterClientError extends Error {
+  readonly status: 400 | 413;
+
+  constructor(message: string, status: 400 | 413 = 400) {
+    super(message);
+    this.name = "SchedulePosterClientError";
+    this.status = status;
+  }
+}
+
 const text = (max: number) => z.string().max(max);
 const product = z.union([
   z.object({ trade: z.object({ order: z.enum(["gold", "originium"]) }) }),
@@ -60,9 +71,22 @@ const schema = z.object({
     own: z.boolean(),
     potential: z.number().int().min(0).max(6),
     rarity: z.number().int().min(1).max(6),
+    mainSkillLevel: z.number().int().min(0).max(7).optional(),
+    skills: z.array(z.object({
+      index: z.number().int().min(1).max(3),
+      specializeLevel: z.number().int().min(0).max(3),
+    })).max(3).refine(
+      (entries) => new Set(entries.map((entry) => entry.index)).size === entries.length,
+      { message: "Operator skill indices must be unique." },
+    ).optional(),
   }).refine(
-    (entry) => !entry.own || (entry.elite >= 0 && entry.level >= 1 && entry.potential >= 1),
-    { message: "Owned operators must have valid elite, level and potential." },
+    (entry) => !entry.own || (
+      entry.elite >= 0
+      && entry.level >= 1
+      && entry.potential >= 1
+      && (entry.mainSkillLevel === undefined || entry.mainSkillLevel >= 1)
+    ),
+    { message: "Owned operators must have valid elite, level, potential and skill level." },
   )).max(1000),
   presentation: z.object({
     hiddenFacilities: z.array(text(60)).max(25),
@@ -86,10 +110,16 @@ export interface SchedulePosterDocument {
 /** Files contain editable data only. Portraits, background images and computed results are not embedded. */
 export function parsePosterDocument(value: unknown): SchedulePosterDocument {
   const parsed = schema.safeParse(value);
-  if (!parsed.success) throw new Error(`作业文件格式不正确：${parsed.error.issues[0]?.path.join(".")} ${parsed.error.issues[0]?.message}`);
+  if (!parsed.success) throw new SchedulePosterClientError(`作业文件格式不正确：${parsed.error.issues[0]?.path.join(".")} ${parsed.error.issues[0]?.message}`, 400);
   const doc = parsed.data;
   const errors = validateLayoutJson(doc.layout);
-  if (doc.draft.maaImport) readMaaImport(doc.draft.maaImport);
+  if (doc.draft.maaImport) {
+    try {
+      readMaaImport(doc.draft.maaImport);
+    } catch (error) {
+      throw new SchedulePosterClientError(error instanceof Error ? error.message : "MAA 排班内容无效。", 400);
+    }
+  }
   const rooms = manualEditableRooms(doc.layout);
   if (doc.layout.rooms.filter(room => room.kind === "trade_post" || room.kind === "factory").length > 7) errors.push("单页最多支持 7 个生产设施。");
   if (doc.layout.rooms.filter(room => room.kind === "power_plant").length > 3) errors.push("最多支持 3 个发电站。");
@@ -116,13 +146,37 @@ export function parsePosterDocument(value: unknown): SchedulePosterDocument {
       if (p && "factory" in p && p.factory.recipe === "originium" && !doc.layout.rooms.some(room => room.kind === "factory" && room.level >= 3)) errors.push(`${id} 源石碎片需要 3 级制造站解锁。`);
     }
   }
-  if (errors.length) throw new Error(errors.join("\n"));
+  if (errors.length) throw new SchedulePosterClientError(errors.join("\n"), 400);
   return doc;
 }
 
 export function readPosterFile(content: string): SchedulePosterDocument {
-  if (new TextEncoder().encode(content).length > POSTER_MAX_BYTES) throw new Error("作业文件不能超过 256 KB。");
-  return parsePosterDocument(JSON.parse(content));
+  if (new TextEncoder().encode(content).length > POSTER_MAX_BYTES) throw new SchedulePosterClientError("作业文件不能超过 256 KB。", 413);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(content);
+  } catch {
+    throw new SchedulePosterClientError("作业文件不是有效的 JSON。", 400);
+  }
+  return parsePosterDocument(parsed);
+}
+
+export function serializePosterDocument(doc: SchedulePosterDocument): string {
+  const content = JSON.stringify(posterDataOnly(doc));
+  if (new TextEncoder().encode(content).length > POSTER_MAX_BYTES) {
+    throw new SchedulePosterClientError("作业文件不能超过 256 KB。", 413);
+  }
+  return content;
+}
+
+export function serializePosterFileDownload(doc: SchedulePosterDocument): string {
+  const normalized = posterDataOnly(doc);
+  const encoder = new TextEncoder();
+  const pretty = JSON.stringify(normalized, null, 2);
+  if (encoder.encode(pretty).length <= POSTER_MAX_BYTES) return pretty;
+  const compact = JSON.stringify(normalized);
+  if (encoder.encode(compact).length <= POSTER_MAX_BYTES) return compact;
+  throw new SchedulePosterClientError("作业文件不能超过 256 KB。", 413);
 }
 
 export function createPosterDocument(layout: BaseBlueprint, draft = createManualScheduleDraft([8, 8, 8]), operators: readonly OperBoxEntry[] = []): SchedulePosterDocument {

@@ -54,6 +54,11 @@ export interface PresetDef {
   layout: BaseBlueprint;
 }
 
+export interface OperBoxSkillMastery {
+  index: number;
+  specializeLevel: number;
+}
+
 export interface OperBoxEntry {
   id: string;
   name: string;
@@ -62,6 +67,8 @@ export interface OperBoxEntry {
   own: boolean;
   potential: number;
   rarity: number;
+  mainSkillLevel?: number;
+  skills?: OperBoxSkillMastery[];
 }
 
 export interface MaaOperatorSlot {

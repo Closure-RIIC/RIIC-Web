@@ -16,12 +16,12 @@ import { Textarea } from "@/components/ui/textarea";
 import { Switch } from "@/components/ui/switch";
 import { Combobox, ComboboxContent, ComboboxInput, ComboboxItem, ComboboxList } from "@/components/ui/combobox";
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { downloadJson } from "@/download";
+import { downloadJson, downloadText } from "@/download";
 import { manualScheduleToMaa, resizeManualScheduleDraft, type ManualScheduleDraft } from "@/manual-schedule";
 import { downloadManualMaa } from "@/maa-import-export";
 import { OPERATOR_CATALOG } from "@/operatorPortraits";
 import { manualEditableRooms } from "@/recycling-room";
-import { posterDataOnly, POSTER_MAX_BYTES, readPosterFile, type SchedulePosterDocument } from "@/schedule-poster-document";
+import { posterDataOnly, POSTER_MAX_BYTES, readPosterFile, serializePosterFileDownload, type SchedulePosterDocument } from "@/schedule-poster-document";
 import { posterRoomTitle, posterDisplayTitle } from "@/schedule-poster-model";
 import { applyScheduleText, scheduleDraftToText } from "@/schedule-poster-text";
 import type { ManualPlanResult } from "@/manual-plan-result";
@@ -138,7 +138,7 @@ export default function PosterWorkbench({ document: doc, onChange, onImport, onS
     } catch (e) { setError(e instanceof Error ? e.message : rawText.text(rawLocale, "exportFailed")); }
     finally { setExporting(false); }
   }
-  function download() { try { downloadJson(`${doc.meta.title || rawText.text(rawLocale, "filename")}.riic.json`, posterDataOnly(doc)); } catch (e) { setError(String(e)); } }
+  function download() { try { downloadText(`${doc.meta.title || rawText.text(rawLocale, "filename")}.riic.json`, serializePosterFileDownload(doc)); } catch (e) { setError(e instanceof Error ? e.message : String(e)); } }
   function downloadMaa() {
     try {
       const cycleHours = doc.draft.shifts.reduce((sum, shift) => sum + shift.durationHours, 0);

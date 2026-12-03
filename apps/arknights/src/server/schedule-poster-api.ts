@@ -1,4 +1,4 @@
-import { POSTER_MAX_BYTES, readPosterFile, type SchedulePosterDocument } from "@/schedule-poster-document";
+import { POSTER_MAX_BYTES, readPosterFile, SchedulePosterClientError, type SchedulePosterDocument } from "@/schedule-poster-document";
 import { loadPosterSnapshot as defaultLoadPosterSnapshot, savePosterSnapshot as defaultSavePosterSnapshot } from "@/server/schedule-poster-store";
 
 const headers = { "Cache-Control": "no-store" };
@@ -24,13 +24,21 @@ export function createSchedulePosterHandlers(store: PosterApiStore = {
   async function createSchedulePoster(request: Request): Promise<Response> {
     try {
       const origin = request.headers.get("origin");
-      if (origin && new URL(origin).host !== (request.headers.get("host") ?? new URL(request.url).host)) {
-        return Response.json({ error: "请在本站生成作业码。" }, { status: 403, headers });
+      if (origin) {
+        let originHost: string;
+        try {
+          originHost = new URL(origin).host;
+        } catch {
+          return Response.json({ error: "请在本站生成作业码。" }, { status: 403, headers });
+        }
+        if (originHost !== (request.headers.get("host") ?? new URL(request.url).host)) {
+          return Response.json({ error: "请在本站生成作业码。" }, { status: 403, headers });
+        }
       }
       let size = 0;
       const chunks: Uint8Array[] = [];
       const reader = request.body?.getReader();
-      if (!reader) throw new Error("缺少作业内容。");
+      if (!reader) throw new SchedulePosterClientError("缺少作业内容。", 400);
       for (;;) {
         const { done, value } = await reader.read();
         if (done) break;
@@ -47,7 +55,10 @@ export function createSchedulePosterHandlers(store: PosterApiStore = {
       const code = await store.savePosterSnapshot(readPosterFile(new TextDecoder().decode(bytes)));
       return Response.json({ code }, { status: 201, headers });
     } catch (error) {
-      return Response.json({ error: error instanceof Error ? error.message : "保存失败。" }, { status: 400, headers });
+      if (error instanceof SchedulePosterClientError) {
+        return Response.json({ error: error.message }, { status: error.status, headers });
+      }
+      return Response.json({ error: "保存失败，请稍后重试。" }, { status: 500, headers });
     }
   }
 

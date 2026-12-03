@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { createPosterDocument, posterDraftForPersonalBox, readPosterFile, posterDataOnly, posterDraftForManual } from "./schedule-poster-document.ts";
+import { createPosterDocument, posterDraftForPersonalBox, readPosterFile, posterDataOnly, posterDraftForManual, serializePosterFileDownload } from "./schedule-poster-document.ts";
 import { assignManualOperator, createManualScheduleDraft, createManualScheduleDraftFromCalculator, manualScheduleToMaa, reconcileManualScheduleDraft, loadManualScheduleDraft } from "./manual-schedule.ts";
 import type { BaseBlueprint, OperBoxEntry } from "@riic/arknights-domain/types";
 import { defaultPosterOperator, mergePosterOperatorsWithPersonalBox, posterOperators, posterScheduledOperatorNames } from "./schedule-poster-operators.ts";
@@ -102,6 +102,107 @@ test("personal box inheritance updates operator training while preserving schedu
   assert.deepEqual(inheritedDraft.shifts[0]!.rooms.dorm_1?.operators, ["银灰", null, null, null, null]);
   assert.deepEqual(inheritedDraft.dormLocks, ["0:银灰"]);
   assert.deepEqual(inheritedDraft.externalOperatorNames, ["巫恋", "银灰"]);
+});
+
+test("poster documents distinguish and round-trip skill specialization and mainSkillLevel while staying legacy-compatible", () => {
+  const draft = createManualScheduleDraft([24]);
+  draft.shifts[0]!.rooms.trade_1 = { operators: ["阿米娅", null, null] };
+
+  const spec1Pool: OperBoxEntry[] = [
+    {
+      id: "char_002_amiya",
+      name: "阿米娅",
+      elite: 2,
+      level: 80,
+      own: true,
+      potential: 6,
+      rarity: 5,
+      mainSkillLevel: 7,
+      skills: [
+        { index: 1, specializeLevel: 0 },
+        { index: 2, specializeLevel: 0 },
+        { index: 3, specializeLevel: 1 },
+      ],
+    },
+    {
+      id: "char_172_svrash",
+      name: "银灰",
+      elite: 2,
+      level: 90,
+      own: true,
+      potential: 1,
+      rarity: 6,
+      mainSkillLevel: 7,
+      skills: [{ index: 3, specializeLevel: 3 }],
+    },
+  ];
+  const spec3Pool: OperBoxEntry[] = [
+    {
+      ...spec1Pool[0]!,
+      skills: [
+        { index: 1, specializeLevel: 0 },
+        { index: 2, specializeLevel: 0 },
+        { index: 3, specializeLevel: 3 },
+      ],
+    },
+    spec1Pool[1]!,
+  ];
+
+  const serialized1 = JSON.stringify(posterDataOnly(createPosterDocument(layout, draft, spec1Pool)));
+  const serialized3 = JSON.stringify(posterDataOnly(createPosterDocument(layout, draft, spec3Pool)));
+  assert.notEqual(serialized1, serialized3);
+
+  const decoded1 = readPosterFile(serialized1);
+  const decoded3 = readPosterFile(serialized3);
+  assert.deepEqual(decoded1.operators, spec1Pool);
+  assert.deepEqual(decoded3.operators, spec3Pool);
+  assert.equal(decoded1.operators[0]?.skills?.[2]?.specializeLevel, 1);
+  assert.equal(decoded3.operators[0]?.skills?.[2]?.specializeLevel, 3);
+
+  // Personal box specialization overrides author specialization for owned operators, while preserving author specialization for external scheduled operators.
+  const personalBox: OperBoxEntry[] = [
+    {
+      id: "char_002_amiya",
+      name: "阿米娅",
+      elite: 2,
+      level: 60,
+      own: true,
+      potential: 3,
+      rarity: 5,
+      mainSkillLevel: 7,
+      skills: [
+        { index: 1, specializeLevel: 0 },
+        { index: 2, specializeLevel: 0 },
+        { index: 3, specializeLevel: 2 },
+      ],
+    },
+  ];
+  draft.shifts[0]!.rooms.trade_1 = { operators: ["阿米娅", "银灰", null] };
+  const multiDoc = createPosterDocument(layout, draft, spec1Pool);
+  const merged = mergePosterOperatorsWithPersonalBox(multiDoc, personalBox);
+  assert.deepEqual(merged.find(entry => entry.name === "阿米娅")?.skills, personalBox[0]!.skills);
+  assert.deepEqual(merged.find(entry => entry.name === "银灰")?.skills, spec1Pool[1]!.skills);
+  assert.equal(merged.find(entry => entry.name === "银灰")?.own, false);
+
+  // Legacy poster without skills/mainSkillLevel still parses cleanly.
+  const legacyDoc = createPosterDocument(layout, draft, [
+    { id: "char_002_amiya", name: "阿米娅", elite: 2, level: 80, own: true, potential: 6, rarity: 5 },
+  ]);
+  const decodedLegacy = readPosterFile(JSON.stringify(legacyDoc));
+  assert.equal(decodedLegacy.operators[0]?.skills, undefined);
+  assert.equal(decodedLegacy.operators[0]?.mainSkillLevel, undefined);
+
+  // Invalid specialization or duplicate skill indices are rejected.
+  const badSpec = structuredClone(decoded3);
+  badSpec.operators[0]!.skills = [{ index: 1, specializeLevel: 4 }];
+  assert.throws(() => readPosterFile(JSON.stringify(badSpec)));
+  const dupIndex = structuredClone(decoded3);
+  dupIndex.operators[0]!.skills = [{ index: 1, specializeLevel: 1 }, { index: 1, specializeLevel: 2 }];
+  assert.throws(() => readPosterFile(JSON.stringify(dupIndex)));
+
+  // File download serializer stays within 256 KiB and remains re-importable.
+  const downloadText = serializePosterFileDownload(decoded3);
+  assert.deepEqual(readPosterFile(downloadText), decoded3);
 });
 test("external operators default to the highest training permitted by their rarity", () => {
   const maximums = [[0, 30], [0, 30], [1, 55], [2, 70], [2, 80], [2, 90]];
