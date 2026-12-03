@@ -2547,6 +2547,73 @@ test("explicit legacy_unknown on parsed stored V5 JSON with boolean inferredShif
     }, now), /legacy_unknown/);
     assert.equal(storage.getItem(SESSION_KEY_V5), storedRawBefore);
   }
+
+  // 3. 无选择键且非空输入归一化返回 null（如 rotationProfile: "auto" + 定时 [18, 6]）：
+  //    真实解析 V5 JSON 带 inferredShiftDurations: false/true + 显式 shiftDurationProvenance: "legacy_unknown"
+  //    均必须拒收并保持原 JSON 一字节不变；传入更高优先级 replacementShiftDurationProvenance: "original" 仍走正常归一化逻辑
+  {
+    const storageFalse = new MemoryStorage();
+    persistSession(storageFalse, {
+      ...baseInput,
+      result: structuredClone(ambiguous18_6),
+    }, now);
+    const storedFalseRawBefore = storageFalse.getItem(SESSION_KEY_V5);
+    assert.ok(storedFalseRawBefore);
+    const parsedFalseNoSelection = JSON.parse(storedFalseRawBefore) as Record<string, unknown>;
+    assert.equal("rotationSelection" in parsedFalseNoSelection, false);
+    assert.equal(parsedFalseNoSelection.inferredShiftDurations, false);
+    assert.equal("shiftDurationProvenance" in parsedFalseNoSelection, false);
+
+    assert.throws(() => persistSession(storageFalse, {
+      ...(parsedFalseNoSelection as unknown as Parameters<typeof persistSession>[1]),
+      rotationProfile: "auto",
+      shiftDurationProvenance: "legacy_unknown",
+    }, now), /legacy_unknown/);
+    assert.equal(storageFalse.getItem(SESSION_KEY_V5), storedFalseRawBefore);
+
+    const normalizedFalseWithReplacement = persistSession(storageFalse, {
+      ...(parsedFalseNoSelection as unknown as Parameters<typeof persistSession>[1]),
+      rotationProfile: "auto",
+      shiftDurationProvenance: "legacy_unknown",
+      replacementShiftDurationProvenance: "original",
+    }, now);
+    assert.equal(normalizedFalseWithReplacement.result, null);
+    assert.equal(normalizedFalseWithReplacement.inferredShiftDurations, undefined);
+    assert.equal(normalizedFalseWithReplacement.shiftDurationProvenance, undefined);
+    assert.equal(loadPersistedSession(storageFalse, now)?.result, null);
+
+    const storageTrue = new MemoryStorage();
+    persistSession(storageTrue, {
+      ...baseInput,
+      rotationProfile: "auto",
+      rotationSelection: "custom_zb_18_6",
+      inferredShiftDurations: true,
+      result: structuredClone(ambiguous18_6),
+    }, now);
+    const storedTrueRawBefore = storageTrue.getItem(SESSION_KEY_V5);
+    assert.ok(storedTrueRawBefore);
+    const parsedTrueWithoutSelection = JSON.parse(storedTrueRawBefore) as Record<string, unknown>;
+    delete parsedTrueWithoutSelection.rotationSelection;
+    assert.equal(parsedTrueWithoutSelection.rotationProfile, "auto");
+    assert.equal(parsedTrueWithoutSelection.inferredShiftDurations, true);
+    assert.equal("shiftDurationProvenance" in parsedTrueWithoutSelection, false);
+
+    assert.throws(() => persistSession(storageTrue, {
+      ...(parsedTrueWithoutSelection as unknown as Parameters<typeof persistSession>[1]),
+      shiftDurationProvenance: "legacy_unknown",
+    }, now), /legacy_unknown/);
+    assert.equal(storageTrue.getItem(SESSION_KEY_V5), storedTrueRawBefore);
+
+    const normalizedTrueWithReplacement = persistSession(storageTrue, {
+      ...(parsedTrueWithoutSelection as unknown as Parameters<typeof persistSession>[1]),
+      shiftDurationProvenance: "legacy_unknown",
+      replacementShiftDurationProvenance: "original",
+    }, now);
+    assert.equal(normalizedTrueWithReplacement.result, null);
+    assert.equal(normalizedTrueWithReplacement.inferredShiftDurations, undefined);
+    assert.equal(normalizedTrueWithReplacement.shiftDurationProvenance, undefined);
+    assert.equal(loadPersistedSession(storageTrue, now)?.result, null);
+  }
 });
 
 test("normal key selection in storage B isolates provenance from storage A input reference while explicit overrides update input reference", () => {

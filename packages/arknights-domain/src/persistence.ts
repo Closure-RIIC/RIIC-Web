@@ -659,6 +659,12 @@ export function persistSession(
       && isExplicitLegacyUnknownDeclaration
     )
     || (
+      hasNonNullInputResult
+      && explicitReplacementProvenance === undefined
+      && isExplicitLegacyUnknownDeclaration
+      && typeof effectiveInputInferred === "boolean"
+    )
+    || (
       result
       && isExplicitLegacyUnknownDeclaration
       && resolvedResultProvenance !== "legacy_unknown"
