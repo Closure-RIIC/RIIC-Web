@@ -31,6 +31,19 @@ export interface SklandSessionPayload {
   policyConsent: SklandPolicyConsent;
 }
 
+export type SklandSessionCredential = Pick<SklandSessionPayload, "cred" | "token" | "refreshedAt" | "expiresAt">;
+
+/** Merge only refreshed credential fields onto the caller's live session so other apps' state (such as Arknights selectedUid) is never overwritten. */
+export function mergeSklandCredential(current: SklandSessionPayload, refreshed: SklandSessionCredential): SklandSessionPayload {
+  return {
+    ...current,
+    cred: refreshed.cred,
+    token: refreshed.token,
+    refreshedAt: refreshed.refreshedAt,
+    expiresAt: refreshed.expiresAt,
+  };
+}
+
 export interface SklandStoredAccount {
   version: 3;
   accountId: string;

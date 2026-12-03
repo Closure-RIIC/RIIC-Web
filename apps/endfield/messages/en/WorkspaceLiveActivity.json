@@ -28,10 +28,10 @@
   "dismissSyncNotification": "Dismiss sync notification",
   "dismissSolverNotification": "Dismiss solver notification",
   "dismiss": "Dismiss",
-  "thisCharacterSRosterIsIncompleteThePreviousRoster": "This character''s roster is incomplete. The previous roster and facilities were kept. Make the full roster public in Skland, then refresh.",
+  "thisCharacterSRosterIsIncompleteThePreviousRoster": "This character''s roster is incomplete. The previous roster and facilities were kept. Make the full roster public in Skland first; if it is already public, click \"Sync data\" to fetch fresh data.",
   "noneOfTheseOperatorsAreRecognizedByTheScheduler": "None of these operators are recognized by the scheduler. The previous roster and facilities were kept.",
   "syncedSchedulableOperatorsAndTheirEliteStages": "Synced {value1} schedulable operators and their elite stages.",
-  "onlyPartOfTheRosterWasReturnedOtherOperators": "Only part of the roster was returned. Other operators previously saved for this character were retained.",
+  "onlyPartOfTheRosterWasReturnedOtherOperators": "Only part of the roster was returned. Other operators previously saved for this character were retained. Make the full roster public in Skland first; if it is already public, click \"Sync data\" to fetch fresh data.",
   "facilityDataIsIncompleteThePreviousSetupWasKept": "Facility data is incomplete. The previous setup was kept; check facility levels before scheduling.",
   "notYetSupportedExcludedFromScheduling": "Not yet supported; excluded from scheduling: "
 }

@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { resolveInstalledRole, resolveRestoredAccount, sklandRoleKey } from "../src/skland-selection.ts";
+import {
+  createSavedSelection,
+  removeDisconnectedAccount,
+  resolveInstalledRole,
+  resolveManualSyncTarget,
+  resolveRestoredAccount,
+  sklandRoleKey,
+} from "../src/skland-selection.ts";
 
 const accounts = [
   { id: "acct-a", label: "Account A", source: "endfield" },
@@ -102,4 +109,60 @@ test("initial load uses saved selection without resetting persisted workspace sy
   assert.equal(initial.clearExisting, true);
   assert.equal(initial.resetReport, false);
   assert.equal(initial.preferredRole, "s1:r2");
+});
+
+test("manual Sync data targets the active role directly when loaded and falls back otherwise", () => {
+  const direct = resolveManualSyncTarget({ accountId: "acct-b", selected: "s1:r2", roles });
+  assert.deepEqual(direct, { accountId: "acct-b", role: roles[1] });
+  assert.equal(resolveManualSyncTarget({ accountId: "", selected: "s1:r2", roles }), null);
+  assert.equal(resolveManualSyncTarget({ accountId: "acct-b", selected: "", roles }), null);
+  assert.equal(resolveManualSyncTarget({ accountId: "acct-b", selected: "s1:missing", roles }), null);
+});
+
+test("persisted selection on explicit account/role switch survives failed sync and page remount", () => {
+  // User explicitly switches to acct-b (sync fails/cancels before loadSnapshot finishes), then leaves and remounts /skland.
+  const savedAfterAccountSwitch = createSavedSelection({ ownerKey: "owner-1", accountId: "acct-b" });
+  assert.deepEqual(savedAfterAccountSwitch, { ownerKey: "owner-1", accountId: "acct-b" });
+  const remountedAccount = resolveRestoredAccount({
+    previousOwner: "",
+    previousAccountId: "",
+    previousSelected: "",
+    ownerKey: "owner-1",
+    accounts,
+    saved: savedAfterAccountSwitch,
+  });
+  assert.equal(remountedAccount.next?.id, "acct-b");
+  assert.equal(remountedAccount.preferredRole, undefined);
+
+  // User explicitly switches to role s1:r2 on acct-b (sync fails/cancels), then remounts /skland.
+  const savedAfterRoleSwitch = createSavedSelection({ ownerKey: "owner-1", accountId: "acct-b", role: "s1:r2" });
+  assert.deepEqual(savedAfterRoleSwitch, { ownerKey: "owner-1", accountId: "acct-b", role: "s1:r2" });
+  const remountedRoleAccount = resolveRestoredAccount({
+    previousOwner: "",
+    previousAccountId: "",
+    previousSelected: "",
+    ownerKey: "owner-1",
+    accounts,
+    saved: savedAfterRoleSwitch,
+  });
+  assert.equal(remountedRoleAccount.next?.id, "acct-b");
+  assert.equal(remountedRoleAccount.preferredRole, "s1:r2");
+  const installed = resolveInstalledRole({
+    roles,
+    preferredRole: remountedRoleAccount.preferredRole,
+    activeSelected: "",
+    preserveCurrent: false,
+  });
+  assert.equal(installed.selected, "s1:r2");
+});
+
+test("disconnecting an account removes it and flags stale saved selection immediately", () => {
+  const removed = removeDisconnectedAccount(accounts, "acct-a", { ownerKey: "owner-1", accountId: "acct-a", role: "s1:r1" });
+  assert.deepEqual(removed.accounts.map(a => a.id), ["acct-b"]);
+  assert.equal(removed.clearSaved, true);
+  // After disconnect clears activeAccountId/roles, manual sync must not target an empty accountId.
+  assert.equal(resolveManualSyncTarget({ accountId: "", selected: "", roles: [] }), null);
+
+  const untouchedSaved = removeDisconnectedAccount(accounts, "acct-a", { ownerKey: "owner-1", accountId: "acct-b", role: "s1:r2" });
+  assert.equal(untouchedSaved.clearSaved, false);
 });

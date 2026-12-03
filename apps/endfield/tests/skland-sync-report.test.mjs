@@ -65,23 +65,61 @@ test("partial same-account sync reports only applied updates and retains absent 
   assert.deepEqual(report.facilities, []);
 });
 
-test("incomplete-roster notice guides users to make data public and use manual Sync data in all locales", async () => {
+test("all incomplete-roster notices guide users to make data public and use manual Sync data in all locales", async () => {
   const messagesRoot = path.resolve(import.meta.dirname, "../messages");
   const expected = {
-    "zh-CN": [/公开.*角色数据/, /同步数据/],
-    "zh-TW": [/公開.*角色資料/, /同步資料/],
-    en: [/public/i, /Sync data/],
+    "zh-CN": {
+      publicPattern: /公开.*(?:角色|干员)数据/,
+      syncButtonPattern: /同步数据/,
+      distinct: {
+        "SklandSyncDetails.theNewAccountReturnedAnIncompleteRosterExistingOperators": /原名单和设施均已保留/,
+        "SklandSyncDetails.thisRosterIsPartialReturnedOperatorsWereUpdatedOther": /仅更新已返回的干员/,
+        "WorkspaceLiveActivity.thisCharacterSRosterIsIncompleteThePreviousRoster": /尚未替换排班名单和设施配置/,
+        "WorkspaceLiveActivity.onlyPartOfTheRosterWasReturnedOtherOperators": /仅返回部分干员/,
+      },
+    },
+    "zh-TW": {
+      publicPattern: /公開.*(?:角色|幹員)資料/,
+      syncButtonPattern: /同步資料/,
+      distinct: {
+        "SklandSyncDetails.theNewAccountReturnedAnIncompleteRosterExistingOperators": /原名單和設施均已保留/,
+        "SklandSyncDetails.thisRosterIsPartialReturnedOperatorsWereUpdatedOther": /僅更新已返回的幹員/,
+        "WorkspaceLiveActivity.thisCharacterSRosterIsIncompleteThePreviousRoster": /尚未替換排班名單和設施配置/,
+        "WorkspaceLiveActivity.onlyPartOfTheRosterWasReturnedOtherOperators": /僅返回部分幹員/,
+      },
+    },
+    en: {
+      publicPattern: /public/i,
+      syncButtonPattern: /Sync data/,
+      distinct: {
+        "SklandSyncDetails.theNewAccountReturnedAnIncompleteRosterExistingOperators": /Existing operators and facilities were preserved/,
+        "SklandSyncDetails.thisRosterIsPartialReturnedOperatorsWereUpdatedOther": /Returned operators were updated/,
+        "WorkspaceLiveActivity.thisCharacterSRosterIsIncompleteThePreviousRoster": /previous roster and facilities were kept/,
+        "WorkspaceLiveActivity.onlyPartOfTheRosterWasReturnedOtherOperators": /previously saved for this character were retained/,
+      },
+    },
   };
-  let baseKeys = null;
-  for (const [locale, patterns] of Object.entries(expected)) {
+  const baseKeys = {};
+  for (const [locale, spec] of Object.entries(expected)) {
     const syncDetails = JSON.parse(await fs.readFile(path.join(messagesRoot, locale, "SklandSyncDetails.json"), "utf8"));
+    const liveActivity = JSON.parse(await fs.readFile(path.join(messagesRoot, locale, "WorkspaceLiveActivity.json"), "utf8"));
     const skland = JSON.parse(await fs.readFile(path.join(messagesRoot, locale, "Skland.json"), "utf8"));
-    const keys = Object.keys(syncDetails).sort();
-    if (baseKeys === null) baseKeys = keys;
-    else assert.deepEqual(keys, baseKeys, `${locale} SklandSyncDetails keys must match zh-CN`);
-    const t = createTranslator({ locale, messages: { SklandSyncDetails: syncDetails }, onError: error => { throw error; } });
-    const notice = t("SklandSyncDetails.theNewAccountReturnedAnIncompleteRosterExistingOperators");
-    for (const pattern of patterns) assert.match(notice, pattern, `${locale} notice must match ${pattern}`);
-    assert.ok(notice.includes(skland.syncData), `${locale} notice must reference exact Skland.syncData label (${skland.syncData})`);
+    for (const [ns, data] of Object.entries({ SklandSyncDetails: syncDetails, WorkspaceLiveActivity: liveActivity })) {
+      const keys = Object.keys(data).sort();
+      if (!baseKeys[ns]) baseKeys[ns] = keys;
+      else assert.deepEqual(keys, baseKeys[ns], `${locale} ${ns} keys must match zh-CN`);
+    }
+    const t = createTranslator({
+      locale,
+      messages: { SklandSyncDetails: syncDetails, WorkspaceLiveActivity: liveActivity },
+      onError: error => { throw error; },
+    });
+    for (const [key, factPattern] of Object.entries(spec.distinct)) {
+      const notice = t(key);
+      assert.match(notice, factPattern, `${locale} ${key} must keep its distinct fact statement`);
+      assert.match(notice, spec.publicPattern, `${locale} ${key} must guide making full data public`);
+      assert.match(notice, spec.syncButtonPattern, `${locale} ${key} must reference manual sync button`);
+      assert.ok(notice.includes(skland.syncData), `${locale} ${key} must include exact Skland.syncData label (${skland.syncData})`);
+    }
   }
 });

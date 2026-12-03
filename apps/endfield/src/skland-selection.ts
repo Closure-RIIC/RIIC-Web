@@ -4,6 +4,41 @@ export type SavedSklandSelection = { accountId?: string; role?: string; ownerKey
 
 export const sklandRoleKey = (role: Pick<EndfieldRole, "serverId" | "roleId">) => `${role.serverId}:${role.roleId}`;
 
+export function createSavedSelection(input: { ownerKey: string; accountId: string; role?: string }): SavedSklandSelection | null {
+  if (!input.ownerKey || !input.accountId) return null;
+  return {
+    accountId: input.accountId,
+    ...(input.role ? { role: input.role } : {}),
+    ownerKey: input.ownerKey,
+  };
+}
+
+/**
+ * When the user already has an active account and role loaded, manual Sync data
+ * should directly invoke force-sync so it passes through the force rate limiter
+ * without hitting upstream `roles` first.
+ */
+export function resolveManualSyncTarget<TRole extends Pick<EndfieldRole, "serverId" | "roleId">>(input: {
+  accountId: string;
+  selected: string;
+  roles: readonly TRole[];
+}) {
+  if (!input.accountId || !input.selected) return null;
+  const role = input.roles.find(item => sklandRoleKey(item) === input.selected) ?? null;
+  return role ? { accountId: input.accountId, role } : null;
+}
+
+export function removeDisconnectedAccount<TAccount extends { id: string }>(
+  accounts: readonly TAccount[],
+  disconnectedId: string,
+  saved: SavedSklandSelection,
+) {
+  return {
+    accounts: accounts.filter(account => account.id !== disconnectedId),
+    clearSaved: saved.accountId === disconnectedId,
+  };
+}
+
 /**
  * Resolve which account and role a refresh/restore should target, and whether
  * the currently displayed snapshot must be cleared before fetching.

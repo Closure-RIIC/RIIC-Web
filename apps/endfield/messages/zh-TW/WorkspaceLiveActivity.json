@@ -28,10 +28,10 @@
   "dismissSyncNotification": "關閉同步提示",
   "dismissSolverNotification": "關閉求解提示",
   "dismiss": "收起",
-  "thisCharacterSRosterIsIncompleteThePreviousRoster": "當前角色的幹員資料不完整，尚未替換排班名單和設施配置。請在森空島公開完整幹員資料後重新整理。",
+  "thisCharacterSRosterIsIncompleteThePreviousRoster": "當前角色的幹員資料不完整，尚未替換排班名單和設施配置。請先在森空島公開完整幹員資料；若已公開，請點「同步資料」重新取得。",
   "noneOfTheseOperatorsAreRecognizedByTheScheduler": "當前幹員均未被排班資料識別，已保留原名單和設施配置。",
   "syncedSchedulableOperatorsAndTheirEliteStages": "已同步 {value1} 名可排班幹員及精英化階段。",
-  "onlyPartOfTheRosterWasReturnedOtherOperators": "本次僅返回部分幹員，已保留該角色此前同步的其餘名單。",
+  "onlyPartOfTheRosterWasReturnedOtherOperators": "本次僅返回部分幹員，已保留該角色此前同步的其餘名單。請先在森空島公開完整幹員資料；若已公開，請點「同步資料」重新取得。",
   "facilityDataIsIncompleteThePreviousSetupWasKept": "設施資料不完整，已保留原設施配置，請在排班前確認等級。",
   "notYetSupportedExcludedFromScheduling": "暫未支援，未納入排班："
 }

@@ -62,11 +62,38 @@ test("every base skill icon resolves to its pinned upstream spaceship skill asse
   assert.ok(checked > 0);
 });
 
-test("generated display catalog and locale outputs match recorded SHA-256 checksums", async () => {
+const EXPECTED_DISPLAY_TABLES = [
+  "CharacterTable",
+  "CharGrowthTable",
+  "WeaponBasicTable",
+  "ItemTable",
+  "SpaceshipCharSkillTable",
+  "SpaceshipSkillTable",
+  "I18nTextTable_CN",
+  "I18nTextTable_EN",
+  "I18nTextTable_TC",
+];
+const EXPECTED_DISPLAY_OUTPUTS = [
+  "catalog.json",
+  "metadata.json",
+  "messages/zh-CN/EndfieldGameData.json",
+  "messages/zh-TW/EndfieldGameData.json",
+  "messages/en/EndfieldGameData.json",
+  "workbench.json",
+];
+
+test("generated display catalog, pinned table inputs and locale outputs match exact sets and SHA-256 checksums", async () => {
+  assert.equal(sources.data?.repository, "https://github.com/rmxlinux/EndfieldData");
+  assert.equal(sources.data?.revision, "19d202bca3ba1dad4dd7b161393557fc3d8cb44d");
+  assert.deepEqual([...(sources.data?.tables ?? [])].sort(), [...EXPECTED_DISPLAY_TABLES].sort());
+  assert.deepEqual(Object.keys(sources.data?.inputs ?? {}).sort(), [...EXPECTED_DISPLAY_TABLES].sort());
+  for (const table of EXPECTED_DISPLAY_TABLES) {
+    assert.match(sources.data.inputs[table], /^[a-f0-9]{64}$/, `${table}: valid input sha256`);
+  }
   const outputs = sources.translations?.outputs ?? {};
-  assert.ok(Object.keys(outputs).length > 0);
-  for (const [relativePath, expected] of Object.entries(outputs)) {
+  assert.deepEqual(Object.keys(outputs).sort(), [...EXPECTED_DISPLAY_OUTPUTS].sort());
+  for (const relativePath of EXPECTED_DISPLAY_OUTPUTS) {
     const bytes = await readFile(new URL(`./${relativePath}`, import.meta.url));
-    assert.equal(createHash("sha256").update(bytes).digest("hex"), expected, `${relativePath}: sha256 mismatch`);
+    assert.equal(createHash("sha256").update(bytes).digest("hex"), outputs[relativePath], `${relativePath}: sha256 mismatch`);
   }
 });

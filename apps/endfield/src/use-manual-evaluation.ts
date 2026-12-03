@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import type { Assignment, Result, Workspace } from "@riic/endfield-solver/model.mjs";
-import type { SolverMessage, SolverRequest } from "./solver-activity";
+import { buildManualEvaluationPayload } from "./manual-evaluation-payload";
+import type { SolverMessage } from "./solver-activity";
 import { workspaceKey } from "./result-cache";
 
 type Evaluation = { key: string; result: Result | null; error: string };
@@ -35,7 +36,7 @@ export function useManualEvaluation(workspace: Workspace, assignments: Assignmen
         };
         worker.onerror = () => finish(null, "@evaluation:failed");
         timeout = setTimeout(() => finish(null, "@evaluation:timeout"), workspace.options.time + 10000);
-        const request: SolverRequest = { input: workspace, assignments: assignments.map(room => ({ ...room, a: room.a.filter(Boolean), b: room.b.filter(Boolean) })) };
+        const request = buildManualEvaluationPayload(workspace, assignments);
         worker.postMessage(request);
       } catch { finish(null, "@evaluation:start"); }
     }, 300);

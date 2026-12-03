@@ -4,7 +4,15 @@ import test from "node:test";
 import { URL } from "node:url";
 import { DEFAULT_OPTIONS, manualTemplate, parseWorkspace, prepare } from "./model.mjs";
 import { evaluateManual, solve } from "./index.mjs";
-import { dataSource } from "../../scripts/endfield-upstream.mjs";
+import { dataSource, loadEndfieldTables } from "../../scripts/endfield-upstream.mjs";
+
+const EXPECTED_SOLVER_TABLES = [
+  "CharacterTable",
+  "CharGrowthTable",
+  "SpaceshipCharSkillTable",
+  "SpaceshipSkillTable",
+  "I18nTextTable_CN",
+];
 
 const options = { ...DEFAULT_OPTIONS, levels: { center: 1, mfg1: 1, mfg2: 1, grow: 0, guest: 0 }, grow: { 晶植: 0, 菌类: 0, 矿物: 0 } };
 const input = (name, elite) => ({ operators: [{ name, elite }], options });
@@ -128,8 +136,20 @@ test("ship-data operatorUpdates provenance matches pinned rmxlinux/EndfieldData 
   assert.equal(sources.data.repository, updates.repository);
   assert.equal(sources.data.revision, updates.revision);
   assert.deepEqual(updates.operatorIds, ["chr_0037_minghe", "chr_0040_sweetpie"]);
-  for (const table of updates.tables) {
+  assert.deepEqual([...updates.tables].sort(), [...EXPECTED_SOLVER_TABLES].sort(), "solver tables set must match exact 5 pinned tables");
+  assert.deepEqual(Object.keys(updates.inputs ?? {}).sort(), [...EXPECTED_SOLVER_TABLES].sort(), "solver input checksums must cover exact 5 tables");
+  for (const table of EXPECTED_SOLVER_TABLES) {
     assert.match(updates.inputs[table], /^[a-f0-9]{64}$/, `${table}: valid sha256`);
     assert.equal(updates.inputs[table], sources.data.inputs[table], `${table}: checksum matches endfield-data/sources.json`);
   }
+  // Fail-closed checksum gate: pinned revision missing any requested table checksum must throw immediately.
+  const partialInputs = { CharacterTable: updates.inputs.CharacterTable };
+  await assert.rejects(
+    loadEndfieldTables(EXPECTED_SOLVER_TABLES, { offline: true, source: dataSource, expectedInputs: partialInputs }),
+    /missing a valid SHA-256 checksum/,
+  );
+  await assert.rejects(
+    loadEndfieldTables(["UnexpectedExtraTable"], { offline: true, source: dataSource }),
+    /missing a valid SHA-256 checksum/,
+  );
 });

@@ -34,13 +34,21 @@ async function readPinnedInputs(source) {
   if (solverProvenance?.repository === source.repository && solverProvenance?.revision === source.revision) {
     return solverProvenance.inputs ?? {};
   }
-  return {};
+  return null;
 }
 
 export async function loadEndfieldTables(names, { offline = false, source = dataSource, expectedInputs } = {}) {
+  const expected = expectedInputs === undefined ? await readPinnedInputs(source) : expectedInputs;
+  if (expected !== null) {
+    for (const name of names) {
+      const expectedHash = expected[name];
+      if (typeof expectedHash !== "string" || !/^[a-f0-9]{64}$/.test(expectedHash)) {
+        throw new Error(`Pinned ${source.revision}/${name} is missing a valid SHA-256 checksum; review a new snapshot before syncing.`);
+      }
+    }
+  }
   const cache = path.join(root, ".tmp/endfield-upstream", source.cacheKey);
   await mkdir(cache, { recursive: true });
-  const expected = expectedInputs ?? await readPinnedInputs(source);
   const tableData = {}, inputs = {};
   const queue = [...names];
   await Promise.all(Array.from({ length: 3 }, async () => {
@@ -60,7 +68,7 @@ export async function loadEndfieldTables(names, { offline = false, source = data
         await writeFile(file, bytes);
       }
       const hash = createHash("sha256").update(bytes).digest("hex");
-      if (expected[name] && hash !== expected[name]) throw new Error(`Pinned ${source.revision}/${name} checksum changed; review a new snapshot before syncing.`);
+      if (expected !== null && hash !== expected[name]) throw new Error(`Pinned ${source.revision}/${name} checksum changed; review a new snapshot before syncing.`);
       const value = parseLosslessJson(bytes.toString("utf8"));
       if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(`Invalid upstream table: ${name}`);
       tableData[name] = value;

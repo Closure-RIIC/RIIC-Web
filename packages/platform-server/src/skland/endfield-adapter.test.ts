@@ -7,10 +7,17 @@ register("../../../../scripts/ts-path-loader.mjs", import.meta.url);
 test("Endfield reads require current role AND server membership; QR owners are isolated", async context => {
   const calls: unknown[] = [];
   let sessionReads = 0;
+  let refreshedToken: string | null = null;
+  let refreshedAtValue: number | null = null;
   await context.mock.module(new URL("./adapter.ts", import.meta.url), { namedExports: {
     withSklandSession: async (session: SklandSessionPayload, read: (value: typeof client) => Promise<unknown>) => {
       sessionReads++;
-      return { session, result: await read(client) };
+      const nextSession = {
+        ...session,
+        ...(refreshedToken ? { token: refreshedToken } : {}),
+        ...(refreshedAtValue !== null ? { refreshedAt: refreshedAtValue } : {}),
+      };
+      return { session: nextSession, result: await read(client) };
     },
     SklandServiceError: class extends Error {},
     withSklandCredential: async () => { throw new Error("not used"); },
@@ -75,13 +82,27 @@ test("Endfield reads require current role AND server membership; QR owners are i
   assert.equal((await endfieldSync(session, selected, identity)).result.rosterComplete, false, "force=true bypasses the 30s complete cache");
   assert.equal(sessionReads, 3);
   charNum = 1;
-  assert.equal((await endfieldSync(session, selected, identity)).result.rosterComplete, true, "force=true bypasses the 4s incomplete cache");
+  refreshedToken = "refreshed-token-1";
+  refreshedAtValue = 1_014_000;
+  const cachedFromArkA = await endfieldSync({ ...session, selectedUid: "ark-A" }, selected, identity);
+  assert.equal(cachedFromArkA.result.rosterComplete, true, "force=true bypasses the 4s incomplete cache");
+  assert.equal(cachedFromArkA.session.selectedUid, "ark-A");
+  assert.equal(cachedFromArkA.session.token, "refreshed-token-1");
   assert.equal(sessionReads, 4);
-  await endfieldSync({ ...session, token: "new-token" }, selected, identity);
-  assert.equal(sessionReads, 5, "a refreshed credential must never receive an older cached session");
+  // Cache hit within 30s TTL must preserve the caller's live Arknights selectedUid ("ark-B") while still merging refreshed credential fields.
+  const hitFromArkB = await endfieldSync({ ...session, selectedUid: "ark-B" }, selected, { ...identity, force: false });
+  assert.equal(sessionReads, 4, "same cred/token within 30s TTL must hit snapshot cache");
+  assert.equal(hitFromArkB.session.selectedUid, "ark-B", "cached Endfield snapshot must never overwrite Arknights selectedUid");
+  assert.equal(hitFromArkB.session.token, "refreshed-token-1");
+  assert.equal(hitFromArkB.session.refreshedAt, 1_014_000);
+  refreshedToken = null;
+  refreshedAtValue = null;
+  // Verify token rotation and invalidation with force=false inside TTL so cache-key and eviction logic are genuinely tested.
+  await endfieldSync({ ...session, token: "new-token" }, selected, { ...identity, force: false });
+  assert.equal(sessionReads, 5, "a refreshed credential must never receive an older cached session even with force=false");
   invalidateEndfieldSnapshots(identity.userId);
-  await endfieldSync(session, selected, identity);
-  assert.equal(sessionReads, 6);
+  await endfieldSync({ ...session, token: "new-token" }, selected, { ...identity, force: false });
+  assert.equal(sessionReads, 6, "invalidation must evict cached snapshots for subsequent force=false reads");
   context.mock.timers.reset();
   let finishInventory!: () => void;
   inventoryWait = new Promise(resolve => { finishInventory = resolve; });

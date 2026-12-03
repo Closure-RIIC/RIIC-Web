@@ -9,7 +9,7 @@ import { parseSklandCredential, SklandCredentialFormatError } from "./credential
 import { consumeEndfieldScan, endfieldScanCompletionSignal, endfieldCredential, endfieldRoles, endfieldSync, invalidateEndfieldSnapshots, pollEndfieldScan, startEndfieldScan } from "./endfield-adapter";
 import { enforceSklandPollRateLimit } from "./poll-rate-limit";
 import { assertSklandAvailable, readSklandAccountStore, sklandErrorResponse } from "./http";
-import { sealOwnedSklandAccount, websiteUserOwnerTag, sklandAccountCookieName, SklandAccountLimitError, type SklandStoredAccount } from "./session";
+import { mergeSklandCredential, sealOwnedSklandAccount, websiteUserOwnerTag, sklandAccountCookieName, SklandAccountLimitError, type SklandStoredAccount } from "./session";
 import { endfieldCookieName, readEndfieldAccounts, upsertEndfieldAccount } from "./endfield-accounts";
 export { ENDFIELD_SKLAND_COOKIE } from "./endfield-accounts";
 
@@ -34,19 +34,12 @@ async function handle(request: Request, action: string) {
       if (!request.headers.get("origin")) throw new PublicApiError("AIC-AUTH-2002");
       assertSameOrigin(request);
     }
-    if (action === "qr-status") enforceSklandPollRateLimit(owner, requestClientIp(request));
-    else if (request.method === "GET" && action === "accounts") {
+    if (request.method === "GET" && action === "accounts") {
       // Focus/refresh checks only inspect local login cookies; keep their budget
       // separate from requests that contact Skland.
       enforceRateLimit("endfield-skland-status", owner, 120, 10 * 60_000);
       enforceRateLimit("endfield-skland-status-ip", requestClientIp(request), 300, 10 * 60_000);
-    }
-    else if (action !== "qr") {
-      enforceRateLimit("endfield-skland-account", owner, 30, 10 * 60_000);
-      enforceRateLimit("endfield-skland-ip", requestClientIp(request), 90, 10 * 60_000);
-    }
-    const directAccounts = readEndfieldAccounts(getCookies(), owner);
-    if (request.method === "GET" && action === "accounts") {
+      const directAccounts = readEndfieldAccounts(getCookies(), owner);
       const store = await readSklandAccountStore(owner);
       return successResponse({
         ownerKey: websiteUserOwnerTag(owner),
@@ -61,6 +54,12 @@ async function handle(request: Request, action: string) {
     if (request.method !== "POST" || !["credential", "roles", "sync", "disconnect", "qr", "qr-status"].includes(action)) {
       return Response.json({ error: { message: "Not found" } }, { status: 404 });
     }
+    if (action === "qr-status") enforceSklandPollRateLimit(owner, requestClientIp(request));
+    else if (action !== "qr" && action !== "sync") {
+      enforceRateLimit("endfield-skland-account", owner, 30, 10 * 60_000);
+      enforceRateLimit("endfield-skland-ip", requestClientIp(request), 90, 10 * 60_000);
+    }
+    const directAccounts = readEndfieldAccounts(getCookies(), owner);
     const body = await readJsonBody(request, 16 * 1024) as Record<string, unknown> | null;
     if (action === "qr") {
       if (!isCurrentPolicyConsent(body?.consent)) throw new PublicApiError("AIC-AUTH-2005");
@@ -108,25 +107,35 @@ async function handle(request: Request, action: string) {
       writeAccount(response, request, account, owner, true);
       return response;
     }
+    if (action === "sync") {
+      if (typeof body?.roleId !== "string" || typeof body.serverId !== "string"
+        || !body.roleId || !body.serverId || body.roleId.length > 128 || body.serverId.length > 128) throw new PublicApiError("AIC-REQ-1001");
+      if (body.force !== undefined && typeof body.force !== "boolean") throw new PublicApiError("AIC-REQ-1001");
+      const force = body.force === true;
+      if (force) {
+        enforceRateLimit("endfield-skland-force", owner, 6, 60_000);
+        enforceRateLimit("endfield-skland-force-ip", requestClientIp(request), 18, 60_000);
+      } else {
+        enforceRateLimit("endfield-skland-account", owner, 30, 10 * 60_000);
+        enforceRateLimit("endfield-skland-ip", requestClientIp(request), 90, 10 * 60_000);
+      }
+      const accountId = typeof body.accountId === "string" ? body.accountId : "";
+      const direct = directAccounts.find(item => item.accountId === accountId);
+      const account = direct ?? (await readSklandAccountStore(owner)).accounts.find(item => item.accountId === accountId);
+      if (!account) throw new PublicApiError("AIC-AUTH-2001");
+      const loaded = await endfieldSync(account.session, { roleId: body.roleId, serverId: body.serverId }, { userId: owner, accountId, force });
+      const response = successResponse({ snapshot: loaded.result }, requestId);
+      // Update only refreshed credential fields; the Arknights active account/character is untouched.
+      writeAccount(response, request, { ...account, session: mergeSklandCredential(account.session, loaded.session) }, owner, !!direct);
+      return response;
+    }
     const accountId = typeof body?.accountId === "string" ? body.accountId : "";
     const direct = directAccounts.find(item => item.accountId === accountId);
     const account = direct ?? (await readSklandAccountStore(owner)).accounts.find(item => item.accountId === accountId);
     if (!account) throw new PublicApiError("AIC-AUTH-2001");
-    if (action === "roles") {
-      const loaded = await endfieldRoles(account.session);
-      const response = successResponse({ accountId, roles: loaded.result }, requestId);
-      writeAccount(response, request, { ...account, session: loaded.session }, owner, !!direct);
-      return response;
-    }
-    if (typeof body?.roleId !== "string" || typeof body.serverId !== "string"
-      || !body.roleId || !body.serverId || body.roleId.length > 128 || body.serverId.length > 128) throw new PublicApiError("AIC-REQ-1001");
-    if (body.force !== undefined && typeof body.force !== "boolean") throw new PublicApiError("AIC-REQ-1001");
-    const force = body.force === true;
-    if (force) enforceRateLimit("endfield-skland-force", owner, 6, 60_000);
-    const loaded = await endfieldSync(account.session, { roleId: body.roleId, serverId: body.serverId }, { userId: owner, accountId, force });
-    const response = successResponse({ snapshot: loaded.result }, requestId);
-    // Update only the credential; the Arknights active account/character is untouched.
-    writeAccount(response, request, { ...account, session: loaded.session }, owner, !!direct);
+    const loaded = await endfieldRoles(account.session);
+    const response = successResponse({ accountId, roles: loaded.result }, requestId);
+    writeAccount(response, request, { ...account, session: mergeSklandCredential(account.session, loaded.session) }, owner, !!direct);
     return response;
   } catch (error) {
     const safe = error instanceof EndfieldDataError || error instanceof SklandAccountLimitError ? new PublicApiError("AIC-BOX-1101", { message: error.message }) : error;

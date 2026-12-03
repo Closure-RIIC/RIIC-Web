@@ -1,14 +1,14 @@
 import { endfieldRolesFromBinding, normalizeEndfieldSnapshot, EndfieldDataError, type EndfieldRole } from "@riic/endfield-skland/model";
 import { consumeScan, pollSklandIdentity, scanCompletionSignal, startScan, withSklandSession, withSklandCredential, SklandServiceError } from "./adapter";
 import type { SklandPolicyConsentRequest } from "@riic/platform/legal-policy";
-import type { SklandPolicyConsent, SklandSessionPayload } from "./session";
+import { mergeSklandCredential, type SklandPolicyConsent, type SklandSessionCredential, type SklandSessionPayload } from "./session";
 import { readEndfieldCalculatorData, type EndfieldInventoryClient } from "./endfield-inventory.ts";
 import { createSnapshotCache, SnapshotCapacityError } from "../snapshot-cache";
 import { createHash } from "node:crypto";
 
 const COMPLETE_SNAPSHOT_TTL_MS = 30_000;
 const INCOMPLETE_SNAPSHOT_TTL_MS = 4_000;
-const snapshots = createSnapshotCache<{ session: SklandSessionPayload; result: Awaited<ReturnType<typeof readEndfieldSnapshot>> }>({
+const snapshots = createSnapshotCache<{ credential: SklandSessionCredential; result: Awaited<ReturnType<typeof readEndfieldSnapshot>> }>({
   ttlMs: COMPLETE_SNAPSHOT_TTL_MS,
   resolveTtlMs: value => value.result.rosterComplete ? COMPLETE_SNAPSHOT_TTL_MS : INCOMPLETE_SNAPSHOT_TTL_MS,
 });
@@ -72,10 +72,23 @@ export async function endfieldSync(session: SklandSessionPayload, selected: Pick
   const load = () => withSklandSession(session, client => readEndfieldSnapshot(client, selected));
   if (!identity) return load();
   try {
-    return await snapshots.read({
+    const cached = await snapshots.read({
       userId: identity.userId, game: "endfield", accountId: `${identity.accountId}:${createHash("sha256").update(session.cred).update("\0").update(session.token).digest("hex")}`,
       serverId: selected.serverId, roleId: selected.roleId, version: 1,
-    }, load, identity.force);
+    }, async () => {
+      const loaded = await load();
+      // Cache only refreshed credential fields and snapshot data, never other apps' session state (e.g. Arknights selectedUid).
+      return {
+        credential: {
+          cred: loaded.session.cred,
+          token: loaded.session.token,
+          refreshedAt: loaded.session.refreshedAt,
+          expiresAt: loaded.session.expiresAt,
+        },
+        result: loaded.result,
+      };
+    }, identity.force);
+    return { session: mergeSklandCredential(session, cached.credential), result: cached.result };
   } catch (error) {
     if (error instanceof SnapshotCapacityError) throw new SklandServiceError("RATE_LIMITED", "森空岛同步繁忙，请稍后再试。", 429);
     throw error;

@@ -28,10 +28,10 @@
   "dismissSyncNotification": "关闭同步提示",
   "dismissSolverNotification": "关闭求解提示",
   "dismiss": "收起",
-  "thisCharacterSRosterIsIncompleteThePreviousRoster": "当前角色的干员数据不完整，尚未替换排班名单和设施配置。请在森空岛公开完整干员数据后刷新。",
+  "thisCharacterSRosterIsIncompleteThePreviousRoster": "当前角色的干员数据不完整，尚未替换排班名单和设施配置。请先在森空岛公开完整干员数据；若已公开，请点「同步数据」重新获取。",
   "noneOfTheseOperatorsAreRecognizedByTheScheduler": "当前干员均未被排班数据识别，已保留原名单和设施配置。",
   "syncedSchedulableOperatorsAndTheirEliteStages": "已同步 {value1} 名可排班干员及精英化阶段。",
-  "onlyPartOfTheRosterWasReturnedOtherOperators": "本次仅返回部分干员，已保留该角色此前同步的其余名单。",
+  "onlyPartOfTheRosterWasReturnedOtherOperators": "本次仅返回部分干员，已保留该角色此前同步的其余名单。请先在森空岛公开完整干员数据；若已公开，请点「同步数据」重新获取。",
   "facilityDataIsIncompleteThePreviousSetupWasKept": "设施数据不完整，已保留原设施配置，请在排班前确认等级。",
   "notYetSupportedExcludedFromScheduling": "暂未支持，未纳入排班："
 }

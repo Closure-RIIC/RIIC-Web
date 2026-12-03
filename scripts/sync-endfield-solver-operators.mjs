@@ -71,7 +71,7 @@ async function main() {
   const previousProvenance = ship.meta?.operatorUpdates;
   const expectedInputs = previousProvenance?.repository === dataSource.repository
     && previousProvenance?.revision === dataSource.revision
-    ? previousProvenance.inputs
+    ? (previousProvenance.inputs ?? {})
     : undefined;
   const { tableData, provenance } = await loadEndfieldTables(tableNames, {
     offline: process.argv.includes("--offline") || process.argv.includes("--check"),
