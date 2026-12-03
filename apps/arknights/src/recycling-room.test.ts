@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { manualEditableRooms, RECYCLING_ROOM, RECYCLING_ROOM_ID, recyclingRoom, withRecyclingRoom } from "./recycling-room.ts";
-import { assignManualOperator, clearManualRoom, createManualScheduleDraft, findManualOperatorConflict, loadManualScheduleDraft, manualRoomCapacity, manualScheduleToMaa, persistManualScheduleDraft, reconcileManualScheduleDraft } from "./manual-schedule.ts";
+import { assignManualOperator, clearManualRoom, createManualScheduleDraft, createManualScheduleDraftFromCalculator, findManualOperatorConflict, loadManualScheduleDraft, manualRoomCapacity, manualScheduleToMaa, normalizeMaaScheduleForManualImport, parseMaaScheduleText, persistManualScheduleDraft, reconcileManualScheduleDraft } from "./manual-schedule.ts";
+import { rememberMaaImport } from "./maa-import-export.ts";
+import { mapManualEvaluateResponseToResult, resolveManualMaaExport } from "./manual-plan-result.ts";
 import type { BaseBlueprint } from "@riic/arknights-domain/types";
+import type { ManualEvaluateResponse } from "@riic/contracts/solver-http";
 
 const layoutWithoutRecycle: BaseBlueprint = { template: "test", drone_cap: 200, scenario: {}, rooms: [
   { id: "control", kind: "control_center", level: 5 },
@@ -29,8 +32,157 @@ test("recycling assignments retain two slots through storage and MAA export with
   assert.ok(loaded);
   const restored = reconcileManualScheduleDraft(loaded, layoutWithRecycle);
   assert.deepEqual(restored.shifts[0]!.rooms[RECYCLING_ROOM_ID]!.operators, [null, "阿米娅"]);
-  assert.deepEqual(manualScheduleToMaa(restored, layoutWithRecycle, false).plans[0]?.rooms.recycle?.[0]?.operators, [null, "阿米娅"]);
+  const localMaa = manualScheduleToMaa(restored, layoutWithRecycle, false);
+  assert.deepEqual(localMaa.plans[0]?.rooms.recycle?.[0]?.operators, ["阿米娅"]);
+  const preEvalExport = resolveManualMaaExport({
+    result: null,
+    resultOutdated: true,
+    maaDraft: restored,
+    currentMaa: localMaa,
+    strictMaaOperatorOrder: true,
+    allowReplacementOperatorSort: false,
+    layout: layoutWithRecycle,
+  });
+  assert.deepEqual(preEvalExport.plans[0]?.rooms.recycle?.[0]?.operators, ["阿米娅"]);
+
+  const backendResponse: ManualEvaluateResponse = {
+    mode: "schedule",
+    daily: {
+      trade: 0,
+      manufacture: 0,
+      power: 0,
+      production: { lmd: 0, pure_gold: 0, battle_records: 0, originium_shards: 0, orundum: 0 },
+    },
+    drone_accounting: {
+      per_shift: [],
+      total_lmd_per_day: 0,
+      total_pure_gold_per_day: 0,
+      total_battle_records_per_day: 0,
+    },
+    effective_dorm_locks: [],
+    elapsed_ms: 1,
+    maa_lossy_notes: [],
+    maa_plan: {
+      title: "手动排班 · test",
+      plans: [
+        {
+          name: "班次 1",
+          duration: 720,
+          Fiammetta: { enable: false, order: "pre", target: "" },
+          rooms: {
+            recycle: [{ operators: ["阿米娅"], sort: true, skip: false, autofill: false }],
+          },
+        },
+        {
+          name: "班次 2",
+          duration: 720,
+          Fiammetta: { enable: false, order: "pre", target: "" },
+          rooms: {},
+        },
+      ],
+    },
+    rooms_by_shift: [[], []],
+    shifts: [
+      { index: 0, duration_hours: 12, trade_efficiency: 0, manufacture_efficiency: 0, power_efficiency: 0, weighted_trade: 0, weighted_manufacture: 0, weighted_power: 0 },
+      { index: 1, duration_hours: 12, trade_efficiency: 0, manufacture_efficiency: 0, power_efficiency: 0, weighted_trade: 0, weighted_manufacture: 0, weighted_power: 0 },
+    ],
+    warnings: [],
+  };
+  const evaluated = mapManualEvaluateResponseToResult({ layout: layoutWithRecycle, response: backendResponse, evaluationKey: "recycle-k" });
+  const postEvalExport = resolveManualMaaExport({
+    result: evaluated,
+    resultOutdated: false,
+    maaDraft: restored,
+    currentMaa: localMaa,
+    strictMaaOperatorOrder: true,
+    allowReplacementOperatorSort: false,
+    layout: layoutWithRecycle,
+  });
+  assert.deepEqual(postEvalExport.plans[0]?.rooms.recycle?.[0]?.operators, ["阿米娅"]);
+  assert.deepEqual(postEvalExport.plans[0]?.rooms.recycle, preEvalExport.plans[0]?.rooms.recycle);
   assert.equal(JSON.stringify(layoutWithRecycle), original);
+});
+
+test("recycling MAA export respects emptyRecycle and preserves untouched imported slots while compacting reassigned ones", () => {
+  const emptyDraft = reconcileManualScheduleDraft(createManualScheduleDraft(), layoutWithRecycle);
+  emptyDraft.shifts[0]!.emptyRecycle = true;
+  assert.deepEqual(manualScheduleToMaa(emptyDraft, layoutWithRecycle, false).plans[0]?.rooms.recycle, []);
+
+  const sparseSource = parseMaaScheduleText(JSON.stringify({
+    plans: [
+      { name: "班次 1", duration: 720, rooms: { recycle: [{ operators: [null, "阿米娅"] }] } },
+      { name: "班次 2", duration: 720, rooms: {} },
+    ],
+  }));
+  const sparseIndexes: number[] = [];
+  const sparseNorm = normalizeMaaScheduleForManualImport(sparseSource, sparseIndexes);
+  const sparseDraft = reconcileManualScheduleDraft(
+    createManualScheduleDraftFromCalculator({
+      layout: layoutWithRecycle,
+      maa: sparseNorm,
+      fallbackDurations: [],
+      fiammettaEnabled: false,
+      preferMaaTiming: true,
+      preserveExternalOperators: true,
+    }),
+    layoutWithRecycle,
+    [],
+    true,
+  );
+  sparseDraft.maaImport = rememberMaaImport(sparseSource, manualScheduleToMaa(sparseDraft, layoutWithRecycle, false), sparseIndexes);
+  assert.deepEqual(sparseDraft.shifts[0]!.rooms[RECYCLING_ROOM_ID]!.operators, [null, "阿米娅"]);
+  assert.deepEqual(
+    manualScheduleToMaa(sparseDraft, layoutWithRecycle, false).plans[0]?.rooms.recycle?.[0]?.operators,
+    [null, "阿米娅"],
+  );
+
+  const importedNamedSource = parseMaaScheduleText(JSON.stringify({
+    plans: [
+      { name: "班次 1", duration: 720, rooms: { recycle: [{ operators: ["银灰"] }] } },
+      { name: "班次 2", duration: 720, rooms: {} },
+    ],
+  }));
+  const namedIndexes: number[] = [];
+  const namedNorm = normalizeMaaScheduleForManualImport(importedNamedSource, namedIndexes);
+  let reassignedDraft = reconcileManualScheduleDraft(
+    createManualScheduleDraftFromCalculator({
+      layout: layoutWithRecycle,
+      maa: namedNorm,
+      fallbackDurations: [],
+      fiammettaEnabled: false,
+      preferMaaTiming: true,
+      preserveExternalOperators: true,
+    }),
+    layoutWithRecycle,
+    [],
+    true,
+  );
+  reassignedDraft.maaImport = rememberMaaImport(
+    importedNamedSource,
+    manualScheduleToMaa(reassignedDraft, layoutWithRecycle, false),
+    namedIndexes,
+  );
+  reassignedDraft = assignManualOperator({
+    draft: reassignedDraft,
+    layout: layoutWithRecycle,
+    shiftIndex: 0,
+    roomId: RECYCLING_ROOM_ID,
+    slotIndex: 0,
+    operator: null,
+  }).draft;
+  reassignedDraft = assignManualOperator({
+    draft: reassignedDraft,
+    layout: layoutWithRecycle,
+    shiftIndex: 0,
+    roomId: RECYCLING_ROOM_ID,
+    slotIndex: 1,
+    operator: "阿米娅",
+  }).draft;
+  assert.deepEqual(reassignedDraft.shifts[0]!.rooms[RECYCLING_ROOM_ID]!.operators, [null, "阿米娅"]);
+  assert.deepEqual(
+    manualScheduleToMaa(reassignedDraft, layoutWithRecycle, false).plans[0]?.rooms.recycle?.[0]?.operators,
+    ["阿米娅"],
+  );
 });
 
 test("recycling participates in same-shift conflicts and clearing without affecting other shifts", () => {

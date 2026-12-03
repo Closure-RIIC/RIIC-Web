@@ -1104,6 +1104,17 @@ function resizeMaaImport(raw: string, normalizedDurations: readonly number[]): s
     if (record.shiftCountChanged === true) {
       shiftCountChanged = true;
     }
+    if (originalShiftCount === undefined && originalPlanCount !== undefined) {
+      try {
+        const expandedShiftCount = normalizeMaaScheduleForManualImport(original).plans.length;
+        if (expandedShiftCount > baseline.plans.length) {
+          originalShiftCount = expandedShiftCount;
+          shiftCountChanged = true;
+        }
+      } catch {
+        // Ignore malformed period metadata in legacy records.
+      }
+    }
   } catch {
     return raw;
   }
@@ -1763,9 +1774,14 @@ function maaRoom(
     || (isDorm && assignment?.autofill !== false);
   const effectiveAutofill = hasLockedInDorm && freeBeds === 0 ? false : baseAutofill;
   const finalAutofillSlots = hasLockedInDorm && freeBeds === 0 ? [] : remappedAutofillSlots;
+  const compactOperators = boundedOccupied.map(([, name]) => name);
 
   return {
-    operators: keepSelection ? structuredClone(source!.operators!) : positionalOperators,
+    operators: keepSelection
+      ? structuredClone(source!.operators!)
+      : room.kind === "recycle"
+        ? compactOperators
+        : positionalOperators,
     ...(keepSelection && source?.useGroups ? { use_operator_groups: true } : {}),
     ...(source?.candidates?.length ? { candidates: source.candidates.slice() } : {}),
     sort: true,
