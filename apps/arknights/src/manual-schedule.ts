@@ -1727,18 +1727,20 @@ export function assignmentMatchesOriginalGroupSelection(
   );
 }
 
-function maaRoom(
-  room: EditableRoom,
-  assignment: ManualRoomAssignment | undefined,
-  options?: {
-    planGroups?: MaaPlan["groups"];
-    lockedInThisDorm?: ReadonlySet<string>;
-    allDormLockedInShift?: ReadonlySet<string>;
-    importedRecycleOperators?: MaaRoom["operators"];
-  },
-): MaaRoom {
-  const capacity = manualRoomCapacity(room);
-  const rawSlots = assignment?.operators ?? [];
+export function projectManualRoomOperatorsAndSlots(
+  kind: keyof MaaPlan["rooms"],
+  rawOperators: readonly (string | null)[] | undefined,
+  capacity: number,
+  rawAutofillSlots?: readonly number[],
+  autofill?: boolean,
+): {
+  operators: MaaRoom["operators"];
+  positionalOperators: Array<string | null>;
+  compactOperators: string[];
+  autofillSlots: number[];
+  occupiedCount: number;
+} {
+  const rawSlots = rawOperators ?? [];
   const occupiedEntries: Array<[number, string]> = [];
   rawSlots.forEach((operator, index) => {
     if (typeof operator !== "string") return;
@@ -1747,10 +1749,10 @@ function maaRoom(
   });
   const boundedOccupied = occupiedEntries.slice(0, capacity);
   const validAutofillSlots = normalizedAutofillSlots(
-    assignment?.autofillSlots,
+    rawAutofillSlots,
     capacity,
     rawSlots,
-    assignment?.autofill,
+    autofill,
   );
 
   const fitsPositionally = boundedOccupied.every(([index]) => index < capacity);
@@ -1790,6 +1792,37 @@ function maaRoom(
       }),
     )].sort((left, right) => left - right);
   }
+  const compactOperators = boundedOccupied.map(([, name]) => name);
+  return {
+    operators: kind === "recycle" ? compactOperators : positionalOperators,
+    positionalOperators,
+    compactOperators,
+    autofillSlots: remappedAutofillSlots,
+    occupiedCount: boundedOccupied.length,
+  };
+}
+
+function maaRoom(
+  room: EditableRoom,
+  assignment: ManualRoomAssignment | undefined,
+  options?: {
+    planGroups?: MaaPlan["groups"];
+    lockedInThisDorm?: ReadonlySet<string>;
+    allDormLockedInShift?: ReadonlySet<string>;
+    importedRecycleOperators?: MaaRoom["operators"];
+  },
+): MaaRoom {
+  const capacity = manualRoomCapacity(room);
+  const rawSlots = assignment?.operators ?? [];
+  const kind = MAA_GROUP_BY_ROOM_KIND[room.kind] ?? "control";
+  const projected = projectManualRoomOperatorsAndSlots(
+    kind,
+    rawSlots,
+    capacity,
+    assignment?.autofillSlots,
+    assignment?.autofill,
+  );
+  const { positionalOperators, compactOperators, autofillSlots: remappedAutofillSlots, occupiedCount } = projected;
 
   const product = room.kind === "recycle" ? undefined : maaProduct(manualRoomForShift(room, assignment));
   const source = assignment?.maaSource;
@@ -1797,7 +1830,10 @@ function maaRoom(
     source?.operators && (
       source.useGroups
         ? assignmentMatchesOriginalGroupSelection(assignment)
-        : sameAssignedSlots(source.operators.map(maaOperatorSlotName), rawSlots)
+        : (
+            sameAssignedSlots(source.operators.map(maaOperatorSlotName), rawSlots)
+            && !source.operators.slice(capacity).some((op) => maaOperatorSlotName(op) !== null)
+          )
     ),
   );
   if (keepSelection && source?.useGroups && source.operators) {
@@ -1823,17 +1859,16 @@ function maaRoom(
 
   const isDorm = room.kind === "dormitory";
   const hasLockedInDorm = isDorm && (options?.lockedInThisDorm?.size ?? 0) > 0;
-  const freeBeds = Math.max(0, capacity - boundedOccupied.length);
+  const freeBeds = Math.max(0, capacity - occupiedCount);
   const baseAutofill = assignment?.autofill === true
     || remappedAutofillSlots.length > 0
     || (isDorm && assignment?.autofill !== false);
   const effectiveAutofill = hasLockedInDorm && freeBeds === 0 ? false : baseAutofill;
   const finalAutofillSlots = hasLockedInDorm && freeBeds === 0 ? [] : remappedAutofillSlots;
-  const compactOperators = boundedOccupied.map(([, name]) => name);
   const importedRecycleMatches = Boolean(
     !keepSelection
     && room.kind === "recycle"
-    && boundedOccupied.length > 0
+    && occupiedCount > 0
     && options?.importedRecycleOperators
     && sameAssignedSlots(options.importedRecycleOperators.map(maaOperatorSlotName), rawSlots),
   );
@@ -1866,7 +1901,11 @@ export function manualScheduleToMaa(
   draft: ManualScheduleDraft,
   layout: BaseBlueprint,
   fiammettaEnabled: boolean,
+  exportCycle = 0,
 ): MaaJson {
+  const cycleIndex = typeof exportCycle === "number" && Number.isInteger(exportCycle) && exportCycle >= 0
+    ? exportCycle
+    : 0;
   const ranges = manualShiftTimeRanges(draft.startTime, draft.shifts.map((shift) => shift.durationHours));
   const cycleMinutes = ranges.reduce((sum, range) => sum + range.durationMinutes, 0);
   const useDailyPeriods = draft.scheduleMode === "period" && cycleMinutes === MINUTES_PER_DAY;
@@ -1897,7 +1936,7 @@ export function manualScheduleToMaa(
         for (const op of shift.rooms[room.id]?.operators ?? []) {
           if (typeof op !== "string") continue;
           const trimmed = op.trim();
-          if (trimmed.length > 0 && isDormOperatorLocked(draft, shiftIndex, trimmed, 0)) {
+          if (trimmed.length > 0 && isDormOperatorLocked(draft, shiftIndex, trimmed, cycleIndex)) {
             locked.add(trimmed);
             allDormLockedInShift.add(trimmed);
           }

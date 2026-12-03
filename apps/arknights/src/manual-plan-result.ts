@@ -21,12 +21,14 @@ import type {
   RotationShift,
 } from "@riic/arknights-domain/types";
 import { evaluateManualSchedule } from "./api.ts";
-import { downloadManualMaa } from "./maa-import-export.ts";
+import { downloadManualMaa, markBackendEvaluatedMaa } from "./maa-import-export.ts";
 import {
   canonicalJsonStringify,
   expandDormLocksForCycles,
+  layoutForGeneratedMaa,
   manualRoomCapacity,
   manualRoomForShift,
+  manualScheduleToMaa,
   normalizedAutofillSlots,
   type ManualScheduleDraft,
 } from "./manual-schedule.ts";
@@ -171,15 +173,48 @@ export function resolveManualMaaExport(input: {
   layout?: BaseBlueprint;
   exportCycle?: number | null;
 }): MaaJson {
+  if (input.exportCycle !== undefined && input.exportCycle !== null) {
+    if (typeof input.exportCycle !== "number" || !Number.isInteger(input.exportCycle) || input.exportCycle < 0) {
+      throw new Error("无效的导出周期索引。");
+    }
+  }
   const isFreshResult = Boolean(input.result && !input.resultOutdated);
-  const layout = input.layout ?? (isFreshResult ? input.result!.layout : undefined);
   const explicitCycle = normalizeExportCycle(input.exportCycle);
-  const resolvedCycle = explicitCycle ?? (isFreshResult ? normalizeExportCycle(input.result!.exportCycle) : undefined) ?? 0;
-  const sourceMaa = isFreshResult
-    ? (explicitCycle !== undefined
-        ? (input.result!.maaPlansByCycle?.[explicitCycle] ?? input.result!.maa)
-        : input.result!.maa)
-    : input.currentMaa;
+  let layout = input.layout ?? (isFreshResult ? input.result!.layout : undefined);
+  let resolvedCycle: number;
+  let sourceMaa: MaaJson;
+
+  if (isFreshResult) {
+    const resultCycle = normalizeExportCycle(input.result!.exportCycle) ?? 0;
+    resolvedCycle = explicitCycle ?? resultCycle;
+    if (explicitCycle !== undefined) {
+      const byCycle = input.result!.maaPlansByCycle?.[explicitCycle];
+      if (byCycle) {
+        sourceMaa = byCycle;
+      } else if (explicitCycle === resultCycle) {
+        sourceMaa = input.result!.maa;
+      } else {
+        throw new Error(`后端结果缺少第 ${explicitCycle + 1} 周期的 MAA 排班数据。`);
+      }
+    } else {
+      sourceMaa = input.result!.maa;
+    }
+  } else {
+    resolvedCycle = explicitCycle ?? 0;
+    if (explicitCycle !== undefined && explicitCycle !== 0) {
+      const rebuildLayout = layout ?? layoutForGeneratedMaa(input.currentMaa);
+      if (!rebuildLayout) {
+        throw new Error("缺少排班布局，无法按目标周期从草稿重建 MAA 排班。");
+      }
+      layout = rebuildLayout;
+      const fiammettaEnabled = input.maaDraft.fiammettaEnabled
+        || input.currentMaa.plans.some((plan) => Boolean(plan.Fiammetta?.enable));
+      sourceMaa = manualScheduleToMaa(input.maaDraft, rebuildLayout, fiammettaEnabled, resolvedCycle);
+    } else {
+      sourceMaa = input.currentMaa;
+    }
+  }
+
   return downloadManualMaa(
     input.maaDraft,
     sourceMaa,
@@ -187,6 +222,7 @@ export function resolveManualMaaExport(input: {
     input.allowReplacementOperatorSort,
     layout,
     resolvedCycle,
+    { preserveFreshBackendCandidates: isFreshResult },
   );
 }
 
@@ -427,7 +463,7 @@ export function buildManualEvaluateRequest(input: {
 }
 
 export function mapContractMaaToMaaJson(contract: ContractMaaSchedule): MaaJson {
-  return {
+  const mapped: MaaJson = {
     ...(contract.id !== undefined && contract.id !== null ? { id: contract.id } : {}),
     ...(contract.buildingType !== undefined && contract.buildingType !== null ? { buildingType: contract.buildingType } : {}),
     ...(contract.planTimes !== undefined && contract.planTimes !== null ? { planTimes: contract.planTimes } : {}),
@@ -476,6 +512,8 @@ export function mapContractMaaToMaaJson(contract: ContractMaaSchedule): MaaJson 
       })(),
     })),
   };
+  markBackendEvaluatedMaa(mapped);
+  return mapped;
 }
 
 function mapRoomEvaluation(room: ContractManualRoomEvaluation): ManualRoomEvaluation {
