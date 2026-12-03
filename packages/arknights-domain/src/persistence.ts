@@ -16,6 +16,7 @@ import {
   DEFAULT_CUSTOM_ROTATION,
   ROTATION_TOPOLOGY_SHIFTS,
   decodeRotationKey,
+  encodeRotationKey,
   isRotationProfile,
   normalizeRotationProfile,
   type CustomRotation,
@@ -250,6 +251,48 @@ function clampActiveShift(value: unknown, result: PublicPlanData | null): number
   return Math.max(0, Math.min(Math.max(0, shiftCount - 1), Number(value)));
 }
 
+/** 从已验证的历史结果重建精确的 rotationSelection；若结果不足以唯一证明完整轮换形态则返回 undefined，避免把回退值伪装成用户显式选择。 */
+function deriveSelectionFromValidResult(
+  result: PublicPlanData,
+  fallbackProfile: RotationProfile,
+): string | undefined {
+  let candidate: string | undefined;
+  if (result.rotation.rotation_mode === "auto_rotation" && result.rotation.auto_rotation) {
+    const hours = result.rotation.auto_rotation.timing.shift_hours;
+    candidate = hours[0] === 24 && hours[1] === 24 && fallbackProfile === "auto"
+      ? "auto"
+      : encodeRotationKey({ topology: "auto", shift_hours: hours });
+  } else if (result.rotation.profile === "generic_main_backup" && result.rotation.shifts.length === 2) {
+    const hours = result.rotation.shifts.map((shift) => shift.duration_hours);
+    if (hours.every((hour) => typeof hour === "number" && Number.isFinite(hour) && hour > 0)) {
+      candidate = encodeRotationKey({ topology: "main_backup", shift_hours: [hours[0]!, hours[1]!] });
+    }
+  } else if (result.rotation.profile === "generic_abc" && result.rotation.shifts.length === 3) {
+    const hours = result.rotation.shifts.map((shift) => shift.duration_hours);
+    if (hours.every((hour) => typeof hour === "number" && Number.isFinite(hour) && hour > 0)) {
+      candidate = encodeRotationKey({ topology: "abc", shift_hours: [hours[0]!, hours[1]!, hours[2]!] });
+    }
+  } else if (isRotationProfile(result.rotation.profile)) {
+    candidate = result.rotation.profile;
+  }
+  if (!candidate) return undefined;
+  const decoded = decodeRotationKey(candidate);
+  if (!decoded) return undefined;
+  if (!isValidRotationTimingOutput({
+    rotation: result.rotation as unknown as Record<string, unknown>,
+    requested: decoded,
+    profile: result.profile,
+    topLevelMode: result.rotation.rotation_mode,
+    allowLegacyProfileAlias: true,
+  })) {
+    return undefined;
+  }
+  if (result.maa.plans.length !== result.rotation.shifts.length) {
+    return undefined;
+  }
+  return candidate;
+}
+
 function normalizeSession(value: unknown, now: number): PersistedSessionV5 | null {
   if (!isObject(value)) return null;
   const layout = value.layout;
@@ -276,17 +319,19 @@ function normalizeSession(value: unknown, now: number): PersistedSessionV5 | nul
         : null;
   const hasLegacySklandIdentity = boxSource === "skland" && rawSourceName?.startsWith("skland:");
   const rotationProfile = normalizeRotationProfile(value.rotationProfile);
-  const hasExplicitSelection =
-    typeof value.rotationSelection === "string" && decodeRotationKey(value.rotationSelection) !== null;
-  const rotationSelection = normalizeRotationSelection(value.rotationSelection, rotationProfile);
+  const explicitSelection =
+    typeof value.rotationSelection === "string" && decodeRotationKey(value.rotationSelection) !== null
+      ? value.rotationSelection
+      : undefined;
   const customRotation = normalizeStoredCustomRotation(value.customRotation);
   const result = hasLegacySklandIdentity
     ? null
     : normalizePersistedPlanData(
       value.result,
-      rotationSelection,
-      hasExplicitSelection ? { requestedRotation: rotationSelection } : {},
+      explicitSelection ?? rotationProfile,
+      explicitSelection !== undefined ? { requestedRotation: explicitSelection } : {},
     );
+  const rotationSelection = explicitSelection ?? (result ? deriveSelectionFromValidResult(result, rotationProfile) : undefined);
   const layoutDirty = Boolean(value.layoutDirty);
   return {
     version: 5,
@@ -310,18 +355,12 @@ function normalizeSession(value: unknown, now: number): PersistedSessionV5 | nul
         : "local",
     localLayoutBackup: localLayoutBackup ? structuredClone(localLayoutBackup) : null,
     rotationProfile,
-    rotationSelection,
+    ...(rotationSelection !== undefined ? { rotationSelection } : {}),
     customRotation,
     fiammettaEnabled: Boolean(value.fiammettaEnabled),
     result,
     activeShift: clampActiveShift(value.activeShift, result),
   };
-}
-
-/** 旧会话没有 rotationSelection 时，跟随已保存的 named profile。 */
-function normalizeRotationSelection(value: unknown, fallback: RotationProfile): string {
-  if (typeof value !== "string") return fallback;
-  return decodeRotationKey(value) ? value : fallback;
 }
 
 /** 自定义时长只接受形状与班次数合法的记录；否则退回默认值。 */

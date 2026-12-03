@@ -51,7 +51,12 @@ import type {
   SolverJsonValue,
 } from "@riic/contracts/solver-http";
 import { hasValidMaaShape, sanitizeMaaJson } from "@riic/arknights-domain/maa-safety";
-import { DEFAULT_ROTATION_PROFILE, decodeRotationKey, isRotationProfile } from "@riic/arknights-domain/rotation-settings";
+import {
+  DEFAULT_ROTATION_PROFILE,
+  decodeRotationKey,
+  isRotationProfile,
+  rotationDurations,
+} from "@riic/arknights-domain/rotation-settings";
 import { isDebugToolsEnabled, PublicApiError } from "./api-contract.ts";
 import {
   isValidAutoRotationShape,
@@ -1099,6 +1104,30 @@ function resolveFallbackRotationForPublic(
   return null;
 }
 
+function fillMissingShiftDurationsForStoredPlan(
+  rotation: Record<string, unknown>,
+  decodedKey: ReturnType<typeof decodeRotationKey>,
+): Record<string, unknown> {
+  if (!decodedKey || !Array.isArray(rotation.shifts)) return rotation;
+  const expectedShiftHours = typeof decodedKey === "string"
+    ? rotationDurations(decodedKey)
+    : decodedKey.shift_hours;
+  if (!expectedShiftHours.length) return rotation;
+  let changed = false;
+  const filledShifts = rotation.shifts.map((shift, index) => {
+    if (
+      isObjectRecord(shift)
+      && shift.duration_hours === undefined
+      && expectedShiftHours[index] !== undefined
+    ) {
+      changed = true;
+      return { ...shift, duration_hours: expectedShiftHours[index] };
+    }
+    return shift;
+  });
+  return changed ? { ...rotation, shifts: filledShifts } : rotation;
+}
+
 function projectSanitizedPublicPlanOutput(
   value: unknown,
   options: {
@@ -1110,6 +1139,7 @@ function projectSanitizedPublicPlanOutput(
     requireNonEmptyRooms: boolean;
     requireMatchingPlanShiftCount: boolean;
     requireStrictTiming: boolean;
+    fillMissingShiftDurationsFromKey?: boolean;
   },
 ): PublicPlanData | null {
   if (!isObjectRecord(value)) return null;
@@ -1138,15 +1168,19 @@ function projectSanitizedPublicPlanOutput(
 
   const topLevelMode = value.rotation_mode;
   let expectedMode: "auto_rotation" | "timed" | undefined;
+  let rotationInput = rawRotation;
   if (options.rotationKey !== undefined && options.rotationKey !== "") {
     const decodedKey = decodeRotationKey(options.rotationKey);
     if (!decodedKey) return null;
+    if (options.fillMissingShiftDurationsFromKey) {
+      rotationInput = fillMissingShiftDurationsForStoredPlan(rawRotation, decodedKey);
+    }
     expectedMode = decodedKey === "auto" || (typeof decodedKey !== "string" && decodedKey.topology === "auto")
       ? "auto_rotation"
       : "timed";
     if (options.requireStrictTiming) {
       if (!isValidRotationTimingOutput({
-        rotation: rawRotation,
+        rotation: rotationInput,
         requested: decodedKey,
         profile: rawProfile,
         topLevelMode,
@@ -1154,14 +1188,14 @@ function projectSanitizedPublicPlanOutput(
       })) {
         return null;
       }
-    } else if (!isValidRotationAutoContract({ rotation: rawRotation, profile: rawProfile, topLevelMode, expectedMode })) {
+    } else if (!isValidRotationAutoContract({ rotation: rotationInput, profile: rawProfile, topLevelMode, expectedMode })) {
       return null;
     }
-  } else if (!isValidRotationAutoContract({ rotation: rawRotation, profile: rawProfile, topLevelMode })) {
+  } else if (!isValidRotationAutoContract({ rotation: rotationInput, profile: rawProfile, topLevelMode })) {
     return null;
   }
 
-  const resolvedFallback = resolveFallbackRotationForPublic(options.rotationKey, rawRotation, rawProfile, topLevelMode);
+  const resolvedFallback = resolveFallbackRotationForPublic(options.rotationKey, rotationInput, rawProfile, topLevelMode);
   if (!resolvedFallback) return null;
 
   let trainingAdvice: PublicPlanData["trainingAdvice"];
@@ -1186,7 +1220,7 @@ function projectSanitizedPublicPlanOutput(
 
   try {
     const normalizedRotation = normalizeRotationResult({
-      source: rawRotation,
+      source: rotationInput,
       profile: rawProfile,
       fallbackProfile: resolvedFallback.profile,
       fallbackDurations: resolvedFallback.durations,
@@ -1241,7 +1275,7 @@ export function sanitizePublicPlanOutput(
   });
 }
 
-/** 历史云存档专用公开 DTO 脱敏：允许兼容合法空房间 `rooms: {}`，仍严格执行字段白名单与自动轮换契约校验。 */
+/** 历史云存档专用公开 DTO 脱敏：允许兼容合法空房间 `rooms: {}` 与预设缺失 `duration_hours`，仍严格执行字段白名单、班次数与上下文轮换约束校验。 */
 export function sanitizeStoredSavedPlanOutput(
   value: unknown,
   options: {
@@ -1252,11 +1286,13 @@ export function sanitizeStoredSavedPlanOutput(
     durationMs?: number;
   } = {},
 ): PublicPlanData | null {
+  const hasRotationKey = options.rotationKey !== undefined && options.rotationKey !== "";
   return projectSanitizedPublicPlanOutput(value, {
     ...options,
     requireNonEmptyRooms: false,
-    requireMatchingPlanShiftCount: false,
-    requireStrictTiming: false,
+    requireMatchingPlanShiftCount: true,
+    requireStrictTiming: hasRotationKey,
+    fillMissingShiftDurationsFromKey: hasRotationKey,
   });
 }
 

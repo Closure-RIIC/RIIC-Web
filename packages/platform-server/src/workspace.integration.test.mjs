@@ -1077,17 +1077,332 @@ test("legacy cloud saves with rooms:{} or missing duration_hours + backend_note 
     });
 
     await assert.rejects(getWorkspace(restrictedUserId), { code: "AIC-SYS-5000" });
-    await putWorkspace(restrictedUserId, {
-      baseRevision: 1,
-      state: { ...state, sourceName: "仅改名" },
-      operbox,
-      result: null,
-    });
-    const [wsRow] = await db.select({ currentSavedPlanId: schema.userWorkspace.currentSavedPlanId })
+    await assert.rejects(
+      putWorkspace(restrictedUserId, {
+        baseRevision: 1,
+        state: { ...state, sourceName: "仅改名" },
+        operbox,
+        result: null,
+      }),
+      { code: "AIC-SYS-5000" },
+    );
+    const [wsRow] = await db.select({
+      currentRevision: schema.userWorkspace.currentRevision,
+      currentSavedPlanId: schema.userWorkspace.currentSavedPlanId,
+      state: schema.userWorkspace.state,
+    })
       .from(schema.userWorkspace)
       .where(eq(schema.userWorkspace.userId, restrictedUserId));
+    assert.equal(wsRow?.currentRevision, 1);
     assert.equal(wsRow?.currentSavedPlanId, restrictedSavedId);
+    assert.equal(wsRow?.state?.sourceName, "受限旧档");
   } finally {
     await db.delete(schema.user).where(eq(schema.user.id, restrictedUserId));
+  }
+
+  // D. auto_16_8 上下文配 [24, 24] 存档在 GET / list / restoreRevisionId / PUT 均拒收且不破坏原存档；
+  //    客户端携带不兼容非空 result 提交 PUT 时在写入 saved_plan 前显式拒收（不返 200 + result: null）。
+  const conflictUserId = `ws-ctx-conflict-${randomUUID()}`;
+  await db.insert(schema.user).values({ id: conflictUserId, name: "Context Conflict", email: `${conflictUserId}@example.test`, emailVerified: true });
+  try {
+    await acceptAccountDataConsent(conflictUserId, { termsAccepted: true, privacyAccepted: true, termsVersion: TERMS_VERSION, privacyVersion: PRIVACY_VERSION });
+    const operboxContentHmac = planOperboxContentHmac({ userId: conflictUserId, operbox, masterKey: activeKey });
+    const snapshotId = randomUUID();
+    await db.insert(schema.operboxSnapshot).values({
+      id: snapshotId,
+      userId: conflictUserId,
+      sourceType: "maa",
+      ...encryptOperboxSnapshot({ userId: conflictUserId, snapshotId, plaintext: JSON.stringify(operbox), activeVersion, masterKey: activeKey }),
+      createdAt: now,
+      expiresAt,
+    });
+    const state168 = {
+      presetLabel: "243",
+      layout,
+      sourceName: "16/8 上下文",
+      boxSource: "maa",
+      layoutDirty: false,
+      layoutSource: "local",
+      localLayoutBackup: null,
+      rotationProfile: "auto_16_8",
+      fiammettaEnabled: false,
+      activeShift: 0,
+    };
+    const context168 = {
+      presetLabel: "243",
+      layout,
+      rotationProfile: "auto_16_8",
+      fiammettaEnabled: false,
+    };
+    const conflictingSavedId = randomUUID();
+    const conflictingDiagId = randomUUID();
+    const conflicting2424Result = {
+      diagnosticId: conflictingDiagId,
+      durationMs: 22,
+      profile: {
+        schema_version: 4,
+        rotation_profile: "auto",
+        layout_label: "243",
+        operbox_label: "16/8 上下文",
+        baseline_label: "产品推荐基准",
+        summary: { owned: 1, tier_up_owned: 1, trade_pool_ready: 1 },
+        domains: [],
+        rotation: {},
+        baseline_rotation: {},
+        actions: [],
+        flags: [],
+        narration_hints: [],
+      },
+      maa: {
+        title: "可露希尔基建终端 · 243",
+        plans: [
+          { name: "B1", rooms: { control: [{ operators: ["阿米娅"] }] } },
+          { name: "B2", rooms: { control: [{ operators: ["阿米娅"] }] } },
+        ],
+      },
+      rotation: {
+        profile: "auto",
+        rotation_mode: "auto_rotation",
+        auto_rotation: { mode: "auto_rotation", timing: { shift_hours: [24, 24] }, rooms: [] },
+        shifts: [
+          { index: 0, duration_hours: 24, active_teams: [], resting_team: "", scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 0, weighted_manu: 0, weighted_power: 0 },
+          { index: 1, duration_hours: 24, active_teams: [], resting_team: "", scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 0, weighted_manu: 0, weighted_power: 0 },
+        ],
+        daily: { trade: 0, manufacture: 0, power: 0 },
+      },
+    };
+    await db.insert(schema.savedPlan).values({
+      id: conflictingSavedId,
+      userId: conflictUserId,
+      diagnosticId: conflictingDiagId,
+      title: "243 · 冲突存档",
+      publicResult: conflicting2424Result,
+      calculationContext: context168,
+      operboxContentHmac,
+      operboxHmacKeyVersion: activeVersion,
+      pinned: false,
+      createdAt: now,
+      updatedAt: now,
+      expiresAt,
+    });
+    const conflictRevId = randomUUID();
+    await db.insert(schema.workspaceRevision).values({
+      id: conflictRevId,
+      userId: conflictUserId,
+      revision: 1,
+      state: state168,
+      operboxSnapshotId: snapshotId,
+      savedPlanId: conflictingSavedId,
+      createdAt: now,
+      expiresAt,
+    });
+    await db.insert(schema.userWorkspace).values({
+      userId: conflictUserId,
+      currentRevision: 2,
+      state: state168,
+      operboxSnapshotId: snapshotId,
+      currentSavedPlanId: conflictingSavedId,
+      createdAt: now,
+      updatedAt: now,
+      syncedAt: now,
+    });
+
+    await assert.rejects(getWorkspace(conflictUserId), { code: "AIC-SYS-5000" });
+    const listedConflict = await listSavedPlans(conflictUserId);
+    assert.equal(listedConflict.plans.length, 0);
+    await assert.rejects(
+      putWorkspace(conflictUserId, { baseRevision: 2, restoreRevisionId: conflictRevId }),
+      { code: "AIC-SYS-5000" },
+    );
+    await assert.rejects(
+      putWorkspace(conflictUserId, { baseRevision: 2, state: { ...state168, sourceName: "冲突改名" }, operbox, result: null }),
+      { code: "AIC-SYS-5000" },
+    );
+
+    const newConflictDiagId = randomUUID();
+    const newConflict2424 = { ...JSON.parse(JSON.stringify(conflicting2424Result)), diagnosticId: newConflictDiagId };
+    const newConflictPersisted = normalizePersistedPlanData(newConflict2424, "auto_16_8");
+    assert.ok(newConflictPersisted);
+    await db.insert(schema.planRun).values({
+      diagnosticId: newConflictDiagId,
+      userId: conflictUserId,
+      sourceType: "maa",
+      status: "success",
+      layoutTemplate: "243",
+      roomCount: 2,
+      operatorCount: 1,
+      rotation: "auto_16_8",
+      fiammettaEnable: false,
+      calculationContext: context168,
+      publicResultSha256: publicPlanSha256(newConflictPersisted),
+      operboxContentHmac,
+      operboxHmacKeyVersion: activeVersion,
+      createdAt: now,
+      expiresAt,
+    });
+    await assert.rejects(
+      putWorkspace(conflictUserId, { baseRevision: 2, state: state168, operbox, result: newConflict2424 }),
+      { code: "AIC-DATA-8003" },
+    );
+
+    const [conflictWsRow] = await db.select({
+      currentRevision: schema.userWorkspace.currentRevision,
+      currentSavedPlanId: schema.userWorkspace.currentSavedPlanId,
+    })
+      .from(schema.userWorkspace)
+      .where(eq(schema.userWorkspace.userId, conflictUserId));
+    assert.equal(conflictWsRow?.currentRevision, 2);
+    assert.equal(conflictWsRow?.currentSavedPlanId, conflictingSavedId);
+    const remainingPlans = await db.select({ id: schema.savedPlan.id })
+      .from(schema.savedPlan)
+      .where(eq(schema.savedPlan.userId, conflictUserId));
+    assert.deepEqual(remainingPlans.map((item) => item.id), [conflictingSavedId]);
+  } finally {
+    await db.delete(schema.user).where(eq(schema.user.id, conflictUserId));
+  }
+
+  // E. calculationContext === null 的合法旧行：可列出与取消固定（unpin），且 Box 匹配时受限保护不伪装成 result: null 并解除绑定
+  const nullCtxUserId = `ws-null-ctx-${randomUUID()}`;
+  await db.insert(schema.user).values({ id: nullCtxUserId, name: "Null Context Legacy", email: `${nullCtxUserId}@example.test`, emailVerified: true });
+  try {
+    await acceptAccountDataConsent(nullCtxUserId, { termsAccepted: true, privacyAccepted: true, termsVersion: TERMS_VERSION, privacyVersion: PRIVACY_VERSION });
+    const operboxContentHmac = planOperboxContentHmac({ userId: nullCtxUserId, operbox, masterKey: activeKey });
+    const snapshotId = randomUUID();
+    await db.insert(schema.operboxSnapshot).values({
+      id: snapshotId,
+      userId: nullCtxUserId,
+      sourceType: "maa",
+      ...encryptOperboxSnapshot({ userId: nullCtxUserId, snapshotId, plaintext: JSON.stringify(operbox), activeVersion, masterKey: activeKey }),
+      createdAt: now,
+      expiresAt,
+    });
+    const stateNullCtx = {
+      presetLabel: "243",
+      layout,
+      sourceName: "空上下文旧档",
+      boxSource: "maa",
+      layoutDirty: false,
+      layoutSource: "local",
+      localLayoutBackup: null,
+      rotationProfile: "abc_12_6_6",
+      fiammettaEnabled: false,
+      activeShift: 0,
+    };
+    const legacyNullCtxPlanId = randomUUID();
+    const legacyNullCtxDiagId = randomUUID();
+    const legacyNullCtxResult = {
+      diagnosticId: legacyNullCtxDiagId,
+      durationMs: 15,
+      profile: {
+        schema_version: 4,
+        rotation_profile: "abc_12_6_6",
+        layout_label: "243",
+        operbox_label: "空上下文旧档",
+        baseline_label: "产品推荐基准",
+        summary: { owned: 1, tier_up_owned: 1, trade_pool_ready: 1, backend_note: "strip-null-ctx-note" },
+        domains: [],
+        rotation: {},
+        baseline_rotation: {},
+        actions: [],
+        flags: [],
+        narration_hints: [],
+      },
+      maa: {
+        title: "可露希尔基建终端 · 243",
+        plans: [
+          { name: "B1", rooms: {} },
+          { name: "B2", rooms: {} },
+          { name: "B3", rooms: {} },
+        ],
+      },
+      rotation: {
+        profile: "abc_12_6_6",
+        shifts: [
+          { index: 0, duration_hours: 12, active_teams: [], resting_team: "", scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 0, weighted_manu: 0, weighted_power: 0 },
+          { index: 1, duration_hours: 6, active_teams: [], resting_team: "", scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 0, weighted_manu: 0, weighted_power: 0 },
+          { index: 2, duration_hours: 6, active_teams: [], resting_team: "", scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 0, weighted_manu: 0, weighted_power: 0 },
+        ],
+        daily: { trade: 0, manufacture: 0, power: 0 },
+      },
+    };
+    await db.insert(schema.savedPlan).values({
+      id: legacyNullCtxPlanId,
+      userId: nullCtxUserId,
+      diagnosticId: legacyNullCtxDiagId,
+      title: "243 · 旧固定无上下文",
+      publicResult: legacyNullCtxResult,
+      calculationContext: null,
+      operboxContentHmac,
+      operboxHmacKeyVersion: activeVersion,
+      pinned: true,
+      createdAt: now,
+      updatedAt: now,
+      expiresAt: null,
+    });
+    const nullCtxRevId = randomUUID();
+    await db.insert(schema.workspaceRevision).values({
+      id: nullCtxRevId,
+      userId: nullCtxUserId,
+      revision: 1,
+      state: stateNullCtx,
+      operboxSnapshotId: snapshotId,
+      savedPlanId: legacyNullCtxPlanId,
+      createdAt: now,
+      expiresAt,
+    });
+    await db.insert(schema.userWorkspace).values({
+      userId: nullCtxUserId,
+      currentRevision: 2,
+      state: stateNullCtx,
+      operboxSnapshotId: snapshotId,
+      currentSavedPlanId: legacyNullCtxPlanId,
+      createdAt: now,
+      updatedAt: now,
+      syncedAt: now,
+    });
+
+    const listedNullCtx = await listSavedPlans(nullCtxUserId);
+    assert.equal(listedNullCtx.plans.length, 1);
+    assert.equal(listedNullCtx.plans[0]?.id, legacyNullCtxPlanId);
+    assert.equal(listedNullCtx.plans[0]?.calculationContext, null);
+    assert.equal(listedNullCtx.plans[0]?.boxMatchesWorkspace, true);
+    assert.equal(listedNullCtx.plans[0]?.pinned, true);
+    assert.doesNotMatch(JSON.stringify(listedNullCtx.plans[0]?.result), /backend_note|strip-null-ctx-note/);
+
+    const unpinned = await updateSavedPlan(nullCtxUserId, legacyNullCtxPlanId, { pinned: false });
+    assert.equal(unpinned.pinned, false);
+    assert.equal(unpinned.calculationContext, null);
+    assert.notEqual(unpinned.expiresAt, null);
+
+    const repinned = await updateSavedPlan(nullCtxUserId, legacyNullCtxPlanId, { pinned: true });
+    assert.equal(repinned.pinned, true);
+    assert.equal(repinned.expiresAt, null);
+
+    await assert.rejects(getWorkspace(nullCtxUserId), { code: "AIC-SYS-5000" });
+    await assert.rejects(
+      putWorkspace(nullCtxUserId, { baseRevision: 2, restoreRevisionId: nullCtxRevId }),
+      { code: "AIC-SYS-5000" },
+    );
+    await assert.rejects(
+      putWorkspace(nullCtxUserId, {
+        baseRevision: 2,
+        state: { ...stateNullCtx, sourceName: "空上下文改名" },
+        operbox,
+        result: null,
+      }),
+      { code: "AIC-SYS-5000" },
+    );
+    const [nullCtxWsRow] = await db.select({
+      currentRevision: schema.userWorkspace.currentRevision,
+      currentSavedPlanId: schema.userWorkspace.currentSavedPlanId,
+      state: schema.userWorkspace.state,
+    })
+      .from(schema.userWorkspace)
+      .where(eq(schema.userWorkspace.userId, nullCtxUserId));
+    assert.equal(nullCtxWsRow?.currentRevision, 2);
+    assert.equal(nullCtxWsRow?.currentSavedPlanId, legacyNullCtxPlanId);
+    assert.equal(nullCtxWsRow?.state?.sourceName, "空上下文旧档");
+  } finally {
+    await db.delete(schema.user).where(eq(schema.user.id, nullCtxUserId));
   }
 });

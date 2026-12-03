@@ -985,17 +985,12 @@ test("sanitizePublicPlanOutput and toPublicPlanData reject corrupt auto_rotation
       null,
     );
 
-    const rawResult = internalResult();
-    rawResult.rotationJson = {
-      profile: "auto",
-      rotation_mode: "auto_rotation",
-      ...(autoRotation !== undefined ? { auto_rotation: autoRotation } : {}),
-      shifts: [
-        { index: 0, duration_hours: 24, active_teams: [], resting_team: "", scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 0, weighted_manu: 0, weighted_power: 0 },
-        { index: 1, duration_hours: 24, active_teams: [], resting_team: "", scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 0, weighted_manu: 0, weighted_power: 0 },
-      ],
-      daily: { trade: 0, manufacture: 0, power: 0 },
-    } as never;
+    const rawResult = structuredClone(validAutoInput);
+    if (autoRotation === undefined) {
+      delete (rawResult.rotationJson as unknown as Record<string, unknown>).auto_rotation;
+    } else {
+      (rawResult.rotationJson as unknown as Record<string, unknown>).auto_rotation = autoRotation;
+    }
     assert.throws(
       () => toPublicPlanData(rawResult, { layoutLabel: "243", sourceName: "示例", rotationKey: "auto" }, "req-bad-auto"),
       (error: unknown) => error instanceof PublicApiError && error.code === "AIC-PLAN-3004",
@@ -1160,7 +1155,8 @@ test("sanitizePublicPlanOutput and toPublicPlanData reject corrupt auto_rotation
     (error: unknown) => error instanceof PublicApiError && error.code === "AIC-PLAN-3004",
   );
 
-  // 3) 历史云存档白名单 sanitizeStoredSavedPlanOutput 允许合法 rooms:{} 并剥离 backend_note/nestedInternal
+  // 3) 历史云存档白名单 sanitizeStoredSavedPlanOutput 允许合法 rooms:{} 并剥离 backend_note/nestedInternal，
+  //    但绝不放宽已知上下文时长或班次数约束（auto_16_8 上下文不得放行 [24,24] 或缺班次存档）
   const storedEmptyRooms = sanitizeStoredSavedPlanOutput({
     diagnosticId: "stored-empty-rooms",
     durationMs: 5,
@@ -1171,6 +1167,58 @@ test("sanitizePublicPlanOutput and toPublicPlanData reject corrupt auto_rotation
   assert.ok(storedEmptyRooms);
   assert.deepEqual(storedEmptyRooms.maa.plans[0]?.rooms, {});
   assert.doesNotMatch(JSON.stringify(storedEmptyRooms), /backend_note|secret-note/);
+
+  assert.equal(
+    sanitizeStoredSavedPlanOutput({
+      diagnosticId: "stored-auto-16-8-vs-24-24",
+      durationMs: 5,
+      profile: { ...base.profile, rotation_profile: "auto" },
+      maa: { title: base.maa.title, plans: [base.maa.plans[0], base.maa.plans[0]] },
+      rotation: base.rotation,
+    }, { rotationKey: "auto_16_8" }),
+    null,
+  );
+  assert.equal(
+    sanitizeStoredSavedPlanOutput({
+      diagnosticId: "stored-abc-mismatched-maa-count",
+      durationMs: 5,
+      profile: { ...base.profile, rotation_profile: "abc_12_6_6" },
+      maa: { title: base.maa.title, plans: [{ name: "B1", rooms: {} }, { name: "B2", rooms: {} }] },
+      rotation: { profile: "abc_12_6_6", shifts: abcThreeShifts, daily: { trade: 0, manufacture: 0, power: 0 } },
+    }, { rotationKey: "abc_12_6_6" }),
+    null,
+  );
+
+  // 4) 自定义定时拓扑（custom_zb_16_8）放行 generic_main_backup，拒收跨拓扑矛盾的 abc_12_6_6 或 main_backup_24_24
+  const validCustom168 = structuredClone(validAutoInput);
+  (validCustom168.profileJson as unknown as Record<string, unknown>).rotation_profile = "generic_main_backup";
+  validCustom168.rotationJson = {
+    profile: "generic_main_backup",
+    shifts: [
+      { index: 0, duration_hours: 16, active_teams: [], resting_team: "", scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 0, weighted_manu: 0, weighted_power: 0 },
+      { index: 1, duration_hours: 8, active_teams: [], resting_team: "", scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 0, weighted_manu: 0, weighted_power: 0 },
+    ],
+    daily: { trade: 0, manufacture: 0, power: 0 },
+  } as never;
+  const custom168Public = toPublicPlanData(validCustom168, { layoutLabel: "243", sourceName: "示例", rotationKey: "custom_zb_16_8" }, "req-custom-ok");
+  assert.equal(custom168Public.rotation.profile, "generic_main_backup");
+  assert.ok(sanitizePublicPlanOutput(custom168Public, { rotationKey: "custom_zb_16_8" }));
+
+  for (const conflictingProfile of ["abc_12_6_6", "main_backup_24_24", "generic_abc"] as const) {
+    const badCustomRaw = structuredClone(validCustom168);
+    (badCustomRaw.rotationJson as unknown as Record<string, unknown>).profile = conflictingProfile;
+    assert.throws(
+      () => toPublicPlanData(badCustomRaw, { layoutLabel: "243", sourceName: "示例", rotationKey: "custom_zb_16_8" }, "req-custom-bad"),
+      (error: unknown) => error instanceof PublicApiError && error.code === "AIC-PLAN-3004",
+    );
+    assert.equal(
+      sanitizePublicPlanOutput({
+        ...custom168Public,
+        rotation: { ...custom168Public.rotation, profile: conflictingProfile },
+      }, { rotationKey: "custom_zb_16_8" }),
+      null,
+    );
+  }
 });
 
 test("safeDisplayName, toPublicPlanData, and sanitizePublicPlanOutput never split UTF-16 surrogate pairs at the 80-code-unit boundary", () => {

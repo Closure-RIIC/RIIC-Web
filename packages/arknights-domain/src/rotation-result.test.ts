@@ -558,4 +558,69 @@ test("auto_rotation strict contract rejects missing/null metadata, mode conflict
       shifts: [{ index: 0, duration_hours: 24 }, { index: 1, duration_hours: 24 }],
     },
   }), false);
+
+  // 自定义定时请求（custom_zb_* / custom_abc_*）须校验 rotation.profile 拓扑及命名预设时长一致性
+  assert.equal(isValidRotationTimingOutput({
+    requested: { topology: "main_backup", shift_hours: [16, 8] },
+    rotation: {
+      profile: "generic_main_backup",
+      shifts: [{ index: 0, duration_hours: 16 }, { index: 1, duration_hours: 8 }],
+    },
+  }), true);
+  assert.equal(isValidRotationTimingOutput({
+    requested: { topology: "main_backup", shift_hours: [16, 8] },
+    rotation: {
+      profile: "abc_12_6_6",
+      shifts: [{ index: 0, duration_hours: 16 }, { index: 1, duration_hours: 8 }],
+    },
+  }), false);
+  assert.equal(isValidRotationTimingOutput({
+    requested: { topology: "main_backup", shift_hours: [16, 8] },
+    rotation: {
+      profile: "main_backup_24_24",
+      shifts: [{ index: 0, duration_hours: 16 }, { index: 1, duration_hours: 8 }],
+    },
+  }), false);
+  assert.equal(isValidRotationTimingOutput({
+    requested: { topology: "main_backup", shift_hours: [24, 24] },
+    rotation: {
+      profile: "main_backup_24_24",
+      shifts: [{ index: 0, duration_hours: 24 }, { index: 1, duration_hours: 24 }],
+    },
+  }), true);
+  assert.equal(isValidRotationTimingOutput({
+    requested: { topology: "main_backup", shift_hours: [24, 24] },
+    rotation: {
+      profile: "generic_main_backup",
+      shifts: [{ index: 0, duration_hours: 24 }, { index: 1, duration_hours: 24 }],
+    },
+  }), true);
+  assert.equal(isValidRotationTimingOutput({
+    requested: { topology: "abc", shift_hours: [10, 7, 7] },
+    rotation: {
+      profile: "generic_abc",
+      shifts: [{ index: 0, duration_hours: 10 }, { index: 1, duration_hours: 7 }, { index: 2, duration_hours: 7 }],
+    },
+  }), true);
+  assert.equal(isValidRotationTimingOutput({
+    requested: { topology: "abc", shift_hours: [10, 7, 7] },
+    rotation: {
+      profile: "abc_12_6_6",
+      shifts: [{ index: 0, duration_hours: 10 }, { index: 1, duration_hours: 7 }, { index: 2, duration_hours: 7 }],
+    },
+  }), false);
+  assert.equal(isValidRotationTimingOutput({
+    requested: { topology: "abc", shift_hours: [12, 6, 6] },
+    rotation: {
+      profile: "abc_12_6_6",
+      shifts: [{ index: 0, duration_hours: 12 }, { index: 1, duration_hours: 6 }, { index: 2, duration_hours: 6 }],
+    },
+  }), true);
+  assert.equal(isValidRotationTimingOutput({
+    requested: { topology: "abc", shift_hours: [12, 6, 6] },
+    rotation: {
+      profile: "generic_main_backup",
+      shifts: [{ index: 0, duration_hours: 12 }, { index: 1, duration_hours: 6 }, { index: 2, duration_hours: 6 }],
+    },
+  }), false);
 });

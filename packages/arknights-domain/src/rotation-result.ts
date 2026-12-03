@@ -177,6 +177,32 @@ export function isValidRotationAutoContract(input: {
   return true;
 }
 
+function allowedCustomTimingProfiles(
+  custom: Exclude<RotationTiming, string>,
+): readonly RotationProfile[] {
+  if (custom.topology === "main_backup") {
+    if (shiftHoursMatch(custom.shift_hours, [12, 12])) {
+      return ["generic_main_backup", "main_backup_12_12"];
+    }
+    if (shiftHoursMatch(custom.shift_hours, [24, 24])) {
+      return ["generic_main_backup", "main_backup_24_24"];
+    }
+    return ["generic_main_backup"];
+  }
+  if (custom.topology === "abc") {
+    if (shiftHoursMatch(custom.shift_hours, [12, 6, 6])) {
+      return ["generic_abc", "abc_12_6_6"];
+    }
+    if (shiftHoursMatch(custom.shift_hours, [12, 12, 12])) {
+      return ["generic_abc", "abc_12_12_12"];
+    }
+    return ["generic_abc"];
+  }
+  return shiftHoursMatch(custom.shift_hours, [24, 24])
+    ? ["auto", "generic_main_backup", "main_backup_24_24"]
+    : ["auto", "generic_main_backup"];
+}
+
 export function isValidRotationTimingOutput(input: {
   rotation: Record<string, unknown>;
   requested: RotationTiming;
@@ -191,6 +217,12 @@ export function isValidRotationTimingOutput(input: {
     ? (custom.topology === "auto" ? custom.shift_hours.length : ROTATION_TOPOLOGY_SHIFTS[custom.topology])
     : rotationShiftCount(requested as RotationProfile);
   const expectedProfile = custom || autoRequested ? null : (requested as RotationProfile);
+  const allowedCustomProfiles = custom && !autoRequested ? allowedCustomTimingProfiles(custom) : null;
+  const allowedAutoProfiles = autoRequested
+    ? (custom
+        ? allowedCustomTimingProfiles(custom)
+        : (["auto", "generic_main_backup", "main_backup_24_24"] as const))
+    : null;
   const namedDurations = custom ? null : rotationDurations(requested as RotationProfile);
   const expectedShiftHours = custom
     ? custom.shift_hours
@@ -205,11 +237,21 @@ export function isValidRotationTimingOutput(input: {
     expectedMode: autoRequested ? "auto_rotation" : "timed",
   });
   if (!modeValid) return false;
-  if (expectedProfile !== null) {
+  if (expectedProfile !== null || allowedCustomProfiles !== null) {
+    const allowedProfiles = expectedProfile !== null ? [expectedProfile] : allowedCustomProfiles!;
     if (allowLegacyProfileAlias) {
       const resolved = resolveRawRotationProfile(rotation, profile);
-      if (resolved !== undefined && resolved !== expectedProfile) return false;
-    } else if (rotation.profile !== expectedProfile) {
+      if (resolved !== undefined && !allowedProfiles.includes(resolved)) return false;
+    } else if (typeof rotation.profile !== "string" || !allowedProfiles.includes(rotation.profile as RotationProfile)) {
+      return false;
+    }
+  } else if (allowedAutoProfiles !== null) {
+    const explicitRotationProfile = isRotationProfile(rotation.profile)
+      ? rotation.profile
+      : isRotationProfile(rotation.rotation)
+        ? rotation.rotation
+        : undefined;
+    if (explicitRotationProfile !== undefined && !allowedAutoProfiles.includes(explicitRotationProfile)) {
       return false;
     }
   }

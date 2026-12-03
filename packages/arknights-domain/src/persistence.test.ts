@@ -647,3 +647,150 @@ test("session persistence and restoration preserve rotationSelection (auto_16_8)
     assert.deepEqual(normalizePersistedPlanData(normalizedOnce, "abc_12_6_6"), normalizedOnce);
   }
 });
+
+test("legacy V4 sessions without rotationSelection migrate idempotently across two loadPersistedSession calls", () => {
+  const now = Date.parse("2026-07-28T00:00:00.000Z");
+
+  // 1. V4 缺 rotationSelection，rotationProfile="auto" 或 "abc_12_6_6"，结果是合法 [16, 8] auto_rotation：
+  //    首轮保留结果与诊断 ID 并重建 rotationSelection="auto_16_8"，二次读取 100% 幂等不清空 result。
+  for (const legacyRotationProfile of ["auto", "abc_12_6_6"] as const) {
+    const storage = new MemoryStorage();
+    const auto168 = structuredClone(resultWithShifts(2)) as unknown as Record<string, unknown>;
+    (auto168.profile as Record<string, unknown>).rotation_profile = "auto";
+    auto168.diagnosticId = `legacy-auto-16-8-${legacyRotationProfile}`;
+    auto168.rotation = {
+      profile: "auto",
+      rotation_mode: "auto_rotation",
+      auto_rotation: {
+        mode: "auto_rotation",
+        timing: { shift_hours: [16, 8] },
+        rooms: [],
+      },
+      shifts: [
+        { ...((auto168.rotation as Record<string, unknown>).shifts as Array<Record<string, unknown>>)[0], duration_hours: 16 },
+        { ...((auto168.rotation as Record<string, unknown>).shifts as Array<Record<string, unknown>>)[1], duration_hours: 8 },
+      ],
+      daily: { trade: 1, manufacture: 2, power: 3 },
+    };
+
+    storage.setItem(SESSION_KEY_V4, JSON.stringify({
+      version: 4,
+      savedAt: new Date(now).toISOString(),
+      expiresAt: new Date(now + SESSION_TTL_MS).toISOString(),
+      presetLabel: "243",
+      layout,
+      operbox,
+      sourceName: "示例",
+      boxSource: "sample",
+      layoutDirty: false,
+      rotationProfile: legacyRotationProfile,
+      result: auto168,
+      activeShift: 1,
+    }));
+
+    const first = loadPersistedSession(storage, now);
+    assert.ok(first?.result);
+    assert.equal(first.rotationProfile, legacyRotationProfile);
+    assert.equal(first.rotationSelection, "auto_16_8");
+    assert.equal(first.result.diagnosticId, `legacy-auto-16-8-${legacyRotationProfile}`);
+    assert.deepEqual(first.result.rotation.auto_rotation?.timing.shift_hours, [16, 8]);
+    assert.deepEqual(first.result.rotation.shifts.map((shift) => shift.duration_hours), [16, 8]);
+    assert.equal(storage.getItem(SESSION_KEY_V4), null);
+    assert.ok(storage.getItem(SESSION_KEY_V5));
+
+    const second = loadPersistedSession(storage, now);
+    assert.deepEqual(second, first);
+  }
+
+  // 2. V4 缺 rotationSelection，rotationProfile="abc_12_6_6"，结果是合法 custom_zb_16_8：重建 custom_zb_16_8 且二次读取幂等
+  {
+    const storage = new MemoryStorage();
+    const custom168 = structuredClone(resultWithShifts(2, "generic_main_backup")) as unknown as Record<string, unknown>;
+    custom168.diagnosticId = "legacy-custom-16-8";
+    ((custom168.rotation as Record<string, unknown>).shifts as Array<Record<string, unknown>>)[0]!.duration_hours = 16;
+    ((custom168.rotation as Record<string, unknown>).shifts as Array<Record<string, unknown>>)[1]!.duration_hours = 8;
+    storage.setItem(SESSION_KEY_V4, JSON.stringify({
+      version: 4,
+      savedAt: new Date(now).toISOString(),
+      expiresAt: new Date(now + SESSION_TTL_MS).toISOString(),
+      presetLabel: "243",
+      layout,
+      operbox,
+      sourceName: "示例",
+      boxSource: "sample",
+      layoutDirty: false,
+      rotationProfile: "abc_12_6_6",
+      result: custom168,
+      activeShift: 0,
+    }));
+
+    const first = loadPersistedSession(storage, now);
+    assert.equal(first?.rotationSelection, "custom_zb_16_8");
+    assert.equal(first?.result?.diagnosticId, "legacy-custom-16-8");
+    assert.deepEqual(loadPersistedSession(storage, now), first);
+  }
+
+  // 3. V4 缺 rotationSelection 且历史 abc_12_6_6 结果仅含 2 班 MAA：首轮兼容保留结果且不伪造强制 selection，二次读取幂等
+  {
+    const storage = new MemoryStorage();
+    const partialLegacy = resultWithShifts(3, "abc_12_6_6");
+    partialLegacy.diagnosticId = "legacy-partial-abc-2maa";
+    partialLegacy.maa.plans = partialLegacy.maa.plans.slice(0, 2);
+    storage.setItem(SESSION_KEY_V4, JSON.stringify({
+      version: 4,
+      savedAt: new Date(now).toISOString(),
+      expiresAt: new Date(now + SESSION_TTL_MS).toISOString(),
+      presetLabel: "243",
+      layout,
+      operbox,
+      sourceName: "示例",
+      boxSource: "sample",
+      layoutDirty: false,
+      rotationProfile: "abc_12_6_6",
+      result: partialLegacy,
+      activeShift: 0,
+    }));
+
+    const first = loadPersistedSession(storage, now);
+    assert.equal(first?.rotationSelection, undefined);
+    assert.equal(first?.result?.diagnosticId, "legacy-partial-abc-2maa");
+    assert.deepEqual(loadPersistedSession(storage, now), first);
+  }
+
+  // 4. 若旧会话已显式携带相互矛盾的 rotationSelection="auto" 配 [16, 8] 结果，首轮即裁决清空且二次读取幂等
+  {
+    const storage = new MemoryStorage();
+    const auto168 = structuredClone(resultWithShifts(2)) as unknown as Record<string, unknown>;
+    (auto168.profile as Record<string, unknown>).rotation_profile = "auto";
+    auto168.rotation = {
+      profile: "auto",
+      rotation_mode: "auto_rotation",
+      auto_rotation: { mode: "auto_rotation", timing: { shift_hours: [16, 8] }, rooms: [] },
+      shifts: [
+        { ...((auto168.rotation as Record<string, unknown>).shifts as Array<Record<string, unknown>>)[0], duration_hours: 16 },
+        { ...((auto168.rotation as Record<string, unknown>).shifts as Array<Record<string, unknown>>)[1], duration_hours: 8 },
+      ],
+      daily: { trade: 1, manufacture: 2, power: 3 },
+    };
+    storage.setItem(SESSION_KEY_V4, JSON.stringify({
+      version: 4,
+      savedAt: new Date(now).toISOString(),
+      expiresAt: new Date(now + SESSION_TTL_MS).toISOString(),
+      presetLabel: "243",
+      layout,
+      operbox,
+      sourceName: "示例",
+      boxSource: "sample",
+      layoutDirty: false,
+      rotationProfile: "auto",
+      rotationSelection: "auto",
+      result: auto168,
+      activeShift: 0,
+    }));
+
+    const first = loadPersistedSession(storage, now);
+    assert.equal(first?.rotationSelection, "auto");
+    assert.equal(first?.result, null);
+    assert.deepEqual(loadPersistedSession(storage, now), first);
+  }
+});
