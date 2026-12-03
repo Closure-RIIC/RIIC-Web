@@ -1,9 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { createManualScheduleDraft } from "../manual-schedule.ts";
 import { createPosterDocument, POSTER_MAX_BYTES } from "../schedule-poster-document.ts";
 import type { BaseBlueprint } from "@riic/arknights-domain/types";
@@ -244,6 +245,138 @@ test("poster API enforces 256 KiB after schema normalization and redacts filesys
     assert.equal(failedBody.error, "保存失败，请稍后重试。");
     assert.equal(failedBody.error.includes(storage), false);
     assert.equal(failedBody.error.includes("not-a-directory"), false);
+  } finally {
+    await rm(storage, { recursive: true, force: true });
+  }
+});
+
+test("poster lock renews across slow operations past lockStaleMs and enforces owner-checked release and expiresAt takeover", async () => {
+  const storage = await mkdtemp(path.join(os.tmpdir(), "riic-poster-lock-"));
+  const document = sampleDocument();
+  await writeFile(path.join(storage, "000000000001.json"), JSON.stringify(document), "utf8");
+  await writeFile(path.join(storage, "000000000002.json"), JSON.stringify(document), "utf8");
+
+  try {
+    let enterSlowScan!: () => void;
+    const slowScanStarted = new Promise<void>((resolve) => {
+      enterSlowScan = resolve;
+    });
+    const storeSlow = createPosterStore({
+      directory: () => storage,
+      maxCount: 3,
+      lockStaleMs: 120,
+      lockRenewIntervalMs: 30,
+      lockTimeoutMs: 1_500,
+      countDirectory: async (dir) => {
+        enterSlowScan();
+        await delay(320);
+        return countPosterSnapshots(dir);
+      },
+    });
+    const storeFast = createPosterStore({
+      directory: () => storage,
+      maxCount: 3,
+      lockStaleMs: 120,
+      lockRenewIntervalMs: 30,
+      lockTimeoutMs: 1_500,
+    });
+
+    const slowPromise = storeSlow.savePosterSnapshot(document);
+    await slowScanStarted;
+    const fastPromise = storeFast.savePosterSnapshot(document);
+
+    const [slowResult, fastResult] = await Promise.allSettled([slowPromise, fastPromise]);
+    assert.equal(slowResult.status, "fulfilled");
+    assert.equal(fastResult.status, "rejected");
+    assert.match((fastResult as PromiseRejectedResult).reason.message, /本地作业库已满/);
+    assert.equal(await countPosterSnapshots(storage), 3);
+
+    // An active lock with a future expiresAt must NOT be stolen even if file mtime is old.
+    const lockPath = path.join(storage, ".poster-write.lock");
+    await writeFile(lockPath, JSON.stringify({ owner: "active-other", expiresAt: Date.now() + 60_000 }), "utf8");
+    const past = new Date(Date.now() - 3_600_000);
+    await utimes(lockPath, past, past);
+    const storeBlocked = createPosterStore({
+      directory: () => storage,
+      maxCount: 4,
+      lockStaleMs: 120,
+      lockRenewIntervalMs: 30,
+      lockTimeoutMs: 150,
+    });
+    await assert.rejects(() => storeBlocked.savePosterSnapshot(document), /Poster storage lock timeout/);
+    assert.equal(JSON.parse(await readFile(lockPath, "utf8")).owner, "active-other");
+
+    // An expired expiresAt lock IS reaped even if mtime is brand new.
+    await writeFile(lockPath, JSON.stringify({ owner: "crashed-other", expiresAt: Date.now() - 50 }), "utf8");
+    const storeTakeover = createPosterStore({
+      directory: () => storage,
+      maxCount: 4,
+      lockStaleMs: 120,
+      lockRenewIntervalMs: 30,
+      lockTimeoutMs: 500,
+    });
+    const takeoverCode = await storeTakeover.savePosterSnapshot(document);
+    assert.match(takeoverCode, /^[a-f0-9]{12}$/);
+    assert.equal(await countPosterSnapshots(storage), 4);
+
+    // Unlock must verify lock ownership and never delete another owner's lock.
+    let inLock!: () => void;
+    let releaseLock!: () => void;
+    const entered = new Promise<void>((resolve) => {
+      inLock = resolve;
+    });
+    const gate = new Promise<void>((resolve) => {
+      releaseLock = resolve;
+    });
+    await rm(path.join(storage, ".poster-count"), { force: true });
+    const storeOwnerCheck = createPosterStore({
+      directory: () => storage,
+      maxCount: 5,
+      lockStaleMs: 500,
+      lockRenewIntervalMs: 10_000,
+      lockTimeoutMs: 1_000,
+      countDirectory: async (dir) => {
+        inLock();
+        await gate;
+        return countPosterSnapshots(dir);
+      },
+    });
+    const ownerCheckPromise = storeOwnerCheck.savePosterSnapshot(document);
+    await entered;
+    const initialLock = JSON.parse(await readFile(lockPath, "utf8")) as { owner: string };
+    assert.ok(initialLock.owner.length > 0);
+    await writeFile(lockPath, JSON.stringify({ owner: "external-new-owner", expiresAt: Date.now() + 60_000 }), "utf8");
+    releaseLock();
+    await ownerCheckPromise;
+    assert.equal(JSON.parse(await readFile(lockPath, "utf8")).owner, "external-new-owner");
+  } finally {
+    await rm(storage, { recursive: true, force: true });
+  }
+});
+
+test("poster store recovers exact count when .poster-count.dirty marks a crash before count update", async () => {
+  const storage = await mkdtemp(path.join(os.tmpdir(), "riic-poster-dirty-"));
+  const document = sampleDocument();
+  try {
+    const store = createPosterStore({ directory: () => storage, maxCount: 3 });
+    const first = await store.savePosterSnapshot(document);
+    assert.match(first, /^[a-f0-9]{12}$/);
+    // Normal save cleans up the dirty flag after updating .poster-count.
+    await assert.rejects(() => stat(path.join(storage, ".poster-count.dirty")), { code: "ENOENT" });
+    assert.equal(JSON.parse(await readFile(path.join(storage, ".poster-count"), "utf8")).count, 1);
+
+    // Simulate a snapshot written after marking dirty while crashing before updating .poster-count:
+    // 3 snapshot files exist on disk, .poster-count is stale at 2, and .poster-count.dirty is present.
+    await writeFile(path.join(storage, "000000000002.json"), JSON.stringify(document), "utf8");
+    await writeFile(path.join(storage, "000000000003.json"), JSON.stringify(document), "utf8");
+    await writeFile(path.join(storage, ".poster-count"), JSON.stringify({ count: 2 }), "utf8");
+    await writeFile(path.join(storage, ".poster-count.dirty"), JSON.stringify({ pid: 99999 }), "utf8");
+
+    const recoveredStore = createPosterStore({ directory: () => storage, maxCount: 3 });
+    await assert.rejects(() => recoveredStore.savePosterSnapshot(document), /本地作业库已满/);
+    assert.equal(await countPosterSnapshots(storage), 3);
+    assert.equal(JSON.parse(await readFile(path.join(storage, ".poster-count"), "utf8")).count, 3);
+    await assert.rejects(() => stat(path.join(storage, ".poster-count.dirty")), { code: "ENOENT" });
   } finally {
     await rm(storage, { recursive: true, force: true });
   }

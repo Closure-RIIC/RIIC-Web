@@ -158,7 +158,9 @@ export function readPosterFile(content: string): SchedulePosterDocument {
   } catch {
     throw new SchedulePosterClientError("作业文件不是有效的 JSON。", 400);
   }
-  return parsePosterDocument(parsed);
+  const doc = parsePosterDocument(parsed);
+  serializePosterDocument(doc);
+  return doc;
 }
 
 export function serializePosterDocument(doc: SchedulePosterDocument): string {

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { createPosterDocument, posterDraftForPersonalBox, readPosterFile, posterDataOnly, posterDraftForManual, serializePosterFileDownload } from "./schedule-poster-document.ts";
+import { createPosterDocument, POSTER_MAX_BYTES, posterDraftForPersonalBox, readPosterFile, posterDataOnly, posterDraftForManual, SchedulePosterClientError, serializePosterDocument, serializePosterFileDownload } from "./schedule-poster-document.ts";
 import { assignManualOperator, createManualScheduleDraft, createManualScheduleDraftFromCalculator, manualScheduleToMaa, reconcileManualScheduleDraft, loadManualScheduleDraft } from "./manual-schedule.ts";
 import type { BaseBlueprint, OperBoxEntry } from "@riic/arknights-domain/types";
 import { defaultPosterOperator, mergePosterOperatorsWithPersonalBox, posterOperators, posterScheduledOperatorNames } from "./schedule-poster-operators.ts";
@@ -259,4 +259,54 @@ test("import rejects duplicate assignments, low-level orundum, excess capacity a
   multiDay.draft.shifts[1]!.durationHours = 20;
   assert.deepEqual(readPosterFile(JSON.stringify(multiDay)).draft.shifts.map((shift) => shift.durationHours), [20, 20]);
   assert.throws(() => readPosterFile(JSON.stringify({ ...good, version: 99 })));
+});
+
+test("readPosterFile rejects documents at 256 KiB raw when schema defaults push serialized output over 256 KiB", () => {
+  const base = createPosterDocument(layout, createManualScheduleDraft([12, 12]));
+  const rawObject = {
+    ...base,
+    presentation: { hiddenFacilities: [], backgroundColor: "#eff0ec" },
+    meta: { ...base.meta, notes: "" },
+    operators: Array.from({ length: 1000 }, (_, idx) => ({
+      id: `char_${String(idx).padStart(4, "0")}_${"x".repeat(70)}`,
+      name: `op_${String(idx).padStart(4, "0")}_${"y".repeat(70)}`,
+      elite: 2,
+      level: 90,
+      own: true,
+      potential: 6,
+      rarity: 6,
+      mainSkillLevel: 7,
+      skills: [
+        { index: 1, specializeLevel: 3 },
+        { index: 2, specializeLevel: 3 },
+        { index: 3, specializeLevel: 3 },
+      ],
+    })),
+  };
+  while (Buffer.byteLength(JSON.stringify(rawObject), "utf8") > POSTER_MAX_BYTES - 40) {
+    rawObject.operators.pop();
+  }
+  const fillerNeeded = POSTER_MAX_BYTES - Buffer.byteLength(JSON.stringify(rawObject), "utf8");
+  assert.ok(fillerNeeded >= 40 && fillerNeeded <= 450);
+  const instructionsPad = Math.min(240, fillerNeeded);
+  rawObject.meta.instructions = "a".repeat(instructionsPad);
+  const notesPad = Math.min(120, fillerNeeded - instructionsPad);
+  rawObject.meta.notes = "b".repeat(notesPad);
+  const remaining = fillerNeeded - instructionsPad - notesPad;
+  if (remaining > 0) {
+    rawObject.draft.externalOperatorNames = ["x".repeat(remaining - 2)];
+  }
+  const rawJson = JSON.stringify(rawObject);
+  assert.equal(Buffer.byteLength(rawJson, "utf8"), POSTER_MAX_BYTES);
+
+  assert.throws(
+    () => readPosterFile(rawJson),
+    (error) => error instanceof SchedulePosterClientError && error.status === 413,
+  );
+
+  // A document within 256 KiB after normalization imports and exports without 413.
+  rawObject.operators.pop();
+  const validNormalized = readPosterFile(JSON.stringify(rawObject));
+  assert.ok(Buffer.byteLength(serializePosterDocument(validNormalized), "utf8") <= POSTER_MAX_BYTES);
+  assert.deepEqual(readPosterFile(serializePosterFileDownload(validNormalized)), validNormalized);
 });
