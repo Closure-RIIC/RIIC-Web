@@ -1072,6 +1072,8 @@ function resizeMaaImport(raw: string, normalizedDurations: readonly number[]): s
   let baseline: MaaJson;
   let sourceIndexes: (number | null)[];
   let originalPlanCount: number | undefined;
+  let originalShiftCount: number | undefined;
+  let shiftCountChanged = false;
   try {
     const record = JSON.parse(raw);
     original = parseMaaScheduleText(JSON.stringify(record.original));
@@ -1092,6 +1094,16 @@ function resizeMaaImport(raw: string, normalizedDurations: readonly number[]): s
     ) {
       originalPlanCount = record.originalPlanCount;
     }
+    if (
+      typeof record.originalShiftCount === "number"
+      && Number.isInteger(record.originalShiftCount)
+      && record.originalShiftCount > 0
+    ) {
+      originalShiftCount = record.originalShiftCount;
+    }
+    if (record.shiftCountChanged === true) {
+      shiftCountChanged = true;
+    }
   } catch {
     return raw;
   }
@@ -1100,6 +1112,9 @@ function resizeMaaImport(raw: string, normalizedDurations: readonly number[]): s
   if (count === sourceIndexes.length && count === baseline.plans.length) {
     return raw;
   }
+
+  const nextOriginalShiftCount = originalShiftCount ?? baseline.plans.length;
+  const nextShiftCountChanged = shiftCountChanged || count !== nextOriginalShiftCount || count !== sourceIndexes.length;
 
   if (count < sourceIndexes.length) {
     const slicedIndexes = sourceIndexes.slice(0, count);
@@ -1120,7 +1135,7 @@ function resizeMaaImport(raw: string, normalizedDurations: readonly number[]): s
 
     const nextSourceIndexes = slicedIndexes.map((si) => (si === null ? null : (indexRemap.get(si) ?? null)));
     const nextOriginal: MaaJson = { ...original, plans: nextOriginalPlans };
-    if (nextOriginalPlans.length !== original.plans.length) {
+    if (nextOriginalPlans.length !== original.plans.length || nextOriginalPlans.length === count || nextShiftCountChanged) {
       nextOriginal.planTimes = `${nextOriginalPlans.length}班`;
     }
     return JSON.stringify({
@@ -1128,6 +1143,8 @@ function resizeMaaImport(raw: string, normalizedDurations: readonly number[]): s
       baseline: { ...baseline, plans: nextBaselinePlans },
       sourceIndexes: nextSourceIndexes,
       originalPlanCount: originalPlanCount ?? original.plans.length,
+      originalShiftCount: nextOriginalShiftCount,
+      ...(nextShiftCountChanged ? { shiftCountChanged: true } : {}),
     });
   }
 
@@ -1146,6 +1163,8 @@ function resizeMaaImport(raw: string, normalizedDurations: readonly number[]): s
     baseline: { ...baseline, plans: nextBaselinePlans },
     sourceIndexes: nextSourceIndexes,
     ...(originalPlanCount !== undefined ? { originalPlanCount } : {}),
+    originalShiftCount: nextOriginalShiftCount,
+    ...(nextShiftCountChanged ? { shiftCountChanged: true } : {}),
   });
 }
 
@@ -1862,7 +1881,7 @@ export function buildManualEditorRows(input: {
   const recycleRoom = layout.rooms.find((room) => room.kind === "recycle");
   const baseRows = planToRows(activePlan, activeEvaluationShift, layout, activeTrainingRoomShift);
   const editableRows = recycleRoom
-    ? withRecyclingRoom(baseRows, recycleRoom.level ?? recyclingRoomLevel)
+    ? withRecyclingRoom(baseRows, recycleRoom.level ?? recyclingRoomLevel, recycleRoom.id)
     : baseRows.filter((row) => row.group !== "recycle");
   const editableRooms = manualEditableRooms(layout, recyclingRoomLevel);
   return editableRows.map((row) => {

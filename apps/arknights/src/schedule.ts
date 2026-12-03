@@ -410,8 +410,11 @@ export function planToRows(
     rooms.forEach((room, index) => {
       const operators = roomOperators(room);
       const sourceOperatorSlots = roomOperatorSlots(room);
-      const roomId = roomIdFor(group, index);
-      const layoutRoom = layoutRoomMap.get(roomId);
+      const defaultRoomId = roomIdFor(group, index);
+      const layoutRoom = (group === "recycle"
+        ? layout?.rooms.find((candidate) => candidate.kind === "recycle")
+        : undefined) ?? layoutRoomMap.get(defaultRoomId);
+      const roomId = layoutRoom?.id ?? defaultRoomId;
       const sourceEfficiency = efficiencyMap.get(roomId);
       const missingLancetPowerEfficiency = group === "power"
         && sourceOperatorSlots.some((slot) => slot.name === "Lancet-2")

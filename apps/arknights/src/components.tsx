@@ -1472,10 +1472,12 @@ function ScheduleBoardImpl({
   const gameCatalog = useGameCatalog();
 
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
-  const hasRecycleRoom = layout.rooms.some((room) => room.kind === "recycle");
+  const recycleRoom = layout.rooms.find((room) => room.kind === "recycle");
   const rows = useMemo(
-    () => (layout.template === "Mower" || !hasRecycleRoom) ? sourceRows : withRecyclingRoom(sourceRows),
-    [hasRecycleRoom, layout.template, sourceRows],
+    () => (layout.template === "Mower" || !recycleRoom)
+      ? sourceRows
+      : withRecyclingRoom(sourceRows, recycleRoom.level, recycleRoom.id),
+    [layout.template, recycleRoom, sourceRows],
   );
   const [hiddenGroups, setHiddenGroups] = useState<Record<string, boolean>>({});
   const [viewMode, setViewMode] = useSharedScheduleViewMode();

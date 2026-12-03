@@ -681,13 +681,74 @@ test("MAA recycle rooms use the blueprint identity once and keep its configured 
       getItem: () => JSON.stringify(draft), setItem() {},
     })!, imported);
     assert.deepEqual(restored.shifts[0]!.rooms[id]!.operators, ["红云", "稀音"]);
-    const rooms = prepareMaaForExport(manualScheduleToMaa(restored, imported, false)).plans[0]!.rooms.recycle!;
+    const currentMaa = manualScheduleToMaa(restored, imported, false);
+    const rooms = prepareMaaForExport(currentMaa).plans[0]!.rooms.recycle!;
     assert.equal(rooms.length, 1);
     assert.deepEqual(rooms[0]!.operators, ["红云", "稀音"]);
     assert.deepEqual(rooms[0]!.candidates, ["备用回收"]);
     assert.equal("product" in rooms[0]!, false);
     assert.deepEqual(current.rooms.at(-1), { id, kind: "recycle", level: 2 });
+
+    // R15 #3: editor rows must expose the real blueprint roomId, level, and slots for custom recycle IDs.
+    for (const activePlan of [currentMaa.plans[0], undefined]) {
+      const editorRows = buildManualEditorRows({ layout: imported, draft: restored, activeShift: 0, activePlan });
+      const recycleRow = editorRows.find((row) => row.group === "recycle");
+      assert.equal(recycleRow?.roomId, id);
+      assert.equal(recycleRow?.level, 2);
+      assert.deepEqual(recycleRow?.operators, ["红云", "稀音"]);
+      assert.deepEqual(recycleRow?.slotAssignments?.map((slot) => slot?.name ?? null), ["红云", "稀音"]);
+    }
+
+    const rowId = buildManualEditorRows({
+      layout: imported,
+      draft: restored,
+      activeShift: 0,
+      activePlan: currentMaa.plans[0],
+    }).find((row) => row.group === "recycle")!.roomId;
+    const reassigned = assignManualOperator({
+      draft: restored,
+      layout: imported,
+      shiftIndex: 0,
+      roomId: rowId,
+      slotIndex: 0,
+      operator: "风笛",
+    }).draft;
+    assert.deepEqual(reassigned.shifts[0]!.rooms[id]!.operators, ["风笛", "稀音"]);
+    const reassignedRow = buildManualEditorRows({
+      layout: imported,
+      draft: reassigned,
+      activeShift: 0,
+      activePlan: manualScheduleToMaa(reassigned, imported, false).plans[0],
+    }).find((row) => row.group === "recycle");
+    assert.equal(reassignedRow?.roomId, id);
+    assert.deepEqual(reassignedRow?.operators, ["风笛", "稀音"]);
+
+    const cleared = clearManualRoom(reassigned, imported, 0, rowId);
+    assert.deepEqual(cleared.shifts[0]!.rooms[id]!.operators, [null, null]);
+    const clearedRow = buildManualEditorRows({
+      layout: imported,
+      draft: cleared,
+      activeShift: 0,
+      activePlan: manualScheduleToMaa(cleared, imported, false).plans[0],
+    }).find((row) => row.group === "recycle");
+    assert.equal(clearedRow?.roomId, id);
+    assert.deepEqual(clearedRow?.operators, []);
+    assert.deepEqual(clearedRow?.slotAssignments, [undefined, undefined]);
   }
+  const level1Layout: BaseBlueprint = {
+    ...structuredClone(layout),
+    rooms: [...structuredClone(layout.rooms), { id: "custom_recycle", kind: "recycle", level: 1 }],
+  };
+  const level1Draft = reconcileManualScheduleDraft(createManualScheduleDraft([12, 12]), level1Layout);
+  const level1Row = buildManualEditorRows({
+    layout: level1Layout,
+    draft: level1Draft,
+    activeShift: 0,
+    activePlan: undefined,
+  }).find((row) => row.group === "recycle");
+  assert.equal(level1Row?.roomId, "custom_recycle");
+  assert.equal(level1Row?.level, 1);
+  assert.equal(level1Row?.slotAssignments?.length, 1);
 });
 
 test("MAA special rooms preserve single training roles and omit untouched empty assignments", () => {
@@ -2164,9 +2225,85 @@ test("R13 #6 + R14 #4: shrinking 3 -> 2 emits '2班' directly and expanding 3 ->
     assert.equal(exported.plans.length, 3);
     assert.equal(exported.planTimes, "3班");
   }
+
+  // R15 #4(a): [A, B, A, B] (2 original plans) shrunk directly to 2 shifts (both A & B still referenced) emits "2班".
+  for (const planTimesInput of [2, undefined] as const) {
+    const abSource = parseMaaScheduleText(JSON.stringify({
+      title: "两计划四时段缩为两班",
+      ...(planTimesInput !== undefined ? { planTimes: planTimesInput } : {}),
+      plans: [
+        { name: "计划A", period: [["00:00", "05:59"], ["12:00", "17:59"]], rooms: { control: [{ operators: ["阿米娅"] }] } },
+        { name: "计划B", period: [["06:00", "11:59"], ["18:00", "23:59"]], rooms: { control: [{ operators: ["菲亚梅塔"] }] } },
+      ],
+    }));
+    const abIndexes: number[] = [];
+    const abNorm = normalizeMaaScheduleForManualImport(abSource, abIndexes);
+    assert.deepEqual(abIndexes, [0, 1, 0, 1]);
+    const abDraft = reconcileManualScheduleDraft(
+      createManualScheduleDraftFromCalculator({
+        layout,
+        maa: abNorm,
+        fallbackDurations: [],
+        fiammettaEnabled: false,
+        preferMaaTiming: true,
+        preserveExternalOperators: true,
+      }),
+      layout,
+      [],
+      true,
+    );
+    abDraft.maaImport = rememberMaaImport(abSource, manualScheduleToMaa(abDraft, layout, false), abIndexes);
+
+    for (const targetDurations of [
+      resizeManualShiftDurations([6, 6, 6, 6], 2),
+      [6, 6],
+    ]) {
+      const abShrunk = resizeManualScheduleDraft(abDraft, targetDurations);
+      const abExported = downloadManualMaa(abShrunk, manualScheduleToMaa(abShrunk, layout, false), true, false, layout);
+      assert.equal(abExported.plans.length, 2);
+      assert.equal(abExported.planTimes, "2班");
+    }
+  }
+
+  // R15 #4(b): 4 segments / 3 plans shrunk to 3 segments / 2 plans (planTimes="2班", originalPlanCount=3),
+  // then exported with changed durations (!keepTiming) updates planTimes to "3班".
+  const threePlanSource = parseMaaScheduleText(JSON.stringify({
+    title: "三计划四时段缩为三班再改时长",
+    planTimes: "3班",
+    plans: [
+      { name: "计划A", period: [["00:00", "05:59"], ["12:00", "17:59"]], rooms: { control: [{ operators: ["阿米娅"] }] } },
+      { name: "计划B", period: [["06:00", "11:59"]], rooms: { control: [{ operators: ["菲亚梅塔"] }] } },
+      { name: "计划C", period: [["18:00", "23:59"]], rooms: { control: [{ operators: ["但书"] }] } },
+    ],
+  }));
+  const threeIndexes: number[] = [];
+  const threeNorm = normalizeMaaScheduleForManualImport(threePlanSource, threeIndexes);
+  assert.deepEqual(threeIndexes, [0, 1, 0, 2]);
+  const threeDraft = reconcileManualScheduleDraft(
+    createManualScheduleDraftFromCalculator({
+      layout,
+      maa: threeNorm,
+      fallbackDurations: [],
+      fiammettaEnabled: false,
+      preferMaaTiming: true,
+      preserveExternalOperators: true,
+    }),
+    layout,
+    [],
+    true,
+  );
+  threeDraft.maaImport = rememberMaaImport(threePlanSource, manualScheduleToMaa(threeDraft, layout, false), threeIndexes);
+  const threeShrunk = resizeManualScheduleDraft(threeDraft, resizeManualShiftDurations([6, 6, 6, 6], 3));
+  assert.equal(readMaaImport(threeShrunk.maaImport!).original.plans.length, 2);
+  assert.equal(readMaaImport(threeShrunk.maaImport!).original.planTimes, "2班");
+  assert.equal(readMaaImport(threeShrunk.maaImport!).originalPlanCount, 3);
+  const threeReTimed = resizeManualScheduleDraft(threeShrunk, [8, 8, 8]);
+  const threeExported = downloadManualMaa(threeReTimed, manualScheduleToMaa(threeReTimed, layout, false), true, false, layout);
+  assert.equal(threeExported.plans.length, 3);
+  assert.equal(threeExported.planTimes, "3班");
 });
 
-test("R14 #1: clearing a room whose baseline downgraded conflicting group then re-assigning primary never resurrects group references", () => {
+test("R14 #1 + R15 #2: clearing a room whose baseline downgraded conflicting group then re-assigning primary never resurrects group references even without layout while another room keeps groups", () => {
   const twoBedLayout: BaseBlueprint = {
     ...structuredClone(layout),
     rooms: layout.rooms.map((room) => (room.id === "dorm_1" ? { ...room, dorm_beds: 2 } : room)),
@@ -2179,8 +2316,10 @@ test("R14 #1: clearing a room whose baseline downgraded conflicting group then r
         groups: [
           { name: "G1", operators: ["甲"] },
           { name: "G2", operators: ["乙", "丙"] },
+          { name: "TG", operators: ["能天使", "德克萨斯"] },
         ],
         rooms: {
+          trading: [{ operators: ["TG"], use_operator_groups: true }],
           dormitory: [{ operators: ["G1", "G2"], use_operator_groups: true, autofill: true, autofill_slots: [1] }],
         },
       },
@@ -2205,12 +2344,14 @@ test("R14 #1: clearing a room whose baseline downgraded conflicting group then r
   const baseline = manualScheduleToMaa(draft, twoBedLayout, false);
   assert.equal("use_operator_groups" in (baseline.plans[0]?.rooms.dormitory?.[0] ?? {}), false);
   assert.deepEqual(baseline.plans[0]?.rooms.dormitory?.[0]?.operators, ["甲"]);
+  assert.equal(baseline.plans[0]?.rooms.trading?.[0]?.use_operator_groups, true);
   draft.maaImport = rememberMaaImport(source, baseline, indexes);
 
-  // Clear dorm_1 (removes maaSource, autofill_slots, and autofill) and re-assign only primary 甲.
+  // Clear dorm_1 (removes maaSource, autofill_slots, and autofill) and re-assign only primary 甲, leaving trade_1 untouched with useGroups=true.
   draft = clearManualRoom(draft, twoBedLayout, 0, "dorm_1");
   draft = assignManualOperator({ draft, layout: twoBedLayout, shiftIndex: 0, roomId: "dorm_1", slotIndex: 0, operator: "甲" }).draft;
   assert.equal(draft.shifts[0]?.rooms.dorm_1?.maaSource, undefined);
+  assert.equal(draft.shifts[0]?.rooms.trade_1?.maaSource?.useGroups, true);
 
   const evalReq = buildManualEvaluateRequest({ draft, layout: twoBedLayout, operbox: [], mode: "schedule" });
   assert.equal(evalReq.shifts[0]?.rooms?.dorm_1?.use_groups, false);
@@ -2220,11 +2361,15 @@ test("R14 #1: clearing a room whose baseline downgraded conflicting group then r
   const dormPre = preEvalDownload.plans[0]?.rooms.dormitory?.[0];
   assert.equal("use_operator_groups" in (dormPre ?? {}), false);
   assert.deepEqual(dormPre?.operators, ["甲"]);
+  assert.equal(preEvalDownload.plans[0]?.rooms.trading?.[0]?.use_operator_groups, true);
+  assert.deepEqual(preEvalDownload.plans[0]?.rooms.trading?.[0]?.operators, ["TG"]);
 
-  // Also verify without passing layout (single-shift clear fallback) and post-evaluation download via resolveManualMaaExport.
+  // Verify without passing layout when another room in the same shift (trade_1) still has useGroups=true.
   const preEvalNoLayout = downloadManualMaa(draft, currentMaa);
   assert.equal("use_operator_groups" in (preEvalNoLayout.plans[0]?.rooms.dormitory?.[0] ?? {}), false);
   assert.deepEqual(preEvalNoLayout.plans[0]?.rooms.dormitory?.[0]?.operators, ["甲"]);
+  assert.equal(preEvalNoLayout.plans[0]?.rooms.trading?.[0]?.use_operator_groups, true);
+  assert.deepEqual(preEvalNoLayout.plans[0]?.rooms.trading?.[0]?.operators, ["TG"]);
 
   const postEvalDownload = resolveManualMaaExport({
     result: {
@@ -2250,4 +2395,74 @@ test("R14 #1: clearing a room whose baseline downgraded conflicting group then r
   });
   assert.equal("use_operator_groups" in (postEvalDownload.plans[0]?.rooms.dormitory?.[0] ?? {}), false);
   assert.deepEqual(postEvalDownload.plans[0]?.rooms.dormitory?.[0]?.operators, ["甲"]);
+  assert.equal(postEvalDownload.plans[0]?.rooms.trading?.[0]?.use_operator_groups, true);
+});
+
+test("R15 #1: non-continuous segments sharing a double-bed dorm group plan project per-segment locks before deciding keepTiming", () => {
+  const twoBedLayout: BaseBlueprint = {
+    ...structuredClone(layout),
+    rooms: layout.rooms.map((room) => (room.id === "dorm_1" ? { ...room, dorm_beds: 2 } : room)),
+  };
+  const source = parseMaaScheduleText(JSON.stringify({
+    plans: [
+      {
+        name: "共享宿舍",
+        period: [["00:00", "05:59"], ["12:00", "17:59"]],
+        groups: [
+          { name: "G1", operators: ["甲"] },
+          { name: "G2", operators: ["乙", "丙"] },
+        ],
+        rooms: {
+          dormitory: [{ operators: ["G1", "G2"], use_operator_groups: true, autofill: true, autofill_slots: [1] }],
+        },
+      },
+      {
+        name: "中间班",
+        period: [["06:00", "11:59"]],
+        rooms: {},
+      },
+      {
+        name: "夜班",
+        period: [["18:00", "23:59"]],
+        rooms: {},
+      },
+    ],
+  }));
+  const indexes: number[] = [];
+  const normalized = normalizeMaaScheduleForManualImport(source, indexes);
+  assert.deepEqual(indexes, [0, 1, 0, 2]);
+  let draft = reconcileManualScheduleDraft(
+    createManualScheduleDraftFromCalculator({
+      layout: twoBedLayout,
+      maa: normalized,
+      fallbackDurations: [],
+      fiammettaEnabled: false,
+      preferMaaTiming: true,
+      preserveExternalOperators: true,
+    }),
+    twoBedLayout,
+    [],
+    true,
+  );
+  const baseline = manualScheduleToMaa(draft, twoBedLayout, false);
+  assert.equal("use_operator_groups" in (baseline.plans[0]?.rooms.dormitory?.[0] ?? {}), false);
+  assert.equal("use_operator_groups" in (baseline.plans[2]?.rooms.dormitory?.[0] ?? {}), false);
+  draft.maaImport = rememberMaaImport(source, baseline, indexes);
+
+  // Turn off autofill on both segments and lock 甲 ONLY in the second shared segment (shift 2).
+  draft = setManualDormAutofill(draft, twoBedLayout, 0, "dorm_1", false);
+  draft = setManualDormAutofill(draft, twoBedLayout, 2, "dorm_1", false);
+  draft = toggleDormOperatorLock(draft, twoBedLayout, 2, "甲");
+
+  const exported = downloadManualMaa(draft, manualScheduleToMaa(draft, twoBedLayout, false), true, false, twoBedLayout);
+  assert.equal(exported.plans.length, 4);
+  assert.equal(exported.planTimes, "4班");
+  const firstDorm = exported.plans[0]?.rooms.dormitory?.[0];
+  const lastDorm = exported.plans[2]?.rooms.dormitory?.[0];
+  assert.equal(firstDorm?.use_operator_groups, true);
+  assert.deepEqual(firstDorm?.operators, ["G1", "G2"]);
+  assert.equal(firstDorm?.autofill, false);
+  assert.equal("use_operator_groups" in (lastDorm ?? {}), false);
+  assert.deepEqual(lastDorm?.operators, ["甲"]);
+  assert.equal(lastDorm?.autofill, false);
 });

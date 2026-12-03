@@ -24,10 +24,11 @@ export function withRecyclingRoomInLayout(layout: BaseBlueprint, recyclingLevel?
   return { ...layout, rooms: [...layout.rooms, recyclingRoom(recyclingLevel)] };
 }
 
-export function withRecyclingRoom(rows: RoomRow[], recyclingLevel?: number): RoomRow[] {
+export function withRecyclingRoom(rows: RoomRow[], recyclingLevel?: number, roomId = RECYCLING_ROOM_ID): RoomRow[] {
   if (!rows.length || rows.some((row) => row.group === "recycle")) return rows;
+  const resolvedId = roomId.trim() || RECYCLING_ROOM_ID;
   return [...rows, {
-    key: RECYCLING_ROOM_ID, roomId: RECYCLING_ROOM_ID, group: "recycle",
+    key: resolvedId, roomId: resolvedId, group: "recycle",
     groupLabel: "回收站", title: "回收站", index: 0, level: recyclingRoom(recyclingLevel).level,
     operators: [], operatorSlots: [], autofill: false,
     rule: "支持 MAA 排班与产量计算", suspicious: false,
