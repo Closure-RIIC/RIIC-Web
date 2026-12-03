@@ -2015,22 +2015,32 @@ export async function resumePendingPlanArtifactFinalizations(
             if (!isObject(stagedEnvelope) || typeof stagedEnvelope.diagnosticId !== "string") {
               return null;
             }
+            const hasTaskTag = typeof stagedEnvelope.taskId === "string" || typeof stagedEnvelope.attempt === "number";
+            if (hasTaskTag) {
+              const cleanupSafety = await inspectTaskAttempt({
+                taskId: typeof stagedEnvelope.taskId === "string" ? stagedEnvelope.taskId : null,
+                attempt: typeof stagedEnvelope.attempt === "number" ? stagedEnvelope.attempt : null,
+                diagnosticId: stagedEnvelope.diagnosticId,
+              });
+              if (cleanupSafety === "committed_run") {
+                const promoted = await promoteStagedEnvelopeFile(stagedPath, targetPath);
+                return promoted ? targetPath : null;
+              }
+              if (cleanupSafety !== "safe_to_prune") {
+                return null;
+              }
+              const details = await stat(stagedPath).catch(() => null);
+              if (details && dependencies.now() - details.mtimeMs >= stagedOrphanGraceMs) {
+                await rm(runDir, { recursive: true, force: true }).catch(() => undefined);
+              }
+              return null;
+            }
             const committedRun = await lookupPlanRun(stagedEnvelope.diagnosticId).catch(() => undefined);
             if (committedRun) {
               const promoted = await promoteStagedEnvelopeFile(stagedPath, targetPath);
               return promoted ? targetPath : null;
             }
             if (committedRun === null) {
-              const hasTaskTag = typeof stagedEnvelope.taskId === "string" || typeof stagedEnvelope.attempt === "number";
-              if (hasTaskTag) {
-                const cleanupSafety = await inspectTaskAttempt({
-                  taskId: typeof stagedEnvelope.taskId === "string" ? stagedEnvelope.taskId : null,
-                  attempt: typeof stagedEnvelope.attempt === "number" ? stagedEnvelope.attempt : null,
-                });
-                if (cleanupSafety !== "safe_to_prune") {
-                  return null;
-                }
-              }
               const details = await stat(stagedPath).catch(() => null);
               if (details && dependencies.now() - details.mtimeMs >= stagedOrphanGraceMs) {
                 await rm(runDir, { recursive: true, force: true }).catch(() => undefined);
@@ -2277,14 +2287,14 @@ export async function runPlan(
           responseIdentity = syncResult.identity;
         }
         const expectedSha = process.env.INFRA_CLI_EXPECTED_SHA256?.trim();
-        if (
-          expectedSha
-          && responseIdentity.solverExecutableSha256
-          && responseIdentity.solverExecutableSha256 !== expectedSha
-        ) {
-          throw new PublicApiError("AIC-PLAN-3001", {
-            message: "求解器执行响应指纹与部署预期不一致。",
-          });
+        if (expectedSha) {
+          if (!responseIdentity.solverExecutableSha256 || responseIdentity.solverExecutableSha256 !== expectedSha) {
+            throw new PublicApiError("AIC-PLAN-3001", {
+              message: responseIdentity.solverExecutableSha256
+                ? "求解器执行响应指纹与部署预期不一致。"
+                : "求解器执行响应缺少部署指纹头。",
+            });
+          }
         }
         if (responseIdentity.solverExecutableSha256 && responseIdentity.dataFingerprint) {
           const boundObservation: PlanCacheSolverIdentity = {
@@ -2423,7 +2433,7 @@ export async function runPlan(
             console.error(JSON.stringify({...makeDiagnostic({code:"AIC-PLAN-3004",status:502,route:"solver/plan/primary",requestId:runId,
               durationMs:solverAttempts[0]?.durationMs ?? 0,error,reason:solverAttempts[0]?.error}),event:"solver_primary_failed"}));
             await activeServeClient.stopAndWait("Primary failed; isolate fallback process.");
-          }}));
+          }}),options.signal);
         serveResult=execution.value.wire;
         const payload=execution.value.payload;
         profileJson=payload.profile;maaJson=payload.maa;trainingRoomJson=payload.trainingRoom;trainingAdviceJson=payload.trainingAdvice;
@@ -2511,8 +2521,8 @@ export async function runPlan(
 
     const durationMs = Math.round(performance.now() - start);
     const command = httpMode
-      ? `http-solver ${options.clientJobKey ? "POST /v1/jobs" : "POST /v1/solve"}`
-      : `${cliPath} serve < ${path.relative(repoRoot, serveRequestLinePath)}`;
+      ? (options.clientJobKey ? "infra-cli http-serve POST /v1/jobs" : "infra-cli http-serve POST /v1/solve")
+      : "infra-cli serve";
     if (!deferArtifacts) {
       await writeFile(commandPath, command, "utf-8");
       await writeJson(serveRequestPath, serveResult.request);

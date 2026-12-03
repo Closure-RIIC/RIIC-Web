@@ -23,6 +23,7 @@ import { getDatabase, getDatabasePool } from "@riic/platform-server/db";
 import { planCache, planRun, planTask, planWorkerHeartbeat, policyConsent } from "@riic/platform-server/db/schema";
 import {
   completePlanCacheInTx,
+  computePlanCacheVersion,
   doesSolverMatchCacheLease,
   evictPlanCacheKeysInTx,
   recordPlanCacheReferenceInTx,
@@ -493,7 +494,7 @@ async function claimPendingPlanTask(
   });
 }
 
-async function promoteBufferedPlanTask(): Promise<boolean> {
+async function promoteBufferedPlanTask(options: { nonBlocking?: boolean } = {}): Promise<boolean> {
   const [waiting] = await getDatabase().select({ id: planTask.id }).from(planTask).where(and(
     eq(planTask.status, "buffered"),
     gt(planTask.expiresAt, dbNow()),
@@ -501,7 +502,14 @@ async function promoteBufferedPlanTask(): Promise<boolean> {
   if (!waiting) return false;
 
   return getDatabase().transaction(async (tx) => {
-    await tx.execute(sql`select pg_advisory_xact_lock(hashtext('plan-task-admission-v1'))`);
+    if (options.nonBlocking) {
+      const lockRow = await tx.execute<{ acquired: boolean }>(
+        sql`select pg_try_advisory_xact_lock(hashtext('plan-task-admission-v1')) as acquired`,
+      );
+      if (!lockRow.rows[0]?.acquired) return false;
+    } else {
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtext('plan-task-admission-v1'))`);
+    }
     const active = and(
       inArray(planTask.status, ACTIVE_STATUSES),
       or(gt(planTask.expiresAt, dbNow()), hasActiveLeaseCondition()),
@@ -546,9 +554,9 @@ async function promoteBufferedPlanTask(): Promise<boolean> {
   });
 }
 
-async function promoteBufferedPlanTaskBestEffort(): Promise<boolean> {
+async function promoteBufferedPlanTaskBestEffort(options: { nonBlocking?: boolean } = {}): Promise<boolean> {
   try {
-    return await promoteBufferedPlanTask();
+    return await promoteBufferedPlanTask(options);
   } catch (error) {
     console.error(JSON.stringify({
       level: "error",
@@ -563,9 +571,9 @@ export async function claimNextPlanTask(
   workerId = DEFAULT_WORKER_ID,
   options: { leaseTtlMs?: number } = {},
 ): Promise<ClaimedPlanTask | null> {
-  // Refill any open admission slot BEFORE acquiring a running lease so the claimed
-  // task starts its lease heartbeat immediately without blocking on admission locks.
-  await promoteBufferedPlanTaskBestEffort();
+  // Refill any open admission slot BEFORE acquiring a running lease using a non-blocking
+  // admission lock attempt so available pending tasks are never stalled behind admission contention.
+  await promoteBufferedPlanTaskBestEffort({ nonBlocking: true });
   const row = await claimPendingPlanTask(workerId, options.leaseTtlMs);
   if (!row) return null;
   try {
@@ -783,6 +791,7 @@ export type PlanTaskCacheCommitAction =
   | {
       kind: "hit";
       cacheKeyHmac: string;
+      expectedCacheVersion?: string;
       diagnosticId: string;
       cacheReferenceUserId: string | null;
     }
@@ -805,25 +814,31 @@ export async function reconcilePlanTaskAttemptOutcome(input: {
   taskId: string;
   attempt: number;
   diagnosticId: string;
-}): Promise<"committed_done" | "not_committed" | "unknown"> {
+}): Promise<"committed_done" | "committed_failed" | "not_committed" | "unknown"> {
   try {
-    const [runRow] = await getDatabase()
-      .select({ status: planRun.status })
-      .from(planRun)
-      .where(eq(planRun.diagnosticId, input.diagnosticId))
-      .limit(1);
-    if (runRow?.status === "success") return "committed_done";
+    return await getDatabase().transaction(async (tx) => {
+      // Wait for any in-flight finalizePlanTaskAttempt transaction on this task row to commit or roll back.
+      const [taskRow] = await tx
+        .select({ status: planTask.status, attempts: planTask.attempts })
+        .from(planTask)
+        .where(eq(planTask.id, input.taskId))
+        .for("update")
+        .limit(1);
+      const [runRow] = await tx
+        .select({ status: planRun.status })
+        .from(planRun)
+        .where(eq(planRun.diagnosticId, input.diagnosticId))
+        .limit(1);
+      if (runRow?.status === "success") return "committed_done";
+      if (runRow?.status === "failed") return "committed_failed";
 
-    const [taskRow] = await getDatabase()
-      .select({ status: planTask.status, attempts: planTask.attempts })
-      .from(planTask)
-      .where(eq(planTask.id, input.taskId))
-      .limit(1);
-    if (!taskRow) return "not_committed";
-    if (taskRow.attempts === input.attempt && taskRow.status === "done") {
-      return "committed_done";
-    }
-    return "not_committed";
+      if (!taskRow) return "not_committed";
+      if (taskRow.attempts === input.attempt) {
+        if (taskRow.status === "done") return "committed_done";
+        if (taskRow.status === "failed") return "committed_failed";
+      }
+      return "not_committed";
+    });
   } catch {
     return "unknown";
   }
@@ -856,13 +871,25 @@ export async function finalizePlanTaskAttempt(input: {
       const [lockedCache] = await tx
         .select({
           publicResult: planCache.publicResult,
+          createdAt: planCache.createdAt,
+          solverExecutableSha256: planCache.solverExecutableSha256,
+          protocolVersion: planCache.protocolVersion,
+          planSchemaVersion: planCache.planSchemaVersion,
           notExpired: sql<boolean>`(${planCache.expiresAt} > clock_timestamp())`,
         })
         .from(planCache)
         .where(eq(planCache.keyHmac, input.cacheAction.cacheKeyHmac))
         .for("update")
         .limit(1);
-      if (!lockedCache || lockedCache.publicResult === null || !lockedCache.notExpired) {
+      if (
+        !lockedCache
+        || lockedCache.publicResult === null
+        || !lockedCache.notExpired
+        || (
+          input.cacheAction.expectedCacheVersion !== undefined
+          && computePlanCacheVersion(lockedCache) !== input.cacheAction.expectedCacheVersion
+        )
+      ) {
         return { committed: false, runStored: false, referenceStored: false, cacheInvalidated: true };
       }
     }
@@ -896,6 +923,7 @@ export async function finalizePlanTaskAttempt(input: {
       if (input.cacheAction.kind === "hit") {
         referenceStored = runStored && await recordPlanCacheReferenceInTx(tx, {
           cacheKeyHmac: input.cacheAction.cacheKeyHmac,
+          expectedCacheVersion: input.cacheAction.expectedCacheVersion,
           diagnosticId: input.cacheAction.diagnosticId,
           userId: input.cacheAction.cacheReferenceUserId,
           requirePublished: true,

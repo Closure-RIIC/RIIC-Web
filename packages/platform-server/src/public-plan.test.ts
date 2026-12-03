@@ -25,13 +25,22 @@ function internalResult(): PlanApiResponse {
       layout_label: "C:\\private\\243",
       operbox_label: "/private/box.json",
       baseline_label: "internal baseline",
-      summary: { owned: 1, tier_up_owned: 1, trade_pool_ready: 1 },
-      domains: [],
+      summary: { owned: 1, tier_up_owned: 1, trade_pool_ready: 1, backend_note: "strip-me" },
+      domains: [{
+        id: "trade",
+        label: "贸易站",
+        current: { operators: ["龙舌兰"], final_efficiency: 1.5, secret_combo: true },
+        baseline: { operators: ["德克萨斯"], final_efficiency: 1.2 },
+        gap_ratio: 0.25,
+        severity: "ok",
+        backend_note: "strip-domain",
+      }],
       rotation: {},
       baseline_rotation: {},
       actions: [],
       flags: [],
       narration_hints: [],
+      backend_note: "strip-profile",
       nestedInternal: {
         cliPath: "C:\\secret\\future-cli.exe",
         debugBundle: { future: true },
@@ -58,9 +67,11 @@ function internalResult(): PlanApiResponse {
             autofill: false,
             candidates: ["但书", "巫恋"],
             use_operator_groups: true,
+            backend_note: "strip-room",
           }],
           training: [{ operators: ["不应进入 MAA"] }],
         },
+        backend_note: "strip-plan",
       }],
       scheduleType: { planTimes: 2, trading: 2, manufacture: 4, power: 3, dormitory: 4 },
       nestedInternal: {
@@ -229,10 +240,11 @@ test("production public plan data recursively excludes internal fields", () => {
       schema_version: 1,
       shifts: [{ trainee: "能天使", trainer: "德克萨斯" }],
     });
-    assert.equal(
-      "candidates" in (publicData.maa as typeof publicData.maa & { nestedInternal: Record<string, unknown> }).nestedInternal,
-      false
-    );
+    assert.equal("nestedInternal" in publicData.maa, false);
+    assert.equal(keys.has("nestedInternal"), false);
+    assert.equal(keys.has("backend_note"), false);
+    assert.equal(keys.has("secret_combo"), false);
+    assert.equal(publicData.profile.domains[0]?.id, "trade");
     assert.equal(publicData.maa.scheduleType?.planTimes, 2);
     assert.deepEqual(publicData.trainingAdvice, {
       schema_version: 2,
@@ -262,7 +274,6 @@ test("production public plan data recursively excludes internal fields", () => {
     assert.equal(publicData.profile.baseline_label, "产品推荐基准");
     assert.equal(publicData.profile.layout_label.includes("\\"), false);
     assert.equal(publicData.maa.title.includes("\\"), false);
-    assert.equal(keys.has("nestedInternal"), true);
   } finally {
     if (previous === undefined) delete process.env.BETA_DEBUG_TOOLS_ENABLED;
     else process.env.BETA_DEBUG_TOOLS_ENABLED = previous;
@@ -366,7 +377,18 @@ test("toPublicPlanData syncs profile.rotation_profile for auto_rotation and reda
     );
     assert.equal(data.profile.rotation_profile, "auto");
     assert.equal(data.rotation.profile, "auto");
+    assert.equal(data.debug?.command, "infra-cli http-serve POST /v1/solve");
     assert.doesNotMatch(data.debug?.command ?? "", /100\.64\.0\.9|\/home\/secret|C:\\private/);
+
+    const cliTempResult = internalResult();
+    cliTempResult.command = "/tmp/solver/infra-cli serve < /tmp/req.jsonl";
+    const cliTempPublic = toPublicPlanData(
+      cliTempResult,
+      { layoutLabel: "243", sourceName: "示例" },
+      "request",
+      { includeDebug: true },
+    );
+    assert.equal(cliTempPublic.debug?.command, "infra-cli serve");
   } finally {
     if (previousDeploymentEnvironment === undefined) delete process.env.APP_DEPLOYMENT_ENV;
     else process.env.APP_DEPLOYMENT_ENV = previousDeploymentEnvironment;

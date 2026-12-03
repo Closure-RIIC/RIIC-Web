@@ -31,6 +31,8 @@ test("custom and explicit auto timings encode to compact keys and decode back", 
   assert.deepEqual(decodeRotationKey("auto_24_24"), { topology: "auto", shift_hours: [24, 24] });
   assert.deepEqual(decodeRotationKey("auto_16_8"), { topology: "auto", shift_hours: [16, 8] });
   assert.deepEqual(decodeRotationKey("auto_12.5_11.5"), { topology: "auto", shift_hours: [12.5, 11.5] });
+  assert.equal(encodeRotationKey({ topology: "auto", shift_hours: [1e-7, 24] }), "auto_0.0000001_24");
+  assert.deepEqual(decodeRotationKey("auto_0.0000001_24"), { topology: "auto", shift_hours: [1e-7, 24] });
 
   assert.equal(rotationShiftCountFromKey("custom_zb_16_8"), 2);
   assert.equal(rotationShiftCountFromKey("custom_abc_6_12_6"), 3);

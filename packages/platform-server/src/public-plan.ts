@@ -1,13 +1,23 @@
 import type {
   BaseBlueprint,
   MaaJson,
+  MaaOperatorSlot,
+  MaaPlan,
+  MaaRoom,
   PlanApiResponse,
   PublicPlanData,
   RotationJson,
+  Severity,
   UserProfile,
+  UserProfileAction,
+  UserProfileComboSnapshot,
+  UserProfileDomainMetric,
+  UserProfileRotationSnapshot,
+  UserProfileSummary,
 } from "@riic/arknights-domain/types";
 import type {
   ContractDailyTotals,
+  ContractFacilityKind,
   ContractMaaDrones,
   ContractMaaFiammetta,
   ContractMaaOperatorEntry,
@@ -20,6 +30,7 @@ import type {
   ManualDroneAccounting,
   ManualEvaluateResponse,
   ManualEvaluationWarning,
+  ManualOutputKind,
   ManualRoomEvaluation,
   ManualShiftDroneSummary,
   ManualShiftSummary,
@@ -32,9 +43,8 @@ import type {
   MoodTimelinePoint,
   MoodTimelineSegment,
 } from "@riic/contracts/solver-http";
-import { stripInternalFields } from "@riic/arknights-domain/internal-field-safety";
 import { sanitizeMaaJson } from "@riic/arknights-domain/maa-safety";
-import { DEFAULT_ROTATION_PROFILE, decodeRotationKey } from "@riic/arknights-domain/rotation-settings";
+import { DEFAULT_ROTATION_PROFILE, decodeRotationKey, isRotationProfile } from "@riic/arknights-domain/rotation-settings";
 import { isDebugToolsEnabled, PublicApiError } from "./api-contract.ts";
 import { normalizeRotationResult, rotationFallbackProfile } from "@riic/arknights-domain/rotation-result";
 import { parseTrainingAdviceReport } from "@riic/arknights-domain/training-advice-contract";
@@ -88,38 +98,286 @@ export function safeDisplayName(value: unknown, fallback: string, maxLength = 80
   return normalized || fallback;
 }
 
+function projectProfileSummary(value: unknown): UserProfileSummary {
+  const source = isObjectRecord(value) ? value : {};
+  const manufacturePoolReady = asFiniteNumber(source.manufacture_pool_ready);
+  const manuPoolReady = asFiniteNumber(source.manu_pool_ready);
+  return {
+    owned: asFiniteNumber(source.owned) ?? 0,
+    tier_up_owned: asFiniteNumber(source.tier_up_owned) ?? 0,
+    trade_pool_ready: asFiniteNumber(source.trade_pool_ready) ?? 0,
+    ...(manufacturePoolReady !== undefined ? { manufacture_pool_ready: manufacturePoolReady } : {}),
+    ...(manuPoolReady !== undefined ? { manu_pool_ready: manuPoolReady } : {}),
+  };
+}
+
+function projectComboSnapshot(value: unknown): UserProfileComboSnapshot {
+  const source = isObjectRecord(value) ? value : {};
+  const finalEfficiency = asFiniteNumber(source.final_efficiency);
+  const mechanicEquivalent = asFiniteNumber(source.mechanic_equivalent_efficiency);
+  const score = asFiniteNumber(source.score);
+  const tradePct = asFiniteNumber(source.trade_pct);
+  const goldPct = asFiniteNumber(source.gold_pct);
+  return {
+    operators: asStringArray(source.operators) ?? [],
+    ...(finalEfficiency !== undefined ? { final_efficiency: finalEfficiency } : {}),
+    ...(mechanicEquivalent !== undefined ? { mechanic_equivalent_efficiency: mechanicEquivalent } : {}),
+    ...(score !== undefined ? { score: score } : {}),
+    ...(tradePct !== undefined ? { trade_pct: tradePct } : {}),
+    ...(goldPct !== undefined ? { gold_pct: goldPct } : {}),
+  };
+}
+
+function projectProfileSeverity(value: unknown): Severity {
+  return value === "ok" || value === "warn" || value === "critical" ? value : "ok";
+}
+
+function projectProfileDomains(value: unknown): UserProfileDomainMetric[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter(isObjectRecord).map((domain): UserProfileDomainMetric => ({
+    id: asString(domain.id) ?? "",
+    label: safeDisplayName(domain.label, "效率指标", 120),
+    current: projectComboSnapshot(domain.current),
+    baseline: projectComboSnapshot(domain.baseline),
+    gap_ratio: asFiniteNumber(domain.gap_ratio) ?? 0,
+    severity: projectProfileSeverity(domain.severity),
+  }));
+}
+
+function projectProfileRotationSnapshot(value: unknown): UserProfileRotationSnapshot {
+  const source = isObjectRecord(value) ? value : {};
+  const dailyTradeEfficiency = asFiniteNumber(source.daily_trade_efficiency);
+  const dailyManufactureEfficiency = asFiniteNumber(source.daily_manufacture_efficiency);
+  const dailyPowerEfficiency = asFiniteNumber(source.daily_power_efficiency);
+  const dailyTrade = asFiniteNumber(source.daily_trade);
+  const dailyManu = asFiniteNumber(source.daily_manu);
+  const dailyPower = asFiniteNumber(source.daily_power);
+  return {
+    ...(dailyTradeEfficiency !== undefined ? { daily_trade_efficiency: dailyTradeEfficiency } : {}),
+    ...(dailyManufactureEfficiency !== undefined ? { daily_manufacture_efficiency: dailyManufactureEfficiency } : {}),
+    ...(dailyPowerEfficiency !== undefined ? { daily_power_efficiency: dailyPowerEfficiency } : {}),
+    ...(dailyTrade !== undefined ? { daily_trade: dailyTrade } : {}),
+    ...(dailyManu !== undefined ? { daily_manu: dailyManu } : {}),
+    ...(dailyPower !== undefined ? { daily_power: dailyPower } : {}),
+  };
+}
+
+function projectProfileActions(value: unknown): UserProfileAction[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter(isObjectRecord).map((action): UserProfileAction => {
+    const currentElite = asFiniteNumber(action.current_elite);
+    const tierUpRequirement = asString(action.tier_up_requirement);
+    return {
+      priority: asString(action.priority) ?? "",
+      kind: asString(action.kind) ?? "",
+      operator: asString(action.operator) ?? "",
+      domain_id: asString(action.domain_id) ?? "",
+      message: asString(action.message) ?? "",
+      ...(currentElite !== undefined ? { current_elite: currentElite } : {}),
+      ...(tierUpRequirement !== undefined ? { tier_up_requirement: tierUpRequirement } : {}),
+    };
+  });
+}
+
 function sanitizeProfile(
   profile: UserProfile,
   layoutLabel: string,
   sourceName: string,
   normalizedRotationProfile?: UserProfile["rotation_profile"],
 ): UserProfile {
-  const publicDomains = stripInternalFields(structuredClone(profile.domains));
+  const source: Record<string, unknown> = isObjectRecord(profile) ? (profile as unknown as Record<string, unknown>) : {};
+  const rotationProfile = normalizedRotationProfile
+    ?? (isRotationProfile(source.rotation_profile) ? source.rotation_profile : undefined);
   return {
-    ...stripInternalFields(structuredClone(profile)),
-    ...(normalizedRotationProfile ? { rotation_profile: normalizedRotationProfile } : {}),
+    schema_version: asFiniteNumber(source.schema_version) ?? 4,
+    ...(rotationProfile ? { rotation_profile: rotationProfile } : {}),
     layout_label: safeDisplayName(layoutLabel, "当前布局"),
     operbox_label: safeDisplayName(sourceName, "已导入的干员数据"),
     baseline_label: "产品推荐基准",
-    domains: publicDomains.map((domain) => ({
-      ...domain,
-      label: safeDisplayName(domain.label, "效率指标", 120),
-    })),
+    summary: projectProfileSummary(source.summary),
+    domains: projectProfileDomains(source.domains),
+    rotation: projectProfileRotationSnapshot(source.rotation),
+    baseline_rotation: projectProfileRotationSnapshot(source.baseline_rotation),
+    actions: projectProfileActions(source.actions),
+    flags: asStringArray(source.flags) ?? [],
+    narration_hints: asStringArray(source.narration_hints) ?? [],
   };
 }
 
-function sanitizePublicCommand(command: string | undefined): string | undefined {
-  if (typeof command !== "string") return undefined;
-  return command
-    .replace(/(?:https?|postgres(?:ql)?):\/\/\S+/gi, "[solver-backend]")
-    .replace(/[A-Za-z]:\\[^\s]+/g, "[path]")
-    .replace(/\/(?:home|root|srv|opt|var|usr|etc|mnt|Users|Project)[^\s]*/g, "[path]");
+function publicDebugCommandLabel(command: string | undefined): string {
+  if (
+    typeof command === "string"
+    && (command.includes("http-serve") || command.includes("http-solver") || command.includes("/v1/"))
+  ) {
+    return command.includes("/v1/jobs") ? "infra-cli http-serve POST /v1/jobs" : "infra-cli http-serve POST /v1/solve";
+  }
+  return "infra-cli serve";
+}
+
+function projectPublicMaaOperatorEntry(entry: unknown): string | MaaOperatorSlot | null | undefined {
+  if (entry === null) return null;
+  if (typeof entry === "string") return entry;
+  if (!isObjectRecord(entry)) return undefined;
+  const name = asString(entry.name);
+  const skill = asFiniteNumber(entry.skill);
+  if (name === undefined && skill === undefined) return undefined;
+  return {
+    ...(name !== undefined ? { name } : {}),
+    ...(skill !== undefined ? { skill } : {}),
+  };
+}
+
+function projectPublicMaaRoom(room: unknown): MaaRoom | null {
+  if (!isObjectRecord(room)) return null;
+  const operators: Array<string | MaaOperatorSlot | null> = Array.isArray(room.operators)
+    ? room.operators
+      .map(projectPublicMaaOperatorEntry)
+      .filter((entry): entry is string | MaaOperatorSlot | null => entry !== undefined)
+    : [];
+  const product = asString(room.product);
+  const skip = asBoolean(room.skip);
+  const sort = asBoolean(room.sort);
+  const autofill = asBoolean(room.autofill);
+  const candidates = asStringArray(room.candidates);
+  const useOperatorGroups = asBoolean(room.use_operator_groups);
+  return {
+    operators,
+    ...(product !== undefined ? { product } : {}),
+    ...(skip !== undefined ? { skip } : {}),
+    ...(sort !== undefined ? { sort } : {}),
+    ...(autofill !== undefined ? { autofill } : {}),
+    ...(candidates !== undefined ? { candidates } : {}),
+    ...(useOperatorGroups !== undefined ? { use_operator_groups: useOperatorGroups } : {}),
+  };
+}
+
+function projectPublicMaaRooms(rooms: unknown): MaaPlan["rooms"] {
+  if (!isObjectRecord(rooms)) return {};
+  const mapStandard = (value: unknown): MaaRoom[] | undefined => (
+    Array.isArray(value)
+      ? value.map(projectPublicMaaRoom).filter((item): item is MaaRoom => item !== null)
+      : undefined
+  );
+  const trading = mapStandard(rooms.trading);
+  const manufacture = mapStandard(rooms.manufacture);
+  const power = mapStandard(rooms.power);
+  const control = mapStandard(rooms.control);
+  const dormitory = mapStandard(rooms.dormitory);
+  const meeting = mapStandard(rooms.meeting);
+  const hire = mapStandard(rooms.hire);
+  const processing = mapStandard(rooms.processing);
+  const recycle = mapStandard(rooms.recycle);
+  const training = Array.isArray(rooms.training)
+    ? rooms.training
+      .filter(isObjectRecord)
+      .map((slot) => {
+        const operatorsA = asStringArray(slot.operatorsA);
+        const operatorsB = asStringArray(slot.operatorsB);
+        const skip = asBoolean(slot.skip);
+        return {
+          ...(operatorsA !== undefined ? { operatorsA } : {}),
+          ...(operatorsB !== undefined ? { operatorsB } : {}),
+          ...(skip !== undefined ? { skip } : {}),
+        };
+      })
+    : undefined;
+  return {
+    ...(trading !== undefined ? { trading } : {}),
+    ...(manufacture !== undefined ? { manufacture } : {}),
+    ...(power !== undefined ? { power } : {}),
+    ...(control !== undefined ? { control } : {}),
+    ...(dormitory !== undefined ? { dormitory } : {}),
+    ...(meeting !== undefined ? { meeting } : {}),
+    ...(hire !== undefined ? { hire } : {}),
+    ...(processing !== undefined ? { processing } : {}),
+    ...(recycle !== undefined ? { recycle } : {}),
+    ...(training !== undefined ? { training } : {}),
+  };
+}
+
+function projectPublicMaaPlan(plan: unknown): MaaPlan | null {
+  if (!isObjectRecord(plan)) return null;
+  const description = asString(plan.description);
+  const descriptionPost = asString(plan.description_post);
+  const period = projectContractMaaPeriod(plan.period);
+  const duration = asFiniteNumber(plan.duration);
+  const groups = projectContractMaaGroups(plan.groups);
+  const rawFiammetta = isObjectRecord(plan.Fiammetta) ? plan.Fiammetta : undefined;
+  let fiammetta: MaaPlan["Fiammetta"] | undefined;
+  if (rawFiammetta) {
+    const targetStr = asString(rawFiammetta.target);
+    const targetArr = asStringArray(rawFiammetta.target);
+    const order = rawFiammetta.order === "pre" || rawFiammetta.order === "post" ? rawFiammetta.order : undefined;
+    fiammetta = {
+      enable: Boolean(rawFiammetta.enable),
+      ...(targetStr !== undefined ? { target: targetStr } : targetArr !== undefined ? { target: targetArr } : {}),
+      ...(order !== undefined ? { order } : {}),
+    };
+  }
+  const rawDrones = isObjectRecord(plan.drones) ? plan.drones : undefined;
+  let drones: MaaPlan["drones"] | undefined;
+  if (
+    rawDrones
+    && (rawDrones.room === "trading" || rawDrones.room === "manufacture")
+    && asFiniteNumber(rawDrones.index) !== undefined
+    && (rawDrones.order === "pre" || rawDrones.order === "post")
+  ) {
+    const enable = asBoolean(rawDrones.enable);
+    const rule = asString(rawDrones.rule);
+    drones = {
+      ...(enable !== undefined ? { enable } : {}),
+      room: rawDrones.room,
+      index: asFiniteNumber(rawDrones.index)!,
+      ...(rule !== undefined ? { rule } : {}),
+      order: rawDrones.order,
+    };
+  }
+  return {
+    name: asString(plan.name) ?? "",
+    ...(description !== undefined ? { description } : {}),
+    ...(descriptionPost !== undefined ? { description_post: descriptionPost } : {}),
+    ...(period !== undefined ? { period } : {}),
+    ...(duration !== undefined ? { duration } : {}),
+    ...(groups !== undefined ? { groups } : {}),
+    rooms: projectPublicMaaRooms(plan.rooms),
+    ...(fiammetta !== undefined ? { Fiammetta: fiammetta } : {}),
+    ...(drones !== undefined ? { drones } : {}),
+  };
 }
 
 function sanitizeMaa(maa: MaaJson, layoutLabel: string): MaaJson {
+  const sanitized = sanitizeMaaJson(maa);
+  const source: Record<string, unknown> = isObjectRecord(sanitized) ? (sanitized as unknown as Record<string, unknown>) : {};
+  const author = asString(source.author);
+  const id = asString(source.id) ?? asFiniteNumber(source.id);
+  const description = asString(source.description);
+  const planTimes = asString(source.planTimes) ?? asFiniteNumber(source.planTimes);
+  const rawScheduleType = isObjectRecord(source.scheduleType) ? source.scheduleType : undefined;
+  let scheduleType: MaaJson["scheduleType"] | undefined;
+  if (rawScheduleType && asFiniteNumber(rawScheduleType.planTimes) !== undefined) {
+    const trading = asFiniteNumber(rawScheduleType.trading);
+    const manufacture = asFiniteNumber(rawScheduleType.manufacture);
+    const power = asFiniteNumber(rawScheduleType.power);
+    const dormitory = asFiniteNumber(rawScheduleType.dormitory);
+    scheduleType = {
+      planTimes: asFiniteNumber(rawScheduleType.planTimes)!,
+      ...(trading !== undefined ? { trading } : {}),
+      ...(manufacture !== undefined ? { manufacture } : {}),
+      ...(power !== undefined ? { power } : {}),
+      ...(dormitory !== undefined ? { dormitory } : {}),
+    };
+  }
+  const plans = Array.isArray(source.plans)
+    ? source.plans.map(projectPublicMaaPlan).filter((plan): plan is MaaPlan => plan !== null)
+    : [];
   return {
-    ...sanitizeMaaJson(maa),
+    ...(author !== undefined ? { author } : {}),
+    ...(id !== undefined ? { id } : {}),
     title: `可露希尔基建终端 · ${safeDisplayName(layoutLabel, "当前布局")}`,
+    ...(description !== undefined ? { description } : {}),
+    ...(planTimes !== undefined ? { planTimes } : {}),
+    plans,
+    ...(scheduleType !== undefined ? { scheduleType } : {}),
   };
 }
 
@@ -132,7 +390,7 @@ function sanitizePublicDebugSummary(
   const exitCode = asFiniteNumber(bundle?.exitCode ?? result.exitCode);
   return {
     diagnosticId: result.runId ?? requestId,
-    command: sanitizePublicCommand(result.command),
+    command: publicDebugCommandLabel(result.command),
     summary: {
       version: asString(bundle?.version) ?? "beta-test-bundle-v2-next-serve",
       ...(asString(bundle?.startedAt ?? result.startedAt) !== undefined
@@ -257,91 +515,140 @@ function projectStringArrayRecord(value: Record<string, string[]> | undefined): 
 }
 
 function projectDailyTotals(daily: ContractDailyTotals): ContractDailyTotals {
+  const prod = isObjectRecord(daily.production) ? daily.production : ({} as Record<string, unknown>);
+  const eqGold = asFiniteNumber(prod.equivalent_gold);
+  const droneProd = isObjectRecord(daily.drone_production) ? daily.drone_production : undefined;
   return {
-    manufacture: daily.manufacture,
-    power: daily.power,
-    trade: daily.trade,
+    manufacture: asFiniteNumber(daily.manufacture) ?? 0,
+    power: asFiniteNumber(daily.power) ?? 0,
+    trade: asFiniteNumber(daily.trade) ?? 0,
     production: {
-      battle_records: daily.production.battle_records,
-      lmd: daily.production.lmd,
-      originium_shards: daily.production.originium_shards,
-      orundum: daily.production.orundum,
-      pure_gold: daily.production.pure_gold,
-      ...(typeof daily.production.equivalent_gold === "number" && Number.isFinite(daily.production.equivalent_gold)
-        ? { equivalent_gold: daily.production.equivalent_gold }
-        : {}),
+      battle_records: asFiniteNumber(prod.battle_records) ?? 0,
+      lmd: asFiniteNumber(prod.lmd) ?? 0,
+      originium_shards: asFiniteNumber(prod.originium_shards) ?? 0,
+      orundum: asFiniteNumber(prod.orundum) ?? 0,
+      pure_gold: asFiniteNumber(prod.pure_gold) ?? 0,
+      ...(eqGold !== undefined ? { equivalent_gold: eqGold } : {}),
     },
-    ...(daily.drone_production
+    ...(droneProd
       ? {
           drone_production: {
-            battle_records: daily.drone_production.battle_records,
-            lmd: daily.drone_production.lmd,
-            pure_gold: daily.drone_production.pure_gold,
+            battle_records: asFiniteNumber(droneProd.battle_records) ?? 0,
+            lmd: asFiniteNumber(droneProd.lmd) ?? 0,
+            pure_gold: asFiniteNumber(droneProd.pure_gold) ?? 0,
           },
         }
       : {}),
   };
 }
 
+const FACILITY_KINDS = new Set<ContractFacilityKind>([
+  "control_center",
+  "trade_post",
+  "factory",
+  "power_plant",
+  "dormitory",
+  "office",
+  "meeting_room",
+  "training_room",
+  "workshop",
+  "recycle",
+]);
+
+const MANUAL_OUTPUT_KINDS = new Set<ManualOutputKind>([
+  "lmd",
+  "pure_gold",
+  "battle_records",
+  "originium_shards",
+  "power",
+]);
+
+function asFacilityKind(value: unknown): ContractFacilityKind | undefined {
+  return typeof value === "string" && FACILITY_KINDS.has(value as ContractFacilityKind)
+    ? (value as ContractFacilityKind)
+    : undefined;
+}
+
+function asManualOutputKind(value: unknown): ManualOutputKind | undefined {
+  return typeof value === "string" && MANUAL_OUTPUT_KINDS.has(value as ManualOutputKind)
+    ? (value as ManualOutputKind)
+    : undefined;
+}
+
 function projectDroneAccounting(accounting: ManualDroneAccounting): ManualDroneAccounting {
   return {
-    per_shift: accounting.per_shift.map((item): ManualShiftDroneSummary => ({
-      battle_records_per_day: item.battle_records_per_day,
-      lmd_per_day: item.lmd_per_day,
-      pure_gold_per_day: item.pure_gold_per_day,
-      shift_index: item.shift_index,
-      ...(item.target_facility !== undefined ? { target_facility: item.target_facility } : {}),
-      ...(item.target_room_id !== undefined ? { target_room_id: item.target_room_id } : {}),
-    })),
-    total_battle_records_per_day: accounting.total_battle_records_per_day,
-    total_lmd_per_day: accounting.total_lmd_per_day,
-    total_pure_gold_per_day: accounting.total_pure_gold_per_day,
+    per_shift: Array.isArray(accounting.per_shift)
+      ? accounting.per_shift
+        .filter(isObjectRecord)
+        .map((item): ManualShiftDroneSummary => {
+          const targetFacility = asFacilityKind(item.target_facility);
+          const targetRoomId = asString(item.target_room_id);
+          return {
+            battle_records_per_day: asFiniteNumber(item.battle_records_per_day) ?? 0,
+            lmd_per_day: asFiniteNumber(item.lmd_per_day) ?? 0,
+            pure_gold_per_day: asFiniteNumber(item.pure_gold_per_day) ?? 0,
+            shift_index: asFiniteNumber(item.shift_index) ?? 0,
+            ...(targetFacility !== undefined ? { target_facility: targetFacility } : item.target_facility === null ? { target_facility: null } : {}),
+            ...(targetRoomId !== undefined ? { target_room_id: targetRoomId } : item.target_room_id === null ? { target_room_id: null } : {}),
+          };
+        })
+      : [],
+    total_battle_records_per_day: asFiniteNumber(accounting.total_battle_records_per_day) ?? 0,
+    total_lmd_per_day: asFiniteNumber(accounting.total_lmd_per_day) ?? 0,
+    total_pure_gold_per_day: asFiniteNumber(accounting.total_pure_gold_per_day) ?? 0,
   };
 }
 
 function projectRoomEvaluation(room: ManualRoomEvaluation): ManualRoomEvaluation {
+  const dailyOutput = asFiniteNumber(room.daily_output);
+  const goldOutputMultiplier = asFiniteNumber(room.gold_output_multiplier);
+  const outputKind = asManualOutputKind(room.output_kind);
+  const ruleId = asString(room.rule_id);
+  const tradeEquivalentEfficiency = asFiniteNumber(room.trade_equivalent_efficiency);
   return {
-    base_efficiency: room.base_efficiency,
-    ...(room.daily_output !== undefined ? { daily_output: room.daily_output } : {}),
-    facility: room.facility,
-    final_efficiency: room.final_efficiency,
-    global_efficiency: room.global_efficiency,
-    gold_equivalent_efficiency: room.gold_equivalent_efficiency,
-    ...(room.gold_output_multiplier !== undefined ? { gold_output_multiplier: room.gold_output_multiplier } : {}),
-    members: room.members.filter((member): member is string => typeof member === "string"),
-    order_multiplier: room.order_multiplier,
-    ...(room.output_kind !== undefined ? { output_kind: room.output_kind } : {}),
-    room_id: room.room_id,
-    ...(room.rule_id !== undefined ? { rule_id: room.rule_id } : {}),
-    skill_efficiency: room.skill_efficiency,
-    total_efficiency: room.total_efficiency,
-    ...(room.trade_equivalent_efficiency !== undefined ? { trade_equivalent_efficiency: room.trade_equivalent_efficiency } : {}),
+    base_efficiency: asFiniteNumber(room.base_efficiency) ?? 0,
+    ...(dailyOutput !== undefined ? { daily_output: dailyOutput } : room.daily_output === null ? { daily_output: null } : {}),
+    facility: asFacilityKind(room.facility) ?? "control_center",
+    final_efficiency: asFiniteNumber(room.final_efficiency) ?? 0,
+    global_efficiency: asFiniteNumber(room.global_efficiency) ?? 0,
+    gold_equivalent_efficiency: asFiniteNumber(room.gold_equivalent_efficiency) ?? 0,
+    ...(goldOutputMultiplier !== undefined ? { gold_output_multiplier: goldOutputMultiplier } : room.gold_output_multiplier === null ? { gold_output_multiplier: null } : {}),
+    members: Array.isArray(room.members) ? room.members.filter((member): member is string => typeof member === "string") : [],
+    order_multiplier: asFiniteNumber(room.order_multiplier) ?? 0,
+    ...(outputKind !== undefined ? { output_kind: outputKind } : room.output_kind === null ? { output_kind: null } : {}),
+    room_id: asString(room.room_id) ?? "",
+    ...(ruleId !== undefined ? { rule_id: ruleId } : room.rule_id === null ? { rule_id: null } : {}),
+    skill_efficiency: asFiniteNumber(room.skill_efficiency) ?? 0,
+    total_efficiency: asFiniteNumber(room.total_efficiency) ?? 0,
+    ...(tradeEquivalentEfficiency !== undefined ? { trade_equivalent_efficiency: tradeEquivalentEfficiency } : room.trade_equivalent_efficiency === null ? { trade_equivalent_efficiency: null } : {}),
   };
 }
 
 function projectManualShiftSummary(shift: ManualShiftSummary): ManualShiftSummary {
   return {
-    duration_hours: shift.duration_hours,
-    index: shift.index,
-    manufacture_efficiency: shift.manufacture_efficiency,
-    power_efficiency: shift.power_efficiency,
-    trade_efficiency: shift.trade_efficiency,
-    weighted_manufacture: shift.weighted_manufacture,
-    weighted_power: shift.weighted_power,
-    weighted_trade: shift.weighted_trade,
+    duration_hours: asFiniteNumber(shift.duration_hours) ?? 0,
+    index: asFiniteNumber(shift.index) ?? 0,
+    manufacture_efficiency: asFiniteNumber(shift.manufacture_efficiency) ?? 0,
+    power_efficiency: asFiniteNumber(shift.power_efficiency) ?? 0,
+    trade_efficiency: asFiniteNumber(shift.trade_efficiency) ?? 0,
+    weighted_manufacture: asFiniteNumber(shift.weighted_manufacture) ?? 0,
+    weighted_power: asFiniteNumber(shift.weighted_power) ?? 0,
+    weighted_trade: asFiniteNumber(shift.weighted_trade) ?? 0,
   };
 }
 
 function projectManualWarning(warning: ManualEvaluationWarning): ManualEvaluationWarning {
+  const operator = asString(warning.operator);
+  const operators = asStringArray(warning.operators);
+  const roomId = asString(warning.room_id);
+  const shiftIndex = asFiniteNumber(warning.shift_index);
   return {
-    code: warning.code,
-    message: warning.message,
-    ...(warning.operator !== undefined ? { operator: warning.operator } : {}),
-    ...(Array.isArray(warning.operators)
-      ? { operators: warning.operators.filter((op): op is string => typeof op === "string") }
-      : {}),
-    ...(warning.room_id !== undefined ? { room_id: warning.room_id } : {}),
-    ...(warning.shift_index !== undefined ? { shift_index: warning.shift_index } : {}),
+    code: asString(warning.code) ?? "",
+    message: asString(warning.message) ?? "",
+    ...(operator !== undefined ? { operator } : warning.operator === null ? { operator: null } : {}),
+    ...(operators !== undefined ? { operators } : {}),
+    ...(roomId !== undefined ? { room_id: roomId } : warning.room_id === null ? { room_id: null } : {}),
+    ...(shiftIndex !== undefined ? { shift_index: shiftIndex } : warning.shift_index === null ? { shift_index: null } : {}),
   };
 }
 

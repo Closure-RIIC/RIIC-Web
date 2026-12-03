@@ -262,6 +262,7 @@ export async function POST(request: Request) {
               : null;
             const hitStatus = await commitPlanCacheHitBestEffort({
               cacheKeyHmac: cache.keyHmac,
+              expectedCacheVersion: cache.cacheVersion,
               diagnosticId: cache.result.diagnosticId,
               cacheReferenceUserId,
               runRecord: {
@@ -281,6 +282,9 @@ export async function POST(request: Request) {
             if (hitStatus === "cache_invalidated") {
               // Parent cache row was evicted/replaced before publish: re-resolve or fall back to solver.
               continue;
+            }
+            if (hitStatus !== "committed") {
+              throw new PublicApiError("AIC-PLAN-3001", { message: "排班缓存暂不可用，请稍后重试。" });
             }
             return successResponse(cache.result, requestId);
           }

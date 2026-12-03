@@ -422,6 +422,28 @@ test("assertCompleteSolverOutput strictly checks positive numeric shift duration
     elapsed_ms: 1,
   };
   assert.doesNotThrow(() => assertValidManualEvaluateResponse(validManual, "efficiency"));
+  assert.throws(
+    () =>
+      assertValidManualEvaluateResponse({
+        ...validManual,
+        daily: {
+          ...validManual.daily,
+          drone_production: { lmd: { leaked: "secret" }, pure_gold: 0, battle_records: 0 },
+        },
+      }),
+    /daily summary is invalid/,
+  );
+  assert.throws(
+    () =>
+      assertValidManualEvaluateResponse({
+        ...validManual,
+        daily: {
+          ...validManual.daily,
+          production: { ...validManual.daily.production, equivalent_gold: "bad" },
+        },
+      }),
+    /daily summary is invalid/,
+  );
   assert.throws(() => assertValidManualEvaluateResponse(validManual, "schedule"), /does not match requested mode/);
   assert.throws(
     () =>

@@ -198,6 +198,7 @@ export async function POST(request: Request) {
           : null;
         const hitStatus = await commitPlanCacheHitBestEffort({
           cacheKeyHmac: cache.keyHmac,
+          expectedCacheVersion: cache.cacheVersion,
           diagnosticId: cache.result.diagnosticId,
           cacheReferenceUserId,
           runRecord: {
@@ -223,6 +224,12 @@ export async function POST(request: Request) {
         });
         if (hitStatus === "cache_invalidated") {
           continue;
+        }
+        if (hitStatus !== "committed") {
+          if (session?.user?.id && isPlanTaskQueueEnabled()) {
+            break;
+          }
+          throw new PublicApiError("AIC-PLAN-3001", { message: "排班缓存暂不可用，请稍后重试。" });
         }
         return successResponse({ status: "done", result: cache.result }, requestId);
       }

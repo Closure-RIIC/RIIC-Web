@@ -103,4 +103,17 @@ test("separates readable output-only generic profiles from submittable solver in
   assert.equal(isRotationTiming("auto"), true);
   assert.equal(isRotationTiming({ topology: "main_backup", shift_hours: [12.5, 11.5] }), true);
   assert.equal(decodeSubmittableRotationKey("custom_zb_12.5_11.5") !== null, true);
+
+  assert.equal(isRotationTiming({ topology: "auto", shift_hours: [1e-7, 24] }), false);
+  assert.equal(isRotationTiming({ topology: "main_backup", shift_hours: [1e-7, 24] }), false);
+  assert.equal(isRotationTiming({ topology: "auto", shift_hours: [1e-6, 24] }), true);
+  for (const timing of [
+    { topology: "auto", shift_hours: [1e-6, 24] },
+    { topology: "auto", shift_hours: [0.25, 23.75] },
+    { topology: "main_backup", shift_hours: [12.5, 11.5] },
+    { topology: "abc", shift_hours: [8.25, 7.5, 8.25] },
+  ] as const) {
+    assert.equal(isRotationTiming(timing), true);
+    assert.deepEqual(decodeSubmittableRotationKey(encodeRotationKey(timing)), timing);
+  }
 });

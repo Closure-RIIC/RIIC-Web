@@ -955,3 +955,76 @@ test("stale cache hit detected at finalizeAttempt falls through to fresh resolve
   assert.equal(runPlanCalled, 1);
   assert.ok(calls.includes("solver-finished"));
 });
+
+test("failure finalizeAttempt error reconciling as committed_failed preserves and promotes staged artifacts", async () => {
+  const promoted = [];
+  const enqueued = [];
+  const discarded = [];
+  const { dependencies } = executionHarness({
+    runPlan: async (_input, options) => ({
+      success: false,
+      runId: options.runId,
+      durationMs: 12,
+      solverDurationMs: 10,
+      error: "solver failed",
+      runPath: `/tmp/staged/${options.runId}`,
+      artifactEnvelopePath: `/tmp/staged/${options.runId}/run-envelope.json`,
+      solver: {
+        protocol_version: 1,
+        plan_schema_version: 7,
+        solver_executable_sha256: "c".repeat(64),
+        data_fingerprint: "d".repeat(64),
+        observed_at: "2026-09-02T00:00:00.000Z",
+      },
+    }),
+    finalizeAttempt: async () => {
+      throw new Error("connection lost after COMMIT");
+    },
+    reconcileAttemptOutcome: async () => "committed_failed",
+    promoteStagedArtifact: async (input) => {
+      promoted.push(input.runId);
+    },
+    enqueueArtifact: (result) => {
+      enqueued.push(result.runId);
+    },
+    discardStagedArtifact: async (input) => {
+      discarded.push(input.diagnosticId);
+    },
+  });
+
+  assert.equal(await executePlanTask(claimedTask("eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"), 0, dependencies), null);
+  assert.equal(discarded.length, 0);
+  assert.equal(promoted.length, 1);
+  assert.equal(enqueued.length, 1);
+});
+
+test("lease renewal timeout uses monotonic clock and aborts even if Date.now moves backwards", async (context) => {
+  let fakeWallClock = 1_000_000;
+  context.mock.method(Date, "now", () => {
+    fakeWallClock -= 10_000;
+    return fakeWallClock;
+  });
+  let aborted = false;
+  const { dependencies } = executionHarness({
+    leaseTtlMs: 90,
+    leaseRenewIntervalMs: 15,
+    leaseRenewSafetyMarginMs: 30,
+    renewLease: async () => {
+      throw new Error("transient pg timeout");
+    },
+    runPlan: async (_input, options) =>
+      new Promise((_resolve, reject) => {
+        options.signal?.addEventListener(
+          "abort",
+          () => {
+            aborted = true;
+            reject(new Error("aborted via monotonic clock"));
+          },
+          { once: true },
+        );
+      }),
+  });
+
+  await assert.doesNotReject(() => executePlanTask(claimedTask("ffffffff-ffff-4fff-8fff-ffffffffffff"), 0, dependencies));
+  assert.equal(aborted, true);
+});

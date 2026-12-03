@@ -910,6 +910,78 @@ test("HTTP execution binds solver identity from response headers, bypasses cache
     assert.equal(bypass.success, true);
     assert.equal(bypass.solver, undefined);
 
+    process.env.INFRA_CLI_EXPECTED_SHA256 = "a".repeat(64);
+    scenario = "empty_fingerprint_header";
+    // Missing x-solver-executable-sha256 header when INFRA_CLI_EXPECTED_SHA256 is set must fail closed.
+    const serverMissingExecSha = createServer(async (req, res) => {
+      const method = req.method ?? "GET";
+      const url = req.url ?? "/";
+      if (method === "GET" && url === "/healthz") {
+        return sendJson(res, 200, { ok: true, data_fingerprint: "fp-caps", solver_executable_sha256: "a".repeat(64) });
+      }
+      if (method === "GET" && url === "/v1/capabilities") {
+        return sendJson(res, 200, {
+          protocol_version: 1,
+          solver_executable_sha256: "a".repeat(64),
+          data_fingerprint: "fp-caps",
+          supported_plan_schema_versions: [7],
+        });
+      }
+      if (method === "POST" && url === "/v1/solve") {
+        await readJsonBody(req);
+        res.writeHead(200, { "content-type": "application/json", "x-solver-data-fingerprint": "fp-exec" });
+        res.end(JSON.stringify(validSolveResponse({ rotationMode: "timed", shiftHours: [24, 24] })));
+        return;
+      }
+      if (method === "POST" && url === "/v1/jobs") {
+        await readJsonBody(req);
+        return sendJson(res, 202, {
+          job_id: "job-000000000099-1",
+          client_job_key: "task:missing-sha:attempt:1",
+          task_id: "missing-sha",
+          attempt: 1,
+          status: "pending",
+        });
+      }
+      if (method === "GET" && url === "/v1/jobs/job-000000000099-1") {
+        res.writeHead(200, { "content-type": "application/json", "x-solver-data-fingerprint": "fp-exec" });
+        res.end(JSON.stringify({
+          job_id: "job-000000000099-1",
+          client_job_key: "task:missing-sha:attempt:1",
+          task_id: "missing-sha",
+          attempt: 1,
+          status: "succeeded",
+          elapsed_ms: 5,
+          result: validSolveResponse({ rotationMode: "timed", shiftHours: [24, 24] }),
+        }));
+        return;
+      }
+      return sendJson(res, 404, { code: "NOT_FOUND", message: "not found", retryable: false });
+    });
+    await new Promise<void>((resolve) => serverMissingExecSha.listen(0, "127.0.0.1", resolve));
+    const missingShaAddr = serverMissingExecSha.address();
+    assert.ok(missingShaAddr && typeof missingShaAddr !== "string");
+    process.env.INFRA_SOLVER_URL = `http://127.0.0.1:${missingShaAddr.port}`;
+    try {
+      await assert.rejects(
+        () => infra.runPlan({ layout, operbox, sourceName: "missing-exec-sha-sync", rotation: "main_backup_24_24" }),
+        (error: unknown) => error instanceof Error && "code" in error && (error as { code?: unknown }).code === "AIC-PLAN-3001",
+      );
+      await assert.rejects(
+        () =>
+          infra.runPlan(
+            { layout, operbox, sourceName: "missing-exec-sha-job", rotation: "main_backup_24_24" },
+            { clientJobKey: "task:missing-sha:attempt:1" },
+          ),
+        (error: unknown) => error instanceof Error && "code" in error && (error as { code?: unknown }).code === "AIC-PLAN-3001",
+      );
+    } finally {
+      process.env.INFRA_SOLVER_URL = baseUrl;
+      delete process.env.INFRA_CLI_EXPECTED_SHA256;
+      serverMissingExecSha.closeAllConnections?.();
+      await new Promise<void>((resolve) => serverMissingExecSha.close(() => resolve()));
+    }
+
     scenario = "schema_v6";
     const schemaV6Run = await infra.runPlan({ layout, operbox, sourceName: "schema-v6", rotation: "main_backup_24_24" });
     assert.equal(schemaV6Run.success, false);

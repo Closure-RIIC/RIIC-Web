@@ -149,7 +149,7 @@ export async function executePlanTask(
   const defaultSafetyMargin = Math.min(Math.max(2_000, dependencies.leaseRenewIntervalMs), Math.floor(leaseTtlMs / 2));
   const safetyMarginMs = Math.max(50, dependencies.leaseRenewSafetyMarginMs ?? defaultSafetyMargin);
   const maxUnconfirmedLeaseMs = Math.max(50, leaseTtlMs - safetyMarginMs);
-  let lastLeaseConfirmedAt = Date.now();
+  let lastLeaseConfirmedAt = performance.now();
 
   const stopRenewLoop = () => {
     if (renewTimer) {
@@ -174,13 +174,13 @@ export async function executePlanTask(
 
   renewTimer = setInterval(() => {
     if (leaseLost || committedOrAbandoned) return;
-    if (Date.now() - lastLeaseConfirmedAt >= maxUnconfirmedLeaseMs) {
+    if (performance.now() - lastLeaseConfirmedAt >= maxUnconfirmedLeaseMs) {
       triggerLeaseLoss();
       return;
     }
     if (renewalInFlight) return;
     renewalInFlight = true;
-    const attemptStartedAt = Date.now();
+    const attemptStartedAt = performance.now();
     void dependencies.renewLease({ id, leaseOwner, attempts })
       .then((res) => {
         if (res.renewed) {
@@ -190,7 +190,7 @@ export async function executePlanTask(
         if (!committedOrAbandoned) triggerLeaseLoss();
       })
       .catch((renewError) => {
-        const unconfirmedMs = Date.now() - lastLeaseConfirmedAt;
+        const unconfirmedMs = Math.round(performance.now() - lastLeaseConfirmedAt);
         console.error(JSON.stringify({
           level: "error",
           event: "plan_task_lease_renew_failed",
@@ -279,6 +279,7 @@ export async function executePlanTask(
             cacheAction: {
               kind: "hit",
               cacheKeyHmac: cache.keyHmac,
+              expectedCacheVersion: cache.cacheVersion,
               diagnosticId: cache.result.diagnosticId,
               cacheReferenceUserId: payload.cacheReferenceUserId,
             },
@@ -466,6 +467,25 @@ export async function executePlanTask(
         dependencies.enqueueArtifact(result);
         return solverDurationMs === null ? null : Math.max(1, solverDurationMs);
       }
+      if (reconciled === "committed_failed") {
+        committedOrAbandoned = true;
+        stopRenewLoop();
+        if (lease) {
+          await dependencies.releaseCacheLease(lease).catch(() => undefined);
+          lease = null;
+        }
+        await dependencies.promoteStagedArtifact(result).catch((promoteError) => {
+          console.error(JSON.stringify({
+            level: "error",
+            event: "plan_artifact_promote_failed",
+            taskId: id,
+            diagnosticId,
+            message: diagnosticText(promoteError instanceof Error ? promoteError.message : String(promoteError)),
+          }));
+        });
+        dependencies.enqueueArtifact(result);
+        return null;
+      }
       if (reconciled === "unknown") {
         committedOrAbandoned = true;
         stopRenewLoop();
@@ -596,6 +616,17 @@ export async function executePlanTask(
       stopRenewLoop();
       if (reconciled === "not_committed") {
         await dependencies.discardStagedArtifact({ diagnosticId, runPath: artifactResult?.runPath }).catch(() => undefined);
+      } else if ((reconciled === "committed_failed" || reconciled === "committed_done") && artifactResult) {
+        await dependencies.promoteStagedArtifact(artifactResult).catch((promoteError) => {
+          console.error(JSON.stringify({
+            level: "error",
+            event: "plan_artifact_promote_failed",
+            taskId: id,
+            diagnosticId,
+            message: diagnosticText(promoteError instanceof Error ? promoteError.message : String(promoteError)),
+          }));
+        });
+        dependencies.enqueueArtifact(artifactResult);
       }
       console.error(JSON.stringify({
         level: "error",

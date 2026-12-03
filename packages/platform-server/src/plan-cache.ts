@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 import { and, eq, gt, inArray, isNull, lte, or, sql } from "drizzle-orm";
 
@@ -41,9 +41,45 @@ type CacheLease = {
   rotation: string;
   expectedSolver?: PlanCacheSolverBinding;
 };
-type CacheHit = { kind: "hit"; keyHmac: string; result: PublicPlanData; lookupDurationMs: number };
+type CacheHit = {
+  kind: "hit";
+  keyHmac: string;
+  cacheVersion: string;
+  result: PublicPlanData;
+  lookupDurationMs: number;
+};
 type CacheBypass = { kind: "bypass" };
 export type PlanCacheResolution = CacheLease | CacheHit | CacheBypass;
+
+function canonicalCacheValue(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalCacheValue).join(",")}]`;
+  if (value && typeof value === "object") {
+    return `{${Object.entries(value as Record<string, unknown>)
+      .sort(([left], [right]) => left.localeCompare(right))
+      .map(([key, child]) => `${JSON.stringify(key)}:${canonicalCacheValue(child)}`)
+      .join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+
+export function computePlanCacheVersion(row: {
+  createdAt: Date | string;
+  solverExecutableSha256: string;
+  protocolVersion: number;
+  planSchemaVersion: number;
+  publicResult: unknown;
+}): string {
+  const createdIso = row.createdAt instanceof Date ? row.createdAt.toISOString() : String(row.createdAt);
+  return createHash("sha256")
+    .update(canonicalCacheValue({
+      createdAt: createdIso,
+      solverExecutableSha256: row.solverExecutableSha256,
+      protocolVersion: row.protocolVersion,
+      planSchemaVersion: row.planSchemaVersion,
+      publicResult: row.publicResult,
+    }))
+    .digest("hex");
+}
 
 function dbClockNow() {
   return sql`clock_timestamp()`;
@@ -60,7 +96,7 @@ export function hasCompleteCacheSolverIdentity(
   solver_executable_sha256: string;
   protocol_version: number;
   plan_schema_version: number;
-  data_fingerprint?: string | null;
+  data_fingerprint: string;
 } {
   if (!solver) return false;
   if (typeof solver.solver_executable_sha256 !== "string" || !/^[0-9a-f]{64}$/.test(solver.solver_executable_sha256)) {
@@ -72,11 +108,7 @@ export function hasCompleteCacheSolverIdentity(
   if (typeof solver.plan_schema_version !== "number" || !Number.isInteger(solver.plan_schema_version)) {
     return false;
   }
-  if (
-    solver.data_fingerprint !== undefined
-    && solver.data_fingerprint !== null
-    && solver.data_fingerprint.trim().length === 0
-  ) {
+  if (typeof solver.data_fingerprint !== "string" || solver.data_fingerprint.trim().length === 0) {
     return false;
   }
   return true;
@@ -88,11 +120,12 @@ export function doesSolverMatchCacheLease(
 ): boolean {
   if (!hasCompleteCacheSolverIdentity(actualSolver)) return false;
   if (!lease.expectedSolver) return true;
+  if (lease.expectedSolver.dataFingerprint.trim().length === 0) return false;
   return (
     actualSolver.solver_executable_sha256 === lease.expectedSolver.solverExecutableSha256
     && actualSolver.protocol_version === lease.expectedSolver.protocolVersion
     && actualSolver.plan_schema_version === lease.expectedSolver.planSchemaVersion
-    && (actualSolver.data_fingerprint ?? "") === lease.expectedSolver.dataFingerprint
+    && actualSolver.data_fingerprint.trim() === lease.expectedSolver.dataFingerprint.trim()
   );
 }
 
@@ -103,7 +136,17 @@ export function createPlanCacheKey(input: PlanCacheKeyInput): string | null {
   const sha = input.solver.solver_executable_sha256;
   const protocol = input.solver.protocol_version;
   const schema = input.solver.plan_schema_version;
-  if (!sha || typeof protocol !== "number" || !Number.isInteger(protocol) || typeof schema !== "number" || !Number.isInteger(schema)) return null;
+  const dataFingerprint = (input.dataFingerprint ?? input.solver.data_fingerprint ?? "").trim();
+  if (
+    !sha
+    || typeof protocol !== "number"
+    || !Number.isInteger(protocol)
+    || typeof schema !== "number"
+    || !Number.isInteger(schema)
+    || dataFingerprint.length === 0
+  ) {
+    return null;
+  }
   return stablePlanCacheHmac(planCacheHmacKey(), {
     layout: input.layout,
     operbox: normalizeSolverOperbox(input.operbox),
@@ -112,7 +155,7 @@ export function createPlanCacheKey(input: PlanCacheKeyInput): string | null {
     rotation: input.rotation,
     fiammettaEnable: input.fiammettaEnable,
     supportCombinationsEnable: input.supportCombinationsEnable === true,
-    dataFingerprint: input.dataFingerprint ?? input.solver.data_fingerprint ?? "",
+    dataFingerprint,
     solverExecutableSha256: sha,
     protocolVersion: protocol,
     planSchemaVersion: schema,
@@ -127,6 +170,10 @@ function cachedResult(value: unknown, diagnosticId: string, durationMs: number, 
 async function readCacheState(keyHmac: string, startedAt: number, rotationKey: string): Promise<{ hit: CacheHit | null; leased: boolean }> {
   const [row] = await getDatabase().select({
     result: planCache.publicResult,
+    createdAt: planCache.createdAt,
+    solverExecutableSha256: planCache.solverExecutableSha256,
+    protocolVersion: planCache.protocolVersion,
+    planSchemaVersion: planCache.planSchemaVersion,
     leaseActive: sql<boolean>`(${planCache.leaseExpiresAt} is not null and ${planCache.leaseExpiresAt} > clock_timestamp())`,
   }).from(planCache).where(and(
     eq(planCache.keyHmac, keyHmac),
@@ -136,11 +183,18 @@ async function readCacheState(keyHmac: string, startedAt: number, rotationKey: s
   const durationMs = Math.max(0, Math.round(performance.now() - startedAt));
   const result = cachedResult(row.result, randomUUID(), durationMs, rotationKey);
   if (!result) return { hit: null, leased: Boolean(row.leaseActive) };
+  const cacheVersion = computePlanCacheVersion({
+    createdAt: row.createdAt,
+    solverExecutableSha256: row.solverExecutableSha256,
+    protocolVersion: row.protocolVersion,
+    planSchemaVersion: row.planSchemaVersion,
+    publicResult: row.result,
+  });
   void getDatabase().update(planCache).set({
     hitCount: sql`${planCache.hitCount} + 1`,
     updatedAt: dbClockNow(),
   }).where(eq(planCache.keyHmac, keyHmac)).catch(() => undefined);
-  return { hit: { kind: "hit", keyHmac, result, lookupDurationMs: durationMs }, leased: false };
+  return { hit: { kind: "hit", keyHmac, cacheVersion, result, lookupDurationMs: durationMs }, leased: false };
 }
 
 export async function lookupPlanCache(input: PlanCacheKeyInput): Promise<CacheHit | CacheBypass> {
@@ -165,7 +219,7 @@ export async function resolvePlanCache(input: PlanCacheKeyInput): Promise<PlanCa
     solverExecutableSha256: input.solver.solver_executable_sha256!,
     protocolVersion: input.solver.protocol_version!,
     planSchemaVersion: input.solver.plan_schema_version!,
-    dataFingerprint: input.dataFingerprint ?? input.solver.data_fingerprint ?? "",
+    dataFingerprint: (input.dataFingerprint ?? input.solver.data_fingerprint ?? "").trim(),
   };
   try {
     const leaseDuration = planCacheLeaseDurationMs();
@@ -295,6 +349,7 @@ export async function recordPlanCacheReferenceWithStatusInTx(
   tx: DatabaseTransaction,
   input: {
     cacheKeyHmac: string;
+    expectedCacheVersion?: string;
     diagnosticId: string;
     userId?: string | null;
     expectedLeaseOwner?: string;
@@ -320,6 +375,10 @@ export async function recordPlanCacheReferenceWithStatusInTx(
     keyHmac: planCache.keyHmac,
     leaseOwner: planCache.leaseOwner,
     publicResult: planCache.publicResult,
+    createdAt: planCache.createdAt,
+    solverExecutableSha256: planCache.solverExecutableSha256,
+    protocolVersion: planCache.protocolVersion,
+    planSchemaVersion: planCache.planSchemaVersion,
     notExpired: sql<boolean>`(${planCache.expiresAt} > clock_timestamp())`,
   })
     .from(planCache)
@@ -336,6 +395,12 @@ export async function recordPlanCacheReferenceWithStatusInTx(
   if (input.requirePublished && (lockedCache.publicResult === null || !lockedCache.notExpired)) {
     return "cache_invalidated";
   }
+  if (
+    input.expectedCacheVersion !== undefined
+    && (lockedCache.publicResult === null || computePlanCacheVersion(lockedCache) !== input.expectedCacheVersion)
+  ) {
+    return "cache_invalidated";
+  }
   await tx.insert(planCacheReference).values({
     id: randomUUID(),
     cacheKeyHmac: input.cacheKeyHmac,
@@ -349,6 +414,7 @@ export async function recordPlanCacheReferenceInTx(
   tx: DatabaseTransaction,
   input: {
     cacheKeyHmac: string;
+    expectedCacheVersion?: string;
     diagnosticId: string;
     userId?: string | null;
     expectedLeaseOwner?: string;
@@ -360,6 +426,7 @@ export async function recordPlanCacheReferenceInTx(
 
 export async function recordPlanCacheReferenceWithStatusBestEffort(input: {
   cacheKeyHmac: string;
+  expectedCacheVersion?: string;
   diagnosticId: string;
   userId?: string | null;
   expectedLeaseOwner?: string;
@@ -375,6 +442,7 @@ export async function recordPlanCacheReferenceWithStatusBestEffort(input: {
 
 export async function recordPlanCacheReferenceBestEffort(input: {
   cacheKeyHmac: string;
+  expectedCacheVersion?: string;
   diagnosticId: string;
   userId?: string | null;
   expectedLeaseOwner?: string;
@@ -385,6 +453,7 @@ export async function recordPlanCacheReferenceBestEffort(input: {
 
 export async function commitPlanCacheHitBestEffort(input: {
   cacheKeyHmac: string;
+  expectedCacheVersion?: string;
   diagnosticId: string;
   cacheReferenceUserId: string | null;
   runRecord: PlanRunSummaryInput;
@@ -398,6 +467,10 @@ export async function commitPlanCacheHitBestEffort(input: {
       }
       const [lockedCache] = await tx.select({
         publicResult: planCache.publicResult,
+        createdAt: planCache.createdAt,
+        solverExecutableSha256: planCache.solverExecutableSha256,
+        protocolVersion: planCache.protocolVersion,
+        planSchemaVersion: planCache.planSchemaVersion,
         notExpired: sql<boolean>`(${planCache.expiresAt} > clock_timestamp())`,
       })
         .from(planCache)
@@ -407,9 +480,16 @@ export async function commitPlanCacheHitBestEffort(input: {
       if (!lockedCache || lockedCache.publicResult === null || !lockedCache.notExpired) {
         return "cache_invalidated";
       }
+      if (
+        input.expectedCacheVersion !== undefined
+        && computePlanCacheVersion(lockedCache) !== input.expectedCacheVersion
+      ) {
+        return "cache_invalidated";
+      }
       await recordPlanRunInTx(tx, input.runRecord);
       const refStatus = await recordPlanCacheReferenceWithStatusInTx(tx, {
         cacheKeyHmac: input.cacheKeyHmac,
+        expectedCacheVersion: input.expectedCacheVersion,
         diagnosticId: input.diagnosticId,
         userId: input.cacheReferenceUserId,
         requirePublished: true,

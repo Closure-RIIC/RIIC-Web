@@ -76,7 +76,13 @@ const {
 } = planTaskModule;
 
 const { getDatabasePool } = await import("@riic/platform-server/db");
-const { completePlanCache, releasePlanCacheLease, resolvePlanCache } = await import("@riic/platform-server/plan-cache");
+const {
+  commitPlanCacheHitBestEffort,
+  completePlanCache,
+  lookupPlanCache,
+  releasePlanCacheLease,
+  resolvePlanCache,
+} = await import("@riic/platform-server/plan-cache");
 const { executePlanTask, waitForPlanExecutionUpdates } = await import("../../../../scripts/plan-worker-runtime.mts");
 const {
   promoteStagedPlanArtifact,
@@ -789,7 +795,7 @@ test(
 );
 
 test(
-  "PG behavior: buffered task promotion blocks on hashtext('plan-task-admission-v1') and promotes once released",
+  "PG behavior: buffered task promotion uses non-blocking admission lock so pending tasks proceed immediately",
   { skip: !pgDatabaseUrl ? "AUTH_INTEGRATION_DATABASE_URL not set" : false },
   async () => {
     const pool = getDatabasePool();
@@ -804,22 +810,20 @@ test(
       await lockClient.query("BEGIN");
       await lockClient.query("SELECT pg_advisory_xact_lock(hashtext('plan-task-admission-v1'))");
 
-      let settledWhileLocked = false;
-      const promoPromise = claimNextPlanTask(`worker-promo-${randomUUID()}`).finally(() => {
-        settledWhileLocked = true;
-      });
-      await delay(120);
-      assert.equal(settledWhileLocked, false, "buffered promotion must wait for admission advisory lock");
-
-      await lockClient.query("ROLLBACK");
-      const claimed = await promoPromise;
+      // While admission lock is held, claimNextPlanTask skips buffered promotion without blocking and claims pendingTask.
+      const claimed = await claimNextPlanTask(`worker-promo-${randomUUID()}`);
       assert.equal(claimed?.id, pendingTask.id);
 
-      const row = await pool.query<{ status: string }>(
+      const stillBuffered = await pool.query<{ status: string }>(
         `SELECT status FROM app.plan_task WHERE id = $1`,
         [bufferedTask.id],
       );
-      assert.equal(row.rows[0]?.status, "pending");
+      assert.equal(stillBuffered.rows[0]?.status, "buffered");
+
+      await lockClient.query("ROLLBACK");
+      const promotedAndClaimed = await claimNextPlanTask(`worker-promo-2-${randomUUID()}`);
+      assert.equal(promotedAndClaimed?.id, bufferedTask.id);
+      assert.equal(promotedAndClaimed?.status, "running");
     } finally {
       await lockClient.query("ROLLBACK").catch(() => undefined);
       lockClient.release();
@@ -862,23 +866,34 @@ test(
         outcome: { status: "done", result: makePublicPlanResult(diagnosticId, "clock-barrier") },
       });
 
-      // Confirm both concurrent operations are actively blocked in PG Lock wait before the lease expires.
+      // Confirm both concurrent operations are actively blocked (directly or via tuple lock queue) by lockPid.
       let lockWaiters = 0;
-      for (let i = 0; i < 40; i += 1) {
+      for (let i = 0; i < 60; i += 1) {
         const waiters = await pool.query<{ cnt: string }>(
-          `SELECT count(*)::text AS cnt
-           FROM pg_stat_activity
-           WHERE datname = current_database()
-             AND pid <> $1
-             AND wait_event_type = 'Lock'
-             AND state = 'active'`,
+          `WITH RECURSIVE blocked AS (
+             SELECT pid
+             FROM pg_stat_activity
+             WHERE datname = current_database()
+               AND pid <> $1
+               AND wait_event_type = 'Lock'
+               AND state = 'active'
+               AND $1 = ANY(pg_blocking_pids(pid))
+             UNION
+             SELECT a.pid
+             FROM pg_stat_activity a
+             JOIN blocked b ON b.pid = ANY(pg_blocking_pids(a.pid))
+             WHERE a.datname = current_database()
+               AND a.wait_event_type = 'Lock'
+               AND a.state = 'active'
+           )
+           SELECT count(*)::text AS cnt FROM blocked`,
           [lockPid],
         );
         lockWaiters = Number(waiters.rows[0]?.cnt ?? 0);
         if (lockWaiters >= 2) break;
         await delay(10);
       }
-      assert.ok(lockWaiters >= 2, `expected at least 2 PG Lock waiters, got ${lockWaiters}`);
+      assert.ok(lockWaiters >= 2, `expected at least 2 PG Lock waiters blocked by pid ${lockPid}, got ${lockWaiters}`);
 
       // Wait until PG clock_timestamp() passes lease_expires_at before releasing lockClient.
       while (true) {
@@ -1058,8 +1073,10 @@ test(
     try {
       await listenerClient.query("LISTEN plan_task_available");
       const created = await createPlanTask(makeCreateTaskInput(userId, "198.51.100.71", sourceName));
-      // Drain creation notification before asserting terminal notification.
-      await delay(50);
+      // Drain creation notification deterministically before asserting terminal notification.
+      for (let i = 0; i < 50 && !notifyPayloads.includes(created.id); i += 1) {
+        await delay(10);
+      }
       notifyPayloads.length = 0;
 
       const workerId = `worker-evict-${randomUUID()}`;
@@ -1082,6 +1099,8 @@ test(
       const evictClient = await pool.connect();
       let commit;
       try {
+        const evictPidRow = await evictClient.query<{ pid: number }>(`SELECT pg_backend_pid() AS pid`);
+        const evictPid = evictPidRow.rows[0].pid;
         await evictClient.query("BEGIN");
         await evictClient.query(`DELETE FROM app.plan_cache WHERE key_hmac = $1`, [lease.keyHmac]);
 
@@ -1130,7 +1149,23 @@ test(
           },
         });
 
-        await delay(40);
+        let blockedByEvict = 0;
+        for (let i = 0; i < 60; i += 1) {
+          const blocked = await pool.query<{ cnt: string }>(
+            `SELECT count(*)::text AS cnt
+             FROM pg_stat_activity
+             WHERE datname = current_database()
+               AND pid <> $1
+               AND wait_event_type = 'Lock'
+               AND state = 'active'
+               AND $1 = ANY(pg_blocking_pids(pid))`,
+            [evictPid],
+          );
+          blockedByEvict = Number(blocked.rows[0]?.cnt ?? 0);
+          if (blockedByEvict >= 1) break;
+          await delay(10);
+        }
+        assert.ok(blockedByEvict >= 1, `expected finalizePlanTaskAttempt to block on evictClient pid ${evictPid}`);
         await evictClient.query("COMMIT");
         commit = await commitPromise;
       } finally {
@@ -1143,7 +1178,9 @@ test(
       const runRow = await pool.query<{ status: string }>(`SELECT status FROM app.plan_run WHERE diagnostic_id = $1`, [diagnosticId]);
       assert.equal(taskRow.rows[0]?.status, "done");
       assert.equal(runRow.rows[0]?.status, "success");
-      await delay(50);
+      for (let i = 0; i < 50 && !notifyPayloads.includes(created.id); i += 1) {
+        await delay(10);
+      }
       assert.ok(notifyPayloads.includes(created.id), "expected terminal pg_notify payload after creation notify was drained");
     } finally {
       await listenerClient.query("UNLISTEN plan_task_available").catch(() => undefined);
@@ -1362,6 +1399,332 @@ test(
       await cleanupTestArtifacts({
         userIds: [userId, failedUserId],
         diagnosticIds: [runningRunId, failedRunId, hitRunId],
+        cacheKeys,
+      });
+    }
+  },
+);
+
+test(
+  "PG behavior: committed_failed reconciliation waits on task row lock, lost COMMIT ack preserves artifacts, dual-session lock blocks staged prune, and same-HMAC refill B is intercepted",
+  { skip: !pgDatabaseUrl ? "AUTH_INTEGRATION_DATABASE_URL not set" : false },
+  async () => {
+    const pool = getDatabasePool();
+    const [failedUserId, lockUserId, cacheUserId] = await seedTestUsers(3, "r3-pg-guards");
+    const runsRoot = process.env.BETA_CLI_RUN_DIR!;
+    const lostAckRunId = randomUUID();
+    const lockedRunId = randomUUID();
+    const refilledHitRunId = randomUUID();
+    const refilledCommitHitRunId = randomUUID();
+    const lostAckDir = path.join(runsRoot, `2026-12-03T00-00-00-000Z_${lostAckRunId}`);
+    const lockedDir = path.join(runsRoot, `2026-12-03T00-00-00-000Z_${lockedRunId}`);
+    const cacheKeys: string[] = [];
+    const lockClient = await pool.connect();
+
+    try {
+      // 1. committed_failed reconciliation: waits for FOR UPDATE lock on plan_task & preserves staged/failure artifacts on lost COMMIT ack
+      const failedTask = await createPlanTask(makeCreateTaskInput(failedUserId, "198.51.100.91", "lost-commit-failed"));
+      const worker1 = `worker-r3-fail-${randomUUID()}`;
+      const claimedFailed = await claimNextPlanTask(worker1);
+      assert.equal(claimedFailed?.id, failedTask.id);
+
+      await mkdir(lostAckDir, { recursive: true });
+      const lostAckStagedPath = path.join(lostAckDir, "run-envelope.staged.json");
+      await writeFile(lostAckStagedPath, JSON.stringify({
+        version: "plan-run-envelope-v1",
+        diagnosticId: lostAckRunId,
+        taskId: failedTask.id,
+        attempt: 1,
+        dataOwnerTag: null,
+        result: { success: false, runId: lostAckRunId, startedAt: new Date().toISOString(), durationMs: 12, solverDurationMs: 10, error: "boom" },
+      }));
+
+      // Lock plan_task in lockClient, start reconcilePlanTaskAttemptOutcome, verify it waits on lockPid, then commit failed state.
+      const lockPid = (await lockClient.query<{ pid: number }>(`SELECT pg_backend_pid() AS pid`)).rows[0].pid;
+      await lockClient.query("BEGIN");
+      await lockClient.query(`SELECT id FROM app.plan_task WHERE id = $1 FOR UPDATE`, [failedTask.id]);
+      const reconcilePromise = reconcilePlanTaskAttemptOutcome({
+        taskId: failedTask.id,
+        attempt: 1,
+        diagnosticId: lostAckRunId,
+      });
+      let blockedReconcile = 0;
+      for (let i = 0; i < 60; i += 1) {
+        const waiters = await pool.query<{ cnt: string }>(
+          `SELECT count(*)::text AS cnt FROM pg_stat_activity
+           WHERE datname = current_database() AND pid <> $1 AND wait_event_type = 'Lock' AND state = 'active' AND $1 = ANY(pg_blocking_pids(pid))`,
+          [lockPid],
+        );
+        blockedReconcile = Number(waiters.rows[0]?.cnt ?? 0);
+        if (blockedReconcile >= 1) break;
+        await delay(10);
+      }
+      assert.ok(blockedReconcile >= 1, "reconcilePlanTaskAttemptOutcome must wait for finalizing task row lock");
+      await lockClient.query(
+        `UPDATE app.plan_task SET status = 'failed', error = 'boom', finished_at = clock_timestamp(),
+         lease_owner = NULL, lease_expires_at = NULL, heartbeat_at = NULL,
+         encrypted_payload = NULL, payload_iv = NULL, wrapped_data_key = NULL, wrapped_key_iv = NULL, key_version = NULL, schema_version = NULL
+         WHERE id = $1`,
+        [failedTask.id],
+      );
+      await lockClient.query(
+        `INSERT INTO app.plan_run (diagnostic_id, user_id, source_type, status, layout_template, room_count, operator_count, rotation, fiammetta_enable, error_code, artifact_status, created_at, expires_at)
+         VALUES ($1, $2, 'maa', 'failed', '243', 1, 1, 'abc_12_6_6', false, 'AIC-PLAN-3004', 'pending', now(), now() + interval '1 day')`,
+        [lostAckRunId, failedUserId],
+      );
+      await lockClient.query("COMMIT");
+      assert.equal(await reconcilePromise, "committed_failed");
+
+      // Simulate worker executePlanTask hitting lost COMMIT ack on failed attempt.
+      const failedTask2 = await createPlanTask(makeCreateTaskInput(failedUserId, "198.51.100.92", "lost-commit-exec"));
+      const claimedFailed2 = await claimNextPlanTask(worker1);
+      assert.equal(claimedFailed2?.id, failedTask2.id);
+      const lostAckRunId2 = randomUUID();
+      const execDir = path.join(runsRoot, `2026-12-03T00-00-00-000Z_${lostAckRunId2}`);
+      await mkdir(execDir, { recursive: true });
+      const execStagedPath = path.join(execDir, "run-envelope.staged.json");
+      const execEnvelopePath = path.join(execDir, "run-envelope.json");
+      await writeFile(execStagedPath, JSON.stringify({
+        version: "plan-run-envelope-v1",
+        diagnosticId: lostAckRunId2,
+        taskId: failedTask2.id,
+        attempt: 1,
+        dataOwnerTag: null,
+        result: { success: false, runId: lostAckRunId2, startedAt: new Date().toISOString(), durationMs: 12, solverDurationMs: 10, error: "boom" },
+      }));
+      let discardedExec = false;
+      await executePlanTask(claimedFailed2!, 0, {
+        leaseRenewIntervalMs: 10_000,
+        getCacheSolverIdentity: async () => null,
+        resolveCache: async () => ({ kind: "bypass" }),
+        markExecutionStarted: async (id, source, lease) => markPlanTaskExecutionStarted(id, source, lease),
+        markSolverFinished: async (id, timing, lease) => markPlanTaskSolverFinished(id, timing, lease),
+        toPublicPlanData: () => makePublicPlanResult(lostAckRunId2, "unused"),
+        normalizePersisted: (value) => value as PublicPlanData,
+        resolveCalculationContext: () => ({ presetLabel: "243", layout: sampleLayout, rotationProfile: "abc_12_6_6", fiammettaEnabled: false }),
+        publicResultSha256: () => "a".repeat(64),
+        runPlan: async () => ({
+          success: false,
+          runId: lostAckRunId2,
+          runPath: execDir,
+          artifactEnvelopePath: execEnvelopePath,
+          durationMs: 12,
+          solverDurationMs: 10,
+          error: "solver failed",
+          solver: dummySolver,
+        }),
+        describeArtifact: async () => ({ key: lostAckRunId2, bytes: 1, sha256: "b".repeat(64) }),
+        saveFailureArtifact: async () => ({ key: lostAckRunId2, bytes: 1, sha256: "b".repeat(64) }),
+        finalizeAttempt: async (input) => {
+          await finalizePlanTaskAttempt(input);
+          throw new Error("connection lost after COMMIT");
+        },
+        reconcileAttemptOutcome: reconcilePlanTaskAttemptOutcome,
+        renewLease: renewPlanTaskLease,
+        cancelBackendJob: async () => undefined,
+        promoteStagedArtifact: promoteStagedPlanArtifact,
+        discardStagedArtifact: async () => {
+          discardedExec = true;
+        },
+        releaseCacheLease: releasePlanCacheLease,
+        enqueueArtifact: () => true,
+      });
+      assert.equal(discardedExec, false, "committed_failed must not discard diagnostic directory");
+      await assert.doesNotReject(() => stat(execEnvelopePath), "committed_failed must promote staged envelope");
+      await rm(execDir, { recursive: true, force: true }).catch(() => undefined);
+      await cleanupTestArtifacts({ diagnosticIds: [lostAckRunId2] });
+
+      // 2. Dual-session lock contention on staged cleanup: aged staged file is NOT deleted while task row is locked,
+      // and once committed as failed with plan_run, it is promoted instead of deleted.
+      const lockTask = await createPlanTask(makeCreateTaskInput(lockUserId, "198.51.100.93", "dual-lock-staged"));
+      const claimedLockTask = await claimNextPlanTask(`worker-lock-${randomUUID()}`);
+      assert.equal(claimedLockTask?.id, lockTask.id);
+      await pool.query(`UPDATE app.plan_task SET lease_expires_at = clock_timestamp() - interval '10 seconds' WHERE id = $1`, [lockTask.id]);
+      await mkdir(lockedDir, { recursive: true });
+      const lockedStagedPath = path.join(lockedDir, "run-envelope.staged.json");
+      const lockedEnvelopePath = path.join(lockedDir, "run-envelope.json");
+      await writeFile(lockedStagedPath, JSON.stringify({
+        version: "plan-run-envelope-v1",
+        diagnosticId: lockedRunId,
+        taskId: lockTask.id,
+        attempt: 1,
+        dataOwnerTag: null,
+        result: { success: false, runId: lockedRunId, startedAt: new Date().toISOString(), durationMs: 12, solverDurationMs: 10, error: "failed-run" },
+      }));
+      const oneHourAgo = new Date(Date.now() - 3_600_000);
+      await utimes(lockedStagedPath, oneHourAgo, oneHourAgo);
+
+      await lockClient.query("BEGIN");
+      await lockClient.query(`SELECT id FROM app.plan_task WHERE id = $1 FOR UPDATE`, [lockTask.id]);
+      await resumePendingPlanArtifactFinalizations();
+      await assert.doesNotReject(() => stat(lockedStagedPath), "staged dir must not be deleted while task row lock is held");
+
+      await lockClient.query(
+        `UPDATE app.plan_task SET status = 'failed', error = 'failed-run', finished_at = clock_timestamp(),
+         lease_owner = NULL, lease_expires_at = NULL, heartbeat_at = NULL,
+         encrypted_payload = NULL, payload_iv = NULL, wrapped_data_key = NULL, wrapped_key_iv = NULL, key_version = NULL, schema_version = NULL
+         WHERE id = $1`,
+        [lockTask.id],
+      );
+      await lockClient.query(
+        `INSERT INTO app.plan_run (diagnostic_id, user_id, source_type, status, layout_template, room_count, operator_count, rotation, fiammetta_enable, error_code, artifact_status, created_at, expires_at)
+         VALUES ($1, $2, 'maa', 'failed', '243', 1, 1, 'abc_12_6_6', false, 'AIC-PLAN-3004', 'pending', now(), now() + interval '1 day')`,
+        [lockedRunId, lockUserId],
+      );
+      await lockClient.query("COMMIT");
+
+      await resumePendingPlanArtifactFinalizations();
+      assert.equal(await waitForPlanArtifactFinalizers(5_000), true);
+      await assert.doesNotReject(() => stat(lockedEnvelopePath), "committed failed plan_run must promote staged artifact");
+      const promotedRun = await pool.query<{ artifact_status: string }>(
+        `SELECT artifact_status FROM app.plan_run WHERE diagnostic_id = $1`,
+        [lockedRunId],
+      );
+      assert.equal(promotedRun.rows[0]?.artifact_status, "complete");
+
+      // 3. Same-HMAC eviction + refill B interception + unavailable fail-closed
+      const sourceName = `refill-b-${randomUUID()}`;
+      const cacheTask = await createPlanTask(makeCreateTaskInput(cacheUserId, "198.51.100.94", sourceName));
+      const cacheWorker = `worker-cache-${randomUUID()}`;
+      const claimedCacheTask = await claimNextPlanTask(cacheWorker);
+      assert.equal(claimedCacheTask?.id, cacheTask.id);
+
+      const leaseA = await resolvePlanCache({
+        layout: sampleLayout,
+        operbox: sampleOperbox,
+        sourceType: "maa",
+        sourceName,
+        rotation: "abc_12_6_6",
+        fiammettaEnable: false,
+        supportCombinationsEnable: false,
+        solver: dummySolver,
+      });
+      assert.equal(leaseA.kind, "lease");
+      cacheKeys.push(leaseA.keyHmac);
+      const resultA = makePublicPlanResult(randomUUID(), "version-A");
+      assert.equal(await completePlanCache(leaseA, resultA, dummySolver), true);
+
+      const hitA = await lookupPlanCache({
+        layout: sampleLayout,
+        operbox: sampleOperbox,
+        sourceType: "maa",
+        sourceName,
+        rotation: "abc_12_6_6",
+        fiammettaEnable: false,
+        supportCombinationsEnable: false,
+        solver: dummySolver,
+      });
+      assert.equal(hitA.kind, "hit");
+
+      // Evict A and refill B under the exact same key_hmac.
+      await pool.query(`DELETE FROM app.plan_cache WHERE key_hmac = $1`, [leaseA.keyHmac]);
+      const leaseB = await resolvePlanCache({
+        layout: sampleLayout,
+        operbox: sampleOperbox,
+        sourceType: "maa",
+        sourceName,
+        rotation: "abc_12_6_6",
+        fiammettaEnable: false,
+        supportCombinationsEnable: false,
+        solver: dummySolver,
+      });
+      assert.equal(leaseB.kind, "lease");
+      const resultB = makePublicPlanResult(randomUUID(), "version-B");
+      assert.equal(await completePlanCache(leaseB, resultB, dummySolver), true);
+
+      const staleTaskCommit = await finalizePlanTaskAttempt({
+        taskId: cacheTask.id,
+        leaseOwner: cacheWorker,
+        attempts: 1,
+        outcome: { status: "done", result: hitA.result },
+        runRecord: {
+          diagnosticId: refilledHitRunId,
+          userId: cacheUserId,
+          sourceType: "maa",
+          status: "success",
+          layoutTemplate: "243",
+          roomCount: 1,
+          operatorCount: 1,
+          rotation: "abc_12_6_6",
+          fiammettaEnable: false,
+          executionSource: "cache",
+          solver: dummySolver,
+        },
+        cacheAction: {
+          kind: "hit",
+          cacheKeyHmac: hitA.keyHmac,
+          expectedCacheVersion: hitA.cacheVersion,
+          diagnosticId: refilledHitRunId,
+          cacheReferenceUserId: cacheUserId,
+        },
+      });
+      assert.equal(staleTaskCommit.committed, false);
+      assert.equal(staleTaskCommit.cacheInvalidated, true);
+
+      const staleApiCommit = await commitPlanCacheHitBestEffort({
+        cacheKeyHmac: hitA.keyHmac,
+        expectedCacheVersion: hitA.cacheVersion,
+        diagnosticId: refilledCommitHitRunId,
+        cacheReferenceUserId: cacheUserId,
+        runRecord: {
+          diagnosticId: refilledCommitHitRunId,
+          userId: cacheUserId,
+          sourceType: "maa",
+          status: "success",
+          layoutTemplate: "243",
+          roomCount: 1,
+          operatorCount: 1,
+          rotation: "abc_12_6_6",
+          fiammettaEnable: false,
+          executionSource: "cache",
+          solver: dummySolver,
+        },
+      });
+      assert.equal(staleApiCommit, "cache_invalidated");
+
+      const leakedRefs = await pool.query(
+        `SELECT diagnostic_id FROM app.plan_cache_reference WHERE diagnostic_id IN ($1, $2)`,
+        [refilledHitRunId, refilledCommitHitRunId],
+      );
+      assert.equal(leakedRefs.rowCount, 0);
+
+      // commitPlanCacheHitBestEffort returns "unavailable" (not "committed") when DB is disabled/unavailable.
+      const prevDbEnabled = process.env.BETA_BUSINESS_DB_ENABLED;
+      process.env.BETA_BUSINESS_DB_ENABLED = "0";
+      try {
+        assert.equal(
+          await commitPlanCacheHitBestEffort({
+            cacheKeyHmac: hitA.keyHmac,
+            expectedCacheVersion: hitA.cacheVersion,
+            diagnosticId: randomUUID(),
+            cacheReferenceUserId: cacheUserId,
+            runRecord: {
+              diagnosticId: randomUUID(),
+              userId: cacheUserId,
+              sourceType: "maa",
+              status: "success",
+              layoutTemplate: "243",
+              roomCount: 1,
+              operatorCount: 1,
+              rotation: "abc_12_6_6",
+              fiammettaEnable: false,
+              executionSource: "cache",
+              solver: dummySolver,
+            },
+          }),
+          "unavailable",
+        );
+      } finally {
+        process.env.BETA_BUSINESS_DB_ENABLED = prevDbEnabled;
+      }
+    } finally {
+      await lockClient.query("ROLLBACK").catch(() => undefined);
+      lockClient.release();
+      await rm(lostAckDir, { recursive: true, force: true }).catch(() => undefined);
+      await rm(lockedDir, { recursive: true, force: true }).catch(() => undefined);
+      await cleanupTestArtifacts({
+        userIds: [failedUserId, lockUserId, cacheUserId],
+        diagnosticIds: [lostAckRunId, lockedRunId, refilledHitRunId, refilledCommitHitRunId],
         cacheKeys,
       });
     }

@@ -148,13 +148,29 @@ function isValidDailyTotals(value: unknown): boolean {
   if (!record(value)) return false;
   if (!finiteNumber(value.manufacture) || !finiteNumber(value.power) || !finiteNumber(value.trade)) return false;
   if (!record(value.production)) return false;
-  return (
+  if (!(
     nonNegativeNumber(value.production.lmd)
     && nonNegativeNumber(value.production.pure_gold)
     && nonNegativeNumber(value.production.battle_records)
     && nonNegativeNumber(value.production.originium_shards)
     && nonNegativeNumber(value.production.orundum)
-  );
+    && (value.production.equivalent_gold === undefined
+      || value.production.equivalent_gold === null
+      || nonNegativeNumber(value.production.equivalent_gold))
+  )) {
+    return false;
+  }
+  if (value.drone_production !== undefined && value.drone_production !== null) {
+    if (!record(value.drone_production)) return false;
+    if (
+      !nonNegativeNumber(value.drone_production.lmd)
+      || !nonNegativeNumber(value.drone_production.pure_gold)
+      || !nonNegativeNumber(value.drone_production.battle_records)
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function isValidMaaPlanContainer(value: unknown): boolean {

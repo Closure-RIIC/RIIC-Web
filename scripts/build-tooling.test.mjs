@@ -208,7 +208,7 @@ test("production builds prepare a solver-free standalone runtime with static ass
   assert.match(stage, /release staging output must not already exist/);
 });
 
-test("plan-worker CLI process fails fast on invalid release sha and cleanly drains on SIGTERM", async () => {
+test("plan-worker CLI process fails fast on invalid release sha and cleanly drains in-flight task & artifacts on SIGTERM", async () => {
   const { spawn } = await import("node:child_process");
   const badEnvResult = await new Promise((resolve) => {
     const child = spawn(
@@ -218,6 +218,7 @@ test("plan-worker CLI process fails fast on invalid release sha and cleanly drai
         cwd: repoRoot,
         env: {
           ...process.env,
+          DATABASE_URL: "",
           APP_RELEASE_SHA: "not-a-sha",
         },
         stdio: ["ignore", "pipe", "pipe"],
@@ -232,14 +233,82 @@ test("plan-worker CLI process fails fast on invalid release sha and cleanly drai
   assert.notEqual(badEnvResult.code, 0);
   assert.match(badEnvResult.stderr, /\[plan-worker\] fatal:/);
 
-  if (!process.env.AUTH_INTEGRATION_DATABASE_URL) {
+  const pgDatabaseUrl = process.env.AUTH_INTEGRATION_DATABASE_URL?.trim();
+  if (!pgDatabaseUrl) {
     return;
   }
+  if (!/(?:test|integration)/i.test(new URL(pgDatabaseUrl).pathname)) {
+    throw new Error("AUTH_INTEGRATION_DATABASE_URL must point to a dedicated test/integration database.");
+  }
 
+  const { Buffer } = await import("node:buffer");
   const { createServer } = await import("node:http");
+  const { randomUUID } = await import("node:crypto");
   const { mkdtempSync, rmSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
+  const { Pool } = await import("pg");
+  const { encryptPlanTaskPayload } = await import("@riic/platform-server/workspace-crypto");
   const tempStorage = mkdtempSync(join(tmpdir(), "arkinfra-worker-proc-"));
+  const testMasterKey = Buffer.alloc(32, 31);
+  const testMasterKeysJson = JSON.stringify({ v1: `base64:${testMasterKey.toString("base64")}` });
+  const testCacheHmacKey = `base64:${Buffer.alloc(32, 32).toString("base64")}`;
+  const drainUserId = randomUUID();
+  const drainTaskId = randomUUID();
+  const drainPendingRunId = randomUUID();
+  const drainPendingDir = join(tempStorage, "cli-runs", `pending-${drainPendingRunId}`);
+  const pool = new Pool({ connectionString: pgDatabaseUrl, max: 2 });
+
+  const solveResultPayload = {
+    schema_version: 7,
+    rotation_mode: "timed",
+    daily_is_estimate: false,
+    maa_execution_complete: true,
+    profile: {
+      schema_version: 4,
+      rotation_profile: "abc_12_6_6",
+      layout_label: "243",
+      operbox_label: "drain-test",
+      baseline_label: "baseline",
+      summary: { owned: 1, tier_up_owned: 1, trade_pool_ready: 1 },
+      domains: [{
+        id: "trade",
+        label: "贸易",
+        current: { operators: ["阿米娅"] },
+        baseline: { operators: ["阿米娅"] },
+        gap_ratio: 0,
+        severity: "ok",
+      }],
+      rotation: {},
+      baseline_rotation: {},
+      actions: [],
+      flags: [],
+      narration_hints: [],
+    },
+    rotation: {
+      profile: "abc_12_6_6",
+      rotation_mode: "timed",
+      auto_rotation: null,
+      shifts: [
+        { index: 0, duration_hours: 12, active_teams: [], resting_team: "", scores: { trade_score: 1, manu_prod_sum: 100, power_charge_sum: 100, room_lines: [] }, weighted_trade: 0.5, weighted_manu: 0.5, weighted_power: 0.5 },
+        { index: 1, duration_hours: 6, active_teams: [], resting_team: "", scores: { trade_score: 1, manu_prod_sum: 100, power_charge_sum: 100, room_lines: [] }, weighted_trade: 0.25, weighted_manu: 0.25, weighted_power: 0.25 },
+        { index: 2, duration_hours: 6, active_teams: [], resting_team: "", scores: { trade_score: 1, manu_prod_sum: 100, power_charge_sum: 100, room_lines: [] }, weighted_trade: 0.25, weighted_manu: 0.25, weighted_power: 0.25 },
+      ],
+      daily: { trade: 1, manufacture: 1, power: 1, production: { lmd: 100, pure_gold: 10, battle_records: 10, originium_shards: 0, orundum: 0 } },
+    },
+    maa: {
+      title: "drain-test",
+      description: "d",
+      planTimes: 3,
+      plans: [
+        { name: "B1", rooms: { control: [{ operators: ["阿米娅"] }] } },
+        { name: "B2", rooms: { control: [{ operators: ["阿米娅"] }] } },
+        { name: "B3", rooms: { control: [{ operators: ["阿米娅"] }] } },
+      ],
+    },
+    training_advice: { schema_version: 2, context: {}, newbie_section_status: "complete", incomplete_newbie: [], combinations: [], recommendations: [] },
+  };
+
+  let jobPollCount = 0;
   const server = createServer((req, res) => {
     const url = req.url ?? "/";
     if (req.method === "GET" && url === "/healthz") {
@@ -266,6 +335,41 @@ test("plan-worker CLI process fails fast on invalid release sha and cleanly drai
       );
       return;
     }
+    if (req.method === "POST" && url === "/v1/jobs") {
+      req.resume();
+      req.on("end", () => {
+        res.writeHead(202, { "content-type": "application/json" });
+        res.end(JSON.stringify({
+          job_id: "job-000000000001-1",
+          client_job_key: `task:${drainTaskId}:attempt:1`,
+          task_id: drainTaskId,
+          attempt: 1,
+          status: "pending",
+        }));
+      });
+      return;
+    }
+    if (req.method === "GET" && url === "/v1/jobs/job-000000000001-1") {
+      jobPollCount += 1;
+      const delayMs = jobPollCount === 1 ? 150 : 0;
+      setTimeout(() => {
+        res.writeHead(200, {
+          "content-type": "application/json",
+          "x-solver-executable-sha256": "a".repeat(64),
+          "x-solver-data-fingerprint": "fp-proc-test",
+        });
+        res.end(JSON.stringify({
+          job_id: "job-000000000001-1",
+          client_job_key: `task:${drainTaskId}:attempt:1`,
+          task_id: drainTaskId,
+          attempt: 1,
+          status: "succeeded",
+          elapsed_ms: 15,
+          result: solveResultPayload,
+        }));
+      }, delayMs);
+      return;
+    }
     res.writeHead(404, { "content-type": "application/json" });
     res.end(JSON.stringify({ code: "NOT_FOUND", message: "not found", retryable: false }));
   });
@@ -290,7 +394,7 @@ test("plan-worker CLI process fails fast on invalid release sha and cleanly drai
             INFRA_SOLVER_MODE: "http",
             INFRA_SOLVER_URL: `http://127.0.0.1:${address.port}`,
             INFRA_CLI_EXPECTED_SHA256: "a".repeat(64),
-            DATABASE_URL: process.env.AUTH_INTEGRATION_DATABASE_URL,
+            DATABASE_URL: pgDatabaseUrl,
           },
           stdio: ["ignore", "pipe", "pipe"],
         },
@@ -332,18 +436,79 @@ test("plan-worker CLI process fails fast on invalid release sha and cleanly drai
       assert.match(workerExit.stdout, /\[plan-worker\] stopped/);
     }
 
-    // Also verify the graceful SIGTERM drain path (timers, LISTEN, execution updates, artifacts, PG pool -> [plan-worker] stopped) cross-platform.
+    // Seed an active pending task AND a pending artifact envelope so SIGTERM drains real in-flight execution & artifact finalization.
+    const layout = { template: "243", drone_cap: 0, scenario: {}, rooms: [{ id: "control_center", kind: "control_center", level: 5 }] };
+    const operbox = [{ id: "char_002_amiya", name: "阿米娅", own: true, elite: 2, level: 80, potential: 6, rarity: 5 }];
+    const taskPayload = {
+      layout,
+      operbox,
+      sourceName: "drain-test",
+      sourceType: "maa",
+      rotation: "abc_12_6_6",
+      fiammettaEnable: false,
+      supportCombinationsEnable: false,
+      layoutTemplate: "243",
+      roomCount: 1,
+      operatorCount: 1,
+      dataOwnerTag: null,
+      calculationContext: { presetLabel: "243", layout, rotationProfile: "abc_12_6_6", fiammettaEnabled: false },
+      operboxContentHmac: null,
+      operboxHmacKeyVersion: null,
+      cacheReferenceUserId: drainUserId,
+    };
+    const envelope = encryptPlanTaskPayload({
+      userId: drainUserId,
+      taskId: drainTaskId,
+      plaintext: JSON.stringify(taskPayload),
+      activeVersion: "v1",
+      masterKey: testMasterKey,
+    });
+    await pool.query(
+      `INSERT INTO "user" (id, name, email, email_verified, created_at, updated_at)
+       VALUES ($1, 'Worker Drain Test', $2, true, now(), now())`,
+      [drainUserId, `${drainUserId}@example.test`],
+    );
+    await pool.query(
+      `INSERT INTO app.plan_task
+       (id, user_id, account_class, request_ip_hmac, status, encrypted_payload, payload_iv, wrapped_data_key, wrapped_key_iv, key_version, schema_version, expires_at)
+       VALUES ($1, $2, 'established', $3, 'pending', $4, $5, $6, $7, $8, $9, now() + interval '1 hour')`,
+      [drainTaskId, drainUserId, "e".repeat(64), envelope.encryptedPayload, envelope.payloadIv, envelope.wrappedDataKey, envelope.wrappedKeyIv, envelope.keyVersion, envelope.schemaVersion],
+    );
+    await pool.query(
+      `INSERT INTO app.plan_run
+       (diagnostic_id, user_id, source_type, status, layout_template, room_count, operator_count, rotation, fiammetta_enable, artifact_status, created_at, expires_at)
+       VALUES ($1, $2, 'maa', 'success', '243', 1, 1, 'abc_12_6_6', false, 'pending', now(), now() + interval '1 hour')`,
+      [drainPendingRunId, drainUserId],
+    );
+    await mkdir(drainPendingDir, { recursive: true });
+    await writeFile(
+      join(drainPendingDir, "run-envelope.json"),
+      JSON.stringify({
+        version: "plan-run-envelope-v1",
+        diagnosticId: drainPendingRunId,
+        dataOwnerTag: null,
+        result: { success: true, runId: drainPendingRunId, startedAt: new Date().toISOString(), durationMs: 10, solverDurationMs: 8 },
+      }),
+    );
+
     const gracefulDrain = await new Promise((resolve, reject) => {
       const commonEnv = {
         ...process.env,
         NODE_ENV: "development",
         APP_RELEASE_SHA: "a".repeat(40),
+        BETA_BUSINESS_DB_ENABLED: "1",
+        BETA_BUSINESS_DB_READ_ENABLED: "1",
         BETA_STORAGE_DIR: tempStorage,
         BETA_CLI_RUN_DIR: join(tempStorage, "cli-runs"),
+        BETA_FEEDBACK_DIR: join(tempStorage, "feedback"),
+        WORKSPACE_ACTIVE_KEY_VERSION: "v1",
+        WORKSPACE_MASTER_KEYS: testMasterKeysJson,
+        PLAN_CACHE_HMAC_KEY: testCacheHmacKey,
+        PLAN_CACHE_ENABLED: "0",
         INFRA_SOLVER_MODE: "http",
         INFRA_SOLVER_URL: `http://127.0.0.1:${address.port}`,
         INFRA_CLI_EXPECTED_SHA256: "a".repeat(64),
-        DATABASE_URL: process.env.AUTH_INTEGRATION_DATABASE_URL,
+        DATABASE_URL: pgDatabaseUrl,
       };
       const args = process.platform === "win32"
         ? [
@@ -352,7 +517,7 @@ test("plan-worker CLI process fails fast on invalid release sha and cleanly drai
             "./scripts/register-hooks.mjs",
             "--input-type=module",
             "-e",
-            'import { runPlanWorker } from "./scripts/plan-worker-runtime.mts"; const origLog = console.log; console.log = (...a) => { origLog(...a); if (String(a[0] ?? "").includes("[plan-worker] started")) { setTimeout(() => process.emit("SIGTERM"), 20); } }; await runPlanWorker();',
+            `import { runPlanWorker } from "./scripts/plan-worker-runtime.mts"; let buf = ""; let emitted = false; const origLog = console.log; console.log = (...a) => { origLog(...a); buf += String(a[0] ?? "") + "\\n"; if (!emitted && buf.includes("executing task ${drainTaskId}") && buf.includes("[plan-worker] artifact recovery queued=")) { emitted = true; setTimeout(() => process.emit("SIGTERM"), 20); } }; await runPlanWorker();`,
           ]
         : [
             "--experimental-strip-types",
@@ -374,7 +539,12 @@ test("plan-worker CLI process fails fast on invalid release sha and cleanly drai
       }, 15_000);
       child.stdout.on("data", (chunk) => {
         stdout += String(chunk);
-        if (process.platform !== "win32" && !triggered && stdout.includes("[plan-worker] started")) {
+        if (
+          process.platform !== "win32"
+          && !triggered
+          && stdout.includes(`executing task ${drainTaskId}`)
+          && stdout.includes("[plan-worker] artifact recovery queued=")
+        ) {
           triggered = true;
           child.kill("SIGTERM");
         }
@@ -389,9 +559,19 @@ test("plan-worker CLI process fails fast on invalid release sha and cleanly drai
     });
 
     assert.equal(gracefulDrain.code, 0, `stderr=${gracefulDrain.stderr}`);
+    assert.match(gracefulDrain.stdout, /\[plan-worker\] executing task|executing task/);
     assert.match(gracefulDrain.stdout, /\[plan-worker\] shutting down/);
     assert.match(gracefulDrain.stdout, /\[plan-worker\] stopped/);
+
+    const drainedTask = await pool.query("SELECT status FROM app.plan_task WHERE id = $1", [drainTaskId]);
+    assert.equal(drainedTask.rows[0]?.status, "done", "in-flight task must finish before SIGTERM exit");
+    const drainedRun = await pool.query("SELECT artifact_status FROM app.plan_run WHERE diagnostic_id = $1", [drainPendingRunId]);
+    assert.equal(drainedRun.rows[0]?.artifact_status, "complete", "pending artifact must finalize before SIGTERM exit");
+    assert.equal(existsSync(join(drainPendingDir, "artifact-finalized.json")), true);
   } finally {
+    await pool.query("DELETE FROM app.plan_run WHERE user_id = $1", [drainUserId]).catch(() => undefined);
+    await pool.query('DELETE FROM "user" WHERE id = $1', [drainUserId]).catch(() => undefined);
+    await pool.end().catch(() => undefined);
     server.closeAllConnections?.();
     await new Promise((resolve) => server.close(resolve));
     rmSync(tempStorage, { recursive: true, force: true });

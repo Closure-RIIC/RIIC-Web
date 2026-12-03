@@ -131,7 +131,7 @@ for (const sourceType of ["sample", "skland"]) test(`${sourceType}: an expired c
     const input = {
       layout: { template: "243", rooms: [] }, operbox: [],
       sourceType, sourceName: randomUUID(), rotation: "abc_12_6_6", fiammettaEnable: false,
-      solver: { solver_executable_sha256: "a".repeat(64), protocol_version: 1, plan_schema_version: 3 },
+      solver: { solver_executable_sha256: "a".repeat(64), protocol_version: 1, plan_schema_version: 3, data_fingerprint: "fp-integration-v1" },
     };
     const first = await resolvePlanCache(input);
     assert.equal(first.kind, "lease");
@@ -171,7 +171,7 @@ test("Skland shared cache reuses results across users, isolates diagnostics, and
       operbox: [{ id: "char_1", name: "测试干员", own: true, elite: 2, level: 90, potential: 1, rarity: 6 }],
       sourceType: "skland", sourceName: `森空岛同步-${randomUUID()}`,
       rotation: "abc_12_6_6", fiammettaEnable: false,
-      solver: { solver_executable_sha256: "a".repeat(64), protocol_version: 1, plan_schema_version: 3 },
+      solver: { solver_executable_sha256: "a".repeat(64), protocol_version: 1, plan_schema_version: 3, data_fingerprint: "fp-integration-v1" },
     };
     const key = createPlanCacheKey(input);
     assert.match(key, /^[a-f0-9]{64}$/);
@@ -184,8 +184,14 @@ test("Skland shared cache reuses results across users, isolates diagnostics, and
       { ...input, solver: { ...input.solver, solver_executable_sha256: "b".repeat(64) } },
       { ...input, solver: { ...input.solver, protocol_version: 2 } },
       { ...input, solver: { ...input.solver, plan_schema_version: 4 } },
+      { ...input, solver: { ...input.solver, data_fingerprint: "fp-integration-v2" } },
     ]) assert.notEqual(createPlanCacheKey(changed), key);
     assert.equal(createPlanCacheKey({ ...input, solver: {} }), null);
+    assert.equal(createPlanCacheKey({ ...input, solver: { ...input.solver, data_fingerprint: undefined } }), null);
+    assert.equal(createPlanCacheKey({ ...input, solver: { ...input.solver, data_fingerprint: null } }), null);
+    assert.equal(createPlanCacheKey({ ...input, solver: { ...input.solver, data_fingerprint: "   " } }), null);
+    assert.equal((await resolvePlanCache({ ...input, solver: { ...input.solver, data_fingerprint: undefined } })).kind, "bypass");
+    assert.equal((await lookupPlanCache({ ...input, solver: { ...input.solver, data_fingerprint: null } })).kind, "bypass");
 
     const result = {
       profile: { schema_version: 4, rotation_profile: input.rotation, layout_label: "243",

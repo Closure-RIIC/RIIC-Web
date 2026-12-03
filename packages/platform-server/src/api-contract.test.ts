@@ -893,7 +893,7 @@ test("worker finalization passes saved-plan bindings and cache ownership atomica
       protocolVersion: 1,
       planSchemaVersion: 7,
       solverExecutableSha256: "f".repeat(64),
-      dataFingerprint: "",
+      dataFingerprint: "fp-contract",
     },
   };
 
@@ -939,6 +939,7 @@ test("worker finalization passes saved-plan bindings and cache ownership atomica
       protocol_version: 1,
       plan_schema_version: 7,
       solver_executable_sha256: "f".repeat(64),
+      data_fingerprint: "fp-contract",
       observed_at: "2026-12-03T00:00:00.000Z",
     }),
     resolveCache: async () => lease,
@@ -966,6 +967,7 @@ test("worker finalization passes saved-plan bindings and cache ownership atomica
           protocol_version: 1,
           plan_schema_version: 7,
           solver_executable_sha256: "f".repeat(64),
+          data_fingerprint: "fp-contract",
           observed_at: "2026-12-03T00:00:00.000Z",
         },
         runPath: `/tmp/run/${options.runId}`,

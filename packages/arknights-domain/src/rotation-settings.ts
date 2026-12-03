@@ -155,6 +155,15 @@ export function validateCustomRotation(value: CustomRotation): CustomRotationPro
   return null;
 }
 
+export const MIN_SUBMITTABLE_SHIFT_HOURS = 1e-6;
+export const MAX_SUBMITTABLE_SHIFT_HOURS = 1e6;
+
+function formatShiftHour(hour: number): string {
+  const text = String(hour);
+  if (/^\d+(?:\.\d+)?$/.test(text)) return text;
+  return hour.toFixed(20).replace(/\.?0+$/, "");
+}
+
 /**
  * 校验可提交给求解器请求的 `options.rotation`：named profile（不含仅用于输出的 `generic_*`），
  * 或 `{ topology, shift_hours }`（含 `auto`）。
@@ -170,7 +179,13 @@ export function isRotationTiming(value: unknown): value is ContractSolveRotation
       : null;
   if (expected === null) return false;
   if (!Array.isArray(record.shift_hours) || record.shift_hours.length !== expected) return false;
-  return record.shift_hours.every((hour) => typeof hour === "number" && Number.isFinite(hour) && hour > 0);
+  return record.shift_hours.every((hour) =>
+    typeof hour === "number"
+    && Number.isFinite(hour)
+    && hour >= MIN_SUBMITTABLE_SHIFT_HOURS
+    && hour <= MAX_SUBMITTABLE_SHIFT_HOURS
+    && /^\d+(?:\.\d+)?$/.test(formatShiftHour(hour)),
+  );
 }
 
 /** 自定义设置 → `plan.compute` 的 `options.rotation`。 */
@@ -224,8 +239,9 @@ const KEY_TOPOLOGIES: Record<string, RotationTopology> = { zb: "main_backup", ab
  */
 export function encodeRotationKey(timing: RotationTiming): string {
   if (typeof timing === "string") return timing;
-  if (timing.topology === "auto") return `${AUTO_ROTATION_PREFIX}${timing.shift_hours.join("_")}`;
-  return `${CUSTOM_ROTATION_PREFIX}${TOPOLOGY_KEYS[timing.topology]}_${timing.shift_hours.join("_")}`;
+  const formattedHours = timing.shift_hours.map(formatShiftHour);
+  if (timing.topology === "auto") return `${AUTO_ROTATION_PREFIX}${formattedHours.join("_")}`;
+  return `${CUSTOM_ROTATION_PREFIX}${TOPOLOGY_KEYS[timing.topology]}_${formattedHours.join("_")}`;
 }
 
 /**

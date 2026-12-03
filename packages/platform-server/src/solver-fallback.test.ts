@@ -76,3 +76,30 @@ test("sibling tasks cannot run primary and fallback concurrently on one lane",as
   assert.deepEqual(events,["primary","other lane"]);release();await Promise.all([first,second]);
   assert.deepEqual(events,["primary","other lane","fallback","sibling"]);
 });
+
+test("aborting a queued waiter exits immediately without releasing the active holder's lane early",async()=>{
+  const events:string[]=[];
+  let releaseFirst!:()=>void;
+  const firstGate=new Promise<void>(resolve=>{releaseFirst=resolve;});
+  const first=withSolverLane(2,async()=>{
+    events.push("first:start");
+    await firstGate;
+    events.push("first:end");
+  });
+  const controller=new AbortController();
+  const second=withSolverLane(2,async()=>{
+    events.push("second:should-not-run");
+  },controller.signal);
+  const third=withSolverLane(2,async()=>{
+    events.push("third:run");
+  });
+
+  controller.abort(new DOMException("lease lost","AbortError"));
+  await assert.rejects(second,/lease lost/);
+  await Promise.resolve();
+  assert.deepEqual(events,["first:start"]);
+
+  releaseFirst();
+  await Promise.all([first,third]);
+  assert.deepEqual(events,["first:start","first:end","third:run"]);
+});

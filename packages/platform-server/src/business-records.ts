@@ -220,11 +220,12 @@ export async function updatePlanRunArtifactBestEffort(input: {
   }
 }
 
-export type PlanTaskAttemptCleanupSafety = "safe_to_prune" | "active_or_committed" | "unknown";
+export type PlanTaskAttemptCleanupSafety = "safe_to_prune" | "active_or_committed" | "committed_run" | "unknown";
 
 export async function inspectPlanTaskAttemptForStagedCleanup(input: {
   taskId?: string | null;
   attempt?: number | null;
+  diagnosticId?: string | null;
 }): Promise<PlanTaskAttemptCleanupSafety> {
   if (!isBusinessDatabaseEnabled()) return "unknown";
   if (
@@ -236,32 +237,60 @@ export async function inspectPlanTaskAttemptForStagedCleanup(input: {
     return "unknown";
   }
   try {
-    const [row] = await getDatabase()
-      .select({
-        status: planTask.status,
-        attempts: planTask.attempts,
-        leaseActive: sql<boolean>`(${planTask.leaseExpiresAt} is not null and ${planTask.leaseExpiresAt} > clock_timestamp())`,
-      })
-      .from(planTask)
-      .where(eq(planTask.id, input.taskId))
-      .limit(1);
-    if (!row) return "safe_to_prune";
-    if (row.attempts > input.attempt) return "safe_to_prune";
-    if (row.attempts === input.attempt) {
-      if (row.status === "done") return "active_or_committed";
-      if (row.status === "running" && row.leaseActive) return "active_or_committed";
-      if (
-        row.status === "running"
-        || row.status === "failed"
-        || row.status === "cancelled"
-        || row.status === "pending"
-        || row.status === "buffered"
-      ) {
-        return "safe_to_prune";
+    return await getDatabase().transaction(async (tx) => {
+      const locked = await tx.execute<{
+        status: string;
+        attempts: number;
+        lease_active: boolean;
+      }>(sql`
+        SELECT
+          status,
+          attempts,
+          (lease_expires_at IS NOT NULL AND lease_expires_at > clock_timestamp()) AS lease_active
+        FROM ${planTask}
+        WHERE id = ${input.taskId}
+        FOR UPDATE SKIP LOCKED
+      `);
+      const row = locked.rows[0];
+      if (!row) {
+        const [existsRow] = await tx
+          .select({ id: planTask.id })
+          .from(planTask)
+          .where(eq(planTask.id, input.taskId!))
+          .limit(1);
+        if (existsRow) {
+          // Another transaction holds the task row lock (e.g. finalizing): skip cleanup this round.
+          return "active_or_committed";
+        }
+      }
+      if (typeof input.diagnosticId === "string" && input.diagnosticId.trim()) {
+        const [runRow] = await tx
+          .select({ status: planRun.status })
+          .from(planRun)
+          .where(eq(planRun.diagnosticId, input.diagnosticId))
+          .limit(1);
+        if (runRow) {
+          return "committed_run";
+        }
+      }
+      if (!row) return "safe_to_prune";
+      if (row.attempts > input.attempt!) return "safe_to_prune";
+      if (row.attempts === input.attempt!) {
+        if (row.status === "done") return "active_or_committed";
+        if (row.status === "running" && row.lease_active) return "active_or_committed";
+        if (
+          row.status === "running"
+          || row.status === "failed"
+          || row.status === "cancelled"
+          || row.status === "pending"
+          || row.status === "buffered"
+        ) {
+          return "safe_to_prune";
+        }
+        return "active_or_committed";
       }
       return "active_or_committed";
-    }
-    return "active_or_committed";
+    });
   } catch {
     return "unknown";
   }
