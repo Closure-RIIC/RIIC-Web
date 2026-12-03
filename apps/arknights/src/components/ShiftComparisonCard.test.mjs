@@ -43,14 +43,17 @@ test("ShiftComparisonDetails renders recycle facility label and room group acros
       ],
     };
 
-    for (const [locale, expectedLabel] of [
-      ["zh-CN", "回收站"],
-      ["zh-TW", "回收站"],
-      ["en", "Recycling Station"],
+    for (const [locale, expectedLabel, expectedMeeting, expectedHire, expectedProcessing] of [
+      ["zh-CN", "回收站", "会客室 1", "办公室 1", "加工站 1"],
+      ["zh-TW", "回收站", "會客室 1", "辦公室 1", "加工站 1"],
+      ["en", "Recycling Station", "Reception Room 1", "Office 1", "Workshop 1"],
     ]) {
       const messages = await loadMessages(locale, ["records", "components_ShiftComparisonCard", "ArknightsGameData"]);
       assert.equal(roomKeyLabel("recycle:0", locale), expectedLabel);
       assert.equal(roomKeyLabel("recycle:0", locale).includes("1"), false);
+      assert.equal(roomKeyLabel("meeting:0", locale), expectedMeeting);
+      assert.equal(roomKeyLabel("hire:0", locale), expectedHire);
+      assert.equal(roomKeyLabel("processing:0", locale), expectedProcessing);
       const markup = renderToStaticMarkup(
         React.createElement(
           IntlProvider,

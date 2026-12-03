@@ -40,6 +40,7 @@
     "meeting": "Reception Room",
     "hire": "Office",
     "processing": "Workshop",
+    "training": "Training Room",
     "recycle": "Recycling Station"
   },
   "components_ShiftComparisonCard_labels2": {

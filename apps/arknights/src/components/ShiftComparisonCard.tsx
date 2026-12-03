@@ -18,7 +18,7 @@ import { useGameCatalog } from "@/i18n/game-data-client";
 
 const ACTION_ISSUES = ["unexpected", "missing", "misplaced"] as const;
 type ActionIssue = typeof ACTION_ISSUES[number];
-const SINGLETON_ROOM_GROUPS = new Set(["control", "meeting", "hire", "processing", "recycle"]);
+const SINGLETON_ROOM_GROUPS = new Set(["control", "recycle"]);
 
 function roomKeyParts(key: string | null, en: AppLocale) {
   if (!key) return { group: "default", label: localize_components_ShiftComparisonCard.text(en, "unassigned") };

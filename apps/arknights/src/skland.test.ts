@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import type { PlayerInfo } from "skland-kit";
+import { scheduleSnapshotFromPlayerInfo } from "@riic/platform-server/skland/normalize";
 import { compareShifts, countShiftPlacementAdjustments } from "./skland.ts";
 import type { MaaJson, SklandScheduleInfrastructure } from "@riic/arknights-domain/types";
 
@@ -167,86 +169,190 @@ test("compareShifts returns no comparisons without required input", () => {
   assert.deepEqual(compareShifts(maa, undefined), []);
 });
 
-test("compareShifts maps recycle facility rooms from both MAA plans and Skland state", () => {
-  const matchedComparison = compareShifts(
-    {
-      title: "recycle match",
-      plans: [{
-        name: "第一班",
-        rooms: {
-          recycle: [{ operators: ["红云", "稀音"] }],
-        },
-      }],
+test("compareShifts handles raw Skland PlayerInfo end-to-end when MAA includes recycle, training, processing, and dormitory", () => {
+  const resident = (charId: string) => ({
+    charId,
+    ap: 7_200_000,
+    lastApAddTime: 1_700_000_050,
+    index: 0,
+    workTime: 7_200,
+    bubble: { normal: { add: 1, ts: 1_700_000_010 }, assist: { add: 0, ts: 1_700_000_020 } },
+  });
+  const baseChar = (charId: string, name: string, rarity = 5) => ({
+    charInfo: {
+      id: charId,
+      name,
+      nationId: "rhodes",
+      groupId: "rhodes",
+      displayNumber: "001",
+      profession: "CASTER",
+      subProfessionId: "core",
+      subProfessionName: "中坚术师",
+      appellation: name,
+      sortId: 1,
+      rarity,
     },
-    {
-      storeTs: null,
-      layoutLabel: "243",
-      layoutSuggestion: null,
-      layoutWarning: null,
-      tiredOperators: [],
-      rooms: [{
-        key: "recycle:0",
-        group: "recycle",
-        index: 0,
+    char: {
+      charId,
+      skinId: "skin_1",
+      level: 80,
+      evolvePhase: 2 as const,
+      potentialRank: 0,
+      skills: [{ id: "skill_1", specializeLevel: 0 }],
+      mainSkillLvl: 7,
+      equip: [],
+      favorPercent: 200,
+      defaultSkillId: "skill_1",
+      gainTime: 1_650_000_000,
+      sortId: 1,
+      exp: 0,
+      gold: 0,
+      rarity,
+    },
+  });
+  const roster = [
+    baseChar("char_002_amiya", "阿米娅", 4),
+    baseChar("char_103_angel", "能天使", 5),
+    baseChar("char_112_siege", "推进之王", 5),
+    baseChar("char_190_clour", "红云", 3),
+    baseChar("char_336_folivo", "稀音", 4),
+    baseChar("char_102_texas", "德克萨斯", 4),
+    baseChar("char_141_nights", "夜烟", 3),
+  ];
+  const rawInfo = {
+    showConfig: { charSwitch: true, skinSwitch: true, standingsSwitch: true },
+    currentTs: 1_700_000_100,
+    status: {
+      uid: "123456789",
+      name: "博士",
+      level: 120,
+      avatar: { type: "ICON", id: "avatar", url: "https://example.com/avatar.png" },
+      registerTs: 1_600_000_000,
+      mainStageProgress: "14-21",
+      secretary: { charId: "char_002_amiya", skinId: "skin_1" },
+      resume: "",
+      subscriptionEnd: 1_800_000_000,
+      ap: { current: 100, max: 135, lastApAddTime: 1_700_000_000, completeRecoveryTime: 1_700_010_000 },
+      storeTs: 1_700_000_090,
+      lastOnlineTs: 1_700_000_080,
+      charCnt: roster.length,
+      furnitureCnt: 200,
+      skinCnt: 1,
+    },
+    assistChars: [],
+    chars: roster.map((item) => item.char),
+    recruit: [],
+    charInfoMap: Object.fromEntries(roster.map((item) => [item.char.charId, item.charInfo])),
+    building: {
+      control: { slotId: "control", chars: [resident("char_002_amiya")], level: 5 },
+      powers: [{ slotId: "power_1", chars: [], level: 3 }],
+      manufactures: [{
+        slotId: "factory_1",
+        chars: [resident("char_112_siege")],
         level: 3,
-        operators: [
-          { id: "r1", name: "红云", morale: 24 },
-          { id: "r2", name: "稀音", morale: 24 },
-        ],
+        speed: 1,
+        complete: 1,
+        capacity: 10,
+        weight: 10,
+        formulaId: 1,
+        remain: 99,
+        completeWorkTime: 1_700_001_000,
+        lastUpdateTime: 1_700_000_000,
       }],
+      tradings: [{
+        slotId: "trade_1",
+        chars: [resident("char_103_angel")],
+        level: 3,
+        stock: [],
+        stockLimit: 10,
+        strategy: "O_GOLD",
+        completeWorkTime: 1_700_001_200,
+        lastUpdateTime: 1_700_000_000,
+      }],
+      dormitories: [{ slotId: "dorm_1", chars: [resident("char_141_nights")], level: 5, comfort: 5_000 }],
+      hire: null,
+      meeting: null,
+      training: {
+        slotId: "training_1",
+        level: 3,
+        trainee: { charId: "char_102_texas", ap: 7_200_000, lastApAddTime: 1_700_000_050, targetSkill: -1 },
+        trainer: null,
+        remainPoint: 0,
+        speed: 1,
+        lastUpdateTime: 1_700_000_000,
+        remainSecs: 0,
+      },
+      labor: { value: 200, maxValue: 200, remainSecs: 300, lastUpdateTime: 1_700_000_000 },
+      elevators: [],
+      corridors: [],
+      furniture: { total: 200 },
+      tiredChars: [],
     },
-  )[0];
-  assert.equal(matchedComparison.score, 100);
-  assert.deepEqual(matchedComparison.matched, ["稀音", "红云"]);
-  assert.deepEqual(matchedComparison.adjustments, []);
+    skins: [],
+    skinInfoMap: {},
+    campaign: { records: [], reward: { current: 0, total: 0 } },
+    campaignInfoMap: {},
+    campaignZoneInfoMap: {},
+    equipmentInfoMap: {},
+    tower: { records: [], reward: { higherItem: { current: 0, total: 0 }, lowerItem: { current: 0, total: 0 }, termTs: 0 } },
+    towerInfoMap: {},
+    rogue: { records: [] },
+    rogueInfoMap: {},
+    routine: { daily: { current: 0, total: 10 }, weekly: { current: 0, total: 100 } },
+    activity: [],
+    activityInfoMap: {},
+    stageInfoMap: {},
+    manufactureFormulaInfoMap: { 1: { id: "1", itemId: "3003", count: 1, weight: 1, costPoint: 1 } },
+    charAssets: [],
+    skinAssets: [],
+    activityBannerList: { list: [] },
+    bossRush: [],
+  } as unknown as PlayerInfo;
 
-  const adjustmentComparison = compareShifts(
-    {
-      title: "recycle adjustments",
-      plans: [{
-        name: "第一班",
-        rooms: {
-          recycle: [{ operators: ["红云", "稀音"] }],
-          trading: [{ operators: ["能天使"] }],
-        },
-      }],
-    },
-    {
-      storeTs: null,
-      layoutLabel: "243",
-      layoutSuggestion: null,
-      layoutWarning: null,
-      tiredOperators: [],
-      rooms: [
-        {
-          key: "recycle:0",
-          group: "recycle",
-          index: 0,
-          level: 3,
-          operators: [
-            { id: "a", name: "能天使", morale: 20 },
-            { id: "b", name: "阿米娅", morale: 20 },
-          ],
-        },
-      ],
-    },
-  )[0];
-  assert.deepEqual(adjustmentComparison.adjustments.find((item) => item.operator === "红云"), {
+  const snapshot = scheduleSnapshotFromPlayerInfo(
+    rawInfo,
+    [{ uid: "123456789", nickname: "博士", channelName: "官服", isDefault: true }],
+    { layoutLabel: "243", layoutSuggestion: null, layoutWarning: null },
+  );
+  const planWithRecycle: MaaJson = {
+    title: "recycle end-to-end",
+    plans: [{
+      name: "第一班",
+      rooms: {
+        control: [{ operators: ["阿米娅"] }],
+        trading: [{ operators: ["能天使"] }],
+        manufacture: [{ operators: ["推进之王"] }],
+        dormitory: [{ operators: ["夜烟"] }],
+        training: [{ operatorsA: ["德克萨斯"] }],
+        processing: [{ operators: ["德克萨斯"] }],
+        recycle: [{ operators: ["红云", "稀音"] }],
+      },
+    }],
+  };
+
+  // Skland PlayerInfo.building does not report recycle (and filters training/processing),
+  // so operators scheduled into recycle must not be falsely flagged as missing.
+  const matched = compareShifts(planWithRecycle, snapshot.infrastructure)[0];
+  assert.equal(matched.score, 100);
+  assert.deepEqual(matched.matched, ["推进之王", "能天使", "阿米娅"]);
+  assert.deepEqual(matched.missing, []);
+  assert.deepEqual(matched.adjustments, []);
+  assert.equal(countShiftPlacementAdjustments(matched), 0);
+
+  // If an operator scheduled for recycle is currently occupying a comparable Skland room, flag unexpected.
+  rawInfo.building.tradings[0]!.chars.push(resident("char_190_clour"));
+  const misplacedInTrading = scheduleSnapshotFromPlayerInfo(
+    rawInfo,
+    [{ uid: "123456789", nickname: "博士", channelName: "官服", isDefault: true }],
+    { layoutLabel: "243", layoutSuggestion: null, layoutWarning: null },
+  );
+  const adjusted = compareShifts(planWithRecycle, misplacedInTrading.infrastructure)[0];
+  assert.deepEqual(adjusted.unexpected, ["红云"]);
+  assert.deepEqual(adjusted.adjustments, [{
     operator: "红云",
-    currentRoomKey: null,
-    targetRoomKey: "recycle:0",
-    issues: ["missing"],
-  });
-  assert.deepEqual(adjustmentComparison.adjustments.find((item) => item.operator === "能天使"), {
-    operator: "能天使",
-    currentRoomKey: "recycle:0",
-    targetRoomKey: "trading:0",
-    issues: ["misplaced"],
-  });
-  assert.deepEqual(adjustmentComparison.adjustments.find((item) => item.operator === "阿米娅"), {
-    operator: "阿米娅",
-    currentRoomKey: "recycle:0",
+    currentRoomKey: "trading:0",
     targetRoomKey: null,
     issues: ["unexpected"],
-  });
+  }]);
+  assert.equal(countShiftPlacementAdjustments(adjusted), 1);
 });

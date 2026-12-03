@@ -7,8 +7,15 @@ const SKLAND_TO_MAA: Partial<Record<SklandInfrastructureGroup, string>> = {
   power: "power",
   meeting: "meeting",
   hire: "hire",
-  recycle: "recycle",
 };
+
+/**
+ * 不参与当前班次比较的设施（见 docs/SKLAND_DATA_CAPABILITIES.md 与 skland-kit Building 类型）：
+ * - 宿舍不计入非宿舍匹配率；
+ * - 训练室、加工站按既定口径从精简排班快照中过滤，不参与匹配率/调整数/MAA 房间比较；
+ * - 森空岛 PlayerInfo.building 不上报回收站（recycle），计划侧跳过以避免误判为「需换入」并拉低匹配率。
+ */
+const INCOMPARABLE_MAA_GROUPS = new Set<string>(["dormitory", "training", "processing", "recycle"]);
 
 const PLACEMENT_ADJUSTMENT_ISSUES = new Set<ShiftComparison["adjustments"][number]["issues"][number]>([
   "missing",
@@ -52,7 +59,7 @@ export function compareShifts(maaJson: MaaJson | undefined, infrastructure: Skla
   return maaJson.plans.map((plan, planIndex) => {
     const plannedLocationByOperator = new Map<string, string>();
     for (const [group, rooms] of Object.entries(plan.rooms) as [keyof MaaRooms, MaaRoom[] | undefined][]) {
-      if (group === "dormitory") continue;
+      if (INCOMPARABLE_MAA_GROUPS.has(group)) continue;
       rooms?.forEach((room, index) => {
         for (const name of roomNames(room)) plannedLocationByOperator.set(name, locationKey(group, index));
       });
