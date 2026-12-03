@@ -8973,6 +8973,7 @@ test("R32 #1: cleared-and-reassigned recycle with fresh empty/omitted rooms.recy
     template: "243",
     rooms: [
       { id: "control", kind: "control_center", level: 5 },
+      { id: "trade_1", kind: "trade_post", level: 3, product: { trade: { order: "gold" } } },
       { id: "dorm_1", kind: "dormitory", level: 5, dorm_beds: 5 },
       { id: "recycling_station", kind: "recycle", level: 2 },
     ],
@@ -9011,7 +9012,14 @@ test("R32 #1: cleared-and-reassigned recycle with fresh empty/omitted rooms.recy
 
   const clearedDraft = clearManualRoom(importedDraft, layoutWithRecycle, 0, "recycling_station");
   const reassignedSameSlot = assignManualOperator({
-    draft: clearedDraft,
+    draft: assignManualOperator({
+      draft: clearedDraft,
+      layout: layoutWithRecycle,
+      shiftIndex: 0,
+      roomId: "trade_1",
+      slotIndex: 0,
+      operator: "但书",
+    }).draft,
     layout: layoutWithRecycle,
     shiftIndex: 0,
     roomId: "recycling_station",
@@ -9042,7 +9050,10 @@ test("R32 #1: cleared-and-reassigned recycle with fresh empty/omitted rooms.recy
   });
 
   const evalKey = buildManualEvaluationKey({ layout: layoutWithRecycle, draft: reassignedSameSlot, operbox: [], mode: "native" });
-  const freshRoomVariants: ManualEvaluateResponse["maa_plan"]["plans"][number]["rooms"][] = [{ recycle: [] }, {}];
+  const freshRoomVariants: ManualEvaluateResponse["maa_plan"]["plans"][number]["rooms"][] = [
+    { recycle: [], trading: [{ operators: ["但书"], candidates: ["新鲜候选"], autofill: false, skip: false, sort: true }] },
+    { trading: [{ operators: ["但书"], candidates: ["新鲜候选"], autofill: false, skip: false, sort: true }] },
+  ];
   for (const freshRooms of freshRoomVariants) {
     const freshResult = await assembleNativeManualPlanResult({
       draft: reassignedSameSlot,
@@ -9065,6 +9076,10 @@ test("R32 #1: cleared-and-reassigned recycle with fresh empty/omitted rooms.recy
     assert.deepEqual(recycleRoom.operators, [null, "阿米娅"]);
     assert.equal(recycleRoom.skip, false);
     assert.equal("candidates" in recycleRoom, false);
+    const tradeRoom = resolved.plans[0]?.rooms.trading?.[0];
+    assert.ok(tradeRoom);
+    assert.deepEqual(tradeRoom.operators, ["但书"]);
+    assert.deepEqual(tradeRoom.candidates, ["新鲜候选"]);
   }
 });
 
@@ -9441,4 +9456,591 @@ test("R32 #4: without-layout clear-room attribution does not strip sibling room 
   assert.deepEqual(reassignedTrading[1].operators, ["丁"]);
   assert.equal("candidates" in reassignedTrading[0], false);
   assert.equal("candidates" in reassignedTrading[1], false);
+});
+
+test("R33 #1: skipped room cannot re-introduce a dorm-locked operator after initial lock validation in no-maaImport export", () => {
+  const oneTradeOneDormLayout: BaseBlueprint = {
+    ...structuredClone(layout),
+    template: "243",
+    rooms: [
+      { id: "control", kind: "control_center", level: 5 },
+      { id: "trade_1", kind: "trade_post", level: 3, product: { trade: { order: "gold" } } },
+      { id: "dorm_1", kind: "dormitory", level: 5, dorm_beds: 5 },
+    ],
+  };
+  const makeDraft = (tradeOperators: string[], skipInSource: boolean) => {
+    const draft = reconcileManualScheduleDraft(createManualScheduleDraft([12, 12]), oneTradeOneDormLayout, []);
+    draft.dormLocks = ["乙"];
+    draft.shifts[0]!.rooms.dorm_1 = { operators: ["乙", null, null, null, null], autofill: false };
+    draft.shifts[1]!.rooms.dorm_1 = { operators: ["甲", null, null, null, null], autofill: false };
+    draft.shifts[1]!.rooms.trade_1 = {
+      operators: [tradeOperators[0] ?? null, null, null],
+      ...(skipInSource
+        ? { maaSource: { primary: [tradeOperators[0] ?? null, null, null], operators: tradeOperators, skip: true, kind: "trading", roomIndex: 0 } }
+        : {}),
+    };
+    return draft;
+  };
+  const staleSkippedProjection = parseMaaScheduleText(JSON.stringify({
+    plans: [
+      { name: "班次 1", duration: 720, rooms: { dormitory: [{ operators: ["乙"], autofill: false }] } },
+      {
+        name: "班次 2",
+        duration: 720,
+        rooms: {
+          dormitory: [{ operators: ["甲"], autofill: false }],
+          trading: [{ operators: ["丙"], skip: true }],
+        },
+      },
+    ],
+  }));
+
+  // 1. Draft keeps locked operator 乙 with maaSource.skip: true while projection has ["丙"], skip: true.
+  const lockedSkippedDraft = makeDraft(["乙"], true);
+  assert.throws(
+    () => downloadManualMaa(lockedSkippedDraft, structuredClone(staleSkippedProjection), true, false, oneTradeOneDormLayout),
+    (error: unknown) => error instanceof MaaExportError
+      && error.code === "MAA_UNMATCHED_DORM_LOCK"
+      && error.details.shiftIndex === 1
+      && error.details.kind === "trading"
+      && Boolean(error.details.operators?.includes("乙")),
+  );
+  assert.throws(
+    () => downloadManualMaa(lockedSkippedDraft, structuredClone(staleSkippedProjection)),
+    (error: unknown) => error instanceof MaaExportError
+      && error.code === "MAA_UNMATCHED_DORM_LOCK"
+      && error.details.shiftIndex === 1
+      && error.details.kind === "trading"
+      && Boolean(error.details.operators?.includes("乙")),
+  );
+
+  // 2. Activating a stale skip: true room whose draft assigns locked operator 乙 also blocks export.
+  const lockedActivatedDraft = makeDraft(["乙"], false);
+  assert.throws(
+    () => downloadManualMaa(lockedActivatedDraft, structuredClone(staleSkippedProjection), true, false, oneTradeOneDormLayout),
+    (error: unknown) => error instanceof MaaExportError
+      && error.code === "MAA_UNMATCHED_DORM_LOCK"
+      && error.details.shiftIndex === 1
+      && error.details.kind === "trading"
+      && Boolean(error.details.operators?.includes("乙")),
+  );
+
+  // 3. Control: non-locked replacement ["丙"] succeeds when stale projection had ["乙"], skip: true.
+  const staleWithLockedProjection = parseMaaScheduleText(JSON.stringify({
+    plans: [
+      { name: "班次 1", duration: 720, rooms: { dormitory: [{ operators: ["乙"], autofill: false }] } },
+      {
+        name: "班次 2",
+        duration: 720,
+        rooms: {
+          dormitory: [{ operators: ["甲"], autofill: false }],
+          trading: [{ operators: ["乙"], skip: true }],
+        },
+      },
+    ],
+  }));
+  const cleanDraft = makeDraft(["丙"], true);
+  const cleanExport = downloadManualMaa(cleanDraft, structuredClone(staleWithLockedProjection), true, false, oneTradeOneDormLayout);
+  assert.deepEqual(cleanExport.plans[1]?.rooms.trading?.[0]?.operators, ["丙"]);
+});
+
+test("R33 #2: fresh response omitting recycle preserves unedited valid operator groups while stripping stale candidates", async () => {
+  const layoutWithRecycle: BaseBlueprint = {
+    ...structuredClone(layout),
+    template: "243",
+    rooms: [
+      { id: "control", kind: "control_center", level: 5 },
+      { id: "dorm_1", kind: "dormitory", level: 5, dorm_beds: 5 },
+      { id: "recycling_station", kind: "recycle", level: 2 },
+    ],
+  };
+  const makeGroupSource = (candidates?: string[]) => parseMaaScheduleText(JSON.stringify({
+    plans: [
+      {
+        name: "班次 1",
+        duration: 720,
+        groups: [
+          { name: "G1", operators: ["甲"] },
+          { name: "G2", operators: ["乙"] },
+        ],
+        rooms: {
+          recycle: [
+            {
+              operators: ["G1", "G2"],
+              use_operator_groups: true,
+              ...(candidates !== undefined ? { candidates } : {}),
+            },
+          ],
+        },
+      },
+      { name: "班次 2", duration: 720, rooms: {} },
+    ],
+  }));
+  const importGroupDraft = (source: ReturnType<typeof parseMaaScheduleText>) => {
+    const idx: number[] = [];
+    const draft = reconcileManualScheduleDraft(
+      createManualScheduleDraftFromCalculator({
+        layout: layoutWithRecycle,
+        maa: normalizeMaaScheduleForManualImport(source, idx),
+        fallbackDurations: [],
+        fiammettaEnabled: false,
+        preferMaaTiming: true,
+        preserveExternalOperators: true,
+      }),
+      layoutWithRecycle,
+      [],
+      true,
+    );
+    const baseline = manualScheduleToMaa(draft, layoutWithRecycle, false);
+    draft.maaImport = rememberMaaImport(source, baseline, idx);
+    return { draft, baseline };
+  };
+  const makeFreshGroupResponse = (
+    rooms: ManualEvaluateResponse["maa_plan"]["plans"][number]["rooms"],
+    groups: ManualEvaluateResponse["maa_plan"]["plans"][number]["groups"] = [
+      { name: "G1", operators: ["甲"] },
+      { name: "G2", operators: ["乙"] },
+    ],
+  ): ManualEvaluateResponse => ({
+    mode: "schedule",
+    daily: { trade: 0, manufacture: 0, power: 0, production: { lmd: 0, pure_gold: 0, battle_records: 0, originium_shards: 0, orundum: 0 } },
+    drone_accounting: { per_shift: [], total_lmd_per_day: 0, total_pure_gold_per_day: 0, total_battle_records_per_day: 0 },
+    effective_dorm_locks: [],
+    elapsed_ms: 1,
+    maa_lossy_notes: [],
+    maa_plan: {
+      title: "手动排班 · 243",
+      plans: [
+        { name: "班次 1", duration: 720, groups, Fiammetta: { enable: false, order: "pre", target: "" }, rooms },
+        { name: "班次 2", duration: 720, Fiammetta: { enable: false, order: "pre", target: "" }, rooms: {} },
+      ],
+    },
+    rooms_by_shift: [[], []],
+    shifts: [
+      { index: 0, duration_hours: 12, trade_efficiency: 0, manufacture_efficiency: 0, power_efficiency: 0, weighted_trade: 0, weighted_manufacture: 0, weighted_power: 0 },
+      { index: 1, duration_hours: 12, trade_efficiency: 0, manufacture_efficiency: 0, power_efficiency: 0, weighted_trade: 0, weighted_manufacture: 0, weighted_power: 0 },
+    ],
+    warnings: [],
+  });
+
+  // 1. Unedited recycle with stale candidates ["丙"] preserves ["G1", "G2"] + use_operator_groups: true and strips ["丙"].
+  const { draft: staleCandDraft, baseline: staleCandBaseline } = importGroupDraft(makeGroupSource(["丙"]));
+  const staleCandKey = buildManualEvaluationKey({ layout: layoutWithRecycle, draft: staleCandDraft, operbox: [], mode: "native" });
+  for (const freshRooms of [{ recycle: [] }, {}] as ManualEvaluateResponse["maa_plan"]["plans"][number]["rooms"][]) {
+    const freshResult = await assembleNativeManualPlanResult({
+      draft: staleCandDraft,
+      layout: layoutWithRecycle,
+      operbox: [],
+      evaluationKey: staleCandKey,
+      evaluator: async () => makeFreshGroupResponse(freshRooms),
+    });
+    const resolved = resolveManualMaaExport({
+      result: freshResult,
+      resultOutdated: false,
+      maaDraft: staleCandDraft,
+      currentMaa: staleCandBaseline,
+      strictMaaOperatorOrder: true,
+      allowReplacementOperatorSort: false,
+      layout: layoutWithRecycle,
+    });
+    const recycleRoom = resolved.plans[0]?.rooms.recycle?.[0];
+    assert.ok(recycleRoom);
+    assert.deepEqual(recycleRoom.operators, ["G1", "G2"]);
+    assert.equal(recycleRoom.use_operator_groups, true);
+    assert.equal("candidates" in recycleRoom, false);
+    assert.deepEqual(resolved.plans[0]?.groups, [
+      { name: "G1", operators: ["甲"] },
+      { name: "G2", operators: ["乙"] },
+    ]);
+  }
+
+  // 2. Unedited recycle with explicit candidates: [] preserves both group reference and candidates: [].
+  const { draft: emptyCandDraft, baseline: emptyCandBaseline } = importGroupDraft(makeGroupSource([]));
+  const emptyCandKey = buildManualEvaluationKey({ layout: layoutWithRecycle, draft: emptyCandDraft, operbox: [], mode: "native" });
+  const emptyCandResult = await assembleNativeManualPlanResult({
+    draft: emptyCandDraft,
+    layout: layoutWithRecycle,
+    operbox: [],
+    evaluationKey: emptyCandKey,
+    evaluator: async () => makeFreshGroupResponse({}),
+  });
+  const resolvedEmptyCand = resolveManualMaaExport({
+    result: emptyCandResult,
+    resultOutdated: false,
+    maaDraft: emptyCandDraft,
+    currentMaa: emptyCandBaseline,
+    strictMaaOperatorOrder: true,
+    allowReplacementOperatorSort: false,
+    layout: layoutWithRecycle,
+  });
+  const emptyCandRecycle = resolvedEmptyCand.plans[0]?.rooms.recycle?.[0];
+  assert.ok(emptyCandRecycle);
+  assert.deepEqual(emptyCandRecycle.operators, ["G1", "G2"]);
+  assert.equal(emptyCandRecycle.use_operator_groups, true);
+  assert.deepEqual(emptyCandRecycle.candidates, []);
+
+  // 3. Control: when G2 conflicts with a dorm lock on 乙, export falls back to concrete ["甲"] without use_operator_groups.
+  const lockedGroupDraft = structuredClone(staleCandDraft);
+  lockedGroupDraft.shifts[0]!.rooms.dorm_1 = { operators: ["乙", null, null, null, null], autofill: false };
+  lockedGroupDraft.dormLocks = ["0:乙"];
+  const lockedBaseline = manualScheduleToMaa(lockedGroupDraft, layoutWithRecycle, false);
+  const lockedKey = buildManualEvaluationKey({ layout: layoutWithRecycle, draft: lockedGroupDraft, operbox: [], mode: "native" });
+  const lockedResult = await assembleNativeManualPlanResult({
+    draft: lockedGroupDraft,
+    layout: layoutWithRecycle,
+    operbox: [],
+    evaluationKey: lockedKey,
+    evaluator: async () => makeFreshGroupResponse({ dormitory: [{ operators: ["乙"], autofill: false, skip: false, sort: true }] }),
+  });
+  const resolvedLocked = resolveManualMaaExport({
+    result: lockedResult,
+    resultOutdated: false,
+    maaDraft: lockedGroupDraft,
+    currentMaa: lockedBaseline,
+    strictMaaOperatorOrder: true,
+    allowReplacementOperatorSort: false,
+    layout: layoutWithRecycle,
+  });
+  const lockedRecycle = resolvedLocked.plans[0]?.rooms.recycle?.[0];
+  assert.ok(lockedRecycle);
+  assert.deepEqual(lockedRecycle.operators, ["甲"]);
+  assert.equal("use_operator_groups" in lockedRecycle, false);
+
+  // 4. Control: when fresh response drops G2 from groups, export degrades to concrete ["甲"] without dangling group refs.
+  const droppedGroupResult = await assembleNativeManualPlanResult({
+    draft: staleCandDraft,
+    layout: layoutWithRecycle,
+    operbox: [],
+    evaluationKey: staleCandKey,
+    evaluator: async () => makeFreshGroupResponse({}, [{ name: "G1", operators: ["甲"] }]),
+  });
+  const resolvedDroppedGroup = resolveManualMaaExport({
+    result: droppedGroupResult,
+    resultOutdated: false,
+    maaDraft: staleCandDraft,
+    currentMaa: staleCandBaseline,
+    strictMaaOperatorOrder: true,
+    allowReplacementOperatorSort: false,
+    layout: layoutWithRecycle,
+  });
+  const droppedRecycle = resolvedDroppedGroup.plans[0]?.rooms.recycle?.[0];
+  assert.ok(droppedRecycle);
+  assert.deepEqual(droppedRecycle.operators, ["甲"]);
+  assert.equal("use_operator_groups" in droppedRecycle, false);
+
+  // 5. Control: when user reassigns recycle in draft, export uses concrete ["丁"] without use_operator_groups.
+  const editedDraft = assignManualOperator({
+    draft: staleCandDraft,
+    layout: layoutWithRecycle,
+    shiftIndex: 0,
+    roomId: "recycling_station",
+    slotIndex: 0,
+    operator: "丁",
+  }).draft;
+  const editedKey = buildManualEvaluationKey({ layout: layoutWithRecycle, draft: editedDraft, operbox: [], mode: "native" });
+  const editedResult = await assembleNativeManualPlanResult({
+    draft: editedDraft,
+    layout: layoutWithRecycle,
+    operbox: [],
+    evaluationKey: editedKey,
+    evaluator: async () => makeFreshGroupResponse({}),
+  });
+  const resolvedEdited = resolveManualMaaExport({
+    result: editedResult,
+    resultOutdated: false,
+    maaDraft: editedDraft,
+    currentMaa: manualScheduleToMaa(editedDraft, layoutWithRecycle, false),
+    strictMaaOperatorOrder: true,
+    allowReplacementOperatorSort: false,
+    layout: layoutWithRecycle,
+  });
+  const editedRecycle = resolvedEdited.plans[0]?.rooms.recycle?.[0];
+  assert.ok(editedRecycle);
+  assert.deepEqual(editedRecycle.operators, ["丁"]);
+  assert.equal("use_operator_groups" in editedRecycle, false);
+});
+
+test("R33 #3: without-layout attribution does not infer room index from ID suffix when layout order is [trade_2, trade_1]", () => {
+  const reversedTwoTradeLayout: BaseBlueprint = {
+    ...structuredClone(layout),
+    template: "243",
+    rooms: [
+      { id: "control", kind: "control_center", level: 5 },
+      { id: "trade_2", kind: "trade_post", level: 3, product: { trade: { order: "gold" } } },
+      { id: "trade_1", kind: "trade_post", level: 3, product: { trade: { order: "gold" } } },
+      { id: "dorm_1", kind: "dormitory", level: 5, dorm_beds: 5 },
+    ],
+  };
+  const source = parseMaaScheduleText(JSON.stringify({
+    plans: [
+      {
+        name: "班次 1",
+        duration: 720,
+        rooms: {
+          trading: [
+            { operators: ["甲"], candidates: [], autofill: false },
+            { operators: ["乙"], candidates: [], autofill: false },
+          ],
+        },
+      },
+      { name: "班次 2", duration: 720, rooms: {} },
+    ],
+  }));
+  const idx: number[] = [];
+  const draft = reconcileManualScheduleDraft(
+    createManualScheduleDraftFromCalculator({
+      layout: reversedTwoTradeLayout,
+      maa: normalizeMaaScheduleForManualImport(source, idx),
+      fallbackDurations: [],
+      fiammettaEnabled: false,
+      preferMaaTiming: true,
+      preserveExternalOperators: true,
+    }),
+    reversedTwoTradeLayout,
+    [],
+    true,
+  );
+  draft.maaImport = rememberMaaImport(source, manualScheduleToMaa(draft, reversedTwoTradeLayout, false), idx);
+
+  // Clear trade_2 (actually trading[0]) and drop trade_1 (trading[1]) from partial draft.
+  const partialClearedFirst = clearManualRoom(draft, reversedTwoTradeLayout, 0, "trade_2");
+  delete partialClearedFirst.shifts[0]!.rooms.trade_1;
+  const freshReversedProjection = parseMaaScheduleText(JSON.stringify({
+    plans: [
+      {
+        name: "班次 1",
+        duration: 720,
+        rooms: {
+          trading: [
+            { skip: false, operators: [] },
+            { operators: ["乙"] },
+          ],
+        },
+      },
+      { name: "班次 2", duration: 720, rooms: {} },
+    ],
+  }));
+  const exportedPartial = downloadManualMaa(
+    partialClearedFirst,
+    freshReversedProjection,
+    true,
+    false,
+    undefined,
+    0,
+    { preserveFreshBackendCandidates: true },
+  );
+  const partialTrading = exportedPartial.plans[0]?.rooms.trading;
+  assert.equal(partialTrading?.length, 2);
+  assert.ok(partialTrading?.[0]);
+  assert.ok(partialTrading?.[1]);
+  assert.deepEqual(partialTrading[0].operators, []);
+  assert.equal("candidates" in partialTrading[0], false);
+  assert.deepEqual(partialTrading[1].operators, ["乙"]);
+  assert.equal("candidates" in partialTrading[1], true);
+  assert.deepEqual(partialTrading[1].candidates, []);
+
+  // Ambiguous control: when both trading rooms are empty and trade_1 is omitted, trade_2 suffix must not strip trading[1].
+  const emptySource = parseMaaScheduleText(JSON.stringify({
+    plans: [
+      {
+        name: "班次 1",
+        duration: 720,
+        rooms: {
+          trading: [
+            { operators: [], candidates: [], autofill: false },
+            { operators: [], candidates: [], autofill: false },
+          ],
+        },
+      },
+      { name: "班次 2", duration: 720, rooms: {} },
+    ],
+  }));
+  const idxEmpty: number[] = [];
+  const emptyDraft = reconcileManualScheduleDraft(
+    createManualScheduleDraftFromCalculator({
+      layout: reversedTwoTradeLayout,
+      maa: normalizeMaaScheduleForManualImport(emptySource, idxEmpty),
+      fallbackDurations: [],
+      fiammettaEnabled: false,
+      preferMaaTiming: true,
+      preserveExternalOperators: true,
+    }),
+    reversedTwoTradeLayout,
+    [],
+    true,
+  );
+  emptyDraft.maaImport = rememberMaaImport(emptySource, manualScheduleToMaa(emptyDraft, reversedTwoTradeLayout, false), idxEmpty);
+  const ambiguousPartial = clearManualRoom(emptyDraft, reversedTwoTradeLayout, 0, "trade_2");
+  delete ambiguousPartial.shifts[0]!.rooms.trade_1;
+  const freshBothEmptyProjection = parseMaaScheduleText(JSON.stringify({
+    plans: [
+      {
+        name: "班次 1",
+        duration: 720,
+        rooms: {
+          trading: [
+            { skip: false, operators: [] },
+            { skip: false, operators: [] },
+          ],
+        },
+      },
+      { name: "班次 2", duration: 720, rooms: {} },
+    ],
+  }));
+  const exportedAmbiguous = downloadManualMaa(
+    ambiguousPartial,
+    freshBothEmptyProjection,
+    true,
+    false,
+    undefined,
+    0,
+    { preserveFreshBackendCandidates: true },
+  );
+  const ambiguousTrading = exportedAmbiguous.plans[0]?.rooms.trading;
+  assert.equal(ambiguousTrading?.length, 2);
+  assert.deepEqual(ambiguousTrading?.[1]?.candidates, []);
+});
+
+test("R33 #4: unedited empty preceding skipped dorm without autofill_slots preserves explicit candidates: [] under fresh rooms: {} without backfilling non-empty candidates", async () => {
+  const twoDormLayout: BaseBlueprint = {
+    ...structuredClone(layout),
+    template: "243",
+    rooms: [
+      { id: "control", kind: "control_center", level: 5 },
+      { id: "dorm_1", kind: "dormitory", level: 5, dorm_beds: 5 },
+      { id: "dorm_2", kind: "dormitory", level: 5, dorm_beds: 5 },
+    ],
+  };
+  const makeSourceWithDorm0Candidates = (candidates: string[]) => parseMaaScheduleText(JSON.stringify({
+    plans: [
+      {
+        name: "班次 1",
+        duration: 720,
+        rooms: {
+          dormitory: [
+            { skip: true, operators: [], candidates, autofill: true },
+            { operators: ["乙"], autofill: false },
+          ],
+        },
+      },
+      { name: "班次 2", duration: 720, rooms: {} },
+    ],
+  }));
+  const importDraft = (source: ReturnType<typeof parseMaaScheduleText>) => {
+    const idx: number[] = [];
+    const draft = reconcileManualScheduleDraft(
+      createManualScheduleDraftFromCalculator({
+        layout: twoDormLayout,
+        maa: normalizeMaaScheduleForManualImport(source, idx),
+        fallbackDurations: [],
+        fiammettaEnabled: false,
+        preferMaaTiming: true,
+        preserveExternalOperators: true,
+      }),
+      twoDormLayout,
+      [],
+      true,
+    );
+    draft.dormLocks = ["0:乙"];
+    const baseline = manualScheduleToMaa(draft, twoDormLayout, false);
+    draft.maaImport = rememberMaaImport(source, baseline, idx);
+    return { draft, baseline };
+  };
+  const emptyEvalResponse = (): ManualEvaluateResponse => ({
+    mode: "schedule",
+    daily: { trade: 0, manufacture: 0, power: 0, production: { lmd: 0, pure_gold: 0, battle_records: 0, originium_shards: 0, orundum: 0 } },
+    drone_accounting: { per_shift: [], total_lmd_per_day: 0, total_pure_gold_per_day: 0, total_battle_records_per_day: 0 },
+    effective_dorm_locks: ["0:0:乙"],
+    elapsed_ms: 1,
+    maa_lossy_notes: [],
+    maa_plan: {
+      title: "手动排班 · 243",
+      plans: [
+        { name: "班次 1", duration: 720, Fiammetta: { enable: false, order: "pre", target: "" }, rooms: {} },
+        { name: "班次 2", duration: 720, Fiammetta: { enable: false, order: "pre", target: "" }, rooms: {} },
+      ],
+    },
+    rooms_by_shift: [[], []],
+    shifts: [
+      { index: 0, duration_hours: 12, trade_efficiency: 0, manufacture_efficiency: 0, power_efficiency: 0, weighted_trade: 0, weighted_manufacture: 0, weighted_power: 0 },
+      { index: 1, duration_hours: 12, trade_efficiency: 0, manufacture_efficiency: 0, power_efficiency: 0, weighted_trade: 0, weighted_manufacture: 0, weighted_power: 0 },
+    ],
+    warnings: [],
+  });
+
+  // 1. Unedited dorm_1 with skip: true, operators: [], candidates: [] (no autofill_slots) preserves skip: true and candidates: [].
+  const { draft, baseline } = importDraft(makeSourceWithDorm0Candidates([]));
+  const evalKey = buildManualEvaluationKey({ layout: twoDormLayout, draft, operbox: [], mode: "native" });
+  const freshResult = await assembleNativeManualPlanResult({
+    draft,
+    layout: twoDormLayout,
+    operbox: [],
+    evaluationKey: evalKey,
+    evaluator: async () => emptyEvalResponse(),
+  });
+  const resolved = resolveManualMaaExport({
+    result: freshResult,
+    resultOutdated: false,
+    maaDraft: draft,
+    currentMaa: baseline,
+    strictMaaOperatorOrder: true,
+    allowReplacementOperatorSort: false,
+    layout: twoDormLayout,
+  });
+  assert.equal(resolved.plans[0]?.rooms.dormitory?.length, 2);
+  const dorm0 = resolved.plans[0]?.rooms.dormitory?.[0];
+  const dorm1 = resolved.plans[0]?.rooms.dormitory?.[1];
+  assert.ok(dorm0);
+  assert.ok(dorm1);
+  assert.equal(dorm0.skip, true);
+  assert.equal("candidates" in dorm0, true);
+  assert.deepEqual(dorm0.candidates, []);
+  assert.deepEqual(dorm0.operators, []);
+  assert.deepEqual(dorm1.operators, ["乙"]);
+
+  // 2. Control 1: cleared dorm_1 without autofill_slots drops candidates under rooms: {}.
+  const clearedDraft = clearManualRoom(draft, twoDormLayout, 0, "dorm_1");
+  const clearedKey = buildManualEvaluationKey({ layout: twoDormLayout, draft: clearedDraft, operbox: [], mode: "native" });
+  const clearedResult = await assembleNativeManualPlanResult({
+    draft: clearedDraft,
+    layout: twoDormLayout,
+    operbox: [],
+    evaluationKey: clearedKey,
+    evaluator: async () => emptyEvalResponse(),
+  });
+  const resolvedCleared = resolveManualMaaExport({
+    result: clearedResult,
+    resultOutdated: false,
+    maaDraft: clearedDraft,
+    currentMaa: manualScheduleToMaa(clearedDraft, twoDormLayout, false),
+    strictMaaOperatorOrder: true,
+    allowReplacementOperatorSort: false,
+    layout: twoDormLayout,
+  });
+  const clearedDorm0 = resolvedCleared.plans[0]?.rooms.dormitory?.[0];
+  assert.ok(clearedDorm0);
+  assert.equal("candidates" in clearedDorm0, false);
+
+  // 3. Control 2: unedited dorm_1 with non-empty candidates: ["丙"] (no autofill_slots) does NOT backfill ["丙"] or emit candidates: [].
+  const { draft: nonEmptyDraft, baseline: nonEmptyBaseline } = importDraft(makeSourceWithDorm0Candidates(["丙"]));
+  const nonEmptyKey = buildManualEvaluationKey({ layout: twoDormLayout, draft: nonEmptyDraft, operbox: [], mode: "native" });
+  const nonEmptyResult = await assembleNativeManualPlanResult({
+    draft: nonEmptyDraft,
+    layout: twoDormLayout,
+    operbox: [],
+    evaluationKey: nonEmptyKey,
+    evaluator: async () => emptyEvalResponse(),
+  });
+  const resolvedNonEmpty = resolveManualMaaExport({
+    result: nonEmptyResult,
+    resultOutdated: false,
+    maaDraft: nonEmptyDraft,
+    currentMaa: nonEmptyBaseline,
+    strictMaaOperatorOrder: true,
+    allowReplacementOperatorSort: false,
+    layout: twoDormLayout,
+  });
+  const nonEmptyDorm0 = resolvedNonEmpty.plans[0]?.rooms.dormitory?.[0];
+  assert.ok(nonEmptyDorm0);
+  assert.equal("candidates" in nonEmptyDorm0, false);
 });

@@ -1738,6 +1738,13 @@ function enforceDormLocksOnPlan(input: {
       );
     }
     const existingCandidates = existingRoom?.candidates ?? currentPlan.rooms.dormitory?.[dormIndex]?.candidates;
+    const concreteDorm = currentPlan.rooms.dormitory?.[dormIndex];
+    const hasExplicitEmptySourceCandidates = Boolean(
+      !Array.isArray(existingRoom?.candidates)
+      && Array.isArray(locatedAssignment?.maaSource?.candidates)
+      && locatedAssignment.maaSource.candidates.length === 0
+      && (!preserveFreshBackendCandidates || !concreteDorm),
+    );
     if (
       projected
       && locatedOperators
@@ -1751,6 +1758,7 @@ function enforceDormLocksOnPlan(input: {
           allDormLocked,
           lockedInThisRoom: lockedInThisDorm,
         }).length > 0
+        || hasExplicitEmptySourceCandidates
       )
     ) {
       const mergedDorms = merged.rooms.dormitory ?? (merged.rooms.dormitory = []);
@@ -2157,6 +2165,26 @@ function enforceDormLocksOnPlan(input: {
         }
       }
 
+      if (!room.use_operator_groups) {
+        const finalPresent = new Set(
+          (room.operators ?? [])
+            .map(maaOperatorSlotName)
+            .filter((name): name is string => Boolean(name)),
+        );
+        const finalMissing = [...lockedInThisRoom].filter((name) => !finalPresent.has(name));
+        const finalForeign = [...finalPresent].filter(
+          (name) => allDormLocked.has(name) && !lockedInThisRoom.has(name),
+        );
+        if (finalMissing.length > 0 || finalForeign.length > 0) {
+          const operators = [...new Set([...finalMissing, ...finalForeign])];
+          throw new MaaExportError(
+            "MAA_UNMATCHED_DORM_LOCK",
+            `班次 ${shiftIndex + 1} 的宿舍锁定（${operators.join("、")}）无法在当前房间排班中消解冲突，无法安全导出 MAA；请调整排班或补全排班布局后重试。`,
+            { shiftIndex, kind, roomIndex, operators },
+          );
+        }
+      }
+
       assertLockedDormCapacityOrAutofillDisabled({
         room,
         kind,
@@ -2441,13 +2469,39 @@ export function downloadManualMaa(
               );
               if (!locatedRecycle || isImplicitRoomPlaceholder(locatedRecycle)) return undefined;
               const capacity = roomCapacityFor("recycle", 0, capacitiesByKind);
-              const operators = resolveConcreteOperatorsFromDraft(
-                "recycle",
-                locatedRecycle,
-                undefined,
-                capacity,
-                originalRoom,
-              ) ?? concreteOperatorsFromAssignment("recycle", locatedRecycle, capacity);
+              const effectiveGroups = !same(baseline.plans[i]?.groups, plan.groups)
+                ? plan.groups
+                : source.groups;
+              const sourceGroupOperators = originalRoom?.use_operator_groups && Array.isArray(originalRoom.operators)
+                ? originalRoom.operators
+                : locatedRecycle.maaSource?.useGroups && Array.isArray(locatedRecycle.maaSource.operators)
+                  ? locatedRecycle.maaSource.operators
+                  : undefined;
+              const groupNames = (sourceGroupOperators ?? [])
+                .map((entry) => (typeof entry === "string" ? entry : entry?.name ?? "").trim())
+                .filter(Boolean);
+              const groupMap = new Map(
+                (effectiveGroups ?? [])
+                  .filter((group) => typeof group?.name === "string" && Array.isArray(group.operators))
+                  .map((group) => [group.name.trim(), group.operators]),
+              );
+              const canPreserveGroupRef = Boolean(
+                sourceGroupOperators
+                && assignmentMatchesOriginalGroupSelection(locatedRecycle)
+                && groupNames.length > 0
+                && groupNames.every((name) => groupMap.has(name)),
+              );
+              const operators = canPreserveGroupRef
+                ? structuredClone(sourceGroupOperators!)
+                : (
+                  resolveConcreteOperatorsFromDraft(
+                    "recycle",
+                    locatedRecycle,
+                    undefined,
+                    capacity,
+                    originalRoom,
+                  ) ?? concreteOperatorsFromAssignment("recycle", locatedRecycle, capacity)
+                );
               const preserveExplicitEmpty = preserveFreshBackendCandidates
                 && Array.isArray(originalRoom?.candidates)
                 && originalRoom.candidates.length === 0
@@ -2455,6 +2509,7 @@ export function downloadManualMaa(
                 && locatedRecycle.maaSource.candidates.length === 0;
               return [{
                 operators,
+                ...(canPreserveGroupRef ? { use_operator_groups: true } : {}),
                 sort: preferredSort,
                 skip: locatedRecycle.maaSource?.skip ?? false,
                 autofill: locatedRecycle.autofill === true,
@@ -2533,45 +2588,105 @@ export function downloadManualMaa(
                   ))
                 ));
                 const distinctKindIds = new Set(allShiftEntriesForKind.map(([id]) => id));
-                const hasInconsistentIndexedId = allShiftEntriesForKind.some(([id, entry]) => {
-                  const inferred = inferRoomIndexFromRoomId(id);
-                  if (inferred !== undefined && inferred >= maxKindRoomCount) return true;
-                  if (
-                    entry.maaSource?.roomIndex !== undefined
-                    && inferred !== undefined
-                    && entry.maaSource.roomIndex !== inferred
-                  ) {
-                    return true;
-                  }
-                  return false;
-                });
+                const claimedIndicesById = new Map<string, Set<number>>();
+                const claimedIdsByIndex = new Map<number, Set<string>>();
+                for (const [id, entry] of allShiftEntriesForKind) {
+                  if (entry.maaSource?.kind !== undefined && entry.maaSource.kind !== kind) continue;
+                  const srcIdx = entry.maaSource?.roomIndex;
+                  if (typeof srcIdx !== "number" || !Number.isInteger(srcIdx) || srcIdx < 0) continue;
+                  const indices = claimedIndicesById.get(id) ?? new Set<number>();
+                  indices.add(srcIdx);
+                  claimedIndicesById.set(id, indices);
+                  const ids = claimedIdsByIndex.get(srcIdx) ?? new Set<string>();
+                  ids.add(id);
+                  claimedIdsByIndex.set(srcIdx, ids);
+                }
                 const kindEntries = Object.entries(shift.rooms).filter(([id, entry]) => (
                   inferRoomKindFromShiftEntry(id, entry) === kind && !isImplicitRoomPlaceholder(entry)
                 ));
-                const otherIdClaimsRoomIndex = (targetId: string) => allShiftEntriesForKind.some(([otherId, otherEntry]) => (
-                  otherId !== targetId && otherEntry.maaSource?.roomIndex === roomIndex
-                ));
-                const idUsedForDifferentIndex = (targetId: string) => allShiftEntriesForKind.some(([otherId, otherEntry]) => (
-                  otherId === targetId
-                  && otherEntry.maaSource?.roomIndex !== undefined
-                  && otherEntry.maaSource.roomIndex !== roomIndex
-                ));
-                const ownedEntries = kindEntries.filter(([id, entry]) => {
-                  if (entry.maaSource?.kind !== undefined && entry.maaSource.kind !== kind) return false;
+                const provenRoomIndexForEntry = (id: string, entry: ManualRoomAssignment): number | undefined => {
+                  if (entry.maaSource?.kind !== undefined && entry.maaSource.kind !== kind) return undefined;
                   if (entry.maaSource?.roomIndex !== undefined) {
-                    return entry.maaSource.roomIndex === roomIndex;
+                    return entry.maaSource.roomIndex;
                   }
-                  if (anyShiftHasUnknown || hasInconsistentIndexedId || otherIdClaimsRoomIndex(id) || idUsedForDifferentIndex(id)) {
-                    return false;
+                  if (anyShiftHasUnknown) return undefined;
+                  const claimedIndices = claimedIndicesById.get(id);
+                  if (claimedIndices && claimedIndices.size === 1) {
+                    const [soleIdx] = [...claimedIndices];
+                    if (claimedIdsByIndex.get(soleIdx!)?.size === 1) {
+                      return soleIdx;
+                    }
                   }
-                  const inferred = inferRoomIndexFromRoomId(id);
-                  if (inferred !== undefined) {
-                    return inferred === roomIndex;
+                  if (maxKindRoomCount <= 1 && distinctKindIds.size <= 1) {
+                    return 0;
                   }
-                  return maxKindRoomCount <= 1 && roomIndex === 0 && distinctKindIds.size <= 1;
-                });
-                const hasExplicitClearedEntry = ownedEntries.some(([, entry]) => !entry.maaSource);
-                const hasPreservedEmptyCandidateSource = ownedEntries.some(([, entry]) => (
+                  return undefined;
+                };
+                const matchedIndices = new Set<number>();
+                const unmatchedEntries: Array<readonly [string, ManualRoomAssignment]> = [];
+                const ownedEntries: ManualRoomAssignment[] = [];
+                for (const [id, entry] of kindEntries) {
+                  const provenIdx = provenRoomIndexForEntry(id, entry);
+                  if (provenIdx !== undefined) {
+                    matchedIndices.add(provenIdx);
+                    if (provenIdx === roomIndex) {
+                      ownedEntries.push(entry);
+                    }
+                  } else if (
+                    (entry.maaSource?.kind === undefined || entry.maaSource.kind === kind)
+                    && entry.maaSource?.roomIndex === undefined
+                  ) {
+                    unmatchedEntries.push([id, entry]);
+                  }
+                }
+                if (
+                  ownedEntries.length === 0
+                  && !anyShiftHasUnknown
+                  && maxKindRoomCount > 1
+                  && distinctKindIds.size <= maxKindRoomCount
+                  && kindEntries.length <= maxKindRoomCount
+                ) {
+                  const unmatchedIndices: number[] = [];
+                  for (let idx = 0; idx < maxKindRoomCount; idx += 1) {
+                    if (!matchedIndices.has(idx)) unmatchedIndices.push(idx);
+                  }
+                  if (
+                    unmatchedEntries.length > 0
+                    && unmatchedEntries.length === unmatchedIndices.length
+                    && unmatchedIndices.includes(roomIndex)
+                    && unmatchedEntries.every(([, entry]) => !entry.maaSource)
+                  ) {
+                    for (const [, entry] of unmatchedEntries) {
+                      ownedEntries.push(entry);
+                    }
+                  } else if (
+                    unmatchedEntries.length > 0
+                    && unmatchedIndices.includes(roomIndex)
+                  ) {
+                    const isEntryCompatibleWithIndex = (entry: ManualRoomAssignment, idx: number): boolean => {
+                      const targetAfter = plan?.rooms[kind]?.[idx] as MaaRoom | undefined;
+                      if (!targetAfter || targetAfter.use_operator_groups) return false;
+                      const cap = roomCapacityFor(kind, idx, capacitiesByKind);
+                      const entryNames = concreteOperatorsFromAssignment(kind, entry, cap).map(maaOperatorSlotName);
+                      const targetNames = (targetAfter.operators ?? []).map(maaOperatorSlotName);
+                      return sameAssignedSlots(entryNames, targetNames);
+                    };
+                    const entriesForRoomIndex = unmatchedEntries.filter(([, entry]) => (
+                      isEntryCompatibleWithIndex(entry, roomIndex)
+                    ));
+                    if (entriesForRoomIndex.length === 1) {
+                      const [, soleEntry] = entriesForRoomIndex[0]!;
+                      const compatibleIndices = unmatchedIndices.filter((idx) => (
+                        isEntryCompatibleWithIndex(soleEntry, idx)
+                      ));
+                      if (compatibleIndices.length === 1 && compatibleIndices[0] === roomIndex) {
+                        ownedEntries.push(soleEntry);
+                      }
+                    }
+                  }
+                }
+                const hasExplicitClearedEntry = ownedEntries.some((entry) => !entry.maaSource);
+                const hasPreservedEmptyCandidateSource = ownedEntries.some((entry) => (
                   Array.isArray(entry.maaSource?.candidates) && entry.maaSource.candidates.length === 0
                 ));
                 if (hasExplicitClearedEntry && !hasPreservedEmptyCandidateSource) {
