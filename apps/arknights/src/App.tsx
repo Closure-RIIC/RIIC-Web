@@ -427,6 +427,11 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
   const [sampleLoading, setSampleLoading] = useState(false);
   const sampleTrialInFlightRef = useRef(false);
   const [result, setResult] = useState<PublicPlanData | null>(null);
+  const [outdatedBoxPlan, setOutdatedBoxPlan] = useState<{ planId: string; operbox: OperBoxEntry[] } | null>(null);
+  // The comparison baseline was solved with the previous Box.
+  const workspaceResult = outdatedBoxPlan?.operbox === operbox && result?.diagnosticId === outdatedBoxPlan.planId
+    ? null
+    : result;
   const [agentArtifactNotice, setAgentArtifactNotice] = useState<AgentArtifactHandoff | null>(null);
   const [agentArtifactLoading, setAgentArtifactLoading] = useState(false);
   const [agentArtifactApplied, setAgentArtifactApplied] = useState<{ preset: string } | null>(null);
@@ -741,7 +746,7 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
     setRotationSelection: setRotationKey,
     fiammettaEnabled,
     setFiammettaEnabled,
-    result,
+    result: workspaceResult,
     setResult,
     activeShift,
     setActiveShift,
@@ -975,14 +980,14 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
         rotationSelection: rotationKey,
         customRotation,
         fiammettaEnabled,
-        result,
+        result: workspaceResult,
         activeShift,
       });
       setStorageNotice(null);
     } catch {
       reportPersistenceFailure();
     }
-  }, [hasRestoredSession, preset, layout, operbox, fileName, boxSource, layoutDirty, layoutSource, localLayoutBackup, rotationKey, activeRotationProfile, customRotation, fiammettaEnabled, result, activeShift]);
+  }, [hasRestoredSession, preset, layout, operbox, fileName, boxSource, layoutDirty, layoutSource, localLayoutBackup, rotationKey, activeRotationProfile, customRotation, fiammettaEnabled, workspaceResult, activeShift]);
 
   useEffect(() => {
     let cancelled = false;
@@ -1455,6 +1460,9 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
         ? await progressionAdjustmentTask.run(await submitPlanTask(payload))
         : await computePlan(payload);
       // 求解成功后再同步，避免失败的试算覆盖用户当前 BOX。
+      if (boxSource === "maa" && result) {
+        setOutdatedBoxPlan({ planId: result.diagnosticId, operbox: normalizedTrialOperbox });
+      }
       setOperbox(normalizedTrialOperbox);
       setFileName(intl("App.progressionAdjustedBox"));
       setInputMode("manual");
