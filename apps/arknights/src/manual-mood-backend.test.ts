@@ -8,7 +8,7 @@ import type {
   MoodSimulateResponse,
 } from "@riic/contracts/solver-http";
 import type { BaseBlueprint, OperBoxEntry } from "@riic/arknights-domain/types";
-import { ApiClientError } from "./api.ts";
+import { ApiClientError, evaluateManualSchedule } from "./api.ts";
 import {
   MANUAL_EVALUATION_CACHE_STORAGE_KEY,
   loadManualEvaluationCache,
@@ -18,15 +18,23 @@ import {
   assembleNativeManualPlanResult,
   assemblePaperManualPlanResult,
   buildManualEvaluateRequest,
+  buildManualEvaluationKey,
+  isManualResultOutdated,
+  mapContractMaaToMaaJson,
+  resolveManualMaaExport,
 } from "./manual-plan-result.ts";
 import {
   assignManualOperator,
   createManualScheduleDraft,
+  createManualScheduleDraftFromCalculator,
+  manualScheduleToMaa,
+  parseMaaScheduleText,
   reconcileManualScheduleDraft,
   setManualRoomSkillEfficiency,
   toggleDormOperatorLock,
 } from "./manual-schedule.ts";
 import { detailAt, pointAt, simulate } from "./mood-simulation/engine.ts";
+import { moodSummary, pointAt as presentationPointAt, shiftMoodSummaries } from "./mood-simulation/presentation.ts";
 import { defaultMoodSettings, type MoodSimulationInput, type MoodSimulationResult } from "./mood-simulation/types.ts";
 import {
   MoodDetailStore,
@@ -55,7 +63,7 @@ const layout: BaseBlueprint = {
   ],
 };
 
-const operbox: OperBoxEntry[] = ["但书", "巫恋", "夜莺", "菲亚梅塔", "银灰", "杜宾", "砾", "红"].map((name, index) => ({
+const operbox: OperBoxEntry[] = ["但书", "巫恋", "夜莺", "菲亚梅塔", "银灰", "杜宾", "砾", "红", "阿米娅"].map((name, index) => ({
   id: `op_${index}`,
   name,
   own: true,
@@ -95,7 +103,7 @@ function makeBackendResponse(mode: "schedule" | "efficiency"): ManualEvaluateRes
         { shift_index: 1, target_room_id: null, target_facility: null, lmd_per_day: 0, pure_gold_per_day: 0, battle_records_per_day: 0 },
       ],
     },
-    effective_dorm_locks: ["1:夜莺"],
+    effective_dorm_locks: ["0:0:夜莺"],
     elapsed_ms: 14,
     maa_lossy_notes: ["训练室助理位仅保留主排班名称"],
     maa_plan: {
@@ -196,13 +204,13 @@ test("manual evaluation sends dual modes, preserves 0% manual_skill_efficiency_p
   assert.equal(seenRequests[0]!.mode, "schedule");
   assert.equal(seenRequests[0]!.shifts[0]!.rooms!.trade_1!.manual_skill_efficiency_pct, undefined);
   assert.equal(seenRequests[0]!.shifts[0]!.training_assist, "杜宾");
-  assert.deepEqual(seenRequests[0]!.dorm_locks, ["1:夜莺"]);
+  assert.deepEqual(seenRequests[0]!.dorm_locks, ["0:0:夜莺"]);
 
   assert.equal(seenRequests[1]!.mode, "efficiency");
   assert.equal(seenRequests[1]!.shifts[0]!.rooms!.trade_1!.manual_skill_efficiency_pct, 0);
 
   assert.equal(nativeResult.mode, "schedule");
-  assert.deepEqual(nativeResult.effectiveDormLocks, ["1:夜莺"]);
+  assert.deepEqual(nativeResult.effectiveDormLocks, ["0:0:夜莺"]);
   assert.deepEqual(nativeResult.maaLossyNotes, ["训练室助理位仅保留主排班名称"]);
   assert.equal(nativeResult.maa.plans[0]!.duration, 720);
   assert.equal(nativeResult.warnings[0]!.code, "unsupported-special-trade");
@@ -251,7 +259,7 @@ test("manual evaluation cache rejects legacy v5 payloads and round-trips v6 eval
   persistManualEvaluationCache(storage, result);
   const restored = loadManualEvaluationCache(storage);
   assert.equal(restored?.evaluationKey, "v6-eval-key");
-  assert.deepEqual(restored?.effectiveDormLocks, ["1:夜莺"]);
+  assert.deepEqual(restored?.effectiveDormLocks, ["0:0:夜莺"]);
 });
 
 function rateLedger(consume: number, recover: number, label: string): MoodOperatorRateLedger {
@@ -325,7 +333,7 @@ test("mood-view-store reconstructs pre-event left limits from events[i].moods_be
     ],
     idle_candidates: [],
     cycle_ends: [{ 砾: 24, 夜莺: 0 }],
-    effective_dorm_locks: ["1:夜莺"],
+    effective_dorm_locks: ["0:0:夜莺"],
     warnings: [],
     elapsed_ms: 8,
   };
@@ -483,7 +491,7 @@ test("buildMoodSimulateRequest expands dorm_locks across cycles and carries inpu
     inputVersion: "v1:42",
   });
   assert.equal(req.input_version, "v1:42");
-  assert.deepEqual(req.dorm_locks, ["1:1:夜莺", "2:1:夜莺"]);
+  assert.deepEqual(req.dorm_locks, ["0:0:夜莺", "1:0:夜莺"]);
   assert.deepEqual(req.fiammetta_rules?.["0"], { enabled: true, mode: "auto", wait: true });
   assert.deepEqual(req.idle_rules?.["0:1:砾"], { enabled: false, dorm: "dorm_1" });
 });
@@ -606,4 +614,269 @@ test("scheduleMoodSimulationRequest debounces, aborts superseded runs, discards 
   resolvers[0]!(makeMoodRes(sentVersions[0]!, 48));
   await new Promise((r) => setTimeout(r, 10));
   assert.deepEqual(appliedVersions, [sentVersions[1]!]);
+});
+
+test("0:1:阿米娅 witness lock survives reconcile and expands identically for manual evaluate and mood simulate", () => {
+  let draft = reconcileManualScheduleDraft(createManualScheduleDraft([12, 12]), layout, operbox);
+  draft = assignManualOperator({ draft, layout, shiftIndex: 1, roomId: "dorm_1", slotIndex: 0, operator: "阿米娅" }).draft;
+  draft = { ...draft, dormLocks: ["0:1:阿米娅"] };
+  draft = reconcileManualScheduleDraft(draft, layout, operbox);
+  assert.deepEqual(draft.dormLocks, ["0:1:阿米娅"]);
+
+  const evalReq = buildManualEvaluateRequest({ draft, layout, operbox, mode: "schedule", cycles: 2 });
+  assert.deepEqual(evalReq.dorm_locks, ["0:1:阿米娅"]);
+
+  const moodReq = buildMoodSimulateRequest({
+    layout,
+    operbox,
+    draft,
+    settings: { ...defaultMoodSettings(), cycles: 2 },
+    fiammettaEnabled: false,
+    inputVersion: "v1:witness",
+  });
+  assert.deepEqual(moodReq.dorm_locks, ["0:1:阿米娅"]);
+});
+
+test("evaluationKey binds startTime, detects cross-schedule staleness even when localStorage failed, and applies MAA export preferences consistently", async () => {
+  const draft08 = createManualScheduleDraft([12, 12], "08:00", "period");
+  const draft09 = createManualScheduleDraft([12, 12], "09:00", "period");
+  const key08 = buildManualEvaluationKey({ layout, draft: draft08, operbox, mode: "native" });
+  const key09 = buildManualEvaluationKey({ layout, draft: draft09, operbox, mode: "native" });
+  assert.notEqual(key08, key09);
+
+  const response = makeBackendResponse("schedule");
+  response.maa_plan.id = 42;
+  response.maa_plan.buildingType = 2;
+  response.maa_plan.planTimes = "2班";
+  response.maa_plan.plans[0]!.rooms.dormitory = [
+    { autofill: false, candidates: ["夜莺"], skip: false, sort: false, operators: ["夜莺"] },
+  ];
+  response.maa_plan.plans[0]!.rooms.trading = [
+    { autofill: false, skip: false, sort: false, operators: ["但书", "巫恋"], product: "LMD" },
+  ];
+
+  const mappedMaa = mapContractMaaToMaaJson(response.maa_plan);
+  assert.equal(mappedMaa.id, 42);
+  assert.equal(mappedMaa.buildingType, 2);
+  assert.equal(mappedMaa.planTimes, "2班");
+
+  const result08 = await assembleNativeManualPlanResult({
+    draft: draft08,
+    layout,
+    operbox,
+    evaluationKey: key08,
+    evaluator: async () => response,
+  });
+
+  // After page remount without localStorage, evaluatedKey is "" — result.evaluationKey must still catch staleness on 09:00 or schedule B.
+  assert.equal(isManualResultOutdated(result08, "", key08), false);
+  assert.equal(isManualResultOutdated(result08, "", key09), true);
+  // Missing evaluationKey on a foreign/legacy result must be treated as outdated, never fresh.
+  assert.equal(isManualResultOutdated({ ...result08, evaluationKey: undefined }, "", key08), true);
+
+  // Fresh result export honors strictMaaOperatorOrder=true and preserves explicit dorm candidate lock.
+  const currentMaa09 = manualScheduleToMaa(draft09, layout, false);
+  const exportedFresh = resolveManualMaaExport({
+    result: result08,
+    resultOutdated: false,
+    maaDraft: draft08,
+    currentMaa: currentMaa09,
+    strictMaaOperatorOrder: true,
+    allowReplacementOperatorSort: false,
+  });
+  assert.equal(exportedFresh.plans[0]!.period?.[0]?.[0], "08:00");
+  assert.equal(exportedFresh.plans[0]!.rooms.trading?.[0]!.sort, true);
+  assert.deepEqual(exportedFresh.plans[0]!.rooms.dormitory?.[0]!.candidates, ["夜莺"]);
+  assert.equal(exportedFresh.plans[0]!.rooms.dormitory?.[0]!.autofill, false);
+
+  // When outdated (startTime changed to 09:00), export falls back to current 09:00 draft instead of stale 08:00 result.maa.
+  const exportedOutdated = resolveManualMaaExport({
+    result: result08,
+    resultOutdated: true,
+    maaDraft: draft09,
+    currentMaa: currentMaa09,
+    strictMaaOperatorOrder: false,
+    allowReplacementOperatorSort: false,
+  });
+  assert.equal(exportedOutdated.plans[0]!.period?.[0]?.[0], "09:00");
+  assert.equal(exportedOutdated.plans[0]!.rooms.trading?.[0]!.sort, false);
+});
+
+test("training room trainee-only MAA import never promotes trainee into training_assist", () => {
+  const source = parseMaaScheduleText(JSON.stringify({
+    plans: [
+      { name: "s1", duration: 720, rooms: { training: [{ operatorsA: [], operatorsB: ["银灰"] }] } },
+      { name: "s2", duration: 720, rooms: { training: [{ operatorsA: ["杜宾"], operatorsB: ["银灰"] }] } },
+    ],
+  }));
+  const imported = createManualScheduleDraftFromCalculator({
+    layout,
+    maa: source,
+    fallbackDurations: [],
+    fiammettaEnabled: false,
+    preferMaaTiming: true,
+    preserveExternalOperators: true,
+  });
+  const evalReq = buildManualEvaluateRequest({ draft: imported, layout, operbox, mode: "schedule" });
+  assert.equal(evalReq.shifts[0]!.training_assist, undefined);
+  assert.equal(evalReq.shifts[1]!.training_assist, "杜宾");
+
+  const moodReq = buildMoodSimulateRequest({
+    layout,
+    operbox,
+    draft: imported,
+    settings: defaultMoodSettings(),
+    fiammettaEnabled: false,
+    inputVersion: "v1:train",
+  });
+  assert.equal(moodReq.shifts[0]!.training_assist, undefined);
+  assert.equal(moodReq.shifts[1]!.training_assist, "杜宾");
+});
+
+test("mood scheduler surfaces terminal error on invalid input_version, adapts omitted moods_before as 24, aggregates shift stats, and separates network errors from online 500", async () => {
+  // 1. Invalid/empty/missing input_version must invoke onError (not stall in pending).
+  const state = createMoodSimulationSchedulerState();
+  const errors: string[] = [];
+  let resultCount = 0;
+  const draft = reconcileManualScheduleDraft(createManualScheduleDraft([12, 12]), layout, operbox);
+  const settings = defaultMoodSettings();
+
+  for (const badVersion of ["", "v1:wrong"]) {
+    scheduleMoodSimulationRequest({
+      state,
+      authenticated: true,
+      debounceMs: 5,
+      buildPayload: (inputVersion) => buildMoodSimulateRequest({ layout, operbox, draft, settings, fiammettaEnabled: false, inputVersion }),
+      runner: async () => ({
+        input_version: badVersion,
+        names: ["砾"],
+        total_hours: 24,
+        breakpoints: [0, 24],
+        points: [{ time: 0, moods: { 砾: 24 }, rates: {} }, { time: 24, moods: { 砾: 12 }, rates: {} }],
+        events: [],
+        segments: [{ start: 0, end: 24, cycle: 0, shift: 0, rooms: {}, rates: {} }],
+        idle_candidates: [],
+        cycle_ends: [{ 砾: 12 }],
+        effective_dorm_locks: [],
+        warnings: [],
+        elapsed_ms: 1,
+      }),
+      onStart: () => {},
+      onResult: () => { resultCount += 1; },
+      onBlocked: () => {},
+      onError: (cause) => errors.push(cause instanceof Error ? cause.message : String(cause)),
+    });
+    await new Promise((r) => setTimeout(r, 25));
+  }
+  assert.equal(resultCount, 0);
+  assert.equal(errors.length, 2);
+
+  // 2. Online HTTP 500 AIC-SYS-5000 triggers onError (not offline blocked); real fetch network failure sets isNetworkError=true.
+  const blocked: string[] = [];
+  const serverErrors: string[] = [];
+  scheduleMoodSimulationRequest({
+    state,
+    authenticated: true,
+    debounceMs: 5,
+    buildPayload: (inputVersion) => buildMoodSimulateRequest({ layout, operbox, draft, settings, fiammettaEnabled: false, inputVersion }),
+    runner: async () => {
+      throw new ApiClientError({ code: "AIC-SYS-5000", message: "后端计算失败", retryable: true });
+    },
+    onStart: () => {},
+    onResult: () => {},
+    onBlocked: (reason) => blocked.push(reason),
+    onError: (cause) => serverErrors.push(cause instanceof Error ? cause.message : String(cause)),
+    isOfflineError: (cause) => cause instanceof ApiClientError && cause.isNetworkError === true,
+  });
+  await new Promise((r) => setTimeout(r, 25));
+  assert.deepEqual(blocked, []);
+  assert.deepEqual(serverErrors, ["后端计算失败"]);
+
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = (async () => { throw new TypeError("Failed to fetch"); }) as typeof fetch;
+  try {
+    await assert.rejects(
+      () => evaluateManualSchedule(buildManualEvaluateRequest({ draft, layout, operbox, mode: "schedule" })),
+      (err: unknown) => err instanceof ApiClientError && err.code === "AIC-SYS-5000" && err.isNetworkError === true,
+    );
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+
+  // 3. Omitted moods_before keys default to 24 instead of leaking post-event point.moods.
+  const adapted = adaptMoodSimulateResponse({
+    input_version: "v1:before",
+    names: ["砾", "夜莺"],
+    total_hours: 12,
+    breakpoints: [0, 12],
+    points: [
+      { time: 0, moods: { 砾: 24, 夜莺: 24 }, rates: {} },
+      { time: 12, moods: { 砾: 24, 夜莺: 12 }, rates: {} },
+    ],
+    events: [
+      {
+        seq: 1,
+        time: 12,
+        cycle: 0,
+        shift: 1,
+        kind: "entry",
+        operator: "菲亚梅塔",
+        target: "夜莺",
+        moods_before: { 砾: 12 }, // 夜莺 omitted because she was 24 before swap!
+        moods_after: { 砾: 24, 夜莺: 12 },
+        rooms_before: {},
+        rooms_after: {},
+      },
+    ],
+    segments: [{ start: 0, end: 12, cycle: 0, shift: 0, rooms: {}, rates: {} }],
+    idle_candidates: [],
+    cycle_ends: [{ 砾: 24, 夜莺: 12 }],
+    effective_dorm_locks: [],
+    warnings: [],
+    elapsed_ms: 1,
+  });
+  assert.equal(pointAtBackend(adapted, 12 - 1e-6).夜莺, 24);
+  assert.equal(pointAtBackend(adapted, 12).夜莺, 12);
+
+  // 4. shiftMoodSummaries aggregates multi-segment shifts and presentation guards empty points.
+  const splitShiftResult: MoodSimulationResult = {
+    revision: "1",
+    names: ["砾"],
+    total: 12,
+    points: [
+      { time: 0, moods: { 砾: 24 } },
+      { time: 6, moods: { 砾: 0 } },
+      { time: 12, moods: { 砾: 0 } },
+    ],
+    series: [],
+    segments: [
+      { start: 0, end: 6, cycle: 0, shift: 0, rooms: { trade_1: ["砾"] } },
+      { start: 6, end: 12, cycle: 0, shift: 0, rooms: { trade_1: ["砾"] } },
+    ],
+    events: [],
+    idleCandidates: [],
+    warnings: [],
+    cycleEnds: [{ 砾: 0 }],
+  };
+  const shiftStats = shiftMoodSummaries(splitShiftResult, "砾");
+  assert.equal(shiftStats.length, 1);
+  assert.equal(shiftStats[0]!.cycle, 0);
+  assert.equal(shiftStats[0]!.shift, 0);
+  assert.equal(shiftStats[0]!.min, 0);
+  assert.equal(shiftStats[0]!.meanNet, 2);
+
+  const emptyResult: MoodSimulationResult = {
+    revision: "1",
+    names: ["砾"],
+    total: 0,
+    points: [],
+    series: [],
+    segments: [],
+    events: [],
+    idleCandidates: [],
+    warnings: [],
+    cycleEnds: [],
+  };
+  assert.deepEqual(presentationPointAt(emptyResult, 0), { 砾: 24 });
+  assert.deepEqual(moodSummary(emptyResult, "砾"), { min: 24, max: 24, minTime: 0, maxTime: 0, red: [], end: 24 });
 });

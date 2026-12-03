@@ -10,6 +10,7 @@ const rawText = createRawLocalizer<typeof RawMessages>("AK_Raw_components_workbe
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
+import type { ManualPlanResult } from "@/manual-plan-result";
 import type { ManualScheduleDraft } from "@/manual-schedule";
 import type { SchedulePosterDocument } from "@/schedule-poster-document";
 import { POSTER_HANDOFF_KEY } from "@/schedule-poster-storage";
@@ -25,6 +26,7 @@ export function ManualScheduleRoute() {
   const rawLocale = useRawLocale();
   const { manual } = useWorkbench();
   const [poster, setPoster] = useState<SchedulePosterDocument | null>(null);
+  const [posterResult, setPosterResult] = useState<ManualPlanResult | null>(null);
   const [revision, setRevision] = useState(0);
   const [ready, setReady] = useState(false);
   const [error, setError] = useState("");
@@ -39,6 +41,7 @@ export function ManualScheduleRoute() {
     ]);
     const operators = posterOperators(document);
     setInitial(posterDraftForManual(document));
+    setPosterResult(null);
     setPoster({ ...document, operators }); setRevision(value => value + 1);
     const shared = callbacks.current;
     shared.onPosterWorkingBoxChange?.(operators);
@@ -86,7 +89,19 @@ export function ManualScheduleRoute() {
             initialDraft: initial,
             restorationReady: true,
             onInitialDraftConsumed: () => setInitial(null),
-            personalOperbox: manual.personalOperbox ?? manual.operbox,
+            personalOperbox: manual.personalOperbox,
+            result: posterResult,
+            onRestoreEvaluation: () => {},
+            onEvaluate: async (input) => {
+              const res = await manual.onEvaluate({ ...input, persistCache: false });
+              if (res) setPosterResult(res);
+              return res;
+            },
+            onPaperEvaluate: async (input) => {
+              const res = await manual.onPaperEvaluate({ ...input, persistCache: false });
+              if (res) setPosterResult(res);
+              return res;
+            },
           }
         : {})}
       initialPosterDocument={poster}

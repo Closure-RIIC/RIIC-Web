@@ -177,7 +177,7 @@ const MoodShiftStats = memo(function MoodShiftStats({stats}: {
   const t=useTranslations("MoodSimulation");
   return <details><summary className="cursor-pointer text-sm text-muted-foreground">{t("shiftStats")}</summary>
     <ScrollArea direction="both" className="mt-2 max-h-48"><table className="w-full text-left text-sm"><thead><tr><th>{t("shiftLabel")}</th><th>{t("minimum")}</th><th>{t("meanNet")}</th></tr></thead><tbody>
-      {stats.map(s => <tr key={s.start}><td className="py-1">{t("position",{cycle:s.cycle+1,shift:s.shift+1})}</td><td className="font-number">{round(s.min)}</td><td className="font-number">{round(s.meanNet)}</td></tr>)}
+      {stats.map(s => <tr key={`${s.cycle}:${s.shift}`}><td className="py-1">{t("position",{cycle:s.cycle+1,shift:s.shift+1})}</td><td className="font-number">{round(s.min)}</td><td className="font-number">{round(s.meanNet)}</td></tr>)}
     </tbody></table></ScrollArea>
   </details>;
 });
@@ -246,6 +246,7 @@ export default function MoodSimulationPanel({
   onViewChange,
   posterContent,
   authenticated,
+  authPending,
   onRequireWebsiteAccount,
   isOffline,
   simulateRunner,
@@ -260,6 +261,7 @@ export default function MoodSimulationPanel({
   settingsOpen:boolean;
   onSettingsOpenChange:(open:boolean) => void;
   authenticated?: boolean;
+  authPending?: boolean;
   onRequireWebsiteAccount?: () => void;
   isOffline?: boolean;
   simulateRunner?: (payload: MoodSimulateRequest, options?: { signal?: AbortSignal }) => Promise<MoodSimulateResponse>;
@@ -278,7 +280,7 @@ export default function MoodSimulationPanel({
   const mode=view ?? localMode;
   const setMode=(value: string) => {setLocalMode(value);onViewChange?.(value);};
   const [result,setResult]=useState<AdaptedMoodSimulation|null>(null);
-  const [error,setError]=useState<string|null>(null),[authRequired,setAuthRequired]=useState(false),[storageWarning,setStorageWarning]=useState(false);
+  const [error,setError]=useState<string|null>(null),[blockedReason,setBlockedReason]=useState<"auth"|"offline"|null>(null),[authRequired,setAuthRequired]=useState(false),[storageWarning,setStorageWarning]=useState(false);
   const [pending,setPending]=useState(true),[playing,setPlaying]=useState(false),[speed,setSpeed]=useState(1);
   const [selected,setSelected]=useState("");
   const [playback]=useState(() => new MoodPlaybackStore());
@@ -317,7 +319,7 @@ export default function MoodSimulationPanel({
   const calculationKey=useMemo(() => JSON.stringify({...input,draft:{...draft,activeShift:0,startTime:"00:00"}}),[input,draft]);
   const runner=simulateRunner ?? simulateMood;
   useEffect(() => {
-    if (!ready) return;
+    if (!ready || authPending) return;
     const parsed=JSON.parse(calculationKey) as MoodSimulationInput;
     return scheduleMoodSimulationRequest({
       state:schedulerState.current,
@@ -326,27 +328,29 @@ export default function MoodSimulationPanel({
       debounceMs:250,
       buildPayload:(inputVersion) => buildMoodSimulateRequest({...parsed,inputVersion}),
       runner,
-      onStart:() => {setAuthRequired(false);setPending(true);setPlaying(false);setError(null);},
+      onStart:() => {setBlockedReason(null);setAuthRequired(false);setPending(true);setPlaying(false);setError(null);},
       onResult:(adapted) => {
         playback.setCursor(0);detailStore.set(null);
-        setResult(adapted);setPending(false);
+        setBlockedReason(null);setResult(adapted);setPending(false);
         setSelected(current => adapted.names.includes(current) ? current : adapted.names[0] ?? "");
       },
       onBlocked:(reason) => {
+        setBlockedReason(reason);
         setAuthRequired(reason==="auth");
-        setError(t(reason==="auth" ? "signInRequired" : "offlineBlocked"));
+        setError(reason==="auth" ? "@mood:auth" : "@mood:offline");
         setPending(false);
         setPlaying(false);
       },
       onError:(cause) => {
+        setBlockedReason(null);
         setError(cause instanceof Error ? cause.message : String(cause));
         setPending(false);
         setPlaying(false);
       },
       isAuthError:(cause) => cause instanceof ApiClientError && cause.code==="AIC-AUTH-2008",
-      isOfflineError:(cause) => cause instanceof ApiClientError && cause.code==="AIC-SYS-5000",
+      isOfflineError:(cause) => cause instanceof ApiClientError && cause.isNetworkError===true,
     });
-  },[authenticated,calculationKey,detailStore,isOffline,playback,ready,runner,t]);
+  },[authenticated,authPending,calculationKey,detailStore,isOffline,playback,ready,runner]);
   useEffect(() => {
     if (!playing || !result) return;
     const started=performance.now(),from=playback.getCursor();
@@ -392,13 +396,23 @@ export default function MoodSimulationPanel({
     return map;
   },[result,draft,layout]);
   const rows=useMemo(() => segment ? rowsBySegment.get(segment.start) ?? [] : [],[segment,rowsBySegment]);
-  const layerStarts=useMemo(() => (result?.segments ?? []).map(item => item.start),[result]);
-  const segmentsByStart=useMemo(() => new Map((result?.segments ?? []).map(item => [item.start,item])),[result]);
-  const visibilityStores=useMemo(() => new Map(layerStarts.map(start => [start,new MoodVisibilityStore(false)])),[layerStarts]);
-  const visibilityFor=useCallback((start:number) => visibilityStores.get(start)!, [visibilityStores]);
+  const shiftLayers=useMemo(() => {
+    const seen=new Set<string>();
+    const layers:Array<{key:string;cycle:number;shift:number;firstStart:number}>=[];
+    for (const item of result?.segments ?? []) {
+      const key=`${item.cycle}:${item.shift}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      layers.push({key,cycle:item.cycle,shift:item.shift,firstStart:item.start});
+    }
+    return layers;
+  },[result]);
+  const visibilityStores=useMemo(() => new Map(shiftLayers.map(layer => [layer.key,new MoodVisibilityStore(false)])),[shiftLayers]);
+  const visibilityFor=useCallback((key:string) => visibilityStores.get(key)!, [visibilityStores]);
   useLayoutEffect(() => {
-    for (const start of layerStarts) visibilityFor(start).setVisible(start===segment?.start);
-  },[layerStarts,segment?.start,visibilityFor]);
+    const activeKey=segment ? `${segment.cycle}:${segment.shift}` : "";
+    for (const layer of shiftLayers) visibilityFor(layer.key).setVisible(layer.key===activeKey);
+  },[segment,shiftLayers,visibilityFor]);
   const roomName=useCallback((id: string) => {
     const row=rows.find(r => r.roomId===id);
     return row ? localizedRoomTitle(row.title,row.group,locale,gameCatalog) : id;
@@ -430,13 +444,11 @@ export default function MoodSimulationPanel({
     <div hidden={mode==="poster"} className="space-y-5">
     {mode==="edit" ? renderBoard(null) : canInspectExisting && segment ? (
       <div className="grid">
-        {layerStarts.map(start => {
-          const item=segmentsByStart.get(start);
-          if (!item) return null;
-          const active=start===segment.start;
-          const layerRows=active ? rows : rowsBySegment.get(start) ?? [];
-          return <div key={start} aria-hidden={!active} style={{gridArea:"1 / 1",visibility:active?"visible":"hidden",pointerEvents:active?"auto":"none"}}>
-            {renderBoard({rows:layerRows,shift:item.shift,cycle:item.cycle,store:moodStore,selected,onSelect:setSelected},visibilityFor(start))}
+        {shiftLayers.map(layer => {
+          const active=segment.cycle===layer.cycle && segment.shift===layer.shift;
+          const layerRows=active ? rows : rowsBySegment.get(layer.firstStart) ?? [];
+          return <div key={layer.key} aria-hidden={!active} style={{gridArea:"1 / 1",visibility:active?"visible":"hidden",pointerEvents:active?"auto":"none"}}>
+            {renderBoard({rows:layerRows,shift:layer.shift,cycle:layer.cycle,store:moodStore,selected,onSelect:setSelected},visibilityFor(layer.key))}
           </div>;
         })}
       </div>
@@ -446,7 +458,7 @@ export default function MoodSimulationPanel({
     {pending && <div role="status"><p className="text-sm text-muted-foreground">{t("calculating")}</p>{mode==="simulation" && <Skeleton className="mt-3 h-40 w-full"/>}</div>}
     {error && (
       <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/40 p-3 text-sm text-destructive" data-mood-simulation-error>
-        <span>{authRequired || error === t("offlineBlocked") ? error : t("error",{message:error})}</span>
+        <span>{blockedReason==="auth" ? t("signInRequired") : blockedReason==="offline" ? t("offlineBlocked") : t("error",{message:error})}</span>
         {authRequired && onRequireWebsiteAccount ? (
           <Button type="button" size="sm" variant="outline" onClick={onRequireWebsiteAccount} data-mood-auth-signin>
             {t("signInAction")}
@@ -510,10 +522,10 @@ export default function MoodSimulationPanel({
         <p className="text-xs text-muted-foreground">{t("idleRules")}</p>
         {pending && <p role="status" className="text-sm text-muted-foreground">{t("calculating")}</p>}
         <Accordion multiple value={idleExpanded} onValueChange={values => setIdleExpanded(values.map(String))}>
-        {!pending && settings.idleEnabled && result?.segments.map(s => {
-          const candidates=result.idleCandidates.filter(c => c.cycle===s.cycle && c.shift===s.shift);
+        {!pending && settings.idleEnabled && shiftLayers.map(layer => {
+          const candidates=result?.idleCandidates.filter(c => c.cycle===layer.cycle && c.shift===layer.shift) ?? [];
           if (!candidates.length) return null;
-          return <AccordionItem key={s.start} value={String(s.start)}><AccordionTrigger>{t("position",{cycle:s.cycle+1,shift:s.shift+1})} · {candidates.length}</AccordionTrigger><AccordionPanel className="space-y-3 p-3">
+          return <AccordionItem key={layer.key} value={layer.key}><AccordionTrigger>{t("position",{cycle:layer.cycle+1,shift:layer.shift+1})} · {candidates.length}</AccordionTrigger><AccordionPanel className="space-y-3 p-3">
             <div className="flex gap-2"><Button variant="outline" size="sm" onClick={() => setSettings(current => ({...current,idle:{...current.idle,...Object.fromEntries(candidates.map(c => [`${c.cycle}:${c.shift}:${c.operator}`,{...current.idle[`${c.cycle}:${c.shift}:${c.operator}`],enabled:true}]))}}))}>{t("all")}</Button><Button variant="outline" size="sm" onClick={() => setSettings(current => ({...current,idle:{...current.idle,...Object.fromEntries(candidates.map(c => [`${c.cycle}:${c.shift}:${c.operator}`,{...current.idle[`${c.cycle}:${c.shift}:${c.operator}`],enabled:false}]))}}))}>{t("none")}</Button></div>
             {candidates.map(c => {
               const key=`${c.cycle}:${c.shift}:${c.operator}`,rule=settings.idle[key] ?? {enabled:true};

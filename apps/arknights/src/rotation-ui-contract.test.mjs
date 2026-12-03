@@ -126,8 +126,18 @@ test("RotationSettings, PlanTelemetry, and PlanResultSummary enforce auto vs mai
     assert.match(explicitAutoHtml, /data-rotation-auto-mode="explicit"/);
     assert.match(explicitAutoHtml, /value="16"/);
     assert.match(explicitAutoHtml, /value="8"/);
+    assert.doesNotMatch(explicitAutoHtml, /min="0\.5"/);
     assert.match(explicitAutoHtml, /总计 24 小时/);
     assert.doesNotMatch(explicitAutoHtml, /主备轮换/);
+
+    const subHalfHourAutoHtml = render(React.createElement(RotationSettings, {
+      value: "auto_0.25_23.75",
+      onChange: () => {},
+      custom: DEFAULT_CUSTOM_ROTATION,
+      onCustomChange: () => {},
+    }));
+    assert.doesNotMatch(subHalfHourAutoHtml, /data-invalid="true"/);
+    assert.match(subHalfHourAutoHtml, /总计 24 小时/);
 
     const fixedMainBackupHtml = render(React.createElement(RotationSettings, {
       value: "main_backup_24_24",

@@ -83,7 +83,7 @@ export interface ManualScheduleDraft {
   startTime: string;
   activeShift: number;
   fiammettaEnabled: boolean;
-  /** 宿舍锁定干员（例如 `"1:夜莺"` 表示第 1 班宿舍锁定夜莺；缺失或为空表示无锁定）。 */
+  /** 宿舍锁定干员（0-based，例如 `"0:夜莺"` 或 `"0:1:阿米娅"`；缺失或为空表示无锁定）。 */
   dormLocks?: string[];
   shifts: ManualShift[];
   source?: ManualScheduleSource;
@@ -98,7 +98,7 @@ export interface ParsedDormLock {
 }
 
 export function formatDormLock(shiftIndex: number, operator: string): string {
-  return `${shiftIndex + 1}:${operator}`;
+  return `${shiftIndex}:${operator}`;
 }
 
 export function parseDormLock(raw: string): ParsedDormLock | null {
@@ -109,18 +109,18 @@ export function parseDormLock(raw: string): ParsedDormLock | null {
     return { cycle: null, shiftIndex: null, operator: trimmed };
   }
   if (parts.length === 2) {
-    const shiftNumber = /^\d+$/.test(parts[0] ?? "") ? Number(parts[0]) : Number.NaN;
+    const shiftIndex = /^\d+$/.test(parts[0] ?? "") ? Number(parts[0]) : Number.NaN;
     const operator = parts[1]?.trim() ?? "";
-    if (!Number.isInteger(shiftNumber) || shiftNumber < 1 || !operator) return null;
-    return { cycle: null, shiftIndex: shiftNumber - 1, operator };
+    if (!Number.isInteger(shiftIndex) || shiftIndex < 0 || !operator) return null;
+    return { cycle: null, shiftIndex, operator };
   }
-  const cycleNumber = /^\d+$/.test(parts[0] ?? "") ? Number(parts[0]) : Number.NaN;
-  const shiftNumber = /^\d+$/.test(parts[1] ?? "") ? Number(parts[1]) : Number.NaN;
+  const cycle = /^\d+$/.test(parts[0] ?? "") ? Number(parts[0]) : Number.NaN;
+  const shiftIndex = /^\d+$/.test(parts[1] ?? "") ? Number(parts[1]) : Number.NaN;
   const operator = parts.slice(2).join(":").trim();
-  if (!Number.isInteger(cycleNumber) || cycleNumber < 1 || !Number.isInteger(shiftNumber) || shiftNumber < 1 || !operator) {
+  if (!Number.isInteger(cycle) || cycle < 0 || !Number.isInteger(shiftIndex) || shiftIndex < 0 || !operator) {
     return null;
   }
-  return { cycle: cycleNumber, shiftIndex: shiftNumber - 1, operator };
+  return { cycle, shiftIndex, operator };
 }
 
 function dormOperatorsInShift(shift: ManualShift, layout: BaseBlueprint): Set<string> {
@@ -151,7 +151,7 @@ export function pruneDormLocks(
       if (!shift) continue;
       if (layout && !dormOperatorsInShift(shift, layout).has(parsed.operator)) continue;
       const canonical = parsed.cycle !== null
-        ? `${parsed.cycle}:${parsed.shiftIndex + 1}:${parsed.operator}`
+        ? `${parsed.cycle}:${parsed.shiftIndex}:${parsed.operator}`
         : formatDormLock(parsed.shiftIndex, parsed.operator);
       if (seen.has(canonical)) continue;
       seen.add(canonical);
@@ -251,18 +251,20 @@ export function expandDormLocksForCycles(
     if (parsed.shiftIndex !== null) {
       if (parsed.shiftIndex >= shiftCount) continue;
       if (parsed.cycle !== null) {
-        if (parsed.cycle >= 1 && parsed.cycle <= cycles) {
-          pushUnique(`${parsed.cycle}:${parsed.shiftIndex + 1}:${parsed.operator}`);
-        }
-      } else if (cycles > 1) {
-        for (let cycle = 1; cycle <= cycles; cycle++) {
-          pushUnique(`${cycle}:${parsed.shiftIndex + 1}:${parsed.operator}`);
+        if (parsed.cycle >= 0 && parsed.cycle < cycles) {
+          pushUnique(`${parsed.cycle}:${parsed.shiftIndex}:${parsed.operator}`);
         }
       } else {
-        pushUnique(formatDormLock(parsed.shiftIndex, parsed.operator));
+        for (let cycle = 0; cycle < cycles; cycle++) {
+          pushUnique(`${cycle}:${parsed.shiftIndex}:${parsed.operator}`);
+        }
       }
     } else {
-      pushUnique(parsed.operator);
+      for (let cycle = 0; cycle < cycles; cycle++) {
+        for (let shiftIndex = 0; shiftIndex < shiftCount; shiftIndex++) {
+          pushUnique(`${cycle}:${shiftIndex}:${parsed.operator}`);
+        }
+      }
     }
   }
   return expanded;

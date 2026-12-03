@@ -124,6 +124,7 @@ export interface MaaPlan {
 export interface MaaJson {
   author?: string;
   id?: string | number;
+  buildingType?: number;
   title: string;
   description?: string;
   planTimes?: string | number;

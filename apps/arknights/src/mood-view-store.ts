@@ -260,10 +260,12 @@ export function adaptMoodSimulateResponse(response: MoodSimulateResponse): Adapt
     if (!hasDuplicateTimestamp) {
       const firstJumpEvent = rawEvents.find((event) => event.kind !== "skipped" && sameTime(event.time, point.time));
       if (firstJumpEvent) {
-        const mergedBefore: Record<string, number> = {
-          ...point.moods,
-          ...firstJumpEvent.moods_before,
-        };
+        const mergedBefore: Record<string, number> = Object.fromEntries(
+          response.names.map((name) => [name, firstJumpEvent.moods_before[name] ?? 24]),
+        );
+        for (const [name, value] of Object.entries(firstJumpEvent.moods_before)) {
+          if (!(name in mergedBefore)) mergedBefore[name] = value;
+        }
         if (moodsDiffer(mergedBefore, point.moods, response.names)) {
           effectivePoints.push({ time: point.time, moods: mergedBefore });
         }
@@ -392,15 +394,13 @@ function moodTrainingAssistFromShift(
 ): string | null {
   const trainingRoom = layout.rooms.find((room) => room.kind === "training_room");
   if (!trainingRoom) return null;
-  const slotTrainer = shift.rooms[trainingRoom.id]?.operators?.[1];
-  if (typeof slotTrainer === "string" && slotTrainer.trim().length > 0) {
-    return slotTrainer.trim();
+  const trainingAssignment = shift.rooms[trainingRoom.id];
+  if (trainingAssignment) {
+    const slotTrainer = trainingAssignment.operators?.[1];
+    return typeof slotTrainer === "string" && slotTrainer.trim().length > 0 ? slotTrainer.trim() : null;
   }
-  const maaTrainer = shift.maaTraining?.[0]?.operatorsB?.[0];
-  if (typeof maaTrainer === "string" && maaTrainer.trim().length > 0) {
-    return maaTrainer.trim();
-  }
-  return null;
+  const maaTrainer = shift.maaTraining?.[0]?.operatorsA?.[0];
+  return typeof maaTrainer === "string" && maaTrainer.trim().length > 0 ? maaTrainer.trim() : null;
 }
 
 export function buildMoodSimulateRequest(input: {
@@ -545,7 +545,10 @@ export function scheduleMoodSimulationRequest(params: {
     void runner(payload, { signal: controller.signal })
       .then((response) => {
         if (disposed || controller.signal.aborted || id !== state.nextRequestId) return;
-        if (response.input_version && response.input_version !== inputVersion) return;
+        if (typeof response.input_version !== "string" || response.input_version !== inputVersion) {
+          onError(new Error(`Invalid mood simulation input_version: expected ${inputVersion}, received ${String(response.input_version ?? "")}`));
+          return;
+        }
         state.latestAppliedRequestId = id;
         onResult(adaptMoodSimulateResponse(response));
       })
@@ -562,7 +565,7 @@ export function scheduleMoodSimulationRequest(params: {
           onBlocked("auth");
           return;
         }
-        if (isOfflineError?.(cause) || (typeof navigator !== "undefined" && navigator.onLine === false)) {
+        if (isOfflineError?.(cause) || Boolean(isOffline) || (typeof navigator !== "undefined" && navigator.onLine === false)) {
           onBlocked("offline");
           return;
         }

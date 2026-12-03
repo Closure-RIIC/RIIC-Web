@@ -105,7 +105,7 @@ import {
   MANUAL_SCHEDULE_STORAGE_KEY,
   MOOD_STORAGE_KEY,
 } from "./manual-schedule-config";
-import { type ManualScheduleDraft, type ManualScheduleMode } from "./manual-schedule";
+import { loadManualScheduleDraft, type ManualScheduleDraft, type ManualScheduleMode } from "./manual-schedule";
 import type { ManualPlanResult } from "./manual-plan-result";
 import { clearManualEvaluationCache, persistManualEvaluationCache } from "./manual-evaluation-cache";
 import { DEFAULT_USER_SETTINGS, loadUserSettings, persistUserSettings, USER_SETTINGS_CHANGED_EVENT, type UserSettings } from "./user-settings";
@@ -1532,7 +1532,8 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
     draft: ManualScheduleDraft;
     operbox?: OperBoxEntry[];
     evaluationKey?: string;
-  }) {
+    persistCache?: boolean;
+  }): Promise<ManualPlanResult | void> {
     if (manualEvaluationPending) return;
     setManualEvaluationPending(true);
     try {
@@ -1543,12 +1544,15 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
         operbox: input.operbox ?? operbox,
         evaluationKey: input.evaluationKey,
       });
-      setManualPlanResult(result);
-      try {
-        persistManualEvaluationCache(window.localStorage, result);
-      } catch {
-        // The in-memory result remains available for the current workbench session.
+      if (input.persistCache !== false) {
+        setManualPlanResult(result);
+        try {
+          persistManualEvaluationCache(window.localStorage, result);
+        } catch {
+          // The in-memory result remains available for the current workbench session.
+        }
       }
+      return result;
     } finally {
       setManualEvaluationPending(false);
     }
@@ -1558,7 +1562,8 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
     draft: ManualScheduleDraft;
     operbox?: OperBoxEntry[];
     evaluationKey?: string;
-  }) {
+    persistCache?: boolean;
+  }): Promise<ManualPlanResult | void> {
     if (manualEvaluationPending) return;
     setManualEvaluationPending(true);
     try {
@@ -1569,12 +1574,15 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
         operbox: input.operbox ?? operbox,
         evaluationKey: input.evaluationKey,
       });
-      setManualPlanResult(result);
-      try {
-        persistManualEvaluationCache(window.localStorage, result);
-      } catch {
-        // The in-memory result remains available for the current workbench session.
+      if (input.persistCache !== false) {
+        setManualPlanResult(result);
+        try {
+          persistManualEvaluationCache(window.localStorage, result);
+        } catch {
+          // The in-memory result remains available for the current workbench session.
+        }
       }
+      return result;
     } finally {
       setManualEvaluationPending(false);
     }
@@ -2078,7 +2086,11 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
   }
 
   function handleAppPageChange(nextPage: AppPage, trigger?: HTMLElement): boolean {
-    if (nextPage === "manual" && !accountCanUseCurrentBox) {
+    if (
+      nextPage === "manual"
+      && !accountCanUseCurrentBox
+      && !(typeof window !== "undefined" && loadManualScheduleDraft(window.localStorage))
+    ) {
       requestWebsiteAccount("manual", trigger);
       return false;
     }
@@ -2526,7 +2538,8 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
       layout,
       operbox: manualPosterBox ?? (accountCanUseCurrentBox ? operbox : null),
       personalOperbox: accountCanUseCurrentBox ? operbox : null,
-      authenticated: Boolean(websiteSession),
+      authenticated: websiteSessionPending ? undefined : Boolean(websiteSession),
+      authPending: websiteSessionPending,
       onRequireWebsiteAccount: () => requestWebsiteAccount("account"),
       sourceName: manualPosterBox ? intl("Common.copiedTraining") : accountCanUseCurrentBox ? fileName : null,
       onPosterWorkingBoxChange: setManualPosterBox,

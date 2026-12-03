@@ -48,12 +48,17 @@ import { defaultPosterOperator, posterOperators } from "@/schedule-poster-operat
 import { POSTER_STORAGE_KEY } from "@/schedule-poster-storage";
 import type { PosterTarget } from "@/components/schedule-poster/SchedulePoster";
 import { droneStoragePlanIndex } from "@riic/arknights-domain/drone-plan-mapping";
-import type { ManualPlanResult } from "@/manual-plan-result";
+import {
+  buildManualEvaluationKey,
+  isManualResultOutdated,
+  resolveManualMaaExport,
+  type ManualPlanResult,
+} from "@/manual-plan-result";
 import { buildManualScheduleContext, type AgentPageContext } from "@/agent-page-context";
 import { loadManualEvaluationCache } from "@/manual-evaluation-cache";
 import { localizedOperatorName, localizedRoomTitle } from "@/i18n/game-data";
 import { useGameCatalog } from "@/i18n/game-data-client";
-import { downloadManualMaa, rememberMaaImport } from "@/maa-import-export";
+import { rememberMaaImport } from "@/maa-import-export";
 import { maaToMowerPlan, mowerPlanToMaa } from "@/mower-plan";
 import {
   assignManualOperator,
@@ -130,6 +135,7 @@ export interface ManualSchedulePageProps {
   personalOperbox?: OperBoxEntry[] | null;
   onInheritPersonalBox?: () => void;
   authenticated?: boolean;
+  authPending?: boolean;
   onRequireWebsiteAccount?: () => void;
   sourceName: string | null;
   shiftDurations: number[];
@@ -142,8 +148,8 @@ export interface ManualSchedulePageProps {
   result: ManualPlanResult | null;
   onAgentContextChange?: (context: AgentPageContext | null) => void;
   evaluationPending: boolean;
-  onEvaluate: (input: { draft: ManualScheduleDraft; operbox?: OperBoxEntry[]; evaluationKey?: string }) => Promise<void>;
-  onPaperEvaluate: (input: { draft: ManualScheduleDraft; operbox?: OperBoxEntry[]; evaluationKey?: string }) => Promise<void>;
+  onEvaluate: (input: { draft: ManualScheduleDraft; operbox?: OperBoxEntry[]; evaluationKey?: string; persistCache?: boolean }) => Promise<ManualPlanResult | void>;
+  onPaperEvaluate: (input: { draft: ManualScheduleDraft; operbox?: OperBoxEntry[]; evaluationKey?: string; persistCache?: boolean }) => Promise<ManualPlanResult | void>;
   onRestoreEvaluation: (result: ManualPlanResult) => void;
   onOpenCalculator: () => void;
   onShiftDurationsChange: (durations: number[]) => void;
@@ -267,6 +273,7 @@ export function ManualSchedulePage({
   layout,
   operbox: sourceOperbox,
   authenticated,
+  authPending,
   onRequireWebsiteAccount,
   sourceName,
   shiftDurations,
@@ -354,9 +361,9 @@ export function ManualSchedulePage({
   }, [sourceOperbox, assignedNamesKey, draft.fiammettaEnabled]);
   const activeEfficiencyMode: "native" | "manual" = posterSettings?.efficiencyMode
     ?? (suppliedResult?.mode === "efficiency" ? "manual" : "native");
-  const evaluationKey = JSON.stringify([layout, { ...draft, activeShift: 0, startTime: "00:00" }, operbox, activeEfficiencyMode]);
-  /** 算过一次之后，输入又被改动：结果仍在手里，但已不对应当前排班。 */
-  const resultOutdated = Boolean(suppliedResult) && evaluatedKey !== "" && evaluatedKey !== evaluationKey;
+  const evaluationKey = buildManualEvaluationKey({ layout, draft, operbox, mode: activeEfficiencyMode });
+  /** 算过一次之后，输入又被改动（或当前结果不属于当前排班）：结果仍在手里，但已不对应当前排班。 */
+  const resultOutdated = isManualResultOutdated(suppliedResult, evaluatedKey, evaluationKey);
   // 过期时保留上一份结果，避免房间行在「有效率」和「等待排班」之间来回跳；由页面顶部提示告知需重算。
   const result = suppliedResult;
   /** 未支持的贸易特殊订单与其余后端警告。 */
@@ -423,6 +430,7 @@ export function ManualSchedulePage({
   const [moodRevision, setMoodRevision] = useState(0);
   const [moodSettingsOpen, setMoodSettingsOpen] = useState(false);
   const [restored, setRestored] = useState(false);
+  const [hasLocalDraft, setHasLocalDraft] = useState(false);
   const [picker, setPicker] = useState<PickerTarget | null>(null);
   const [dormBatchOpen, setDormBatchOpen] = useState(false);
   const isMobile = useIsMobile();
@@ -461,7 +469,7 @@ export function ManualSchedulePage({
   const ownedOperators = useMemo(() => (
     (operbox ?? []).filter((entry) => entry.own).sort((left, right) => left.name.localeCompare(right.name, "zh-CN"))
   ), [operbox]);
-  const canPersistDraft = persistDraft && (ownedOperators.length > 0 || Boolean(draft.maaImport));
+  const canPersistDraft = persistDraft && (ownedOperators.length > 0 || Boolean(draft.maaImport) || hasLocalDraft);
   const externalNames = ownedOperators.filter(operator => !sourceOperbox?.some(source => source.name === operator.name && source.own)).map(operator => operator.name);
   const ownedFingerprint = ownedOperators.map((operator) => operator.name).join("\0");
   const eliteByOperator = useMemo(() => new Map(
@@ -475,26 +483,27 @@ export function ManualSchedulePage({
     if (restored || !restorationReady) return;
     try {
       const saved = initialDraft ?? loadManualScheduleDraft(window.localStorage);
-      if (!ownedOperators.length && !initialPosterDocument && !saved?.maaImport) return;
+      const cachedEvaluation = persistDraft ? loadManualEvaluationCache(window.localStorage) : null;
+      if (!ownedOperators.length && !initialPosterDocument && !saved && !cachedEvaluation) return;
       if (saved) {
-        const reconciled = reconcileManualScheduleDraft(saved, layout, operbox);
+        setHasLocalDraft(true);
+        const reconciled = reconcileManualScheduleDraft(saved, layout, sourceOperbox ? operbox : null);
         setDraft(reconciled);
         onShiftDurationsChange(reconciled.shifts.map((shift) => shift.durationHours));
         onShiftStartTimeChange(reconciled.startTime || DEFAULT_MANUAL_SHIFT_START_TIME);
         onScheduleModeChange(reconciled.scheduleMode);
         onFiammettaEnabledChange(reconciled.fiammettaEnabled);
-        const cachedEvaluation = persistDraft ? loadManualEvaluationCache(window.localStorage) : null;
-        if (cachedEvaluation) {
-          onRestoreEvaluation(cachedEvaluation);
-          if (cachedEvaluation.evaluationKey) setEvaluatedKey(cachedEvaluation.evaluationKey);
-        }
+      }
+      if (cachedEvaluation) {
+        onRestoreEvaluation(cachedEvaluation);
+        if (cachedEvaluation.evaluationKey) setEvaluatedKey(cachedEvaluation.evaluationKey);
       }
     } catch {
       setStorageWarning(languageEffectRef.current.intl("components_pages_ManualSchedulePage.theManualDraftCouldNotBeRestored"));
     }
     if (initialDraft) onInitialDraftConsumed();
     setRestored(true);
-  }, [initialDraft, initialPosterDocument, layout, onFiammettaEnabledChange, onInitialDraftConsumed, onRestoreEvaluation, onScheduleModeChange, onShiftDurationsChange, onShiftStartTimeChange, operbox, ownedOperators, persistDraft, restored, restorationReady]);
+  }, [initialDraft, initialPosterDocument, layout, onFiammettaEnabledChange, onInitialDraftConsumed, onRestoreEvaluation, onScheduleModeChange, onShiftDurationsChange, onShiftStartTimeChange, operbox, ownedOperators, persistDraft, restored, restorationReady, sourceOperbox]);
 
   useEffect(() => {
     if (!restored) return;
@@ -513,9 +522,9 @@ export function ManualSchedulePage({
     setDraft((current) => reconcileManualScheduleDraft(
       resizeManualScheduleDraft(current, shiftDurations, current.startTime === "" && shiftStartTime === DEFAULT_MANUAL_SHIFT_START_TIME ? "" : shiftStartTime),
       layout,
-      operbox,
+      sourceOperbox ? operbox : null,
     ));
-  }, [layout, operbox, ownedFingerprint, restored, shiftDurations, shiftStartTime]);
+  }, [layout, operbox, ownedFingerprint, restored, shiftDurations, shiftStartTime, sourceOperbox]);
 
   useEffect(() => {
     if (!restored || !canPersistDraft) return;
@@ -953,14 +962,14 @@ export function ManualSchedulePage({
   }
 
   function exportMaa() {
-    const exported = result && !resultOutdated && !maaDraft.maaImport
-      ? result.maa
-      : downloadManualMaa(
-          maaDraft,
-          result && !resultOutdated ? result.maa : maa,
-          strictMaaOperatorOrder,
-          allowReplacementOperatorSort,
-        );
+    const exported = resolveManualMaaExport({
+      result,
+      resultOutdated,
+      maaDraft,
+      currentMaa: maa,
+      strictMaaOperatorOrder,
+      allowReplacementOperatorSort,
+    });
     downloadJson("arknights-infra-schedule-maa.json", exported);
   }
 
@@ -1007,9 +1016,14 @@ export function ManualSchedulePage({
     // evaluationKey 末尾会一直停在 "native"，纸面模式算完的结果会被当作过期数据丢掉。
     if (!posterSettings) await ensurePosterReady();
     setPosterSettings(current => current ? { ...current, efficiencyMode: mode } : current);
-    const nextEvaluationKey = JSON.stringify([layout, { ...draft, activeShift: 0, startTime: "00:00" }, operbox, mode]);
+    const nextEvaluationKey = buildManualEvaluationKey({ layout, draft, operbox, mode });
     try {
-      await (mode === "native" ? onEvaluate : onPaperEvaluate)({ draft, operbox, evaluationKey: nextEvaluationKey });
+      await (mode === "native" ? onEvaluate : onPaperEvaluate)({
+        draft,
+        operbox,
+        evaluationKey: nextEvaluationKey,
+        persistCache: persistDraft,
+      });
       setEvaluatedKey(nextEvaluationKey);
     } catch (error) {
       if (error instanceof ApiClientError && error.code === "AIC-AUTH-2008") {
@@ -1017,7 +1031,11 @@ export function ManualSchedulePage({
         setCalculationError(intl("components_pages_ManualSchedulePage.signInRequiredForManualCalculation"));
         return;
       }
-      if ((error instanceof ApiClientError && error.code === "AIC-SYS-5000") || (typeof navigator !== "undefined" && navigator.onLine === false)) {
+      if (
+        isOffline
+        || (typeof navigator !== "undefined" && navigator.onLine === false)
+        || (error instanceof ApiClientError && error.isNetworkError === true)
+      ) {
         setCalculationError(intl("components_pages_ManualSchedulePage.offlineRequiredForManualCalculation"));
         return;
       }
@@ -1099,7 +1117,7 @@ export function ManualSchedulePage({
     />;
   const importConfirmation = maaImportPreview && <Suspense fallback={null}><MaaImportDialog maaImportPreview={maaImportPreview} confirmMaaImport={confirmMaaImport} onCancel={() => setMaaImportPreview(null)} finalFocus={maaImportReturnFocus} /></Suspense>;
 
-  if (!operbox?.some((operator) => operator.own) && !initialPosterDocument && !draft.maaImport) {
+  if (!operbox?.some((operator) => operator.own) && !initialPosterDocument && !draft.maaImport && !hasLocalDraft && !suppliedResult) {
     return (
       <section className="flex min-h-[calc(100svh-9rem)] items-center justify-center py-8" aria-labelledby="manual-schedule-empty-title" data-manual-schedule-empty>
         <div className="w-full max-w-2xl border border-[#313131]/15 bg-[#F3F1EA] px-6 py-12 text-center shadow-[0_18px_45px_rgb(49_49_49/0.08)] sm:px-10">
@@ -1377,6 +1395,7 @@ export function ManualSchedulePage({
       {restored && <Suspense fallback={<Skeleton className="mt-8 h-48 w-full" />}>
         <MoodSimulationPanel key={moodRevision} layout={layout} operbox={operbox ?? []} draft={draft}
           authenticated={authenticated}
+          authPending={authPending}
           onRequireWebsiteAccount={onRequireWebsiteAccount}
           isOffline={isOffline}
           renderBoard={renderBoard}

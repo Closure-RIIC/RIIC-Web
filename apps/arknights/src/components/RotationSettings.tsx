@@ -289,7 +289,7 @@ export function RotationSettings({
                     <Input
                       type="number"
                       inputMode="decimal"
-                      min={0.5}
+                      min={MIN_AUTO_SHIFT_HOURS}
                       step="any"
                       className="font-number h-10 w-24"
                       value={draftAutoHours[index] ?? String(autoState.hours[index] ?? "")}

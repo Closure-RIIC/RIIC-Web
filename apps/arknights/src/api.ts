@@ -40,8 +40,9 @@ export class ApiClientError extends Error implements DisplayError {
   readonly retryable: boolean;
   readonly retryAfterSeconds?: number;
   readonly fieldErrors?: ApiFailure["error"]["fieldErrors"];
+  readonly isNetworkError?: boolean;
 
-  constructor(error: DisplayError) {
+  constructor(error: DisplayError, options?: { isNetworkError?: boolean }) {
     super(error.message);
     this.name = "ApiClientError";
     this.code = error.code;
@@ -49,6 +50,7 @@ export class ApiClientError extends Error implements DisplayError {
     this.retryable = error.retryable;
     this.retryAfterSeconds = error.retryAfterSeconds;
     this.fieldErrors = error.fieldErrors;
+    this.isNetworkError = options?.isNetworkError;
   }
 }
 
@@ -57,7 +59,7 @@ function networkError(): ApiClientError {
     code: "AIC-SYS-5000",
     message: "无法连接服务，请检查网络后重试。",
     retryable: true,
-  });
+  }, { isNetworkError: true });
 }
 
 function nonApiResponseError(path: string, response: Response): ApiClientError {

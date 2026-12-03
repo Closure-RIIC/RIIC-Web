@@ -1,4 +1,5 @@
 import { normalizeOperboxEntries } from "@riic/arknights-domain/operbox-normalization";
+import { prepareMaaForExport } from "@riic/arknights-domain/maa-safety";
 import type {
   ContractMaaSchedule,
   ManualDroneAccounting,
@@ -21,6 +22,7 @@ import type {
   RotationShift,
 } from "@riic/arknights-domain/types";
 import { evaluateManualSchedule } from "./api.ts";
+import { downloadManualMaa } from "./maa-import-export.ts";
 import { expandDormLocksForCycles, manualRoomForShift, type ManualScheduleDraft } from "./manual-schedule.ts";
 import type { ManualEvaluationWarning, ManualRoomEvaluation } from "./manual-schedule-evaluator.ts";
 
@@ -50,21 +52,62 @@ export type ManualEvaluateRunner = (
   options?: { signal?: AbortSignal },
 ) => Promise<ManualEvaluateResponse>;
 
+export function buildManualEvaluationKey(input: {
+  layout: BaseBlueprint;
+  draft: ManualScheduleDraft;
+  operbox: readonly OperBoxEntry[];
+  mode: "native" | "manual";
+}): string {
+  return JSON.stringify([input.layout, { ...input.draft, activeShift: 0 }, input.operbox, input.mode]);
+}
+
+export function isManualResultOutdated(
+  result: ManualPlanResult | null | undefined,
+  evaluatedKey: string,
+  currentEvaluationKey: string,
+): boolean {
+  if (!result) return false;
+  const effectiveEvaluatedKey = evaluatedKey || result.evaluationKey || "";
+  return effectiveEvaluatedKey !== currentEvaluationKey;
+}
+
+export function resolveManualMaaExport(input: {
+  result: ManualPlanResult | null;
+  resultOutdated: boolean;
+  maaDraft: ManualScheduleDraft;
+  currentMaa: MaaJson;
+  strictMaaOperatorOrder: boolean;
+  allowReplacementOperatorSort: boolean;
+}): MaaJson {
+  if (input.result && !input.resultOutdated && !input.maaDraft.maaImport) {
+    return prepareMaaForExport(
+      input.result.maa,
+      input.strictMaaOperatorOrder,
+      input.allowReplacementOperatorSort,
+      true,
+    );
+  }
+  return downloadManualMaa(
+    input.maaDraft,
+    input.result && !input.resultOutdated ? input.result.maa : input.currentMaa,
+    input.strictMaaOperatorOrder,
+    input.allowReplacementOperatorSort,
+  );
+}
+
 function trainingAssistFromShift(
   shift: ManualScheduleDraft["shifts"][number],
   layout: BaseBlueprint,
 ): string | null {
   const trainingRoom = layout.rooms.find((room) => room.kind === "training_room");
   if (!trainingRoom) return null;
-  const slotTrainer = shift.rooms[trainingRoom.id]?.operators?.[1];
-  if (typeof slotTrainer === "string" && slotTrainer.trim().length > 0) {
-    return slotTrainer.trim();
+  const trainingAssignment = shift.rooms[trainingRoom.id];
+  if (trainingAssignment) {
+    const slotTrainer = trainingAssignment.operators?.[1];
+    return typeof slotTrainer === "string" && slotTrainer.trim().length > 0 ? slotTrainer.trim() : null;
   }
-  const maaTrainer = shift.maaTraining?.[0]?.operatorsB?.[0];
-  if (typeof maaTrainer === "string" && maaTrainer.trim().length > 0) {
-    return maaTrainer.trim();
-  }
-  return null;
+  const maaTrainer = shift.maaTraining?.[0]?.operatorsA?.[0];
+  return typeof maaTrainer === "string" && maaTrainer.trim().length > 0 ? maaTrainer.trim() : null;
 }
 
 export function buildManualEvaluateRequest(input: {
@@ -144,6 +187,9 @@ export function buildManualEvaluateRequest(input: {
 
 export function mapContractMaaToMaaJson(contract: ContractMaaSchedule): MaaJson {
   return {
+    ...(contract.id !== undefined && contract.id !== null ? { id: contract.id } : {}),
+    ...(contract.buildingType !== undefined && contract.buildingType !== null ? { buildingType: contract.buildingType } : {}),
+    ...(contract.planTimes !== undefined && contract.planTimes !== null ? { planTimes: contract.planTimes } : {}),
     title: contract.title ?? "",
     description: contract.description ?? "",
     ...(contract.author ? { author: contract.author } : {}),

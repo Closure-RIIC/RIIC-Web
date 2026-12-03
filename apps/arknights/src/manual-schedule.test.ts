@@ -751,20 +751,21 @@ test("legacy v1/v3 manual drafts load losslessly without dormLocks and preserve 
   assert.equal(restoredLegacy.dormLocks, undefined);
   assert.equal(restoredLegacy.shifts[0]!.rooms.dorm_1!.operators[0], "夜莺");
 
-  const withLocks = { ...restoredLegacy, dormLocks: ["1:夜莺", "0:夜莺", "1:夜莺"] };
+  const withLocks = { ...restoredLegacy, dormLocks: ["0:夜莺", "-1:夜莺", "0:夜莺", "0:1:阿米娅", "9:夜莺"] };
   persistManualScheduleDraft(storage, withLocks);
   const restoredWithLocks = loadManualScheduleDraft(storage);
-  assert.deepEqual(restoredWithLocks?.dormLocks, ["1:夜莺"]);
+  assert.deepEqual(restoredWithLocks?.dormLocks, ["0:夜莺", "0:1:阿米娅"]);
 });
 
-test("dormLocks toggle, content comparison, cycle expansion, and automatic pruning across mutators", () => {
-  const expandedBox: OperBoxEntry[] = ["夜莺", "菲亚梅塔", "但书", "巫恋"].map((name, index) => ({
+test("dormLocks uses 0-based cycle:shift:operator contract across parse, prune, reconcile, toggle, and cycle expansion", () => {
+  const expandedBox: OperBoxEntry[] = ["夜莺", "菲亚梅塔", "但书", "巫恋", "阿米娅"].map((name, index) => ({
     id: String(index), name, own: true, elite: 2, level: 80, potential: 1, rarity: 6,
   }));
   let draft = reconcileManualScheduleDraft(createManualScheduleDraft([12, 12]), layout, expandedBox);
   draft = assignManualOperator({ draft, layout, shiftIndex: 0, roomId: "dorm_1", slotIndex: 0, operator: "夜莺" }).draft;
   draft = assignManualOperator({ draft, layout, shiftIndex: 0, roomId: "dorm_1", slotIndex: 1, operator: "菲亚梅塔" }).draft;
   draft = assignManualOperator({ draft, layout, shiftIndex: 1, roomId: "dorm_1", slotIndex: 0, operator: "巫恋" }).draft;
+  draft = assignManualOperator({ draft, layout, shiftIndex: 1, roomId: "dorm_1", slotIndex: 1, operator: "阿米娅" }).draft;
   draft = assignManualOperator({ draft, layout, shiftIndex: 0, roomId: "trade_1", slotIndex: 0, operator: "但书" }).draft;
 
   // Non-dorm operator cannot be dorm-locked.
@@ -777,36 +778,50 @@ test("dormLocks toggle, content comparison, cycle expansion, and automatic pruni
     1,
     "巫恋",
   );
-  assert.deepEqual(locked.dormLocks, ["1:夜莺", "2:巫恋"]);
+  assert.deepEqual(locked.dormLocks, ["0:夜莺", "1:巫恋"]);
   assert.equal(isDormOperatorLocked(locked, 0, "夜莺"), true);
   assert.equal(isDormOperatorLocked(locked, 1, "巫恋"), true);
   assert.equal(manualScheduleDraftContentEqual(draft, locked), false);
 
-  assert.deepEqual(expandDormLocksForCycles(locked.dormLocks, 2, 1), ["1:夜莺", "2:巫恋"]);
-  assert.deepEqual(expandDormLocksForCycles(locked.dormLocks, 2, 2), ["1:1:夜莺", "2:1:夜莺", "1:2:巫恋", "2:2:巫恋"]);
+  assert.deepEqual(expandDormLocksForCycles(locked.dormLocks, 2, 1), ["0:0:夜莺", "0:1:巫恋"]);
+  assert.deepEqual(expandDormLocksForCycles(locked.dormLocks, 2, 2), ["0:0:夜莺", "1:0:夜莺", "0:1:巫恋", "1:1:巫恋"]);
+
+  // Explicit 0-based cycle:shift:operator witness "0:1:阿米娅" must survive reconcile and map strictly to cycle 0, shift 1.
+  const withWitness: typeof locked = { ...locked, dormLocks: [...(locked.dormLocks ?? []), "0:1:阿米娅"] };
+  const reconciledWitness = reconcileManualScheduleDraft(withWitness, layout, expandedBox);
+  assert.deepEqual(reconciledWitness.dormLocks, ["0:夜莺", "1:巫恋", "0:1:阿米娅"]);
+  assert.equal(isDormOperatorLocked(reconciledWitness, 0, "阿米娅"), false);
+  assert.equal(isDormOperatorLocked(reconciledWitness, 1, "阿米娅"), true);
+  assert.deepEqual(expandDormLocksForCycles(reconciledWitness.dormLocks, 2, 2), [
+    "0:0:夜莺",
+    "1:0:夜莺",
+    "0:1:巫恋",
+    "1:1:巫恋",
+    "0:1:阿米娅",
+  ]);
 
   // Replacing a locked dorm operator in slot 0 prunes their lock.
   const replaced = assignManualOperator({ draft: locked, layout, shiftIndex: 0, roomId: "dorm_1", slotIndex: 0, operator: null }).draft;
-  assert.deepEqual(replaced.dormLocks, ["2:巫恋"]);
+  assert.deepEqual(replaced.dormLocks, ["1:巫恋"]);
 
   // Moving a locked dorm operator out of dorm into a working room prunes their lock.
   const movedOut = assignManualOperator({ draft: locked, layout, shiftIndex: 0, roomId: "trade_1", slotIndex: 1, operator: "夜莺", moveExisting: true }).draft;
-  assert.deepEqual(movedOut.dormLocks, ["2:巫恋"]);
+  assert.deepEqual(movedOut.dormLocks, ["1:巫恋"]);
 
   // Clearing room / shift / restPreviousShiftOperators / resize / reconcile all prune invalidated locks.
   const clearedRoom = clearManualRoom(locked, layout, 0, "dorm_1");
-  assert.deepEqual(clearedRoom.dormLocks, ["2:巫恋"]);
+  assert.deepEqual(clearedRoom.dormLocks, ["1:巫恋"]);
 
   const clearedShift = clearManualShift(locked, layout, 1);
-  assert.deepEqual(clearedShift.dormLocks, ["1:夜莺"]);
+  assert.deepEqual(clearedShift.dormLocks, ["0:夜莺"]);
 
   const rested = restPreviousShiftOperators(locked, layout, 1);
-  assert.deepEqual(rested.dormLocks, ["1:夜莺"]);
+  assert.deepEqual(rested.dormLocks, ["0:夜莺"]);
 
   const shrunk = resizeManualScheduleDraft(locked, [24]);
-  assert.deepEqual(shrunk.dormLocks, ["1:夜莺"]);
+  assert.deepEqual(shrunk.dormLocks, ["0:夜莺"]);
 
   const missingBox = expandedBox.filter((entry) => entry.name !== "巫恋");
   const reconciled = reconcileManualScheduleDraft(locked, layout, missingBox);
-  assert.deepEqual(reconciled.dormLocks, ["1:夜莺"]);
+  assert.deepEqual(reconciled.dormLocks, ["0:夜莺"]);
 });
