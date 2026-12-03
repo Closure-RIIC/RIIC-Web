@@ -24,12 +24,23 @@ export const dataSources = {
 export const dataSource = dataSources.github;
 const root = fileURLToPath(new URL("../", import.meta.url));
 
-export async function loadEndfieldTables(names, { offline = false, source = dataSource } = {}) {
+async function readPinnedInputs(source) {
+  const displaySources = JSON.parse(await readFile(path.join(root, "packages/endfield-data/sources.json"), "utf8"));
+  if (displaySources.data?.repository === source.repository && displaySources.data?.revision === source.revision) {
+    return displaySources.data.inputs ?? {};
+  }
+  const shipData = JSON.parse(await readFile(path.join(root, "packages/endfield-solver/data/ship-data.json"), "utf8"));
+  const solverProvenance = shipData.meta?.operatorUpdates;
+  if (solverProvenance?.repository === source.repository && solverProvenance?.revision === source.revision) {
+    return solverProvenance.inputs ?? {};
+  }
+  return {};
+}
+
+export async function loadEndfieldTables(names, { offline = false, source = dataSource, expectedInputs } = {}) {
   const cache = path.join(root, ".tmp/endfield-upstream", source.cacheKey);
   await mkdir(cache, { recursive: true });
-  const previous = JSON.parse(await readFile(path.join(root, "packages/endfield-data/sources.json"), "utf8"));
-  const expected = previous.data.repository === source.repository && previous.data.revision === source.revision
-    ? previous.data.inputs : {};
+  const expected = expectedInputs ?? await readPinnedInputs(source);
   const tableData = {}, inputs = {};
   const queue = [...names];
   await Promise.all(Array.from({ length: 3 }, async () => {

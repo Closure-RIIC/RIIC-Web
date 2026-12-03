@@ -66,12 +66,18 @@ export function solverOperator(id, tables, ship) {
 }
 
 async function main() {
+  const file = new URL("../packages/endfield-solver/data/ship-data.json", import.meta.url);
+  const ship = JSON.parse(await readFile(file, "utf8"));
+  const previousProvenance = ship.meta?.operatorUpdates;
+  const expectedInputs = previousProvenance?.repository === dataSources.akedata.repository
+    && previousProvenance?.revision === dataSources.akedata.revision
+    ? previousProvenance.inputs
+    : undefined;
   const { tableData, provenance } = await loadEndfieldTables(tableNames, {
     offline: process.argv.includes("--offline") || process.argv.includes("--check"),
     source: dataSources.akedata,
+    expectedInputs,
   });
-  const file = new URL("../packages/endfield-solver/data/ship-data.json", import.meta.url);
-  const ship = JSON.parse(await readFile(file, "utf8"));
   for (const id of operatorIds) {
     const operator = solverOperator(id, tableData, ship);
     const index = ship.operators.findIndex(op => op.charId === id);
