@@ -882,6 +882,7 @@ function hasDraftRoomEntry(input: {
   currentPlan?: MaaPlan;
   extraPlans?: readonly (MaaPlan | undefined)[];
   withoutLayoutResolution?: WithoutLayoutDormResolution;
+  minimumDormCount?: number;
 }): boolean {
   const {
     draft,
@@ -894,6 +895,7 @@ function hasDraftRoomEntry(input: {
     currentPlan,
     extraPlans = [],
     withoutLayoutResolution,
+    minimumDormCount = 0,
   } = input;
   if (!shift || kind === "training") return false;
   if (layoutRoom) {
@@ -908,6 +910,7 @@ function hasDraftRoomEntry(input: {
     : beforeRoom?.use_operator_groups
       ? beforeRoom.operators
       : undefined;
+  const minimumRoomCount = kind === "dormitory" ? minimumDormCount : 0;
   if (
     findShiftAssignmentWithoutLayout(
       draft,
@@ -918,6 +921,7 @@ function hasDraftRoomEntry(input: {
       currentPlan,
       new Set(),
       extraPlans,
+      minimumRoomCount,
     )
   ) {
     return true;
@@ -933,6 +937,7 @@ function hasDraftRoomEntry(input: {
       currentPlan,
       new Set(),
       extraPlans,
+      minimumRoomCount,
     )
   ) {
     return true;
@@ -957,6 +962,7 @@ function findShiftAssignmentWithoutLayout(
   currentPlan: MaaPlan | undefined,
   lockedInThisDorm: ReadonlySet<string>,
   extraPlans: readonly (MaaPlan | undefined)[] = [],
+  minimumRoomCount = 0,
 ): ManualRoomAssignment | undefined {
   return findShiftAssignmentEntryWithoutLayout(
     draft,
@@ -967,6 +973,7 @@ function findShiftAssignmentWithoutLayout(
     currentPlan,
     lockedInThisDorm,
     extraPlans,
+    minimumRoomCount,
   )?.assignment;
 }
 
@@ -1185,6 +1192,7 @@ function locateAssignmentForPlanRoom(input: {
   lockedInThisRoom: ReadonlySet<string>;
   extraPlans: readonly (MaaPlan | undefined)[];
   withoutLayoutResolution?: WithoutLayoutDormResolution;
+  minimumDormCount?: number;
 }): ManualRoomAssignment | undefined {
   const {
     draft,
@@ -1197,6 +1205,7 @@ function locateAssignmentForPlanRoom(input: {
     lockedInThisRoom,
     extraPlans,
     withoutLayoutResolution,
+    minimumDormCount = 0,
   } = input;
   if (!shift) return undefined;
   if (layoutRoom) {
@@ -1216,8 +1225,34 @@ function locateAssignmentForPlanRoom(input: {
     currentPlan,
     lockedInThisRoom,
     extraPlans,
+    kind === "dormitory" ? minimumDormCount : 0,
   );
   return found && !isImplicitRoomPlaceholder(found) ? found : undefined;
+}
+
+function matchingOriginalRecycleOperators(
+  kind: keyof MaaPlan["rooms"],
+  originalRoom: MaaRoom | undefined,
+  assignment: ManualRoomAssignment,
+  capacity: number,
+): MaaRoom["operators"] | undefined {
+  if (
+    kind !== "recycle"
+    || !originalRoom
+    || originalRoom.use_operator_groups === true
+    || !Array.isArray(originalRoom.operators)
+  ) {
+    return undefined;
+  }
+  const locatedOperators = concreteOperatorsFromAssignment(kind, assignment, capacity);
+  if (
+    locatedOperators.some(isOccupiedMaaOperator)
+    && !originalRoom.operators.slice(capacity).some((op) => maaOperatorSlotName(op) !== null)
+    && sameAssignedSlots(originalRoom.operators.map(maaOperatorSlotName), assignment.operators)
+  ) {
+    return originalRoom.operators;
+  }
+  return undefined;
 }
 
 function sameDraftAndRoomOperators(
@@ -1225,10 +1260,15 @@ function sameDraftAndRoomOperators(
   roomOperators: MaaRoom["operators"] | undefined,
   assignment: ManualRoomAssignment,
   capacity: number,
+  originalRoom?: MaaRoom,
 ): boolean {
   const roomNames = (roomOperators ?? []).map(maaOperatorSlotName);
   const withinCapacity = !roomNames.slice(capacity).some((name) => name !== null);
   if (!withinCapacity) return false;
+  const matchedOriginalRecycle = matchingOriginalRecycleOperators(kind, originalRoom, assignment, capacity);
+  if (matchedOriginalRecycle) {
+    return sameAssignedSlots(roomNames, matchedOriginalRecycle.map(maaOperatorSlotName));
+  }
   const projectedNames = concreteOperatorsFromAssignment(kind, assignment, capacity).map(maaOperatorSlotName);
   if (kind === "recycle") {
     return sameAssignedSlots(roomNames, assignment.operators)
@@ -1245,6 +1285,17 @@ function resolveConcreteOperatorsFromDraft(
   originalRoom?: MaaRoom,
 ): MaaRoom["operators"] | undefined {
   if (locatedAssignment) {
+    const matchedOriginalRecycle = matchingOriginalRecycleOperators(kind, originalRoom, locatedAssignment, capacity);
+    if (matchedOriginalRecycle) {
+      if (concreteRoom && !concreteRoom.use_operator_groups) {
+        const concreteNames = (concreteRoom.operators ?? []).map(maaOperatorSlotName);
+        const withinCapacity = !concreteNames.slice(capacity).some((name) => name !== null);
+        if (withinCapacity && sameAssignedSlots(concreteNames, locatedAssignment.operators)) {
+          return structuredClone(concreteRoom.operators);
+        }
+      }
+      return structuredClone(matchedOriginalRecycle);
+    }
     const locatedOperators = concreteOperatorsFromAssignment(kind, locatedAssignment, capacity);
     if (concreteRoom && !concreteRoom.use_operator_groups) {
       const concreteNames = (concreteRoom.operators ?? []).map(maaOperatorSlotName);
@@ -1266,17 +1317,6 @@ function resolveConcreteOperatorsFromDraft(
       ) {
         return structuredClone(concreteRoom.operators);
       }
-    }
-    if (
-      kind === "recycle"
-      && originalRoom
-      && originalRoom.use_operator_groups !== true
-      && Array.isArray(originalRoom.operators)
-      && locatedOperators.some(isOccupiedMaaOperator)
-      && !originalRoom.operators.slice(capacity).some((op) => maaOperatorSlotName(op) !== null)
-      && sameAssignedSlots(originalRoom.operators.map(maaOperatorSlotName), locatedAssignment.operators)
-    ) {
-      return structuredClone(originalRoom.operators);
     }
     return locatedOperators;
   }
@@ -1551,6 +1591,7 @@ function enforceDormLocksOnPlan(input: {
         currentPlan,
         lockedInThisDorm,
         extraPlans,
+        minimumDormCount,
       );
   };
 
@@ -1574,6 +1615,20 @@ function enforceDormLocksOnPlan(input: {
       lockedInThisRoom: lockedInThisDorm,
     });
     const hasCandidates = filteredCandidates.length > 0;
+    const preserveExplicitEmptyCandidates = !hasCandidates && (
+      preserveFreshBackendCandidates
+        ? (
+          Array.isArray(existingRoomCandidates)
+          && existingRoomCandidates.length === 0
+          && (!locatedAssignment || Boolean(locatedAssignment.maaSource))
+        )
+        : locatedAssignment
+          ? (
+            Array.isArray(locatedAssignment.maaSource?.candidates)
+            && locatedAssignment.maaSource.candidates.length === 0
+          )
+          : (Array.isArray(existingRoomCandidates) && existingRoomCandidates.length === 0)
+    );
     const isFullWithLock = lockedInThisDorm.size > 0 && occupiedCount >= (verifiedCapacity ?? 5);
     const reconstructedAutofill = isFullWithLock || hasCandidates
       ? false
@@ -1603,7 +1658,11 @@ function enforceDormLocksOnPlan(input: {
       ...(reconstructedAutofill !== false && projected.autofillSlots.length > 0
         ? { autofill_slots: projected.autofillSlots }
         : {}),
-      ...(hasCandidates ? { candidates: filteredCandidates } : {}),
+      ...(hasCandidates
+        ? { candidates: filteredCandidates }
+        : preserveExplicitEmptyCandidates
+          ? { candidates: [] }
+          : {}),
     };
   };
 
@@ -1745,6 +1804,7 @@ function enforceDormLocksOnPlan(input: {
           lockedInThisRoom: new Set<string>(),
           extraPlans,
           withoutLayoutResolution,
+          minimumDormCount,
         });
         if (foreignA.length === 0 && foreignB.length === 0) {
           if (locatedAssignment) {
@@ -1832,6 +1892,7 @@ function enforceDormLocksOnPlan(input: {
         lockedInThisRoom,
         extraPlans,
         withoutLayoutResolution,
+        minimumDormCount,
       });
       const hasDraftEntry = Boolean(locatedAssignment) || hasDraftRoomEntry({
         draft,
@@ -1844,6 +1905,7 @@ function enforceDormLocksOnPlan(input: {
         currentPlan,
         extraPlans,
         withoutLayoutResolution,
+        minimumDormCount,
       });
       const concreteRoom = !locatedAssignment && !hasDraftEntry && isEmptyConcreteProjection(rawConcreteRoom)
         ? undefined
@@ -1900,6 +1962,7 @@ function enforceDormLocksOnPlan(input: {
               lockedInThisRoom,
               extraPlans,
               withoutLayoutResolution,
+              minimumDormCount,
             });
             syncStaleRoomCandidatesFromSource(
               room,
@@ -2165,6 +2228,7 @@ export function downloadManualMaa(
               lockedInThisRoom,
               extraPlans: [plan],
               withoutLayoutResolution,
+              minimumDormCount,
             });
             syncStaleRoomCandidatesFromSource(
               room,
@@ -2199,6 +2263,7 @@ export function downloadManualMaa(
               lockedInThisRoom: context.resolvedLocks?.lockedByDormIndex[roomIndex] ?? new Set<string>(),
               extraPlans: [sourcePlan, plan],
               withoutLayoutResolution: context.withoutLayoutResolution,
+              minimumDormCount,
             })
           : undefined;
         if (
@@ -2293,6 +2358,7 @@ export function downloadManualMaa(
             currentPlan: plan,
             extraPlans: mergeExtraPlans,
             withoutLayoutResolution,
+            minimumDormCount,
           }),
           (kind, beforeRooms, originalRooms) => {
             if (kind !== "recycle") return undefined;
@@ -2331,6 +2397,7 @@ export function downloadManualMaa(
               currentPlan: plan,
               extraPlans: mergeExtraPlans,
               withoutLayoutResolution,
+              minimumDormCount,
             });
             return hasEntry ? "delete" : "preserve";
           },
@@ -2372,6 +2439,7 @@ export function downloadManualMaa(
                 lockedInThisRoom: new Set<string>(),
                 extraPlans: mergeExtraPlans,
                 withoutLayoutResolution,
+                minimumDormCount,
               }) ?? (
                 originalRoom.use_operator_groups || afterRoom.use_operator_groups
                   ? locateAssignmentForPlanRoom({
@@ -2385,6 +2453,7 @@ export function downloadManualMaa(
                       lockedInThisRoom: new Set<string>(),
                       extraPlans: mergeExtraPlans,
                       withoutLayoutResolution,
+                      minimumDormCount,
                     })
                   : undefined
               );
@@ -2402,8 +2471,25 @@ export function downloadManualMaa(
                 currentPlan: plan,
                 extraPlans: mergeExtraPlans,
                 withoutLayoutResolution,
+                minimumDormCount,
               });
               if (hasEntry) return false;
+              if (!layoutRoom && shift) {
+                const kindEntries = Object.entries(shift.rooms).filter(([id, entry]) => (
+                  inferRoomKindFromShiftEntry(id, entry) === kind
+                  && !isImplicitRoomPlaceholder(entry)
+                  && (entry.maaSource?.roomIndex === undefined || entry.maaSource.roomIndex === roomIndex)
+                ));
+                const hasExplicitClearedEntry = kindEntries.some(([, entry]) => (
+                  !entry.maaSource && !entry.operators.some(isOccupiedMaaOperator)
+                ));
+                const hasPreservedEmptyCandidateSource = kindEntries.some(([, entry]) => (
+                  Array.isArray(entry.maaSource?.candidates) && entry.maaSource.candidates.length === 0
+                ));
+                if (hasExplicitClearedEntry && !hasPreservedEmptyCandidateSource) {
+                  return false;
+                }
+              }
               if (afterRoom.skip === true && originalRoom.skip !== true && isEmptyConcreteProjection(afterRoom)) {
                 return false;
               }
@@ -2459,6 +2545,7 @@ export function downloadManualMaa(
           lockedInThisRoom: lockedInThisDorm,
           extraPlans,
           withoutLayoutResolution,
+          minimumDormCount,
         });
         const hasDraftEntry = Boolean(locatedAssignment) || hasDraftRoomEntry({
           draft,
@@ -2471,6 +2558,7 @@ export function downloadManualMaa(
           currentPlan: plan,
           extraPlans,
           withoutLayoutResolution,
+          minimumDormCount,
         });
         const concreteRoom = !locatedAssignment && !hasDraftEntry && isEmptyConcreteProjection(rawConcreteRoom)
           ? undefined
@@ -2499,6 +2587,7 @@ export function downloadManualMaa(
                   lockedInThisRoom: lockedInThisDorm,
                   extraPlans,
                   withoutLayoutResolution,
+                  minimumDormCount,
                 });
               }
             }
@@ -2540,7 +2629,7 @@ export function downloadManualMaa(
           } else {
             if (
               !room.use_operator_groups
-              && !sameDraftAndRoomOperators(kind, room.operators, locatedAssignment, capacity)
+              && !sameDraftAndRoomOperators(kind, room.operators, locatedAssignment, capacity, originalRoom)
             ) {
               room.operators = resolveConcreteOperatorsFromDraft(kind, locatedAssignment, concreteRoom, capacity, originalRoom)
                 ?? concreteOperatorsFromAssignment(kind, locatedAssignment, capacity);
@@ -2609,6 +2698,7 @@ export function downloadManualMaa(
                   plan,
                   lockedInThisDorm,
                   extraPlans,
+                  minimumDormCount,
                 )
               : undefined
           );
@@ -2631,6 +2721,7 @@ export function downloadManualMaa(
                     plan,
                     lockedInThisDorm,
                     extraPlans,
+                    kind === "dormitory" ? minimumDormCount : 0,
                   )
                 : undefined
             );
