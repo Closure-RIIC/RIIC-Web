@@ -6,8 +6,20 @@ export class SnapshotCapacityError extends Error {
   constructor() { super("Snapshot reads are at capacity"); }
 }
 
+export interface SnapshotCacheOptions<T> {
+  ttlMs?: number;
+  maxEntries?: number;
+  now?: () => number;
+  resolveTtlMs?: (value: T) => number;
+}
+
 /** Bounded, process-local snapshots. Failed or invalidated reads never repopulate the cache. */
-export function createSnapshotCache<T>({ ttlMs = 30_000, maxEntries = 100, now = Date.now } = {}) {
+export function createSnapshotCache<T>({
+  ttlMs = 30_000,
+  maxEntries = 100,
+  now = () => Date.now(),
+  resolveTtlMs,
+}: SnapshotCacheOptions<T> = {}) {
   const entries = new Map<string, Entry<T>>();
   return {
     read(identity: DataIdentity, load: () => Promise<T>, force = false): Promise<T> {
@@ -23,7 +35,18 @@ export function createSnapshotCache<T>({ ttlMs = 30_000, maxEntries = 100, now =
       if (entries.size >= maxEntries) return Promise.reject(new SnapshotCapacityError());
       const entry: Entry<T> = { owner: identity.userId, expiresAt: Infinity, task: Promise.resolve().then(load) };
       entries.set(key, entry);
-      entry.task = entry.task.then(value => { entry.expiresAt = now() + ttlMs; return structuredClone(value); }, error => {
+      entry.task = entry.task.then(value => {
+        const cloned = structuredClone(value);
+        const resolvedTtl = resolveTtlMs ? resolveTtlMs(value) : ttlMs;
+        const effectiveTtl = Number.isFinite(resolvedTtl) ? Math.max(0, resolvedTtl) : ttlMs;
+        if (effectiveTtl <= 0) {
+          if (entries.get(key) === entry) entries.delete(key);
+          entry.expiresAt = now();
+        } else {
+          entry.expiresAt = now() + effectiveTtl;
+        }
+        return cloned;
+      }).catch(error => {
         if (entries.get(key) === entry) entries.delete(key);
         throw error;
       });

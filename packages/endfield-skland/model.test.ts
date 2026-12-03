@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { endfieldFacilityLevels, endfieldRolesFromBinding, matchEndfieldRoster, normalizeEndfieldSnapshot } from "./model.ts";
+import { EndfieldDataError, endfieldFacilityLevels, endfieldRolesFromBinding, matchEndfieldRoster, normalizeEndfieldSnapshot } from "./model.ts";
 import { catalog, nonSchedulableOperators, validateOptions, DEFAULT_OPTIONS, parseRoster } from "@riic/endfield-solver/model.mjs";
 
 const detail = () => ({
@@ -30,11 +30,39 @@ test("binding parser selects only available Endfield roles, including distinct s
   const result = endfieldRolesFromBinding({ list: [
     { appCode: "arknights", bindingList: [{ uid: "arknights", roles: [role] }] },
     { appCode: "endfield", bindingList: [
-      { uid: "deleted", isDelete: true, roles: [role] },
+      { uid: "deleted", isDelete: true, roles: null },
       { uid: "u", roles: [role, role, { ...role, serverId: "s2" }, { ...role, roleId: "banned", isBanned: true }] },
     ] },
   ] });
   assert.deepEqual(result.map(item => [item.uid, item.roleId, item.serverId]), [["u", "r", "s1"], ["u", "r", "s2"]]);
+  // Valid empty structures represent genuinely zero available roles (not malformed payloads).
+  assert.deepEqual(endfieldRolesFromBinding({ list: [] }), []);
+  assert.deepEqual(endfieldRolesFromBinding({ list: [{ appCode: "arknights", bindingList: [{ uid: "ark-only" }] }] }), []);
+  assert.deepEqual(endfieldRolesFromBinding({ list: [{ appCode: "endfield", bindingList: [] }] }), []);
+  assert.deepEqual(endfieldRolesFromBinding({ list: [{ appCode: "endfield", bindingList: [{ uid: "u", roles: [] }] }] }), []);
+});
+
+test("binding parser rejects structurally corrupted Endfield binding payloads instead of treating them as empty", () => {
+  const malformedPayloads = [
+    { list: [null] },
+    { list: [{ appCode: "" }] },
+    { list: [{ appCode: "endfield", bindingList: null }] },
+    { list: [{ appCode: "endfield", bindingList: [null] }] },
+    { list: [{ appCode: "endfield", bindingList: [{ uid: "", roles: [] }] }] },
+    { list: [{ appCode: "endfield", bindingList: [{ uid: "u", roles: null }] }] },
+    { list: [{ appCode: "endfield", bindingList: [{ uid: "u", roles: [null] }] }] },
+    { list: [{ appCode: "endfield", bindingList: [{ uid: "u", roles: [{ roleId: "r" }] }] }] },
+    { list: [{ appCode: "endfield", bindingList: [{ uid: "u", roles: [{ serverId: "s1" }] }] }] },
+    { list: [{ appCode: "endfield", bindingList: [{ uid: "u", isDelete: 1, roles: [{ roleId: "r", serverId: "s1" }] }] }] },
+    { list: [{ appCode: "endfield", bindingList: [{ uid: "u", isDelete: "true", roles: [{ roleId: "r", serverId: "s1" }] }] }] },
+    { list: [{ appCode: "endfield", bindingList: [{ uid: "u", isDelete: null, roles: [{ roleId: "r", serverId: "s1" }] }] }] },
+    { list: [{ appCode: "endfield", bindingList: [{ uid: "u", roles: [{ roleId: "r", serverId: "s1", isBanned: "true" }] }] }] },
+    { list: [{ appCode: "endfield", bindingList: [{ uid: "u", roles: [{ roleId: "r", serverId: "s1", isBanned: 1 }] }] }] },
+    { list: [{ appCode: "endfield", bindingList: [{ uid: "u", roles: [{ roleId: "r", serverId: "s1", isBanned: null }] }] }] },
+  ];
+  for (const payload of malformedPayloads) {
+    assert.throws(() => endfieldRolesFromBinding(payload), EndfieldDataError, `malformed payload must throw EndfieldDataError: ${JSON.stringify(payload)}`);
+  }
 });
 test("detail envelopes normalize only whitelisted fields and match authoritative IDs", () => {
   const raw = detail();

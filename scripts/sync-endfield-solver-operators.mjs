@@ -3,11 +3,11 @@ import { readFile } from "node:fs/promises";
 import { URL, pathToFileURL, fileURLToPath } from "node:url";
 import process from "node:process";
 import console from "node:console";
-import { dataSources, loadEndfieldTables } from "./endfield-upstream.mjs";
+import { dataSource, loadEndfieldTables } from "./endfield-upstream.mjs";
 import { writeGenerated } from "./i18n/write-generated.mjs";
 
 // Only reviewed operator additions are regenerated; facility formulas retain their own snapshot.
-const operatorIds = ["chr_0037_minghe"];
+const operatorIds = ["chr_0037_minghe", "chr_0040_sweetpie"];
 const tableNames = ["CharacterTable", "CharGrowthTable", "SpaceshipCharSkillTable", "SpaceshipSkillTable", "I18nTextTable_CN"];
 
 export function solverOperator(id, tables, ship) {
@@ -69,13 +69,13 @@ async function main() {
   const file = new URL("../packages/endfield-solver/data/ship-data.json", import.meta.url);
   const ship = JSON.parse(await readFile(file, "utf8"));
   const previousProvenance = ship.meta?.operatorUpdates;
-  const expectedInputs = previousProvenance?.repository === dataSources.akedata.repository
-    && previousProvenance?.revision === dataSources.akedata.revision
-    ? previousProvenance.inputs
+  const expectedInputs = previousProvenance?.repository === dataSource.repository
+    && previousProvenance?.revision === dataSource.revision
+    ? (previousProvenance.inputs ?? {})
     : undefined;
   const { tableData, provenance } = await loadEndfieldTables(tableNames, {
     offline: process.argv.includes("--offline") || process.argv.includes("--check"),
-    source: dataSources.akedata,
+    source: dataSource,
     expectedInputs,
   });
   for (const id of operatorIds) {

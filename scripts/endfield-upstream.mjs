@@ -9,16 +9,16 @@ import { parseLosslessJson } from "./i18n/lossless-json.mjs";
 export const dataSources = {
   github: {
     repository: "https://github.com/rmxlinux/EndfieldData",
-    revision: "d847759f71d4549aba4727b3b0ac1a1ad0e37742",
-    tableCfgUrl: "https://raw.githubusercontent.com/rmxlinux/EndfieldData/d847759f71d4549aba4727b3b0ac1a1ad0e37742/TableCfg",
-    cacheKey: "d847759f71d4549aba4727b3b0ac1a1ad0e37742",
+    revision: "19d202bca3ba1dad4dd7b161393557fc3d8cb44d",
+    tableCfgUrl: "https://raw.githubusercontent.com/rmxlinux/EndfieldData/19d202bca3ba1dad4dd7b161393557fc3d8cb44d/TableCfg",
+    cacheKey: "19d202bca3ba1dad4dd7b161393557fc3d8cb44d",
   },
   akedata: {
     repository: "https://github.com/nagiyume/akedatabase",
-    revision: "1.6.4@11529267-11",
+    revision: "1.7.2@12153128-4",
     manifest: "https://data.akedata.wiki/manifest.json",
-    tableCfgUrl: "https://data.akedata.wiki/public/1.6.4/11529267-11/TableCfg",
-    cacheKey: "akedata/1.6.4-11529267-11",
+    tableCfgUrl: "https://data.akedata.wiki/public/1.7.2/12153128-4/TableCfg",
+    cacheKey: "akedata/1.7.2-12153128-4",
   },
 };
 export const dataSource = dataSources.github;
@@ -34,13 +34,21 @@ async function readPinnedInputs(source) {
   if (solverProvenance?.repository === source.repository && solverProvenance?.revision === source.revision) {
     return solverProvenance.inputs ?? {};
   }
-  return {};
+  return null;
 }
 
 export async function loadEndfieldTables(names, { offline = false, source = dataSource, expectedInputs } = {}) {
+  const expected = expectedInputs === undefined ? await readPinnedInputs(source) : expectedInputs;
+  if (expected !== null) {
+    for (const name of names) {
+      const expectedHash = expected[name];
+      if (typeof expectedHash !== "string" || !/^[a-f0-9]{64}$/.test(expectedHash)) {
+        throw new Error(`Pinned ${source.revision}/${name} is missing a valid SHA-256 checksum; review a new snapshot before syncing.`);
+      }
+    }
+  }
   const cache = path.join(root, ".tmp/endfield-upstream", source.cacheKey);
   await mkdir(cache, { recursive: true });
-  const expected = expectedInputs ?? await readPinnedInputs(source);
   const tableData = {}, inputs = {};
   const queue = [...names];
   await Promise.all(Array.from({ length: 3 }, async () => {
@@ -60,7 +68,7 @@ export async function loadEndfieldTables(names, { offline = false, source = data
         await writeFile(file, bytes);
       }
       const hash = createHash("sha256").update(bytes).digest("hex");
-      if (expected[name] && hash !== expected[name]) throw new Error(`Pinned ${source.revision}/${name} checksum changed; review a new snapshot before syncing.`);
+      if (expected !== null && hash !== expected[name]) throw new Error(`Pinned ${source.revision}/${name} checksum changed; review a new snapshot before syncing.`);
       const value = parseLosslessJson(bytes.toString("utf8"));
       if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(`Invalid upstream table: ${name}`);
       tableData[name] = value;
