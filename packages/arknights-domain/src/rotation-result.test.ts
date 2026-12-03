@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { normalizeRotationResult } from "./rotation-result.ts";
+import { isValidAutoRotationShape, isValidRotationAutoContract, normalizeRotationResult } from "./rotation-result.ts";
 
 test("plan.compute rotation keeps the worker profile and daily summary while whitelisting shifts", () => {
   const rotation = normalizeRotationResult({
@@ -375,4 +375,67 @@ test("normalizeRotationResult preserves HTTP manufacture/power/zero room efficie
   assert.equal(serveLines[0]?.final_efficiency, 0);
   assert.equal(serveLines[1]?.final_efficiency, 0);
   assert.equal(serveLines[2]?.final_efficiency, 0);
+});
+
+test("auto_rotation strict contract rejects missing/null metadata, mode conflicts, and empty timing while allowing timed to omit auto_rotation", () => {
+  assert.equal(isValidAutoRotationShape({ mode: "timed", timing: { shift_hours: [24, 24] }, rooms: [] }), false);
+  assert.equal(isValidAutoRotationShape({ mode: "auto_rotation", timing: {}, rooms: [] }), false);
+  assert.equal(isValidAutoRotationShape({ mode: "auto_rotation", rooms: [] }), false);
+
+  // auto_rotation mode requires non-null auto_rotation
+  assert.equal(isValidRotationAutoContract({
+    rotation: {
+      profile: "auto",
+      rotation_mode: "auto_rotation",
+      auto_rotation: null,
+      shifts: [{ index: 0, duration_hours: 16 }, { index: 1, duration_hours: 8 }],
+    },
+    expectedMode: "auto_rotation",
+  }), false);
+  assert.equal(isValidRotationAutoContract({
+    rotation: {
+      profile: "auto",
+      rotation_mode: "auto_rotation",
+      shifts: [{ index: 0, duration_hours: 16 }, { index: 1, duration_hours: 8 }],
+    },
+  }), false);
+
+  // conflicting mode inside auto_rotation or empty timing must throw in normalizeRotationResult
+  assert.throws(() => normalizeRotationResult({
+    source: {
+      profile: "auto",
+      rotation_mode: "auto_rotation",
+      auto_rotation: { mode: "timed", timing: { shift_hours: [16, 8] }, rooms: [] },
+      shifts: [{ index: 0, duration_hours: 16 }, { index: 1, duration_hours: 8 }],
+    },
+    fallbackProfile: "auto",
+  }));
+  assert.throws(() => normalizeRotationResult({
+    source: {
+      profile: "auto",
+      rotation_mode: "auto_rotation",
+      auto_rotation: { mode: "auto_rotation", timing: {}, rooms: [] },
+      shifts: [{ index: 0, duration_hours: 16 }, { index: 1, duration_hours: 8 }],
+    },
+    fallbackProfile: "auto",
+  }));
+
+  // timed mode allows omitting auto_rotation
+  assert.equal(isValidRotationAutoContract({
+    rotation: {
+      profile: "main_backup_24_24",
+      rotation_mode: "timed",
+      shifts: [{ index: 0, duration_hours: 24 }, { index: 1, duration_hours: 24 }],
+    },
+    expectedMode: "timed",
+  }), true);
+  assert.equal(isValidRotationAutoContract({
+    rotation: {
+      profile: "main_backup_24_24",
+      rotation_mode: "timed",
+      auto_rotation: { mode: "auto_rotation", timing: { shift_hours: [24, 24] }, rooms: [] },
+      shifts: [{ index: 0, duration_hours: 24 }, { index: 1, duration_hours: 24 }],
+    },
+    expectedMode: "timed",
+  }), false);
 });

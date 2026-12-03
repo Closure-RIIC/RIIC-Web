@@ -22,21 +22,57 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+function validCandidates(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((candidate) => typeof candidate === "string");
+}
+
+export function isValidMaaOperatorEntry(entry: unknown): boolean {
+  if (entry === null || typeof entry === "string") return true;
+  if (!isRecord(entry)) return false;
+  const hasName = typeof entry.name === "string";
+  const hasSkill = typeof entry.skill === "number" && Number.isFinite(entry.skill);
+  if (!hasName && !hasSkill) return false;
+  if (entry.name !== undefined && typeof entry.name !== "string") return false;
+  if (
+    entry.skill !== undefined
+    && entry.skill !== null
+    && !(typeof entry.skill === "number" && Number.isFinite(entry.skill))
+  ) {
+    return false;
+  }
+  return true;
+}
+
 export function hasValidMaaShape(value: unknown): value is MaaJson {
-  if (!isRecord(value) || !Array.isArray(value.plans)) return false;
+  if (!isRecord(value) || !Array.isArray(value.plans) || value.plans.length === 0) return false;
   for (const plan of value.plans) {
     if (!isRecord(plan) || !isRecord(plan.rooms)) return false;
     for (const roomKind of ALL_MAA_ROOM_KINDS) {
       const rooms = (plan.rooms as Record<string, unknown>)[roomKind];
       if (rooms === undefined) continue;
-      if (!Array.isArray(rooms) || !rooms.every(isRecord)) return false;
+      if (!Array.isArray(rooms)) return false;
+      if (roomKind === "training") {
+        if (!rooms.every((room) =>
+          isRecord(room)
+          && (room.operatorsA === undefined || validCandidates(room.operatorsA))
+          && (room.operatorsB === undefined || validCandidates(room.operatorsB))
+          && (room.operators === undefined || validCandidates(room.operators))
+          && (room.skip === undefined || room.skip === null || typeof room.skip === "boolean")
+        )) {
+          return false;
+        }
+        continue;
+      }
+      if (!rooms.every((room) =>
+        isRecord(room)
+        && Array.isArray(room.operators)
+        && room.operators.every(isValidMaaOperatorEntry)
+      )) {
+        return false;
+      }
     }
   }
   return true;
-}
-
-function validCandidates(value: unknown): value is string[] {
-  return Array.isArray(value) && value.every((candidate) => typeof candidate === "string");
 }
 
 /**

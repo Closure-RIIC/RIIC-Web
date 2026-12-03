@@ -910,8 +910,24 @@ test("80-char layoutLabel, space-at-80 truncation, and missing-title fallback pr
 });
 
 test("sanitizePublicPlanOutput and toPublicPlanData reject corrupt auto_rotation fields and malformed maa.plans without throwing", () => {
-  const base = toPublicPlanData(internalResult(), { layoutLabel: "243", sourceName: "示例", rotationKey: "auto" }, "req-auto-valid");
+  const validAutoInput = internalResult();
+  (validAutoInput.profileJson as unknown as Record<string, unknown>).rotation_profile = "auto";
+  validAutoInput.rotationJson = {
+    profile: "auto",
+    rotation_mode: "auto_rotation",
+    auto_rotation: { mode: "auto_rotation", timing: { shift_hours: [24, 24] }, rooms: [] },
+    shifts: [
+      { index: 0, duration_hours: 24, active_teams: [], resting_team: "", scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 0, weighted_manu: 0, weighted_power: 0 },
+      { index: 1, duration_hours: 24, active_teams: [], resting_team: "", scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 0, weighted_manu: 0, weighted_power: 0 },
+    ],
+    daily: { trade: 0, manufacture: 0, power: 0 },
+  } as never;
+  const base = toPublicPlanData(validAutoInput, { layoutLabel: "243", sourceName: "示例", rotationKey: "auto" }, "req-auto-valid");
   const corruptCases = [
+    null,
+    undefined,
+    { mode: "timed", timing: { shift_hours: [24, 24] }, complete: true, rooms: [] },
+    { mode: "auto_rotation", timing: {}, complete: true, rooms: [] },
     { mode: "auto_rotation", timing: { shift_hours: [24, 24] }, complete: true },
     { mode: "auto_rotation", timing: { shift_hours: [24, 24] }, complete: "false", rooms: [] },
     { mode: "auto_rotation", timing: { shift_hours: [24, 24] }, complete: true, rooms: [{ room_id: "trade_1", facility: ["factory"] }] },
@@ -930,7 +946,7 @@ test("sanitizePublicPlanOutput and toPublicPlanData reject corrupt auto_rotation
         rotation: {
           profile: "auto",
           rotation_mode: "auto_rotation",
-          auto_rotation: autoRotation,
+          ...(autoRotation !== undefined ? { auto_rotation: autoRotation } : {}),
           shifts: [
             { index: 0, duration_hours: 24, active_teams: [], resting_team: "", scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 0, weighted_manu: 0, weighted_power: 0 },
             { index: 1, duration_hours: 24, active_teams: [], resting_team: "", scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 0, weighted_manu: 0, weighted_power: 0 },
@@ -945,7 +961,7 @@ test("sanitizePublicPlanOutput and toPublicPlanData reject corrupt auto_rotation
     rawResult.rotationJson = {
       profile: "auto",
       rotation_mode: "auto_rotation",
-      auto_rotation: autoRotation,
+      ...(autoRotation !== undefined ? { auto_rotation: autoRotation } : {}),
       shifts: [
         { index: 0, duration_hours: 24, active_teams: [], resting_team: "", scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 0, weighted_manu: 0, weighted_power: 0 },
         { index: 1, duration_hours: 24, active_teams: [], resting_team: "", scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 0, weighted_manu: 0, weighted_power: 0 },
@@ -958,14 +974,64 @@ test("sanitizePublicPlanOutput and toPublicPlanData reject corrupt auto_rotation
     );
   }
 
+  // 16/8 auto result with empty timing:{} must be rejected without rotationKey (never synthesized as [24, 24]).
   assert.equal(
     sanitizePublicPlanOutput({
-      diagnosticId: "bad-maa-plans-cache",
+      diagnosticId: "bad-auto-16-8-empty-timing",
       durationMs: 5,
-      profile: base.profile,
-      maa: { title: "排班", plans: [{ name: "B1" }] },
-      rotation: base.rotation,
+      profile: { ...base.profile, rotation_profile: "auto" },
+      maa: { title: base.maa.title, plans: [base.maa.plans[0], base.maa.plans[0]] },
+      rotation: {
+        profile: "auto",
+        rotation_mode: "auto_rotation",
+        auto_rotation: { mode: "auto_rotation", timing: {}, rooms: [] },
+        shifts: [
+          { index: 0, duration_hours: 16, active_teams: [], resting_team: "", scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 0, weighted_manu: 0, weighted_power: 0 },
+          { index: 1, duration_hours: 8, active_teams: [], resting_team: "", scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 0, weighted_manu: 0, weighted_power: 0 },
+        ],
+        daily: { trade: 0, manufacture: 0, power: 0 },
+      },
     }),
     null,
   );
+
+  for (const badPlans of [
+    [],
+    [{ name: "B1" }],
+    [{ name: "B1", rooms: { control: [{ operators: "阿米娅" }] } }],
+    [{ name: "B1", rooms: { recycle: [{ operators: "阿米娅" }] } }],
+    [{ name: "B1", rooms: { training: [{ operatorsA: "阿米娅" }] } }],
+  ]) {
+    assert.equal(
+      sanitizePublicPlanOutput({
+        diagnosticId: "bad-maa-plans-cache",
+        durationMs: 5,
+        profile: base.profile,
+        maa: { title: "排班", plans: badPlans },
+        rotation: base.rotation,
+      }),
+      null,
+    );
+  }
+});
+
+test("safeDisplayName, toPublicPlanData, and sanitizePublicPlanOutput never split UTF-16 surrogate pairs at the 80-code-unit boundary", () => {
+  const loneSurrogatePattern = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+  for (const layoutLabel of [`${"A".repeat(68)}𠮷`, `${"A".repeat(79)}𠮷`, `${"A".repeat(67)} 𠮷`]) {
+    const fresh = toPublicPlanData(internalResult(), { layoutLabel, sourceName: "示例" }, "req-surrogate");
+    assert.equal(loneSurrogatePattern.test(fresh.maa.title), false);
+    assert.equal(loneSurrogatePattern.test(fresh.profile.layout_label), false);
+    assert.ok(fresh.maa.title.length <= 80);
+    assert.ok(fresh.profile.layout_label.length <= 80);
+    const reprojected = sanitizePublicPlanOutput(fresh);
+    assert.ok(reprojected);
+    assert.deepEqual(reprojected, fresh);
+    const p1 = normalizePersistedPlanData(fresh, "abc_12_6_6");
+    const p2 = normalizePersistedPlanData(reprojected, "abc_12_6_6");
+    assert.ok(p1 && p2);
+    assert.equal(publicPlanSha256(p1), publicPlanSha256(p2));
+  }
+  assert.equal(safeDisplayName(`${"A".repeat(68)}𠮷`, "fallback", 80), `${"A".repeat(68)}𠮷`);
+  assert.equal(safeDisplayName(`可露希尔基建终端 · ${"A".repeat(68)}𠮷`, "fallback", 80), `可露希尔基建终端 · ${"A".repeat(68)}`);
+  assert.equal(safeDisplayName(`可露希尔基建终端 · ${"A".repeat(67)} 𠮷`, "fallback", 80), `可露希尔基建终端 · ${"A".repeat(67)}`);
 });

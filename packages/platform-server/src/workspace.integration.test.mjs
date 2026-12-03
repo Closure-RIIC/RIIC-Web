@@ -370,6 +370,98 @@ test("first cloud save accepts legacy completed task sanitized on upgrade and fr
     assert.equal(savedSpaceLegacy.revision, 3);
     assert.equal(savedSpaceLegacy.result?.diagnosticId, spaceDiagId);
 
+    // 1d. Exact 3d82e061 task whose layout name itself had a space at char 80 ("A".repeat(79) + " B"):
+    //     - Worker toPublicPlanData produced profile.layout_label = 79*"A" + " " (80 chars) and
+    //       maa.title = "可露希尔基建终端 · " + 79*"A" + " " (91 chars), and hashed that into plan_run.publicResultSha256;
+    //     - Old finalizePlanTaskAttempt re-projected via sanitizePublicPlanOutput (trimming profile.layout_label
+    //       to 79*"A" and truncating maa.title to 80 chars) before writing plan_task.result.
+    const labelSpaceTemplate = `${"A".repeat(79)} B`;
+    const labelSpaceDiagId = randomUUID();
+    const labelSpaceTaskId = randomUUID();
+    const labelSpaceLayout = { ...layout, template: labelSpaceTemplate };
+    const labelSpaceState = { ...state, presetLabel: labelSpaceTemplate, layout: labelSpaceLayout };
+    const labelSpaceContext = { ...calculationContext, presetLabel: labelSpaceTemplate, layout: labelSpaceLayout };
+    const labelSpaceWorkerProjected = toPublicPlanData({
+      success: true,
+      durationMs: 17,
+      runId: labelSpaceDiagId,
+      profileJson: { ...legacyResult.profile, layout_label: labelSpaceTemplate },
+      maaJson: { title: "ignored", plans: [{ name: "B1", rooms: { control: [{ operators: ["阿米娅"] }] } }] },
+      rotationJson: legacyResult.rotation,
+    }, { layoutLabel: labelSpaceTemplate, sourceName: "测试 Box", layout: labelSpaceLayout, rotationKey: "abc_12_6_6" }, labelSpaceDiagId);
+    const labelSpaceLegacyRaw = {
+      ...labelSpaceWorkerProjected,
+      profile: {
+        ...labelSpaceWorkerProjected.profile,
+        layout_label: `${"A".repeat(79)} `,
+      },
+      maa: {
+        ...labelSpaceWorkerProjected.maa,
+        title: `可露希尔基建终端 · ${"A".repeat(79)} `,
+      },
+    };
+    const labelSpaceLegacyPersisted = normalizePersistedPlanData(labelSpaceLegacyRaw, "abc_12_6_6");
+    assert.ok(labelSpaceLegacyPersisted);
+    assert.equal(labelSpaceLegacyPersisted.profile.layout_label.length, 80);
+    assert.equal(labelSpaceLegacyPersisted.profile.layout_label.endsWith(" "), true);
+    assert.equal(labelSpaceLegacyPersisted.maa.title.length, 91);
+    const labelSpaceTaskStored = sanitizePublicPlanOutput(labelSpaceLegacyRaw);
+    assert.ok(labelSpaceTaskStored);
+    assert.equal(labelSpaceTaskStored.profile.layout_label, "A".repeat(79));
+    assert.equal(labelSpaceTaskStored.maa.title.length, 80);
+    assert.notEqual(
+      publicPlanSha256(normalizePersistedPlanData(labelSpaceTaskStored, "abc_12_6_6")),
+      publicPlanSha256(labelSpaceLegacyPersisted),
+    );
+    await db.insert(schema.planRun).values({
+      diagnosticId: labelSpaceDiagId,
+      userId,
+      sourceType: "maa",
+      status: "success",
+      layoutTemplate: labelSpaceTemplate,
+      roomCount: 2,
+      operatorCount: 1,
+      rotation: "abc_12_6_6",
+      fiammettaEnable: false,
+      calculationContext: labelSpaceContext,
+      publicResultSha256: publicPlanSha256(labelSpaceLegacyPersisted),
+      operboxContentHmac,
+      operboxHmacKeyVersion: activeVersion,
+      createdAt: now,
+      expiresAt,
+    });
+    await db.insert(schema.planTask).values({
+      id: labelSpaceTaskId,
+      userId,
+      accountClass: "established",
+      requestIpHmac: "d".repeat(64),
+      status: "done",
+      result: labelSpaceTaskStored,
+      attempts: 1,
+      createdAt: now,
+      finishedAt: now,
+      expiresAt,
+    });
+    const labelSpaceClientResult = sanitizePublicPlanOutput(labelSpaceTaskStored);
+    assert.ok(labelSpaceClientResult);
+    await assert.rejects(
+      putWorkspace(userId, {
+        baseRevision: 3,
+        state: labelSpaceState,
+        operbox,
+        result: { ...labelSpaceClientResult, durationMs: 7777 },
+      }),
+      { code: "AIC-DATA-8003" },
+    );
+    const savedLabelSpaceLegacy = await putWorkspace(userId, {
+      baseRevision: 3,
+      state: labelSpaceState,
+      operbox,
+      result: labelSpaceClientResult,
+    });
+    assert.equal(savedLabelSpaceLegacy.revision, 4);
+    assert.equal(savedLabelSpaceLegacy.result?.diagnosticId, labelSpaceDiagId);
+
     // 2. Fresh 80-char layout from toPublicPlanData -> sanitizePublicPlanOutput roundtrips via direct SHA match.
     const freshDiagId = randomUUID();
     const freshRaw = toPublicPlanData({
@@ -401,8 +493,8 @@ test("first cloud save accepts legacy completed task sanitized on upgrade and fr
       createdAt: now,
       expiresAt,
     });
-    const savedFresh = await putWorkspace(userId, { baseRevision: 3, state, operbox, result: freshFinal });
-    assert.equal(savedFresh.revision, 4);
+    const savedFresh = await putWorkspace(userId, { baseRevision: 4, state, operbox, result: freshFinal });
+    assert.equal(savedFresh.revision, 5);
     assert.equal(savedFresh.result?.diagnosticId, freshDiagId);
     assert.equal(savedFresh.result?.maa.title.length, 80);
   } finally {

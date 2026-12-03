@@ -27,25 +27,23 @@ const AUTO_ROTATION_FACILITY_KINDS = new Set([
   "recycle",
 ]);
 
+function isPositiveFiniteShiftHours(value: unknown): value is [number, number] {
+  return (
+    Array.isArray(value)
+    && value.length === 2
+    && value.every((hour) => typeof hour === "number" && Number.isFinite(hour) && hour > 0)
+  );
+}
+
 export function isValidAutoRotationShape(value: unknown): boolean {
   if (value === undefined || value === null) return true;
   if (!isObject(value)) return false;
-  if (typeof value.mode !== "string" || value.mode.trim().length === 0) return false;
+  if (value.mode !== "auto_rotation") return false;
   if (value.complete !== undefined && typeof value.complete !== "boolean") return false;
   if (value.maa_execution_complete !== undefined && typeof value.maa_execution_complete !== "boolean") return false;
   if (value.fiammetta !== undefined && value.fiammetta !== null && !isObject(value.fiammetta)) return false;
-  if (value.timing !== undefined) {
-    if (!isObject(value.timing)) return false;
-    if (
-      value.timing.shift_hours !== undefined
-      && (
-        !Array.isArray(value.timing.shift_hours)
-        || value.timing.shift_hours.length !== 2
-        || !value.timing.shift_hours.every((hour) => typeof hour === "number" && Number.isFinite(hour) && hour > 0)
-      )
-    ) {
-      return false;
-    }
+  if (!isObject(value.timing) || !isPositiveFiniteShiftHours(value.timing.shift_hours)) {
+    return false;
   }
   if (value.constant_dorm_support !== undefined) {
     if (
@@ -84,6 +82,66 @@ export function isValidAutoRotationShape(value: unknown): boolean {
     }
     if (room.main !== undefined && room.main !== null && !isObject(room.main)) return false;
     if (room.backup !== undefined && room.backup !== null && !isObject(room.backup)) return false;
+  }
+  return true;
+}
+
+export function isValidRotationAutoContract(input: {
+  rotation: Record<string, unknown>;
+  topLevelMode?: unknown;
+  expectedMode?: "auto_rotation" | "timed";
+}): boolean {
+  const { rotation, topLevelMode, expectedMode } = input;
+  if (
+    topLevelMode !== undefined
+    && topLevelMode !== null
+    && topLevelMode !== "auto_rotation"
+    && topLevelMode !== "timed"
+  ) {
+    return false;
+  }
+  if (
+    rotation.rotation_mode !== undefined
+    && rotation.rotation_mode !== null
+    && rotation.rotation_mode !== "auto_rotation"
+    && rotation.rotation_mode !== "timed"
+  ) {
+    return false;
+  }
+  const topMode = topLevelMode === "auto_rotation" || topLevelMode === "timed" ? topLevelMode : null;
+  const fieldMode = rotation.rotation_mode === "auto_rotation" || rotation.rotation_mode === "timed"
+    ? rotation.rotation_mode
+    : null;
+  if (topMode !== null && fieldMode !== null && topMode !== fieldMode) return false;
+  const effectiveMode = fieldMode ?? topMode;
+  const hasAutoMeta = rotation.auto_rotation !== undefined && rotation.auto_rotation !== null;
+  if (hasAutoMeta && !isValidAutoRotationShape(rotation.auto_rotation)) {
+    return false;
+  }
+  if (hasAutoMeta && Array.isArray(rotation.shifts) && rotation.shifts.length === 2) {
+    const shiftHours = rotation.shifts.map((shift) => (isObject(shift) ? shift.duration_hours : undefined));
+    if (isPositiveFiniteShiftHours(shiftHours)) {
+      const metaHours = (rotation.auto_rotation as { timing: { shift_hours: [number, number] } }).timing.shift_hours;
+      if (
+        Math.abs(shiftHours[0] - metaHours[0]) > 1e-6
+        || Math.abs(shiftHours[1] - metaHours[1]) > 1e-6
+      ) {
+        return false;
+      }
+    }
+  }
+  if (expectedMode === "auto_rotation") {
+    if (effectiveMode === "timed") return false;
+    return hasAutoMeta;
+  }
+  if (expectedMode === "timed") {
+    if (effectiveMode === "auto_rotation") return false;
+    if (rotation.profile === "auto") return false;
+    return !hasAutoMeta;
+  }
+  if (effectiveMode === "auto_rotation" || rotation.profile === "auto" || hasAutoMeta) {
+    if (effectiveMode === "timed") return false;
+    return hasAutoMeta;
   }
   return true;
 }
@@ -312,25 +370,16 @@ function restoreAutoAssignmentPlanCandidates(
 
 function normalizedAutoRotation(
   value: unknown,
-  fallbackDurations?: number[],
 ): ContractAutoRotationMetadata | null | undefined {
+  if (value === undefined) return undefined;
   if (value === null) return null;
-  if (!isObject(value)) return undefined;
-  if (typeof value.mode !== "string") return undefined;
+  if (!isValidAutoRotationShape(value) || !isObject(value)) {
+    throw new Error("Invalid auto_rotation metadata.");
+  }
   const sanitized = stripInternalFields(structuredClone(value));
   restoreAutoAssignmentPlanCandidates(value.assignment_plans, sanitized.assignment_plans);
-  const timingObj = isObject(sanitized.timing) ? sanitized.timing : null;
-  const rawShiftHours = timingObj && Array.isArray(timingObj.shift_hours) ? timingObj.shift_hours : null;
-  const validFallbackDurations = Array.isArray(fallbackDurations)
-    && fallbackDurations.length === 2
-    && finiteNumber(fallbackDurations[0]) !== undefined
-    && finiteNumber(fallbackDurations[1]) !== undefined
-    ? [Number(fallbackDurations[0]), Number(fallbackDurations[1])] as [number, number]
-    : null;
-  const shiftHours: [number, number] = rawShiftHours && rawShiftHours.length === 2
-    && finiteNumber(rawShiftHours[0]) !== undefined && finiteNumber(rawShiftHours[1]) !== undefined
-    ? [Number(rawShiftHours[0]), Number(rawShiftHours[1])]
-    : validFallbackDurations ?? [24, 24];
+  const timingObj = sanitized.timing as { shift_hours: [number, number] };
+  const shiftHours: [number, number] = [Number(timingObj.shift_hours[0]), Number(timingObj.shift_hours[1])];
   const constantDormSupport: [string, string[]][] = Array.isArray(sanitized.constant_dorm_support)
     ? sanitized.constant_dorm_support
       .filter((entry): entry is [string, unknown[]] => Array.isArray(entry) && typeof entry[0] === "string" && Array.isArray(entry[1]))
@@ -359,7 +408,7 @@ function normalizedAutoRotation(
     constant_dorm_support: constantDormSupport,
     fiammetta: (sanitized.fiammetta ?? null) as ContractAutoRotationMetadata["fiammetta"],
     maa_execution_complete: sanitized.maa_execution_complete === true,
-    mode: sanitized.mode as string,
+    mode: "auto_rotation",
     rooms,
     timing: { shift_hours: shiftHours },
   };
@@ -383,6 +432,7 @@ export function normalizeRotationResult({
   layout,
   fallbackProfile,
   fallbackDurations: explicitFallbackDurations,
+  expectedMode,
 }: {
   source: unknown;
   shifts?: unknown[];
@@ -390,11 +440,15 @@ export function normalizeRotationResult({
   layout?: BaseBlueprint;
   fallbackProfile: RotationProfile;
   fallbackDurations?: number[];
+  expectedMode?: "auto_rotation" | "timed";
 }): RotationJson {
   const rotation = isObject(source) ? source : {};
+  if (!isValidRotationAutoContract({ rotation, expectedMode })) {
+    throw new Error("Invalid rotation mode or auto_rotation contract.");
+  }
   const daily = isObject(rotation.daily) ? rotation.daily : {};
   const profileDaily = profileRotation(profile);
-  const autoRotation = normalizedAutoRotation(rotation.auto_rotation, explicitFallbackDurations);
+  const autoRotation = normalizedAutoRotation(rotation.auto_rotation);
   const facilityByRoomId = new Map<string, string>();
   if (autoRotation) {
     for (const room of autoRotation.rooms) {

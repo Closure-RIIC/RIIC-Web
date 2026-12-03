@@ -20,7 +20,7 @@ import {
   normalizeRotationProfile,
   type CustomRotation,
 } from "./rotation-settings.ts";
-import { isValidAutoRotationShape, normalizeRotationResult } from "./rotation-result.ts";
+import { isValidRotationAutoContract, normalizeRotationResult } from "./rotation-result.ts";
 
 export const SESSION_KEY_V4 = "arknights-infra-calc-session-v4";
 export const SESSION_KEY_V5 = "arknights-infra-calc-session-v5";
@@ -165,10 +165,15 @@ export function normalizePersistedPlanData(
   const rotation = value.rotation ?? value.rotationJson;
   if (!isObject(profile) || !isObject(maa) || !isObject(rotation)) return null;
   if (!hasValidMaaShape(maa) || !Array.isArray(rotation.shifts)) return null;
-  if (!isValidAutoRotationShape(rotation.auto_rotation)) return null;
 
   const resolvedFallback = resolveFallbackRotation(fallbackProfile, rotation, profile as unknown as Record<string, unknown>);
   if (!resolvedFallback) return null;
+  const decodedFallback = typeof fallbackProfile === "string" ? decodeRotationKey(fallbackProfile) : null;
+  const expectedMode: "auto_rotation" | "timed" | undefined =
+    fallbackProfile === "auto" || (decodedFallback && typeof decodedFallback !== "string" && decodedFallback.topology === "auto")
+      ? "auto_rotation"
+      : undefined;
+  if (!isValidRotationAutoContract({ rotation, expectedMode })) return null;
 
   let trainingAdvice: PublicPlanData["trainingAdvice"];
   if (value.trainingAdvice !== undefined) {
@@ -196,6 +201,7 @@ export function normalizePersistedPlanData(
       profile,
       fallbackProfile: resolvedFallback.profile,
       fallbackDurations: resolvedFallback.durations,
+      expectedMode,
     }),
     ...(trainingRoom ? { trainingRoom } : {}),
     ...(trainingAdvice ? { trainingAdvice } : {}),

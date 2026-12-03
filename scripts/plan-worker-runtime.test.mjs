@@ -313,7 +313,10 @@ test("an unsuccessful solver response preserves its public error and queues the 
       flags: [],
       narration_hints: [],
     },
-    maaJson: { title: "fixture", plans: [] },
+    maaJson: {
+      title: "fixture",
+      plans: [{ name: "班次 1", rooms: { control: [{ operators: ["阿米娅"] }] } }],
+    },
     rotationJson: { profile: "abc_12_6_6", shifts: [], daily: {} },
   };
   assert.doesNotThrow(() => toPublicPlanData(

@@ -282,27 +282,35 @@ async function storeSavedPlan(
     const serverLegacyPersisted = serverLegacyResult
       ? normalizePersistedPlanData(serverLegacyResult, calculationContext.rotationProfile)
       : null;
-    const legacyResultMatchesBinding = (candidateTitle?: string): boolean => {
+    const legacyResultMatchesBinding = (candidateTitle?: string, candidateLayoutLabel?: string): boolean => {
       if (!serverLegacyResult) return false;
       if (serverLegacyPersisted) {
-        const persistedCandidate = candidateTitle === undefined
+        const persistedCandidate = candidateTitle === undefined && candidateLayoutLabel === undefined
           ? serverLegacyPersisted
           : {
               ...serverLegacyPersisted,
-              maa: { ...serverLegacyPersisted.maa, title: candidateTitle },
+              ...(candidateLayoutLabel !== undefined
+                ? { profile: { ...serverLegacyPersisted.profile, layout_label: candidateLayoutLabel } }
+                : {}),
+              ...(candidateTitle !== undefined
+                ? { maa: { ...serverLegacyPersisted.maa, title: candidateTitle } }
+                : {}),
             };
         if (publicPlanSha256(persistedCandidate) === binding.publicResultSha256) {
           return true;
         }
       }
       if (isObject(serverLegacyResult)) {
-        const rawCandidate = (candidateTitle === undefined
+        const rawCandidate = (candidateTitle === undefined && candidateLayoutLabel === undefined
           ? serverLegacyResult
           : {
               ...serverLegacyResult,
-              maa: isObject(serverLegacyResult.maa)
-                ? { ...serverLegacyResult.maa, title: candidateTitle }
-                : serverLegacyResult.maa,
+              ...(candidateLayoutLabel !== undefined && isObject(serverLegacyResult.profile)
+                ? { profile: { ...serverLegacyResult.profile, layout_label: candidateLayoutLabel } }
+                : {}),
+              ...(candidateTitle !== undefined && isObject(serverLegacyResult.maa)
+                ? { maa: { ...serverLegacyResult.maa, title: candidateTitle } }
+                : {}),
             }) as unknown as PublicPlanData;
         if (publicPlanSha256(rawCandidate) === binding.publicResultSha256) {
           return true;
@@ -317,17 +325,32 @@ async function storeSavedPlan(
           .filter((item): item is string => typeof item === "string" && item.trim().length > 0),
       );
       for (const label of labelCandidates) {
-        const reconstructedLongTitle = `可露希尔基建终端 · ${legacySafeLayoutLabel(label)}`;
-        if (reconstructedLongTitle.length <= 80) continue;
+        const legacyLayoutLabel = legacySafeLayoutLabel(label);
+        const reconstructedLongTitle = `可露希尔基建终端 · ${legacyLayoutLabel}`;
+        const titleNeedsReconstruction = reconstructedLongTitle.length > 80;
+        const layoutLabelNeedsReconstruction = legacyLayoutLabel !== legacyLayoutLabel.trim();
+        if (!titleNeedsReconstruction && !layoutLabelNeedsReconstruction) continue;
         const truncatedRaw = reconstructedLongTitle.slice(0, 80);
         const truncatedTrimmed = truncatedRaw.trim();
         if (
-          serverLegacyPersisted.maa.title !== truncatedRaw
+          titleNeedsReconstruction
+          && serverLegacyPersisted.maa.title !== truncatedRaw
           && serverLegacyPersisted.maa.title !== truncatedTrimmed
         ) {
           continue;
         }
-        if (legacyResultMatchesBinding(reconstructedLongTitle)) {
+        if (
+          layoutLabelNeedsReconstruction
+          && serverLegacyPersisted.profile.layout_label !== legacyLayoutLabel
+          && serverLegacyPersisted.profile.layout_label !== legacyLayoutLabel.trim()
+        ) {
+          continue;
+        }
+        const candidateTitle = titleNeedsReconstruction ? reconstructedLongTitle : undefined;
+        if (
+          (candidateTitle !== undefined && legacyResultMatchesBinding(candidateTitle))
+          || (layoutLabelNeedsReconstruction && legacyResultMatchesBinding(candidateTitle, legacyLayoutLabel))
+        ) {
           legacyMatchesBinding = true;
           break;
         }

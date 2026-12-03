@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { prepareMaaForExport } from "./maa-safety.ts";
+import { hasValidMaaShape, prepareMaaForExport, sanitizeMaaJson } from "./maa-safety.ts";
 import type { MaaJson } from "./types.ts";
 
 test("MAA export fixes every action to pre without changing source data", () => {
@@ -112,4 +112,54 @@ test("manual downloads also normalize every dorm to skip=false and autofill=true
   const dorms = prepareMaaForExport(maa).plans[0]!.rooms.dormitory!;
   assert.deepEqual(dorms.map((room) => room.autofill), [true, true, true]);
   assert.deepEqual(dorms.map((room) => room.skip), [false, false, false]);
+});
+
+test("hasValidMaaShape rejects empty plans and malformed operators while preserving valid empty operator arrays", () => {
+  assert.equal(hasValidMaaShape({ title: "排班", plans: [] }), false);
+  assert.equal(hasValidMaaShape({
+    title: "排班",
+    plans: [{ name: "B1", rooms: { control: [{ operators: "阿米娅" }] } }],
+  }), false);
+  assert.equal(hasValidMaaShape({
+    title: "排班",
+    plans: [{ name: "B1", rooms: { recycle: [{ operators: "阿米娅" }] } }],
+  }), false);
+  assert.equal(hasValidMaaShape({
+    title: "排班",
+    plans: [{ name: "B1", rooms: { control: [{ operators: [123] }] } }],
+  }), false);
+  assert.equal(hasValidMaaShape({
+    title: "排班",
+    plans: [{ name: "B1", rooms: { training: [{ operatorsA: "阿米娅" }] } }],
+  }), false);
+  assert.equal(hasValidMaaShape({
+    title: "排班",
+    plans: [{ name: "B1", rooms: { training: [{ operators: "阿米娅" }] } }],
+  }), false);
+
+  assert.equal(hasValidMaaShape({
+    title: "排班",
+    plans: [{
+      name: "B1",
+      rooms: {
+        control: [{ operators: [] }],
+        recycle: [{ operators: [] }],
+        trading: [{ operators: ["龙舌兰", { name: "泡普卡", skill: 1 }, null] }],
+        training: [{ operatorsA: [], operatorsB: ["能天使"], skip: false }],
+      },
+    }],
+  }), true);
+
+  const legacyTraining = {
+    title: "排班",
+    plans: [{
+      name: "B1",
+      rooms: {
+        control: [{ operators: ["阿米娅"] }],
+        training: [{ operators: ["不应进入 MAA"] }],
+      },
+    }],
+  } as unknown as MaaJson;
+  assert.equal(hasValidMaaShape(legacyTraining), true);
+  assert.equal("training" in sanitizeMaaJson(legacyTraining).plans[0]!.rooms, false);
 });

@@ -198,7 +198,10 @@ test("Skland shared cache reuses results across users, isolates diagnostics, and
         operbox_label: input.sourceName, baseline_label: "产品推荐基准",
         summary: { owned: 1, tier_up_owned: 1, trade_pool_ready: 1 },
         domains: [], rotation: {}, baseline_rotation: {}, actions: [], flags: [], narration_hints: [] },
-      maa: { title: "排班", plans: [] },
+      maa: {
+        title: "排班",
+        plans: [{ name: "班次 1", rooms: { control: [{ operators: ["阿米娅"] }] } }],
+      },
       rotation: { profile: input.rotation, shifts: [], daily: { trade: null, manufacture: null, power: null } },
       diagnosticId: randomUUID(), durationMs: 700,
       debug: { command: "private-command", stdout: "private-token" },

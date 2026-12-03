@@ -53,7 +53,7 @@ import type {
 import { hasValidMaaShape, sanitizeMaaJson } from "@riic/arknights-domain/maa-safety";
 import { DEFAULT_ROTATION_PROFILE, decodeRotationKey, isRotationProfile } from "@riic/arknights-domain/rotation-settings";
 import { isDebugToolsEnabled, PublicApiError } from "./api-contract.ts";
-import { isValidAutoRotationShape, normalizeRotationResult, rotationFallbackProfile } from "@riic/arknights-domain/rotation-result";
+import { isValidAutoRotationShape, isValidRotationAutoContract, normalizeRotationResult, rotationFallbackProfile } from "@riic/arknights-domain/rotation-result";
 import { parseTrainingAdviceReport } from "@riic/arknights-domain/training-advice-contract";
 import { parseTrainingRoomSchedule } from "@riic/arknights-domain/training-room-contract";
 import { applyDroneAllocationsToMaa, droneProductionForRotation, equivalentGoldForRotation } from "./drone-production.ts";
@@ -106,7 +106,15 @@ function cleanDisplayText(value: unknown): string {
 export function safeDisplayName(value: unknown, fallback: string, maxLength = 80): string {
   const primary = cleanDisplayText(value);
   const selected = primary || cleanDisplayText(fallback) || fallback.trim();
-  return selected.slice(0, maxLength).trim();
+  if (selected.length <= maxLength) return selected;
+  let end = Math.max(0, maxLength);
+  if (end > 0) {
+    const lastCode = selected.charCodeAt(end - 1);
+    if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+      end -= 1;
+    }
+  }
+  return selected.slice(0, end).trim();
 }
 
 function projectProfileSummary(value: unknown): UserProfileSummary {
@@ -949,25 +957,16 @@ function projectAutoFiammetta(value: unknown): SolverJsonValue {
   return null;
 }
 
-function isValidAutoRotationMetadata(value: unknown): boolean {
-  return isValidAutoRotationShape(value);
-}
-
 function projectAutoRotation(
   value: ContractAutoRotationMetadata | null | undefined,
 ): ContractAutoRotationMetadata | null | undefined {
   if (value === undefined) return undefined;
   if (value === null) return null;
-  if (!isObjectRecord(value)) {
+  if (!isObjectRecord(value) || !isValidAutoRotationShape(value)) {
     throw new PublicApiError("AIC-PLAN-3004");
   }
-  const rawHours = isObjectRecord(value.timing) && Array.isArray(value.timing.shift_hours)
-    ? value.timing.shift_hours
-    : null;
-  const shiftHours: [number, number] = rawHours && rawHours.length === 2
-    && asFiniteNumber(rawHours[0]) !== undefined && asFiniteNumber(rawHours[1]) !== undefined
-    ? [Number(rawHours[0]), Number(rawHours[1])]
-    : [24, 24];
+  const rawHours = value.timing.shift_hours;
+  const shiftHours: [number, number] = [Number(rawHours[0]), Number(rawHours[1])];
   const constantDormSupport: [string, string[]][] = Array.isArray(value.constant_dorm_support)
     ? (value.constant_dorm_support as unknown[])
       .filter((entry): entry is [string, unknown[]] => Array.isArray(entry) && typeof entry[0] === "string" && Array.isArray(entry[1]))
@@ -1004,7 +1003,7 @@ function projectAutoRotation(
     constant_dorm_support: constantDormSupport,
     fiammetta: projectAutoFiammetta(value.fiammetta),
     maa_execution_complete: value.maa_execution_complete === true,
-    mode: asString(value.mode) ?? "auto_rotation",
+    mode: "auto_rotation",
     rooms,
     timing: { shift_hours: shiftHours },
   };
@@ -1121,7 +1120,12 @@ export function sanitizePublicPlanOutput(
       : null;
   if (!rawProfile || !rawMaa || !rawRotation) return null;
   if (!hasValidMaaShape(rawMaa) || !Array.isArray(rawRotation.shifts)) return null;
-  if (!isValidAutoRotationMetadata(rawRotation.auto_rotation)) return null;
+
+  const decodedKey = options.rotationKey ? decodeRotationKey(options.rotationKey) : null;
+  const expectedMode: "auto_rotation" | "timed" | undefined = decodedKey
+    ? (decodedKey === "auto" || (typeof decodedKey !== "string" && decodedKey.topology === "auto") ? "auto_rotation" : "timed")
+    : undefined;
+  if (!isValidRotationAutoContract({ rotation: rawRotation, expectedMode })) return null;
 
   const resolvedFallback = resolveFallbackRotationForPublic(options.rotationKey, rawRotation, rawProfile);
   if (!resolvedFallback) return null;
@@ -1152,6 +1156,7 @@ export function sanitizePublicPlanOutput(
       profile: rawProfile,
       fallbackProfile: resolvedFallback.profile,
       fallbackDurations: resolvedFallback.durations,
+      expectedMode,
     });
     const rotation = projectPublicRotation(normalizedRotation);
     const layoutLabel = options.layoutLabel ?? asString(rawProfile.layout_label) ?? "当前布局";
@@ -1239,7 +1244,14 @@ export function toPublicPlanData(
       : {}),
   };
 
-  if (!isValidAutoRotationMetadata(enrichedRotationSource.auto_rotation)) {
+  const expectedMode: "auto_rotation" | "timed" | undefined = decodedKey
+    ? (requestedProfile === "auto" ? "auto_rotation" : "timed")
+    : undefined;
+  if (!isValidRotationAutoContract({
+    rotation: enrichedRotationSource,
+    topLevelMode: result.rotation_mode,
+    expectedMode,
+  })) {
     throw new PublicApiError("AIC-PLAN-3004");
   }
 
@@ -1249,6 +1261,7 @@ export function toPublicPlanData(
     layout: input.layout,
     fallbackProfile: requestedProfile ?? rotationFallbackProfile(result.profileJson, DEFAULT_ROTATION_PROFILE),
     fallbackDurations,
+    expectedMode,
   });
   if (input.layout && normalizedRotation.daily.production) {
     normalizedRotation.daily.production.equivalent_gold = equivalentGoldForRotation(normalizedRotation);

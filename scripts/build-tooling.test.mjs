@@ -1241,6 +1241,337 @@ test("inspectTaskAttempt checks AbortSignal inside PG transaction and stops issu
   }
 });
 
+test("findPlanRunRecord issues only 1 SQL when aborted under real PG table lock and destroys client so pool.end() completes", async (t) => {
+  const pgDatabaseUrl = process.env.AUTH_INTEGRATION_DATABASE_URL?.trim();
+  if (!pgDatabaseUrl) {
+    t.skip("AUTH_INTEGRATION_DATABASE_URL is not configured");
+    return;
+  }
+  if (!/(?:test|integration)/i.test(new URL(pgDatabaseUrl).pathname)) {
+    throw new Error("AUTH_INTEGRATION_DATABASE_URL must point to a dedicated test/integration database.");
+  }
+
+  const { Buffer } = await import("node:buffer");
+  const { spawn } = await import("node:child_process");
+  const { randomUUID } = await import("node:crypto");
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { Pool } = await import("pg");
+  const tempStorage = mkdtempSync(join(tmpdir(), "arkinfra-unlabelled-lock-abort-"));
+  const testMasterKey = Buffer.alloc(32, 41);
+  const testMasterKeysJson = JSON.stringify({ v1: `base64:${testMasterKey.toString("base64")}` });
+  const testCacheHmacKey = `base64:${Buffer.alloc(32, 42).toString("base64")}`;
+  const scanUserId = randomUUID();
+  const stagedRunId = randomUUID();
+  const stagedDir = join(tempStorage, "cli-runs", `unlabelled-lock-${stagedRunId}`);
+  const pool = new Pool({ connectionString: pgDatabaseUrl, max: 2 });
+  const lockClient = await pool.connect();
+
+  try {
+    await pool.query(
+      `INSERT INTO "user" (id, name, email, email_verified, created_at, updated_at)
+       VALUES ($1, 'Unlabelled Staged Lock Test', $2, true, now(), now())`,
+      [scanUserId, `${scanUserId}@example.test`],
+    );
+    await pool.query(
+      `INSERT INTO app.plan_run
+       (diagnostic_id, user_id, source_type, status, layout_template, room_count, operator_count, rotation, fiammetta_enable, artifact_status, created_at, expires_at)
+       VALUES ($1, $2, 'maa', 'success', '243', 1, 1, 'abc_12_6_6', false, 'pending', now(), now() + interval '1 hour')`,
+      [stagedRunId, scanUserId],
+    );
+    await mkdir(stagedDir, { recursive: true });
+    await writeFile(
+      join(stagedDir, "run-envelope.staged.json"),
+      JSON.stringify({
+        version: "plan-run-envelope-v1",
+        diagnosticId: stagedRunId,
+        dataOwnerTag: null,
+        result: { success: true, runId: stagedRunId, startedAt: new Date().toISOString(), durationMs: 10, solverDurationMs: 8 },
+      }),
+    );
+
+    await lockClient.query("BEGIN");
+    await lockClient.query("LOCK TABLE app.plan_run IN ACCESS EXCLUSIVE MODE");
+
+    const outcome = await new Promise((resolve, reject) => {
+      const commonEnv = {
+        ...process.env,
+        NODE_ENV: "development",
+        BETA_BUSINESS_DB_ENABLED: "1",
+        BETA_BUSINESS_DB_READ_ENABLED: "1",
+        BETA_STORAGE_DIR: tempStorage,
+        BETA_CLI_RUN_DIR: join(tempStorage, "cli-runs"),
+        BETA_FEEDBACK_DIR: join(tempStorage, "feedback"),
+        WORKSPACE_ACTIVE_KEY_VERSION: "v1",
+        WORKSPACE_MASTER_KEYS: testMasterKeysJson,
+        PLAN_CACHE_HMAC_KEY: testCacheHmacKey,
+        DATABASE_URL: pgDatabaseUrl,
+      };
+      const script = [
+        'import { getDatabasePool } from "@riic/platform-server/db";',
+        'import { resumePendingPlanArtifactFinalizations } from "@riic/platform-server/infra";',
+        "const pool = getDatabasePool();",
+        "const origConnect = pool.connect.bind(pool);",
+        "const queries = [];",
+        "const releaseFlags = [];",
+        "const controller = new AbortController();",
+        "const wrapped = new WeakSet();",
+        "pool.connect = async (...args) => {",
+        "  const client = await origConnect(...args);",
+        "  if (!wrapped.has(client)) {",
+        "    wrapped.add(client);",
+        "    const origQuery = client.query.bind(client);",
+        "    const origRelease = client.release.bind(client);",
+        "    client.query = async (...qArgs) => {",
+        '      const text = typeof qArgs[0] === "string" ? qArgs[0] : String(qArgs[0]?.text ?? "");',
+        "      queries.push(text.replace(/\\s+/g, ' ').trim());",
+        "      if (/FROM\\s+app\\.plan_run/i.test(text)) {",
+        "        setTimeout(() => controller.abort(new Error('lock-wait-aborted')), 80);",
+        "      }",
+        "      return await origQuery(...qArgs);",
+        "    };",
+        "    client.release = (destroy) => {",
+        "      releaseFlags.push(Boolean(destroy));",
+        "      return origRelease(destroy);",
+        "    };",
+        "  }",
+        "  return client;",
+        "};",
+        "const startedAt = Date.now();",
+        "const resumed = await resumePendingPlanArtifactFinalizations({ signal: controller.signal });",
+        "await pool.end();",
+        "const elapsedMs = Date.now() - startedAt;",
+        "console.log(JSON.stringify({ resumed, queries, releaseFlags, elapsedMs }));",
+      ].join("\n");
+      const child = spawn(process.execPath, [
+        "--experimental-strip-types",
+        "--import",
+        "./scripts/register-hooks.mjs",
+        "--input-type=module",
+        "-e",
+        script,
+      ], {
+        cwd: repoRoot,
+        env: commonEnv,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      let stdout = "";
+      let stderr = "";
+      const timer = setTimeout(() => {
+        child.kill("SIGKILL");
+        reject(new Error(`unlabelled lock abort test timed out.\nstdout=${stdout}\nstderr=${stderr}`));
+      }, 6_000);
+      child.stdout.on("data", (chunk) => { stdout += String(chunk); });
+      child.stderr.on("data", (chunk) => { stderr += String(chunk); });
+      child.on("close", (code) => {
+        clearTimeout(timer);
+        resolve({ code, stdout, stderr });
+      });
+    });
+
+    assert.equal(outcome.code, 0, `stderr=${outcome.stderr}`);
+    const parsed = JSON.parse(outcome.stdout.trim().split(/\r?\n/).pop() ?? "{}");
+    assert.equal(parsed.resumed, 0);
+    const planRunQueries = parsed.queries.filter((sqlText) => /FROM\s+app\.plan_run/i.test(sqlText));
+    assert.equal(planRunQueries.length, 1, `expected exactly 1 plan_run query, got: ${JSON.stringify(parsed.queries)}`);
+    assert.deepEqual(parsed.releaseFlags, [true]);
+    assert.ok(parsed.elapsedMs < 3_000, `pool.end() took too long (${parsed.elapsedMs}ms)`);
+    assert.equal(existsSync(join(stagedDir, "run-envelope.staged.json")), true);
+    assert.equal(existsSync(join(stagedDir, "run-envelope.json")), false);
+  } finally {
+    await lockClient.query("ROLLBACK").catch(() => undefined);
+    lockClient.release();
+    await pool.query("DELETE FROM app.plan_run WHERE user_id = $1", [scanUserId]).catch(() => undefined);
+    await pool.query('DELETE FROM "user" WHERE id = $1', [scanUserId]).catch(() => undefined);
+    await pool.end().catch(() => undefined);
+    rmSync(tempStorage, { recursive: true, force: true });
+  }
+});
+
+test("inspectPlanTaskAttemptForStagedCleanup destroys PoolClient and returns unknown on BEGIN timeout and COMMIT/ROLLBACK cancellation", async (t) => {
+  const pgDatabaseUrl = process.env.AUTH_INTEGRATION_DATABASE_URL?.trim();
+  if (!pgDatabaseUrl) {
+    t.skip("AUTH_INTEGRATION_DATABASE_URL is not configured");
+    return;
+  }
+  if (!/(?:test|integration)/i.test(new URL(pgDatabaseUrl).pathname)) {
+    throw new Error("AUTH_INTEGRATION_DATABASE_URL must point to a dedicated test/integration database.");
+  }
+
+  const { Buffer } = await import("node:buffer");
+  const { spawn } = await import("node:child_process");
+  const { randomUUID } = await import("node:crypto");
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { Pool } = await import("pg");
+  const tempStorage = mkdtempSync(join(tmpdir(), "arkinfra-tx-commit-abort-"));
+  const testMasterKey = Buffer.alloc(32, 43);
+  const testMasterKeysJson = JSON.stringify({ v1: `base64:${testMasterKey.toString("base64")}` });
+  const testCacheHmacKey = `base64:${Buffer.alloc(32, 44).toString("base64")}`;
+  const scanUserId = randomUUID();
+  const lockedTaskId = randomUUID();
+  const lockedDiagId = randomUUID();
+  const committedRunId = randomUUID();
+  const missingTaskId = randomUUID();
+  const pool = new Pool({ connectionString: pgDatabaseUrl, max: 2 });
+  const lockClient = await pool.connect();
+
+  try {
+    await pool.query(
+      `INSERT INTO "user" (id, name, email, email_verified, created_at, updated_at)
+       VALUES ($1, 'Tx Commit Abort Test', $2, true, now(), now())`,
+      [scanUserId, `${scanUserId}@example.test`],
+    );
+    await pool.query(
+      `INSERT INTO app.plan_task
+       (id, user_id, account_class, request_ip_hmac, status, attempts, created_at, finished_at, expires_at)
+       VALUES ($1, $2, 'established', $3, 'done', 1, now(), now(), now() + interval '1 hour')`,
+      [lockedTaskId, scanUserId, "e".repeat(64)],
+    );
+    await pool.query(
+      `INSERT INTO app.plan_run
+       (diagnostic_id, user_id, source_type, status, layout_template, room_count, operator_count, rotation, fiammetta_enable, artifact_status, created_at, expires_at)
+       VALUES ($1, $2, 'maa', 'success', '243', 1, 1, 'abc_12_6_6', false, 'pending', now(), now() + interval '1 hour')`,
+      [committedRunId, scanUserId],
+    );
+
+    await lockClient.query("BEGIN");
+    await lockClient.query(`SELECT id FROM app.plan_task WHERE id = $1 FOR UPDATE`, [lockedTaskId]);
+
+    const outcome = await new Promise((resolve, reject) => {
+      const commonEnv = {
+        ...process.env,
+        NODE_ENV: "development",
+        BETA_BUSINESS_DB_ENABLED: "1",
+        BETA_BUSINESS_DB_READ_ENABLED: "1",
+        BETA_STORAGE_DIR: tempStorage,
+        BETA_CLI_RUN_DIR: join(tempStorage, "cli-runs"),
+        BETA_FEEDBACK_DIR: join(tempStorage, "feedback"),
+        WORKSPACE_ACTIVE_KEY_VERSION: "v1",
+        WORKSPACE_MASTER_KEYS: testMasterKeysJson,
+        PLAN_CACHE_HMAC_KEY: testCacheHmacKey,
+        DATABASE_URL: pgDatabaseUrl,
+      };
+      const script = [
+        'import { getDatabasePool } from "@riic/platform-server/db";',
+        'import { inspectPlanTaskAttemptForStagedCleanup } from "@riic/platform-server/business-records";',
+        `const lockedTaskId = ${JSON.stringify(lockedTaskId)};`,
+        `const lockedDiagId = ${JSON.stringify(lockedDiagId)};`,
+        `const missingTaskId = ${JSON.stringify(missingTaskId)};`,
+        `const committedRunId = ${JSON.stringify(committedRunId)};`,
+        "const pool = getDatabasePool();",
+        "const origConnect = pool.connect.bind(pool);",
+        "let mode = 'begin-timeout';",
+        "let activeController = null;",
+        "const records = [];",
+        "let currentRecord = null;",
+        "pool.connect = async (...args) => {",
+        "  const client = await origConnect(...args);",
+        "  const origQuery = client.query.bind(client);",
+        "  const origRelease = client.release.bind(client);",
+        "  client.query = async (...qArgs) => {",
+        '    const text = typeof qArgs[0] === "string" ? qArgs[0] : String(qArgs[0]?.text ?? "");',
+        "    const norm = text.replace(/\\s+/g, ' ').trim();",
+        "    currentRecord.queries.push(norm);",
+        "    if (mode === 'begin-timeout' && norm === 'BEGIN') {",
+        "      throw new Error('Query read timeout');",
+        "    }",
+        "    if ((mode === 'commit-abort-active' || mode === 'commit-abort-committed') && norm === 'COMMIT') {",
+        "      return await new Promise((resolve, reject) => {",
+        "        setTimeout(() => activeController?.abort(new Error('commit-wait-aborted')), 30);",
+        "        setTimeout(() => origQuery(...qArgs).then(resolve, reject), 150);",
+        "      });",
+        "    }",
+        "    if (mode === 'rollback-abort' && /FROM\\s+app\\.plan_run/i.test(norm)) {",
+        "      throw new Error('simulated select failure');",
+        "    }",
+        "    if (mode === 'rollback-abort' && norm === 'ROLLBACK') {",
+        "      return await new Promise((resolve, reject) => {",
+        "        setTimeout(() => activeController?.abort(new Error('rollback-wait-aborted')), 30);",
+        "        setTimeout(() => origQuery(...qArgs).then(resolve, reject), 150);",
+        "      });",
+        "    }",
+        "    return await origQuery(...qArgs);",
+        "  };",
+        "  client.release = (destroy) => {",
+        "    currentRecord.releasedWithDestroy = Boolean(destroy);",
+        "    return origRelease(destroy);",
+        "  };",
+        "  return client;",
+        "};",
+        "// 1. BEGIN query_timeout without AbortSignal -> unknown + release(true), no ROLLBACK",
+        "currentRecord = { case: 'begin-timeout', queries: [], releasedWithDestroy: null };",
+        "records.push(currentRecord);",
+        "const r1 = await inspectPlanTaskAttemptForStagedCleanup({ taskId: lockedTaskId, attempt: 1, diagnosticId: lockedDiagId });",
+        "// 2. active_or_committed COMMIT branch aborted while waiting -> unknown + release(true)",
+        "mode = 'commit-abort-active';",
+        "activeController = new AbortController();",
+        "currentRecord = { case: 'commit-abort-active', queries: [], releasedWithDestroy: null };",
+        "records.push(currentRecord);",
+        "const r2 = await inspectPlanTaskAttemptForStagedCleanup({ taskId: lockedTaskId, attempt: 1, diagnosticId: lockedDiagId, signal: activeController.signal });",
+        "// 3. committed_run COMMIT branch aborted while waiting -> unknown + release(true)",
+        "mode = 'commit-abort-committed';",
+        "activeController = new AbortController();",
+        "currentRecord = { case: 'commit-abort-committed', queries: [], releasedWithDestroy: null };",
+        "records.push(currentRecord);",
+        "const r3 = await inspectPlanTaskAttemptForStagedCleanup({ taskId: missingTaskId, attempt: 1, diagnosticId: committedRunId, signal: activeController.signal });",
+        "// 4. ROLLBACK aborted after SELECT error -> unknown + release(true)",
+        "mode = 'rollback-abort';",
+        "activeController = new AbortController();",
+        "currentRecord = { case: 'rollback-abort', queries: [], releasedWithDestroy: null };",
+        "records.push(currentRecord);",
+        "const r4 = await inspectPlanTaskAttemptForStagedCleanup({ taskId: missingTaskId, attempt: 1, diagnosticId: committedRunId, signal: activeController.signal });",
+        "await pool.end();",
+        "console.log(JSON.stringify({ results: [r1, r2, r3, r4], records }));",
+      ].join("\n");
+      const child = spawn(process.execPath, [
+        "--experimental-strip-types",
+        "--import",
+        "./scripts/register-hooks.mjs",
+        "--input-type=module",
+        "-e",
+        script,
+      ], {
+        cwd: repoRoot,
+        env: commonEnv,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      let stdout = "";
+      let stderr = "";
+      const timer = setTimeout(() => {
+        child.kill("SIGKILL");
+        reject(new Error(`tx commit abort test timed out.\nstdout=${stdout}\nstderr=${stderr}`));
+      }, 10_000);
+      child.stdout.on("data", (chunk) => { stdout += String(chunk); });
+      child.stderr.on("data", (chunk) => { stderr += String(chunk); });
+      child.on("close", (code) => {
+        clearTimeout(timer);
+        resolve({ code, stdout, stderr });
+      });
+    });
+
+    assert.equal(outcome.code, 0, `stderr=${outcome.stderr}`);
+    const parsed = JSON.parse(outcome.stdout.trim().split(/\r?\n/).pop() ?? "{}");
+    assert.deepEqual(parsed.results, ["unknown", "unknown", "unknown", "unknown"]);
+    assert.equal(parsed.records[0].releasedWithDestroy, true);
+    assert.equal(parsed.records[0].queries.includes("ROLLBACK"), false);
+    assert.equal(parsed.records[1].queries.includes("COMMIT"), true);
+    assert.equal(parsed.records[1].releasedWithDestroy, true);
+    assert.equal(parsed.records[2].queries.includes("COMMIT"), true);
+    assert.equal(parsed.records[2].releasedWithDestroy, true);
+    assert.equal(parsed.records[3].queries.includes("ROLLBACK"), true);
+    assert.equal(parsed.records[3].releasedWithDestroy, true);
+  } finally {
+    await lockClient.query("ROLLBACK").catch(() => undefined);
+    lockClient.release();
+    await pool.query("DELETE FROM app.plan_run WHERE user_id = $1", [scanUserId]).catch(() => undefined);
+    await pool.query("DELETE FROM app.plan_task WHERE user_id = $1", [scanUserId]).catch(() => undefined);
+    await pool.query('DELETE FROM "user" WHERE id = $1', [scanUserId]).catch(() => undefined);
+    await pool.end().catch(() => undefined);
+    rmSync(tempStorage, { recursive: true, force: true });
+  }
+});
+
 test("database migrations build queue indexes online after additive schema changes", async () => {
   const [migration, migrateScript, schema] = await Promise.all([
     readRepoFile("drizzle/0012_public_cardiac.sql"),

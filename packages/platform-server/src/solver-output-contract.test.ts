@@ -51,21 +51,25 @@ test("bare 'auto' accepts both new HTTP auto_rotation contract and legacy auto_p
     ),
   );
 
-  // 1b. 新 HTTP 契约仅带 rotation_mode（auto_rotation 为 null）
-  assert.doesNotThrow(() =>
-    assertCompleteSolverOutput(
-      makeValidPayload({
-        profile: "main_backup_24_24",
-        rotation_mode: "auto_rotation",
-        auto_rotation: null,
-        shifts: [
-          { index: 0, duration_hours: 24 },
-          { index: 1, duration_hours: 24 },
-        ],
-      }),
-      "auto",
-    ),
-  );
+  // 1b. auto 模式下缺失或 null 的 auto_rotation 必须被拒绝
+  for (const missingAutoMeta of [null, undefined]) {
+    assert.throws(
+      () =>
+        assertCompleteSolverOutput(
+          makeValidPayload({
+            profile: "auto",
+            rotation_mode: "auto_rotation",
+            ...(missingAutoMeta !== undefined ? { auto_rotation: missingAutoMeta } : {}),
+            shifts: [
+              { index: 0, duration_hours: 24 },
+              { index: 1, duration_hours: 24 },
+            ],
+          }),
+          "auto",
+        ),
+      /incomplete or mismatched rotation/,
+    );
+  }
 
   // 1c. 兼容 legacy auto_protocol.rs（profile 仍为 main_backup_24_24，靠 auto_rotation.mode 识别）
   assert.doesNotThrow(() =>
@@ -653,6 +657,9 @@ test("assertValidManualEvaluateResponse, assertValidMoodSimulateResponse, and as
   }
 
   for (const badAutoRotation of [
+    { mode: "timed", timing: { shift_hours: [24, 24] }, rooms: [] },
+    { mode: "auto_rotation", timing: {}, rooms: [] },
+    { mode: "auto_rotation", rooms: [] },
     { mode: "auto_rotation", timing: { shift_hours: [24, 24] }, complete: "false", rooms: [] },
     { mode: "auto_rotation", timing: { shift_hours: [24, 24] }, complete: true, rooms: [{ room_id: "manu_1", facility: ["factory"] }] },
   ]) {
@@ -675,6 +682,41 @@ test("assertValidManualEvaluateResponse, assertValidMoodSimulateResponse, and as
           "auto",
         ),
       /incomplete or mismatched rotation/,
+    );
+  }
+
+  for (const badRooms of [
+    { control: [{ operators: "阿米娅" }] },
+    { recycle: [{ operators: "阿米娅" }] },
+    { control: [{ operators: [123] }] },
+    { training: [{ operatorsA: "阿米娅" }] },
+    { training: [{ operators: "阿米娅" }] },
+  ]) {
+    assert.throws(
+      () =>
+        assertCompleteSolverOutput(
+          {
+            ...makeValidPayload({
+              profile: "main_backup_24_24",
+              rotation_mode: "timed",
+              shifts: [
+                { index: 0, duration_hours: 24 },
+                { index: 1, duration_hours: 24 },
+              ],
+            }),
+            maa: {
+              title: "test",
+              description: "desc",
+              planTimes: 2,
+              plans: [
+                { name: "shift-1", rooms: badRooms },
+                { name: "shift-2", rooms: { control: [{ operators: ["阿米娅"] }] } },
+              ],
+            },
+          },
+          "main_backup_24_24",
+        ),
+      /invalid MAA rooms/,
     );
   }
 });

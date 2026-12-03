@@ -6,8 +6,9 @@ import type {
   MoodEventKind,
   MoodSimulateResponse,
 } from "@riic/contracts/solver-http";
+import { isValidMaaOperatorEntry } from "@riic/arknights-domain/maa-safety";
 import { ROTATION_TOPOLOGY_SHIFTS, rotationDurations, rotationShiftCount } from "@riic/arknights-domain/rotation-settings";
-import { isValidAutoRotationShape } from "@riic/arknights-domain/rotation-result";
+import { isValidRotationAutoContract } from "@riic/arknights-domain/rotation-result";
 import type { RotationProfile, RotationTiming } from "@riic/arknights-domain/types";
 
 const FACILITY_KINDS = new Set<ContractFacilityKind>([
@@ -80,28 +81,6 @@ function isAutoRequested(requested: RotationTiming): boolean {
   return requested === "auto" || (typeof requested === "object" && requested.topology === "auto");
 }
 
-function isAutoRotationOutput(rotation: Record<string, unknown>, topLevelMode: unknown): boolean {
-  const topMode = typeof topLevelMode === "string" ? topLevelMode : null;
-  const fieldMode = typeof rotation.rotation_mode === "string" ? rotation.rotation_mode : null;
-  if (topMode !== null && fieldMode !== null && topMode !== fieldMode) return false;
-  const rotationMode = fieldMode ?? topMode;
-  const autoMetaMode = record(rotation.auto_rotation) && typeof rotation.auto_rotation.mode === "string"
-    ? rotation.auto_rotation.mode
-    : null;
-  if (rotationMode !== null && rotationMode !== "auto_rotation") return false;
-  if (autoMetaMode !== null && autoMetaMode !== "auto_rotation") return false;
-  return rotationMode === "auto_rotation" || autoMetaMode === "auto_rotation";
-}
-
-function hasTimedModeConflict(rotation: Record<string, unknown>, topLevelMode: unknown): boolean {
-  if (typeof topLevelMode === "string" && topLevelMode !== "timed") return true;
-  if (typeof rotation.rotation_mode === "string" && rotation.rotation_mode !== "timed") return true;
-  if (record(rotation.auto_rotation) && rotation.auto_rotation.mode === "auto_rotation") return true;
-  if (rotation.auto_rotation !== undefined && rotation.auto_rotation !== null) return true;
-  if (rotation.profile === "auto") return true;
-  return false;
-}
-
 function shiftHoursMatch(actual: unknown, expected: readonly number[]): boolean {
   if (!Array.isArray(actual) || actual.length !== expected.length) return false;
   return expected.every((hour, index) => {
@@ -132,9 +111,11 @@ export function assertCompleteSolverOutput(payload: {
     || !record(payload.profile.summary) || typeof payload.profile.summary.owned!=="number" || payload.profile.summary.owned<=0) {
     throw new Error("Solver returned an incomplete account profile.");
   }
-  const modeValid = autoRequested
-    ? isAutoRotationOutput(rotation, payload.rotation_mode)
-    : !hasTimedModeConflict(rotation, payload.rotation_mode);
+  const modeValid = isValidRotationAutoContract({
+    rotation,
+    topLevelMode: payload.rotation_mode,
+    expectedMode: autoRequested ? "auto_rotation" : "timed",
+  });
   if (!modeValid
     || (expectedProfile !== null && rotation.profile !== expectedProfile)
     || !Array.isArray(rotation.shifts) || rotation.shifts.length!==count || !rotation.shifts.every(record)) {
@@ -157,9 +138,6 @@ export function assertCompleteSolverOutput(payload: {
       throw new Error("Solver returned an incomplete or mismatched rotation.");
     }
   }
-  if (rotation.auto_rotation !== undefined && rotation.auto_rotation !== null && !isValidAutoRotationShape(rotation.auto_rotation)) {
-    throw new Error("Solver returned an incomplete or mismatched rotation.");
-  }
   if (typeof maa.title!=="string" || !maa.title.trim() || typeof maa.description!=="string"
     || (typeof maa.planTimes!=="string" && typeof maa.planTimes!=="number")
     || !Array.isArray(maa.plans) || maa.plans.length!==count) {
@@ -178,13 +156,14 @@ export function assertCompleteSolverOutput(payload: {
           record(room)
           && (room.operatorsA === undefined || stringArray(room.operatorsA))
           && (room.operatorsB === undefined || stringArray(room.operatorsB))
+          && (room.operators === undefined || stringArray(room.operators))
           && (room.skip === undefined || room.skip === null || typeof room.skip === "boolean")
         )) {
           throw new Error("Solver returned invalid MAA rooms.");
         }
         continue;
       }
-      if(!rooms.every(room=>record(room) && Array.isArray(room.operators))) {
+      if(!rooms.every(room=>record(room) && Array.isArray(room.operators) && room.operators.every(isValidMaaOperatorEntry))) {
         throw new Error("Solver returned invalid MAA rooms.");
       }
     }
@@ -230,13 +209,14 @@ function isValidMaaPlanContainer(value: unknown): boolean {
         record(room)
         && (room.operatorsA === undefined || stringArray(room.operatorsA))
         && (room.operatorsB === undefined || stringArray(room.operatorsB))
+        && (room.operators === undefined || stringArray(room.operators))
         && (room.skip === undefined || room.skip === null || typeof room.skip === "boolean")
       )) {
         return false;
       }
       continue;
     }
-    if (!rooms.every((room) => record(room) && Array.isArray(room.operators))) return false;
+    if (!rooms.every((room) => record(room) && Array.isArray(room.operators) && room.operators.every(isValidMaaOperatorEntry))) return false;
   }
   return true;
 }

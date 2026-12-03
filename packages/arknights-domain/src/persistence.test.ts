@@ -57,7 +57,10 @@ const result = {
     flags: [],
     narration_hints: [],
   },
-  maa: { title: "排班", plans: [] },
+  maa: {
+    title: "排班",
+    plans: [{ name: "班次 1", rooms: { control: [{ operators: ["阿米娅"] }] } }],
+  },
   rotation: { profile: DEFAULT_ROTATION_PROFILE, shifts: [], daily: { trade: null, manufacture: null, power: null } },
   trainingAdvice: {
     schema_version: 2 as const,
@@ -69,7 +72,7 @@ const result = {
   },
   trainingRoom: {
     schema_version: 1 as const,
-    shifts: [],
+    shifts: [{ trainee: null, trainer: null }],
   },
   durationMs: 10,
   diagnosticId: "diag",
@@ -471,25 +474,51 @@ test("unknown rotation keys never silently fall back to abc_12_6_6 while custom_
   assert.equal(customResult?.rotation.profile, "generic_main_backup");
   assert.notEqual(customResult?.rotation.profile, "abc_12_6_6");
 
-  const autoResult = normalizePersistedPlanData(structuredClone(basePayload), "auto_16_8");
+  const autoPayload = structuredClone(basePayload) as unknown as Record<string, unknown>;
+  (autoPayload.rotation as Record<string, unknown>).rotation_mode = "auto_rotation";
+  (autoPayload.rotation as Record<string, unknown>).auto_rotation = {
+    mode: "auto_rotation",
+    timing: { shift_hours: [16, 8] },
+    rooms: [],
+  };
+  ((autoPayload.rotation as Record<string, unknown>).shifts as Array<Record<string, unknown>>)[0]!.duration_hours = 16;
+  ((autoPayload.rotation as Record<string, unknown>).shifts as Array<Record<string, unknown>>)[1]!.duration_hours = 8;
+  const autoResult = normalizePersistedPlanData(autoPayload, "auto_16_8");
   assert.equal(autoResult?.rotation.profile, "auto");
   assert.notEqual(autoResult?.rotation.profile, "abc_12_6_6");
+  assert.deepEqual(autoResult?.rotation.auto_rotation?.timing.shift_hours, [16, 8]);
+
+  // Missing or null auto_rotation under auto / auto_* key MUST be rejected.
+  assert.equal(normalizePersistedPlanData(structuredClone(basePayload), "auto_16_8"), null);
+  assert.equal(normalizePersistedPlanData(structuredClone(basePayload), "auto"), null);
 
   const invalidResult = normalizePersistedPlanData(structuredClone(basePayload), "not_a_real_profile");
   assert.equal(invalidResult, null);
 
   for (const badAuto of [
+    null,
+    { mode: "timed", timing: { shift_hours: [24, 24] }, complete: true, rooms: [] },
+    { mode: "auto_rotation", timing: {}, complete: true, rooms: [] },
     { mode: "auto_rotation", timing: { shift_hours: [24, 24] }, complete: true },
     { mode: "auto_rotation", timing: { shift_hours: [24, 24] }, complete: "false", rooms: [] },
     { mode: "auto_rotation", timing: { shift_hours: [24, 24] }, complete: true, rooms: [{ room_id: "trade_1", facility: ["factory"] }] },
     { mode: "auto_rotation", timing: { shift_hours: [24, 24] }, complete: true, rooms: [{ room_id: "trade_1", facility: "bad_facility" }] },
   ]) {
     const corruptAutoPayload = structuredClone(basePayload) as unknown as Record<string, unknown>;
+    (corruptAutoPayload.rotation as Record<string, unknown>).rotation_mode = "auto_rotation";
     (corruptAutoPayload.rotation as Record<string, unknown>).auto_rotation = badAuto;
     assert.equal(normalizePersistedPlanData(corruptAutoPayload, "auto"), null);
   }
 
-  const malformedMaaPayload = structuredClone(basePayload) as unknown as Record<string, unknown>;
-  (malformedMaaPayload.maa as Record<string, unknown>).plans = [{ name: "B1" }];
-  assert.equal(normalizePersistedPlanData(malformedMaaPayload, "abc_12_6_6"), null);
+  for (const badMaaPlans of [
+    [],
+    [{ name: "B1" }],
+    [{ name: "B1", rooms: { control: [{ operators: "阿米娅" }] } }],
+    [{ name: "B1", rooms: { recycle: [{ operators: "阿米娅" }] } }],
+    [{ name: "B1", rooms: { training: [{ operatorsA: "阿米娅" }] } }],
+  ]) {
+    const malformedMaaPayload = structuredClone(basePayload) as unknown as Record<string, unknown>;
+    (malformedMaaPayload.maa as Record<string, unknown>).plans = badMaaPlans;
+    assert.equal(normalizePersistedPlanData(malformedMaaPayload, "abc_12_6_6"), null);
+  }
 });
