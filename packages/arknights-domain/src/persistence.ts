@@ -37,6 +37,8 @@ export const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const CLIENT_SKLAND_ENABLED = process.env.APP_CLIENT_SKLAND_ENABLED !== "0";
 const SKLAND_SOURCE_NAME = CLIENT_SKLAND_ENABLED ? "森空岛同步" : "已保存的干员数据";
 
+export type ShiftDurationProvenance = "original" | "inferred" | "legacy_unknown";
+
 export interface PersistedSessionV5 {
   version: 5;
   savedAt: string;
@@ -59,11 +61,23 @@ export interface PersistedSessionV5 {
    * - `undefined`: 旧记录来源未知（无标记的历史 V5）
    */
   inferredShiftDurations?: boolean;
+  /**
+   * 内存态班次时长来源标识（仅用于会话层读写往返区分来源，不进入 PublicPlanData 也不写入存储层）。
+   */
+  shiftDurationProvenance?: ShiftDurationProvenance;
   /** 自定义二/三班时长，仅当 rotationSelection 为 "custom" 时生效。 */
   customRotation?: CustomRotation;
   fiammettaEnabled?: boolean;
   result: PublicPlanData | null;
   activeShift: number;
+}
+
+const legacyUnknownResults = new WeakSet<PublicPlanData>();
+
+function toStoredSession(session: PersistedSessionV5): Omit<PersistedSessionV5, "shiftDurationProvenance"> {
+  const stored: PersistedSessionV5 = { ...session };
+  delete stored.shiftDurationProvenance;
+  return stored;
 }
 
 export interface SourceAwareLayoutState {
@@ -402,6 +416,17 @@ function normalizeSession(value: unknown, now: number): PersistedSessionV5 | nul
           ? false
           : undefined
       : undefined;
+  const shiftDurationProvenance: ShiftDurationProvenance | undefined =
+    explicitSelection === undefined && result && rotationSelection === undefined
+      ? isKnownInferred
+        ? "inferred"
+        : isAmbiguousLegacyV5GenericDurations || rawInferredFlag === undefined
+          ? "legacy_unknown"
+          : "original"
+      : undefined;
+  if (result && shiftDurationProvenance === "legacy_unknown") {
+    legacyUnknownResults.add(result);
+  }
   const layoutDirty = Boolean(value.layoutDirty);
   return {
     version: 5,
@@ -427,6 +452,7 @@ function normalizeSession(value: unknown, now: number): PersistedSessionV5 | nul
     rotationProfile,
     ...(rotationSelection !== undefined ? { rotationSelection } : {}),
     ...(inferredShiftDurations !== undefined ? { inferredShiftDurations } : {}),
+    ...(shiftDurationProvenance !== undefined ? { shiftDurationProvenance } : {}),
     customRotation,
     fiammettaEnabled: Boolean(value.fiammettaEnabled),
     result,
@@ -451,8 +477,9 @@ export function loadPersistedSession(storage: StorageLike, now = Date.now()): Pe
   const currentRaw = storage.getItem(SESSION_KEY_V5);
   const current = normalizeSession(parseJson(currentRaw), now);
   if (current) {
-    if (currentRaw && currentRaw !== JSON.stringify(current)) {
-      try { storage.setItem(SESSION_KEY_V5, JSON.stringify(current)); } catch {
+    const serializedCurrent = JSON.stringify(toStoredSession(current));
+    if (currentRaw && currentRaw !== serializedCurrent) {
+      try { storage.setItem(SESSION_KEY_V5, serializedCurrent); } catch {
         // Reading valid data must not depend on storage being writable.
       }
     }
@@ -469,7 +496,7 @@ export function loadPersistedSession(storage: StorageLike, now = Date.now()): Pe
       continue;
     }
     try {
-      storage.setItem(SESSION_KEY_V5, JSON.stringify(migrated));
+      storage.setItem(SESSION_KEY_V5, JSON.stringify(toStoredSession(migrated)));
       storage.removeItem(legacyKey);
     } catch {
       // Keep the original and restore in memory; normal autosave reports write failures.
@@ -498,15 +525,53 @@ export function persistSession(
       fallbackRotation,
       hasExplicitSelection ? { requestedRotation: fallbackRotation } : {},
     );
-  const { inferredShiftDurations: inputInferred, ...restInput } = input;
+  const {
+    inferredShiftDurations: inputInferred,
+    shiftDurationProvenance: inputProvenance,
+    ...restInput
+  } = input;
   const rawHours = rawShiftDurationsFromResult(input.result);
   const hasCompleteRawDurations = Boolean(
     rawHours
     && isPositiveFiniteHours(rawHours, rawHours.length),
   );
+  const isLegacyUnknownInput = Boolean(
+    !hasExplicitSelection
+    && result
+    && hasCompleteRawDurations
+    && inputInferred === undefined
+    && inputProvenance !== "original"
+    && (
+      inputProvenance === "legacy_unknown"
+      || Boolean(input.result && legacyUnknownResults.has(input.result))
+    ),
+  );
+  const isKnownInferredInput = Boolean(
+    !hasExplicitSelection
+    && result
+    && (
+      inputInferred === true
+      || (inputProvenance === "inferred" && inputInferred !== false)
+      || !hasCompleteRawDurations
+    ),
+  );
   const inferredShiftDurations: boolean | undefined = !hasExplicitSelection && result
-    ? inputInferred === true || !hasCompleteRawDurations
+    ? isKnownInferredInput
+      ? true
+      : isLegacyUnknownInput
+        ? undefined
+        : false
     : undefined;
+  const shiftDurationProvenance: ShiftDurationProvenance | undefined = !hasExplicitSelection && result
+    ? isKnownInferredInput
+      ? "inferred"
+      : isLegacyUnknownInput
+        ? "legacy_unknown"
+        : "original"
+    : undefined;
+  if (result && shiftDurationProvenance === "legacy_unknown") {
+    legacyUnknownResults.add(result);
+  }
   const value: PersistedSessionV5 = {
     ...restInput,
     localLayoutBackup: input.localLayoutBackup ? structuredClone(input.localLayoutBackup) : null,
@@ -515,10 +580,11 @@ export function persistSession(
     savedAt: new Date(now).toISOString(),
     expiresAt: new Date(now + SESSION_TTL_MS).toISOString(),
     ...(inferredShiftDurations !== undefined ? { inferredShiftDurations } : {}),
+    ...(shiftDurationProvenance !== undefined ? { shiftDurationProvenance } : {}),
     result,
     activeShift: clampActiveShift(input.activeShift, result),
   };
-  storage.setItem(SESSION_KEY_V5, JSON.stringify(value));
+  storage.setItem(SESSION_KEY_V5, JSON.stringify(toStoredSession(value)));
   storage.removeItem(SESSION_KEY_V4);
   storage.removeItem(SESSION_KEY_V3);
   storage.removeItem(SESSION_KEY_V2);
