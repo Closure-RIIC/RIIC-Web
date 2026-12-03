@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { mkdtemp, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -291,11 +291,14 @@ test("poster lock renews across slow operations past lockStaleMs and enforces ow
     assert.match((fastResult as PromiseRejectedResult).reason.message, /本地作业库已满/);
     assert.equal(await countPosterSnapshots(storage), 3);
 
-    // An active lock with a future expiresAt must NOT be stolen even if file mtime is old.
-    const lockPath = path.join(storage, ".poster-write.lock");
-    await writeFile(lockPath, JSON.stringify({ owner: "active-other", expiresAt: Date.now() + 60_000 }), "utf8");
+    // An active lock with a future expiresAt must NOT be stolen even if directory/file mtime is old.
+    const lockDir = path.join(storage, ".poster-write.lock");
+    await mkdir(lockDir, { recursive: true });
+    const activeLeasePath = path.join(lockDir, "owner-active-other.json");
+    await writeFile(activeLeasePath, JSON.stringify({ owner: "active-other", expiresAt: Date.now() + 60_000 }), "utf8");
     const past = new Date(Date.now() - 3_600_000);
-    await utimes(lockPath, past, past);
+    await utimes(activeLeasePath, past, past);
+    await utimes(lockDir, past, past);
     const storeBlocked = createPosterStore({
       directory: () => storage,
       maxCount: 4,
@@ -304,10 +307,15 @@ test("poster lock renews across slow operations past lockStaleMs and enforces ow
       lockTimeoutMs: 150,
     });
     await assert.rejects(() => storeBlocked.savePosterSnapshot(document), /Poster storage lock timeout/);
-    assert.equal(JSON.parse(await readFile(lockPath, "utf8")).owner, "active-other");
+    assert.equal(JSON.parse(await readFile(activeLeasePath, "utf8")).owner, "active-other");
 
     // An expired expiresAt lock IS reaped even if mtime is brand new.
-    await writeFile(lockPath, JSON.stringify({ owner: "crashed-other", expiresAt: Date.now() - 50 }), "utf8");
+    await rm(activeLeasePath, { force: true });
+    await writeFile(
+      path.join(lockDir, "owner-crashed-other.json"),
+      JSON.stringify({ owner: "crashed-other", expiresAt: Date.now() - 50 }),
+      "utf8",
+    );
     const storeTakeover = createPosterStore({
       directory: () => storage,
       maxCount: 4,
@@ -319,7 +327,7 @@ test("poster lock renews across slow operations past lockStaleMs and enforces ow
     assert.match(takeoverCode, /^[a-f0-9]{12}$/);
     assert.equal(await countPosterSnapshots(storage), 4);
 
-    // Unlock must verify lock ownership and never delete another owner's lock.
+    // When taken over externally, stale writer must abort save without overwriting count/snapshots or deleting/overwriting new lock.
     let inLock!: () => void;
     let releaseLock!: () => void;
     const entered = new Promise<void>((resolve) => {
@@ -333,7 +341,7 @@ test("poster lock renews across slow operations past lockStaleMs and enforces ow
       directory: () => storage,
       maxCount: 5,
       lockStaleMs: 500,
-      lockRenewIntervalMs: 10_000,
+      lockRenewIntervalMs: 25,
       lockTimeoutMs: 1_000,
       countDirectory: async (dir) => {
         inLock();
@@ -343,12 +351,108 @@ test("poster lock renews across slow operations past lockStaleMs and enforces ow
     });
     const ownerCheckPromise = storeOwnerCheck.savePosterSnapshot(document);
     await entered;
-    const initialLock = JSON.parse(await readFile(lockPath, "utf8")) as { owner: string };
-    assert.ok(initialLock.owner.length > 0);
-    await writeFile(lockPath, JSON.stringify({ owner: "external-new-owner", expiresAt: Date.now() + 60_000 }), "utf8");
+    const lockFiles = await readdir(lockDir);
+    assert.equal(lockFiles.length, 1);
+    const initialLeaseFile = lockFiles[0]!;
+    const initialLock = JSON.parse(await readFile(path.join(lockDir, initialLeaseFile), "utf8")) as { owner: string };
+    assert.equal(initialLeaseFile, `owner-${initialLock.owner}.json`);
+
+    await rm(path.join(lockDir, initialLeaseFile), { force: true });
+    const externalLeasePath = path.join(lockDir, "owner-external-new-owner.json");
+    const externalExpiresAt = Date.now() + 60_000;
+    await writeFile(externalLeasePath, JSON.stringify({ owner: "external-new-owner", expiresAt: externalExpiresAt }), "utf8");
+    // Allow renewTimer to tick at least once and observe ENOENT -> lockLost without touching external owner's lease.
+    await delay(75);
     releaseLock();
-    await ownerCheckPromise;
-    assert.equal(JSON.parse(await readFile(lockPath, "utf8")).owner, "external-new-owner");
+    await assert.rejects(() => ownerCheckPromise, /Poster storage lock/);
+    assert.equal(await countPosterSnapshots(storage), 4);
+    await assert.rejects(() => stat(path.join(storage, ".poster-count")), { code: "ENOENT" });
+    assert.deepEqual(
+      JSON.parse(await readFile(externalLeasePath, "utf8")),
+      { owner: "external-new-owner", expiresAt: externalExpiresAt },
+    );
+  } finally {
+    await rm(storage, { recursive: true, force: true });
+  }
+});
+
+test("poster store rejects stale writer taken over while racing for the final slot", async () => {
+  const storage = await mkdtemp(path.join(os.tmpdir(), "riic-poster-takeover-race-"));
+  const document = sampleDocument();
+  await writeFile(path.join(storage, "000000000001.json"), JSON.stringify(document), "utf8");
+  await writeFile(path.join(storage, "000000000002.json"), JSON.stringify(document), "utf8");
+
+  try {
+    let enterStaleScan!: () => void;
+    let releaseStaleScan!: () => void;
+    const staleEntered = new Promise<void>((resolve) => {
+      enterStaleScan = resolve;
+    });
+    const staleGate = new Promise<void>((resolve) => {
+      releaseStaleScan = resolve;
+    });
+
+    const storeStale = createPosterStore({
+      directory: () => storage,
+      maxCount: 3,
+      lockStaleMs: 80,
+      lockRenewIntervalMs: 10_000,
+      lockTimeoutMs: 500,
+      countDirectory: async (dir) => {
+        enterStaleScan();
+        await staleGate;
+        return countPosterSnapshots(dir);
+      },
+    });
+    const storeWinner = createPosterStore({
+      directory: () => storage,
+      maxCount: 3,
+      lockStaleMs: 80,
+      lockRenewIntervalMs: 25,
+      lockTimeoutMs: 1_000,
+    });
+
+    const stalePromise = storeStale.savePosterSnapshot(document);
+    await staleEntered;
+    await delay(120);
+    const winnerCode = await storeWinner.savePosterSnapshot(document);
+    assert.match(winnerCode, /^[a-f0-9]{12}$/);
+
+    releaseStaleScan();
+    await assert.rejects(() => stalePromise, /Poster storage lock/);
+    assert.equal(await countPosterSnapshots(storage), 3);
+    assert.equal(JSON.parse(await readFile(path.join(storage, ".poster-count"), "utf8")).count, 3);
+    await assert.rejects(() => stat(path.join(storage, ".poster-count.dirty")), { code: "ENOENT" });
+  } finally {
+    await rm(storage, { recursive: true, force: true });
+  }
+});
+
+test("poster store respects backoff and times out when an expired lock cannot be removed", async () => {
+  const storage = await mkdtemp(path.join(os.tmpdir(), "riic-poster-unremovable-lock-"));
+  const document = sampleDocument();
+  try {
+    const lockDir = path.join(storage, ".poster-write.lock");
+    const blockerDir = path.join(lockDir, "unremovable-blocker");
+    await mkdir(blockerDir, { recursive: true });
+    await writeFile(path.join(blockerDir, "keep.txt"), "locked", "utf8");
+    const staleLeasePath = path.join(lockDir, "owner-stale.json");
+    await writeFile(staleLeasePath, JSON.stringify({ owner: "stale", expiresAt: Date.now() - 1_000 }), "utf8");
+    const past = new Date(Date.now() - 60_000);
+    await utimes(staleLeasePath, past, past);
+    await utimes(lockDir, past, past);
+
+    const store = createPosterStore({
+      directory: () => storage,
+      maxCount: 3,
+      lockStaleMs: 60,
+      lockRenewIntervalMs: 20,
+      lockTimeoutMs: 180,
+    });
+    const startedAt = Date.now();
+    await assert.rejects(() => store.savePosterSnapshot(document), /Poster storage lock timeout/);
+    const elapsed = Date.now() - startedAt;
+    assert.ok(elapsed >= 140, `Expected timeout backoff >= 140ms, got ${elapsed}ms`);
   } finally {
     await rm(storage, { recursive: true, force: true });
   }
