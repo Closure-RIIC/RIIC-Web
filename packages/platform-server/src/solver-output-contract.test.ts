@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { assertCompleteSolverOutput } from "./solver-output-contract.ts";
+import {
+  assertCompleteSolverOutput,
+  assertValidManualEvaluateResponse,
+  assertValidMoodSimulateResponse,
+} from "./solver-output-contract.ts";
 
 function makeValidPayload(rotation: Record<string, unknown>, shiftCount = 2, extraTopLevel: Record<string, unknown> = {}) {
   return {
@@ -35,7 +39,10 @@ test("bare 'auto' accepts both new HTTP auto_rotation contract and legacy auto_p
           profile: "auto",
           rotation_mode: "auto_rotation",
           auto_rotation: { mode: "auto_rotation", timing: { shift_hours: [24, 24] } },
-          shifts: [{ index: 0 }, { index: 1 }],
+          shifts: [
+            { index: 0, duration_hours: 24 },
+            { index: 1, duration_hours: 24 },
+          ],
         },
         2,
         { rotation_mode: "auto_rotation" },
@@ -51,7 +58,10 @@ test("bare 'auto' accepts both new HTTP auto_rotation contract and legacy auto_p
         profile: "main_backup_24_24",
         rotation_mode: "auto_rotation",
         auto_rotation: null,
-        shifts: [{ index: 0 }, { index: 1 }],
+        shifts: [
+          { index: 0, duration_hours: 24 },
+          { index: 1, duration_hours: 24 },
+        ],
       }),
       "auto",
     ),
@@ -63,7 +73,10 @@ test("bare 'auto' accepts both new HTTP auto_rotation contract and legacy auto_p
       makeValidPayload({
         profile: "main_backup_24_24",
         auto_rotation: { mode: "auto_rotation", timing: { shift_hours: [24, 24] } },
-        shifts: [{ index: 0 }, { index: 1 }],
+        shifts: [
+          { index: 0, duration_hours: 24 },
+          { index: 1, duration_hours: 24 },
+        ],
       }),
       "auto",
     ),
@@ -124,7 +137,10 @@ test("explicit { topology: 'auto', shift_hours: [24, 24] } requires auto_rotatio
           profile: "main_backup_24_24",
           rotation_mode: "auto_rotation",
           auto_rotation: { mode: "auto_rotation", timing: { shift_hours: [24, 24] } },
-          shifts: [{ index: 0 }, { index: 1 }],
+          shifts: [
+            { index: 0, duration_hours: 24 },
+            { index: 1, duration_hours: 24 },
+          ],
         },
         2,
         { rotation_mode: "auto_rotation" },
@@ -138,7 +154,10 @@ test("explicit { topology: 'auto', shift_hours: [24, 24] } requires auto_rotatio
       makeValidPayload({
         profile: "generic_main_backup",
         auto_rotation: { mode: "auto_rotation", timing: { shift_hours: [16, 8] } },
-        shifts: [{ index: 0 }, { index: 1 }],
+        shifts: [
+          { index: 0, duration_hours: 16 },
+          { index: 1, duration_hours: 8 },
+        ],
       }),
       { topology: "auto", shift_hours: [16, 8] },
     ),
@@ -176,7 +195,10 @@ test("timed 'main_backup_24_24' rejects legacy or new auto_rotation outputs even
     assertCompleteSolverOutput(
       makeValidPayload({
         profile: "main_backup_24_24",
-        shifts: [{ index: 0 }, { index: 1 }],
+        shifts: [
+          { index: 0, duration_hours: 24 },
+          { index: 1, duration_hours: 24 },
+        ],
       }),
       "main_backup_24_24",
     ),
@@ -188,7 +210,10 @@ test("timed 'main_backup_24_24' rejects legacy or new auto_rotation outputs even
           profile: "main_backup_24_24",
           rotation_mode: "timed",
           auto_rotation: null,
-          shifts: [{ index: 0 }, { index: 1 }],
+          shifts: [
+            { index: 0, duration_hours: 24 },
+            { index: 1, duration_hours: 24 },
+          ],
         },
         2,
         { rotation_mode: "timed" },
@@ -295,4 +320,110 @@ test("explicit auto shift_hours (e.g. [16, 8]) rejects silent [24, 24] fallback 
       ),
     /incomplete or mismatched rotation/,
   );
+});
+
+test("assertCompleteSolverOutput strictly checks positive numeric shift durations, auto_rotation.timing, and training slots", () => {
+  // 缺失 duration_hours -> 必须拒绝
+  assert.throws(
+    () =>
+      assertCompleteSolverOutput(
+        makeValidPayload({
+          profile: "main_backup_24_24",
+          shifts: [{ index: 0 }, { index: 1 }],
+        }),
+        "main_backup_24_24",
+      ),
+    /incomplete or mismatched rotation/,
+  );
+
+  // 字符串 duration_hours -> 必须拒绝
+  assert.throws(
+    () =>
+      assertCompleteSolverOutput(
+        makeValidPayload({
+          profile: "main_backup_24_24",
+          shifts: [
+            { index: 0, duration_hours: "24" },
+            { index: 1, duration_hours: "24" },
+          ],
+        }),
+        "main_backup_24_24",
+      ),
+    /incomplete or mismatched rotation/,
+  );
+
+  // auto [16, 8] 携带不一致的 auto_rotation.timing -> 必须拒绝
+  assert.throws(
+    () =>
+      assertCompleteSolverOutput(
+        makeValidPayload({
+          profile: "auto",
+          rotation_mode: "auto_rotation",
+          auto_rotation: { mode: "auto_rotation", timing: { shift_hours: [24, 24] } },
+          shifts: [
+            { index: 0, duration_hours: 16 },
+            { index: 1, duration_hours: 8 },
+          ],
+        }),
+        { topology: "auto", shift_hours: [16, 8] },
+      ),
+    /incomplete or mismatched rotation/,
+  );
+
+  // training 房间使用 operatorsA / operatorsB / skip（无 operators）-> 允许通过
+  const trainingPayload = makeValidPayload(
+    {
+      profile: "auto",
+      rotation_mode: "auto_rotation",
+      auto_rotation: { mode: "auto_rotation", timing: { shift_hours: [16, 8] } },
+      shifts: [
+        { index: 0, duration_hours: 16 },
+        { index: 1, duration_hours: 8 },
+      ],
+    },
+    2,
+    { rotation_mode: "auto_rotation" },
+  );
+  trainingPayload.maa.plans = trainingPayload.maa.plans.map((plan) => ({
+    ...plan,
+    rooms: {
+      ...plan.rooms,
+      training: [{ operatorsA: ["艾丽妮"], operatorsB: ["史尔特尔"], skip: false }],
+    },
+  }));
+  assert.doesNotThrow(() => assertCompleteSolverOutput(trainingPayload, { topology: "auto", shift_hours: [16, 8] }));
+
+  // 手排评估和心情模拟结构化校验
+  assert.throws(() => assertValidManualEvaluateResponse({}), /mode/);
+  assert.throws(
+    () =>
+      assertValidManualEvaluateResponse({
+        mode: "efficiency",
+        daily: {
+          trade: 1,
+          manufacture: 2,
+          power: 1,
+          production: { lmd: 100, pure_gold: 10, battle_records: 5, originium_shards: 0, orundum: 0 },
+        },
+        shifts: [{
+          index: 0,
+          duration_hours: 12,
+          manufacture_efficiency: 2,
+          power_efficiency: 1,
+          trade_efficiency: 1,
+          weighted_manufacture: 2,
+          weighted_power: 1,
+          weighted_trade: 1,
+        }],
+        rooms_by_shift: [[]],
+        maa_plan: { title: "manual", plans: [] },
+        maa_lossy_notes: [],
+        warnings: [],
+        effective_dorm_locks: [],
+        drone_accounting: { per_shift: [], total_battle_records_per_day: 0, total_lmd_per_day: 0, total_pure_gold_per_day: 0 },
+        elapsed_ms: 1,
+      }),
+    /maa_plan/,
+  );
+  assert.throws(() => assertValidMoodSimulateResponse({}), /input_version/);
 });

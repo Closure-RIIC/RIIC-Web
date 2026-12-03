@@ -41,8 +41,55 @@ export type SolverHttpClientOptions = {
   jobPollIntervalMs?: number;
 };
 
+export type ExpectedJobIdentity = {
+  clientJobKey: string;
+  taskId?: string;
+  attempt?: number;
+};
+
+export function parseClientJobKey(clientJobKey: string): { taskId: string; attempt: number } | null {
+  const match = /^task:([^:]+):attempt:(\d+)$/.exec(clientJobKey.trim());
+  if (!match) return null;
+  const attempt = Number(match[2]);
+  if (!Number.isSafeInteger(attempt) || attempt < 0) return null;
+  return { taskId: match[1]!, attempt };
+}
+
 function isObjectRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function hasValidJobIdentityFields(value: unknown): value is {
+  job_id: string;
+  client_job_key: string;
+  task_id: string;
+  attempt: number;
+  status: string;
+} {
+  return (
+    isObjectRecord(value)
+    && typeof value.job_id === "string"
+    && value.job_id.trim().length > 0
+    && typeof value.client_job_key === "string"
+    && value.client_job_key.trim().length > 0
+    && typeof value.task_id === "string"
+    && value.task_id.trim().length > 0
+    && typeof value.attempt === "number"
+    && Number.isSafeInteger(value.attempt)
+    && value.attempt >= 0
+    && typeof value.status === "string"
+  );
+}
+
+function matchesExpectedJobIdentity(
+  response: { job_id: string; client_job_key: string; task_id: string; attempt: number },
+  expected: { jobId?: string; clientJobKey: string; taskId?: string; attempt?: number },
+): boolean {
+  if (expected.jobId !== undefined && response.job_id !== expected.jobId) return false;
+  if (response.client_job_key !== expected.clientJobKey) return false;
+  if (expected.taskId !== undefined && response.task_id !== expected.taskId) return false;
+  if (expected.attempt !== undefined && response.attempt !== expected.attempt) return false;
+  return true;
 }
 
 function parseApiError(value: unknown): ApiErrorResponse | null {
@@ -255,6 +302,14 @@ export class SolverHttpClient {
       timeoutMs: options?.timeoutMs ?? 180_000,
       signal: options?.signal,
     });
+    if (!isObjectRecord(response)) {
+      throw new SolverHttpError({
+        message: "Solver backend /v1/solve response must be a JSON object.",
+        status: 502,
+        code: "INVALID_RESPONSE",
+        retryable: true,
+      });
+    }
     return {
       response,
       elapsedMs: Math.max(0, Math.round(performance.now() - startedAt)),
@@ -265,27 +320,65 @@ export class SolverHttpClient {
     request: JobSubmitRequest,
     options?: { timeoutMs?: number; signal?: AbortSignal },
   ): Promise<JobSubmitResponse> {
-    return this.requestJson<JobSubmitResponse>("POST", "/v1/jobs", {
+    const data = await this.requestJson<JobSubmitResponse>("POST", "/v1/jobs", {
       body: request,
       timeoutMs: options?.timeoutMs ?? 15_000,
       signal: options?.signal,
     });
+    if (!hasValidJobIdentityFields(data)) {
+      throw new SolverHttpError({
+        message: "Solver backend POST /v1/jobs response is missing job identity fields.",
+        status: 502,
+        code: "INVALID_RESPONSE",
+        retryable: true,
+      });
+    }
+    return data;
   }
 
   async getJob(
     jobId: string,
     options?: { timeoutMs?: number; signal?: AbortSignal },
   ): Promise<JobStatusResponse> {
-    return this.requestJson<JobStatusResponse>("GET", `/v1/jobs/${encodeURIComponent(jobId)}`, {
+    const data = await this.requestJson<JobStatusResponse>("GET", `/v1/jobs/${encodeURIComponent(jobId)}`, {
       timeoutMs: options?.timeoutMs ?? 10_000,
       signal: options?.signal,
     });
+    if (!hasValidJobIdentityFields(data)) {
+      throw new SolverHttpError({
+        message: "Solver backend GET /v1/jobs response is missing job identity fields.",
+        status: 502,
+        code: "INVALID_RESPONSE",
+        retryable: true,
+      });
+    }
+    return data;
   }
 
   async cancelJob(
     jobId: string,
-    options?: { timeoutMs?: number; signal?: AbortSignal },
+    options?: { timeoutMs?: number; signal?: AbortSignal; expectedIdentity?: ExpectedJobIdentity },
   ): Promise<JobStatusResponse | null> {
+    if (options?.expectedIdentity) {
+      let current: JobStatusResponse;
+      try {
+        current = await this.getJob(jobId, {
+          timeoutMs: Math.min(2_000, options.timeoutMs ?? 5_000),
+          signal: options.signal,
+        });
+      } catch (error) {
+        if (error instanceof SolverHttpError && (error.status === 404 || error.code === "JOB_NOT_FOUND")) {
+          return null;
+        }
+        throw error;
+      }
+      if (!matchesExpectedJobIdentity(current, { jobId, ...options.expectedIdentity })) {
+        return null;
+      }
+      if (current.status === "succeeded" || current.status === "failed" || current.status === "cancelled") {
+        return current;
+      }
+    }
     return this.requestJson<JobStatusResponse | null>("DELETE", `/v1/jobs/${encodeURIComponent(jobId)}`, {
       timeoutMs: options?.timeoutMs ?? 5_000,
       signal: options?.signal,
@@ -294,25 +387,138 @@ export class SolverHttpClient {
 
   async runJobAndWait(input: {
     clientJobKey: string;
+    expectedTaskId?: string;
+    expectedAttempt?: number;
     request: SolveRequest;
     timeoutMs?: number;
     pollIntervalMs?: number;
     signal?: AbortSignal;
     onSubmitted?: (job: JobSubmitResponse) => void | Promise<void>;
+    onIdentityMismatch?: (jobId: string) => void;
   }): Promise<{ job: JobStatusResponse; response: SolveResponse; elapsedMs: number }> {
     const totalTimeoutMs = Math.max(1, input.timeoutMs ?? 180_000);
     const pollIntervalMs = Math.max(10, input.pollIntervalMs ?? this.jobPollIntervalMs);
     const deadline = performance.now() + totalTimeoutMs;
-    const submitted = await this.submitJob(
-      { client_job_key: input.clientJobKey, request: input.request },
-      { timeoutMs: Math.min(15_000, totalTimeoutMs), signal: input.signal },
-    );
+    const parsedKey = parseClientJobKey(input.clientJobKey);
+    const expectedTaskId = input.expectedTaskId ?? parsedKey?.taskId;
+    const expectedAttempt = input.expectedAttempt ?? parsedKey?.attempt;
+
+    const reconcileAndCancelByKey = async () => {
+      try {
+        const reconciled = await this.submitJob(
+          { client_job_key: input.clientJobKey, request: input.request },
+          { timeoutMs: 2_000 },
+        );
+        if (!matchesExpectedJobIdentity(reconciled, {
+          clientJobKey: input.clientJobKey,
+          taskId: expectedTaskId,
+          attempt: expectedAttempt,
+        })) {
+          return;
+        }
+        if (reconciled.status === "queued" || reconciled.status === "running") {
+          await this.cancelJob(reconciled.job_id, {
+            timeoutMs: 2_000,
+            expectedIdentity: {
+              clientJobKey: input.clientJobKey,
+              taskId: reconciled.task_id,
+              attempt: reconciled.attempt,
+            },
+          }).catch(() => undefined);
+        }
+      } catch {
+        // Best-effort reconciliation when submit timed out/aborted mid-flight.
+      }
+    };
+
+    let submitted: JobSubmitResponse | null = null;
+    for (let submitAttempt = 0; submitAttempt < 2; submitAttempt += 1) {
+      const remainingBeforeSubmit = Math.floor(deadline - performance.now());
+      if (input.signal?.aborted) {
+        if (submitAttempt > 0) await reconcileAndCancelByKey();
+        throw new SolverHttpError({
+          message: "Solver job aborted.",
+          status: 499,
+          code: "ABORTED",
+          retryable: false,
+        });
+      }
+      if (remainingBeforeSubmit <= 0) {
+        if (submitAttempt > 0) await reconcileAndCancelByKey();
+        throw new SolverHttpError({
+          message: `Solver job timed out after ${totalTimeoutMs}ms.`,
+          status: 504,
+          code: "TIMEOUT",
+          retryable: true,
+        });
+      }
+      try {
+        submitted = await this.submitJob(
+          { client_job_key: input.clientJobKey, request: input.request },
+          { timeoutMs: Math.min(this.defaultTimeoutMs, 15_000, remainingBeforeSubmit), signal: input.signal },
+        );
+        break;
+      } catch (error) {
+        const isTimeoutOrTransient = error instanceof SolverHttpError
+          && (error.code === "TIMEOUT" || error.code === "BACKEND_UNAVAILABLE");
+        const isAborted = input.signal?.aborted || (error instanceof SolverHttpError && error.code === "ABORTED");
+        if (isAborted) {
+          await reconcileAndCancelByKey();
+          throw error;
+        }
+        if (isTimeoutOrTransient && submitAttempt === 0 && Math.floor(deadline - performance.now()) > 0) {
+          continue;
+        }
+        if (error instanceof SolverHttpError && error.code === "TIMEOUT") {
+          await reconcileAndCancelByKey();
+        }
+        throw error;
+      }
+    }
+
+    if (!submitted) {
+      throw new SolverHttpError({
+        message: "Solver job submission did not return a job handle.",
+        status: 502,
+        code: "INVALID_RESPONSE",
+        retryable: true,
+      });
+    }
+
+    if (!matchesExpectedJobIdentity(submitted, {
+      clientJobKey: input.clientJobKey,
+      taskId: expectedTaskId,
+      attempt: expectedAttempt,
+    })) {
+      throw new SolverHttpError({
+        message: `Solver job submission identity mismatch for ${input.clientJobKey}.`,
+        status: 502,
+        code: "JOB_IDENTITY_MISMATCH",
+        retryable: false,
+      });
+    }
+
+    const lockedIdentity = {
+      jobId: submitted.job_id,
+      clientJobKey: input.clientJobKey,
+      taskId: submitted.task_id,
+      attempt: submitted.attempt,
+    };
+    let identityMismatch = false;
     await input.onSubmitted?.(submitted);
 
     const cancelOnExit = async () => {
-      await this.cancelJob(submitted.job_id).catch(() => undefined);
+      if (identityMismatch) return;
+      await this.cancelJob(submitted.job_id, {
+        expectedIdentity: {
+          clientJobKey: lockedIdentity.clientJobKey,
+          taskId: lockedIdentity.taskId,
+          attempt: lockedIdentity.attempt,
+        },
+      }).catch(() => undefined);
     };
 
+    let consecutivePollErrors = 0;
     for (;;) {
       if (input.signal?.aborted) {
         await cancelOnExit();
@@ -340,15 +546,53 @@ export class SolverHttpClient {
           timeoutMs: Math.min(10_000, remainingMs),
           signal: input.signal,
         });
+        consecutivePollErrors = 0;
       } catch (error) {
-        if (input.signal?.aborted || (error instanceof SolverHttpError && (error.code === "ABORTED" || error.code === "TIMEOUT"))) {
-          await cancelOnExit();
+        if (error instanceof SolverHttpError && (error.status === 404 || error.code === "JOB_NOT_FOUND" || error.code === "JOB_IDENTITY_MISMATCH")) {
+          throw error;
         }
+        if (input.signal?.aborted || (error instanceof SolverHttpError && error.code === "ABORTED")) {
+          await cancelOnExit();
+          throw error;
+        }
+        const isTransientPollError = error instanceof SolverHttpError
+          && (error.code === "BACKEND_UNAVAILABLE" || error.code === "TIMEOUT" || error.status === 502 || error.status === 503);
+        if (isTransientPollError && consecutivePollErrors < 3 && Math.floor(deadline - performance.now()) > 0) {
+          consecutivePollErrors += 1;
+          const retrySleepMs = Math.min(pollIntervalMs, Math.max(0, Math.floor(deadline - performance.now())));
+          if (retrySleepMs > 0) {
+            try {
+              await sleepWithAbort(retrySleepMs, input.signal);
+            } catch (abortError) {
+              await cancelOnExit();
+              throw new SolverHttpError({
+                message: "Solver job aborted.",
+                status: 499,
+                code: "ABORTED",
+                retryable: false,
+                cause: abortError,
+              });
+            }
+          }
+          continue;
+        }
+        await cancelOnExit();
         throw error;
       }
 
+      if (!matchesExpectedJobIdentity(status, lockedIdentity)) {
+        identityMismatch = true;
+        input.onIdentityMismatch?.(submitted.job_id);
+        throw new SolverHttpError({
+          message: `Solver job poll identity mismatch for ${lockedIdentity.clientJobKey}.`,
+          status: 502,
+          code: "JOB_IDENTITY_MISMATCH",
+          retryable: false,
+        });
+      }
+
       if (status.status === "succeeded") {
-        if (!status.result) {
+        if (!isObjectRecord(status.result)) {
           throw new SolverHttpError({
             message: "Solver job succeeded without a result payload.",
             status: 502,
@@ -395,22 +639,40 @@ export class SolverHttpClient {
     request: ManualEvaluateRequest,
     options?: { timeoutMs?: number; signal?: AbortSignal },
   ): Promise<ManualEvaluateResponse> {
-    return this.requestJson<ManualEvaluateResponse>("POST", "/v1/manual/evaluate", {
+    const data = await this.requestJson<ManualEvaluateResponse>("POST", "/v1/manual/evaluate", {
       body: request,
       timeoutMs: options?.timeoutMs ?? 30_000,
       signal: options?.signal,
     });
+    if (!isObjectRecord(data)) {
+      throw new SolverHttpError({
+        message: "Solver backend /v1/manual/evaluate response must be a JSON object.",
+        status: 502,
+        code: "INVALID_RESPONSE",
+        retryable: true,
+      });
+    }
+    return data;
   }
 
   async simulateMood(
     request: MoodSimulateRequest,
     options?: { timeoutMs?: number; signal?: AbortSignal },
   ): Promise<MoodSimulateResponse> {
-    return this.requestJson<MoodSimulateResponse>("POST", "/v1/mood/simulate", {
+    const data = await this.requestJson<MoodSimulateResponse>("POST", "/v1/mood/simulate", {
       body: request,
       timeoutMs: options?.timeoutMs ?? 30_000,
       signal: options?.signal,
     });
+    if (!isObjectRecord(data)) {
+      throw new SolverHttpError({
+        message: "Solver backend /v1/mood/simulate response must be a JSON object.",
+        status: 502,
+        code: "INVALID_RESPONSE",
+        retryable: true,
+      });
+    }
+    return data;
   }
 }
 

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import type { BaseBlueprint, OperBoxEntry } from "@riic/arknights-domain/types";
+import { encodeRotationKey } from "../../arknights-domain/src/rotation-settings.ts";
 import { stablePlanCacheHmac, type StablePlanCacheKeyInput } from "./plan-cache-key.ts";
 import { normalizeSolverOperbox } from "./plan-solver-input.ts";
 
@@ -47,13 +48,28 @@ test("every solver or planning input dimension invalidates the shared cache key"
   ];
   for (const variant of variants) assert.notEqual(stablePlanCacheHmac(key, variant), original);
 
-  const autoBare = stablePlanCacheHmac(key, { ...base, rotation: "auto" });
-  const auto24 = stablePlanCacheHmac(key, { ...base, rotation: { topology: "auto", shift_hours: [24, 24] } });
-  const auto168 = stablePlanCacheHmac(key, { ...base, rotation: { topology: "auto", shift_hours: [16, 8] } });
-  const mainBackup24 = stablePlanCacheHmac(key, { ...base, rotation: "main_backup_24_24" });
-  assert.notEqual(autoBare, auto168);
-  assert.notEqual(auto24, mainBackup24);
-  assert.notEqual(auto168, mainBackup24);
+  const rotationWireSpecs = [
+    encodeRotationKey("auto"),
+    encodeRotationKey({ topology: "auto", shift_hours: [24, 24] }),
+    encodeRotationKey({ topology: "auto", shift_hours: [16, 8] }),
+    encodeRotationKey("main_backup_24_24"),
+  ] as const;
+  assert.deepEqual(rotationWireSpecs, ["auto", "auto_24_24", "auto_16_8", "main_backup_24_24"]);
+
+  const matrixHmacs = new Set<string>();
+  for (const wireRotation of rotationWireSpecs) {
+    for (const supportCombinationsEnable of [false, true]) {
+      for (const dataFingerprint of ["fp-v1", "fp-v2"]) {
+        matrixHmacs.add(stablePlanCacheHmac(key, {
+          ...base,
+          rotation: wireRotation,
+          supportCombinationsEnable,
+          dataFingerprint,
+        }));
+      }
+    }
+  }
+  assert.equal(matrixHmacs.size, 16);
 });
 
 test("solver-effective input removes unowned, duplicate, and unsupported Amiya variants deterministically", () => {

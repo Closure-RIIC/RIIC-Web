@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { register } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -13,7 +13,10 @@ import type { BaseBlueprint, OperBoxEntry, PublicPlanData } from "@riic/arknight
 
 register("../../../../scripts/ts-path-loader.mjs", import.meta.url);
 
-const pgDatabaseUrl = (process.env.AUTH_INTEGRATION_DATABASE_URL ?? process.env.DATABASE_URL)?.trim();
+const pgDatabaseUrl = process.env.AUTH_INTEGRATION_DATABASE_URL?.trim();
+if (pgDatabaseUrl && !/(?:test|integration)/i.test(new URL(pgDatabaseUrl).pathname)) {
+  throw new Error("AUTH_INTEGRATION_DATABASE_URL must point to a dedicated test/integration database.");
+}
 const pgTempStorage = pgDatabaseUrl ? await mkdtemp(path.join(tmpdir(), "arkinfra-plan-task-pg-test-")) : null;
 
 const originalEnv = {
@@ -72,9 +75,12 @@ const {
 } = planTaskModule;
 
 const { getDatabasePool } = await import("@riic/platform-server/db");
-const { resolvePlanCache } = await import("@riic/platform-server/plan-cache");
+const { releasePlanCacheLease, resolvePlanCache } = await import("@riic/platform-server/plan-cache");
+const { executePlanTask, waitForPlanExecutionUpdates } = await import("../../../../scripts/plan-worker-runtime.mts");
 const {
+  promoteStagedPlanArtifact,
   resumePendingPlanArtifactFinalizations,
+  savePlanFailureArtifact,
   waitForPlanArtifactFinalizers,
 } = await import("@riic/platform-server/infra");
 
@@ -159,7 +165,7 @@ const sampleOperbox = [
 ] as OperBoxEntry[];
 
 const dummySolver = {
-  protocol_version: 8,
+  protocol_version: 1,
   plan_schema_version: 7,
   plan_contract_sha256: null,
   solver_executable_sha256: "e".repeat(64),
@@ -354,7 +360,7 @@ test("task notifications reconnect when the socket fails while LISTEN is pending
 
 test(
   "PG behavior: lease loss by A -> B completes -> late publish by A is rejected across task, run, cache, and notify",
-  { skip: !pgDatabaseUrl ? "DATABASE_URL / AUTH_INTEGRATION_DATABASE_URL not set" : false },
+  { skip: !pgDatabaseUrl ? "AUTH_INTEGRATION_DATABASE_URL not set" : false },
   async () => {
     const pool = getDatabasePool();
     const [userId] = await seedTestUsers(1, "lease-fence");
@@ -374,9 +380,9 @@ test(
       assert.equal("leaseOwner" in publicView, false);
       assert.equal("requestIpHmac" in publicView, false);
 
-      // Hold the admission advisory lock on another transaction and confirm claim does NOT block on it.
+      // Hold the admission advisory lock on another transaction and confirm pending claim does NOT block on it.
       await lockClient.query("BEGIN");
-      await lockClient.query("SELECT pg_advisory_xact_lock(hashtextextended('plan-task-admission-v1', 0))");
+      await lockClient.query("SELECT pg_advisory_xact_lock(hashtext('plan-task-admission-v1'))");
 
       const workerA = `worker-A-${randomUUID()}`;
       const claimedA = await Promise.race([
@@ -577,7 +583,7 @@ test(
 
 test(
   "PG behavior: winner post-commit staged artifact recovers via resumePendingPlanArtifactFinalizations while uncommitted orphan is discarded",
-  { skip: !pgDatabaseUrl ? "DATABASE_URL / AUTH_INTEGRATION_DATABASE_URL not set" : false },
+  { skip: !pgDatabaseUrl ? "AUTH_INTEGRATION_DATABASE_URL not set" : false },
   async () => {
     const pool = getDatabasePool();
     const winnerId = randomUUID();
@@ -648,7 +654,7 @@ test(
 
 test(
   "PG behavior: cleanupExpiredPlanTasks never deletes or fails an active-lease running task even after TTL expires",
-  { skip: !pgDatabaseUrl ? "DATABASE_URL / AUTH_INTEGRATION_DATABASE_URL not set" : false },
+  { skip: !pgDatabaseUrl ? "AUTH_INTEGRATION_DATABASE_URL not set" : false },
   async () => {
     const pool = getDatabasePool();
     const [activeUserId, expiredPendingUserId] = await seedTestUsers(2, "ttl-lease");
@@ -713,7 +719,7 @@ test(
 
 test(
   "PG behavior: >=50 concurrent submissions burst, unique active per user enforcement, multi-worker heartbeat aggregation, and cancel semantics",
-  { skip: !pgDatabaseUrl ? "DATABASE_URL / AUTH_INTEGRATION_DATABASE_URL not set" : false },
+  { skip: !pgDatabaseUrl ? "AUTH_INTEGRATION_DATABASE_URL not set" : false },
   async () => {
     const burstCount = 55;
     const userIds = await seedTestUsers(burstCount, "burst");
@@ -777,6 +783,394 @@ test(
       assert.ok(eta !== null && eta > 0);
     } finally {
       await cleanupTestArtifacts({ userIds, workerIds: [worker1, worker2] });
+    }
+  },
+);
+
+test(
+  "PG behavior: buffered task promotion blocks on hashtext('plan-task-admission-v1') and promotes once released",
+  { skip: !pgDatabaseUrl ? "AUTH_INTEGRATION_DATABASE_URL not set" : false },
+  async () => {
+    const pool = getDatabasePool();
+    const [pendingUserId, bufferedUserId] = await seedTestUsers(2, "buffer-promo");
+    const lockClient = await pool.connect();
+
+    try {
+      const pendingTask = await createPlanTask(makeCreateTaskInput(pendingUserId, "198.51.100.43", "buffer-pending"));
+      const bufferedTask = await createPlanTask(makeCreateTaskInput(bufferedUserId, "198.51.100.44", "buffer-queued"));
+      await pool.query(`UPDATE app.plan_task SET status = 'buffered' WHERE id = $1`, [bufferedTask.id]);
+
+      await lockClient.query("BEGIN");
+      await lockClient.query("SELECT pg_advisory_xact_lock(hashtext('plan-task-admission-v1'))");
+
+      let settledWhileLocked = false;
+      const promoPromise = claimNextPlanTask(`worker-promo-${randomUUID()}`).finally(() => {
+        settledWhileLocked = true;
+      });
+      await delay(120);
+      assert.equal(settledWhileLocked, false, "buffered promotion must wait for admission advisory lock");
+
+      await lockClient.query("ROLLBACK");
+      const claimed = await promoPromise;
+      assert.equal(claimed?.id, pendingTask.id);
+
+      const row = await pool.query<{ status: string }>(
+        `SELECT status FROM app.plan_task WHERE id = $1`,
+        [bufferedTask.id],
+      );
+      assert.equal(row.rows[0]?.status, "pending");
+    } finally {
+      await lockClient.query("ROLLBACK").catch(() => undefined);
+      lockClient.release();
+      await cleanupTestArtifacts({ userIds: [pendingUserId, bufferedUserId] });
+    }
+  },
+);
+
+test(
+  "PG behavior: FOR UPDATE + clock_timestamp() barrier blocks renewPlanTaskLease and finalizePlanTaskAttempt when lease expires mid-wait",
+  { skip: !pgDatabaseUrl ? "AUTH_INTEGRATION_DATABASE_URL not set" : false },
+  async () => {
+    const pool = getDatabasePool();
+    const [userId] = await seedTestUsers(1, "clock-barrier");
+    const lockClient = await pool.connect();
+    const diagnosticId = randomUUID();
+
+    try {
+      const created = await createPlanTask(makeCreateTaskInput(userId, "198.51.100.51", "clock-barrier"));
+      const workerId = `worker-clock-${randomUUID()}`;
+      const claimed = await claimNextPlanTask(workerId, { leaseTtlMs: 1_000 });
+      assert.equal(claimed?.id, created.id);
+
+      await pool.query(
+        `UPDATE app.plan_task SET lease_expires_at = clock_timestamp() + interval '250 milliseconds' WHERE id = $1`,
+        [created.id],
+      );
+
+      // Hold row lock across the exact expiry instant while renew + finalize start inside tx when now() < lease_expires_at.
+      await lockClient.query("BEGIN");
+      await lockClient.query(`SELECT id FROM app.plan_task WHERE id = $1 FOR UPDATE`, [created.id]);
+
+      const renewPromise = renewPlanTaskLease({ id: created.id, leaseOwner: workerId, attempts: 1, leaseTtlMs: 5_000 });
+      const finalizePromise = finalizePlanTaskAttempt({
+        taskId: created.id,
+        leaseOwner: workerId,
+        attempts: 1,
+        outcome: { status: "done", result: makePublicPlanResult(diagnosticId, "clock-barrier") },
+      });
+
+      await delay(400);
+      await lockClient.query("ROLLBACK");
+
+      const [renewResult, finalizeResult] = await Promise.all([renewPromise, finalizePromise]);
+      assert.equal(renewResult.renewed, false);
+      assert.equal(finalizeResult.committed, false);
+    } finally {
+      await lockClient.query("ROLLBACK").catch(() => undefined);
+      lockClient.release();
+      await cleanupTestArtifacts({ userIds: [userId], diagnosticIds: [diagnosticId] });
+    }
+  },
+);
+
+test(
+  "PG behavior: slow resolvePlanCache (>1 lease TTL) stays renewed with attempts===1, and lease-loss aborts cache wait",
+  { skip: !pgDatabaseUrl ? "AUTH_INTEGRATION_DATABASE_URL not set" : false },
+  async () => {
+    const pool = getDatabasePool();
+    const [userId, abortUserId] = await seedTestUsers(2, "cache-wait-renew");
+    const sourceName = `cache-wait-${randomUUID()}`;
+    let cacheKeyHmac: string | null = null;
+    const holderStartedAt = Date.now();
+
+    try {
+      const savedContext = {
+        presetLabel: "243",
+        layout: sampleLayout,
+        rotationProfile: "abc_12_6_6" as const,
+        fiammettaEnabled: false,
+      };
+      const holderLease = await resolvePlanCache({
+        layout: sampleLayout,
+        operbox: sampleOperbox,
+        sourceType: "maa",
+        sourceName,
+        rotation: "abc_12_6_6",
+        fiammettaEnable: false,
+        supportCombinationsEnable: false,
+        solver: dummySolver,
+      });
+      assert.equal(holderLease.kind, "lease");
+      cacheKeyHmac = holderLease.keyHmac;
+
+      const task = await createPlanTask(makeCreateTaskInput(userId, "198.51.100.61", sourceName));
+      const workerId = `worker-wait-${randomUUID()}`;
+      const claimed = await claimNextPlanTask(workerId, { leaseTtlMs: 1_000 });
+      assert.ok(claimed);
+      assert.equal(claimed.attempts, 1);
+
+      // Release holder lease after 1.3s (> 1 full 1.0s task lease TTL). Worker must stay renewed and succeed on attempt 1!
+      const releaseTimer = delay(1_300).then(async () => {
+        await releasePlanCacheLease(holderLease);
+      });
+
+      const runId = randomUUID();
+      await executePlanTask(claimed, 0, {
+        leaseRenewIntervalMs: 200,
+        getCacheSolverIdentity: async () => dummySolver,
+        resolveCache: async (input) => resolvePlanCache(input),
+        markExecutionStarted: async (id, source, lease) => markPlanTaskExecutionStarted(id, source, lease),
+        markSolverFinished: async (id, timing, lease) => markPlanTaskSolverFinished(id, timing, lease),
+        toPublicPlanData: () => makePublicPlanResult(runId, "cache-wait-ok"),
+        normalizePersisted: (value) => value as PublicPlanData,
+        resolveCalculationContext: () => savedContext,
+        publicResultSha256: () => "b".repeat(64),
+        finalizeAttempt: async (input) => finalizePlanTaskAttempt(input),
+        renewLease: async (input) => renewPlanTaskLease({ ...input, leaseTtlMs: 1_000 }),
+        cancelBackendJob: async () => undefined,
+        runPlan: async () => ({
+          success: true,
+          runId,
+          durationMs: 25,
+          solverDurationMs: 20,
+          result: makePublicPlanResult(runId, "cache-wait-ok"),
+          solver: dummySolver,
+        }),
+        saveFailureArtifact: async (input) => savePlanFailureArtifact(input),
+        promoteStagedArtifact: async (r) => promoteStagedPlanArtifact(r),
+        discardStagedArtifact: async () => undefined,
+        enqueueArtifact: () => true,
+        describeArtifact: async () => null,
+        releaseCacheLease: async (lease) => releasePlanCacheLease(lease),
+      });
+      await releaseTimer;
+      await waitForPlanExecutionUpdates(1_000);
+      assert.ok(Date.now() - holderStartedAt >= 1_200);
+
+      const doneRow = await pool.query<{ status: string; attempts: number }>(
+        `SELECT status, attempts FROM app.plan_task WHERE id = $1`,
+        [task.id],
+      );
+      assert.equal(doneRow.rows[0]?.status, "done");
+      assert.equal(doneRow.rows[0]?.attempts, 1);
+
+      // Now verify lease-loss aborts resolvePlanCache wait cleanly without throwing unhandled errors or running solver.
+      const holder2 = await resolvePlanCache({
+        layout: sampleLayout,
+        operbox: sampleOperbox,
+        sourceType: "maa",
+        sourceName: `${sourceName}-abort`,
+        rotation: "abc_12_6_6",
+        fiammettaEnable: false,
+        supportCombinationsEnable: false,
+        solver: dummySolver,
+      });
+      assert.equal(holder2.kind, "lease");
+      const taskAbort = await createPlanTask(makeCreateTaskInput(abortUserId, "198.51.100.62", `${sourceName}-abort`));
+      const claimedAbort = await claimNextPlanTask(`worker-abort-${randomUUID()}`, { leaseTtlMs: 1_000 });
+      assert.ok(claimedAbort);
+      let solverInvoked = false;
+      const execPromise = executePlanTask(claimedAbort, 0, {
+        leaseRenewIntervalMs: 50,
+        getCacheSolverIdentity: async () => dummySolver,
+        resolveCache: async (input) => resolvePlanCache(input),
+        markExecutionStarted: async (id, source, lease) => markPlanTaskExecutionStarted(id, source, lease),
+        markSolverFinished: async (id, timing, lease) => markPlanTaskSolverFinished(id, timing, lease),
+        toPublicPlanData: () => makePublicPlanResult(runId, "cache-wait-ok"),
+        normalizePersisted: (value) => value as PublicPlanData,
+        resolveCalculationContext: () => savedContext,
+        publicResultSha256: () => "c".repeat(64),
+        finalizeAttempt: async (input) => finalizePlanTaskAttempt(input),
+        renewLease: async () => ({ renewed: false, leaseExpiresAt: null }),
+        cancelBackendJob: async () => undefined,
+        runPlan: async () => {
+          solverInvoked = true;
+          throw new Error("should not run");
+        },
+        saveFailureArtifact: async (input) => savePlanFailureArtifact(input),
+        promoteStagedArtifact: async () => true,
+        discardStagedArtifact: async () => undefined,
+        enqueueArtifact: () => true,
+        describeArtifact: async () => null,
+        releaseCacheLease: async (lease) => releasePlanCacheLease(lease),
+      });
+      assert.equal(await execPromise, null);
+      assert.equal(solverInvoked, false);
+      const stillRunning = await pool.query<{ attempts: number }>(
+        `SELECT attempts FROM app.plan_task WHERE id = $1`,
+        [taskAbort.id],
+      );
+      assert.equal(stillRunning.rows[0]?.attempts, 1);
+      await releasePlanCacheLease(holder2);
+      await cleanupTestArtifacts({ diagnosticIds: [runId], cacheKeys: [holder2.keyHmac] });
+    } finally {
+      await cleanupTestArtifacts({
+        userIds: [userId, abortUserId],
+        cacheKeys: cacheKeyHmac ? [cacheKeyHmac] : [],
+      });
+    }
+  },
+);
+
+test(
+  "PG behavior: concurrent plan_cache eviction during finalizePlanTaskAttempt still commits done, plan_run, and pg_notify",
+  { skip: !pgDatabaseUrl ? "AUTH_INTEGRATION_DATABASE_URL not set" : false },
+  async () => {
+    const pool = getDatabasePool();
+    const [userId] = await seedTestUsers(1, "cache-fk-evict");
+    const sourceName = `cache-evict-${randomUUID()}`;
+    const diagnosticId = randomUUID();
+    const listenerClient = await pool.connect();
+    const notifyPayloads: string[] = [];
+    listenerClient.on("notification", (msg) => {
+      if (msg.channel === "plan_task_available" && msg.payload) notifyPayloads.push(msg.payload);
+    });
+
+    try {
+      await listenerClient.query("LISTEN plan_task_available");
+      const created = await createPlanTask(makeCreateTaskInput(userId, "198.51.100.71", sourceName));
+      const workerId = `worker-evict-${randomUUID()}`;
+      const claimed = await claimNextPlanTask(workerId);
+      assert.ok(claimed);
+
+      const lease = await resolvePlanCache({
+        layout: sampleLayout,
+        operbox: sampleOperbox,
+        sourceType: "maa",
+        sourceName,
+        rotation: "abc_12_6_6",
+        fiammettaEnable: false,
+        supportCombinationsEnable: false,
+        solver: dummySolver,
+      });
+      assert.equal(lease.kind, "lease");
+
+      // Concurrently delete plan_cache row before finalizePlanTaskAttempt runs!
+      await pool.query(`DELETE FROM app.plan_cache WHERE key_hmac = $1`, [lease.keyHmac]);
+
+      const result = makePublicPlanResult(diagnosticId, "fk-safe");
+      const commit = await finalizePlanTaskAttempt({
+        taskId: created.id,
+        leaseOwner: workerId,
+        attempts: 1,
+        outcome: { status: "done", result },
+        runRecord: {
+          diagnosticId,
+          userId,
+          dataOwnerTag: null,
+          sourceType: "maa",
+          status: "success",
+          layoutTemplate: "243",
+          roomCount: 1,
+          operatorCount: 1,
+          rotation: "abc_12_6_6",
+          fiammettaEnable: false,
+          durationMs: 25,
+          executionSource: "solver",
+          solverDurationMs: 20,
+          workerDurationMs: 25,
+          errorCode: null,
+          solver: dummySolver,
+          artifact: null,
+          artifactStatus: "none",
+          calculationContext: {
+            presetLabel: "243",
+            layout: sampleLayout,
+            rotationProfile: "abc_12_6_6",
+            fiammettaEnabled: false,
+          },
+          publicResultSha256: "d".repeat(64),
+          operboxContentHmac: "e".repeat(64),
+          operboxHmacKeyVersion: "v1",
+        },
+        cacheAction: {
+          kind: "lease",
+          lease,
+          diagnosticId,
+          cacheReferenceUserId: userId,
+          result,
+          fallbackUsed: false,
+        },
+      });
+      assert.deepEqual(commit, { committed: true, runStored: true, referenceStored: false });
+
+      const taskRow = await pool.query<{ status: string }>(`SELECT status FROM app.plan_task WHERE id = $1`, [created.id]);
+      const runRow = await pool.query<{ status: string }>(`SELECT status FROM app.plan_run WHERE diagnostic_id = $1`, [diagnosticId]);
+      assert.equal(taskRow.rows[0]?.status, "done");
+      assert.equal(runRow.rows[0]?.status, "success");
+      await delay(50);
+      assert.ok(notifyPayloads.includes(created.id));
+    } finally {
+      await listenerClient.query("UNLISTEN plan_task_available").catch(() => undefined);
+      listenerClient.release();
+      await cleanupTestArtifacts({ userIds: [userId], diagnosticIds: [diagnosticId] });
+    }
+  },
+);
+
+test(
+  "PG behavior: default-grace preserves fresh uncommitted staged runs, removes stale orphans, and handles concurrent ENOENT promotion",
+  { skip: !pgDatabaseUrl ? "AUTH_INTEGRATION_DATABASE_URL not set" : false },
+  async () => {
+    const pool = getDatabasePool();
+    const winner1 = randomUUID();
+    const winner2 = randomUUID();
+    const freshOrphan = randomUUID();
+    const staleOrphan = randomUUID();
+    const runsRoot = process.env.BETA_CLI_RUN_DIR!;
+    const dirs = {
+      winner1: path.join(runsRoot, `2026-12-03T00-00-00-000Z_${winner1}`),
+      winner2: path.join(runsRoot, `2026-12-03T00-00-00-000Z_${winner2}`),
+      freshOrphan: path.join(runsRoot, `2026-12-03T00-00-00-000Z_${freshOrphan}`),
+      staleOrphan: path.join(runsRoot, `2026-12-03T00-00-00-000Z_${staleOrphan}`),
+    };
+
+    try {
+      for (const id of [winner1, winner2]) {
+        await pool.query(
+          `INSERT INTO app.plan_run
+            (diagnostic_id, source_type, status, layout_template, room_count, operator_count, rotation, fiammetta_enable, artifact_status, created_at, expires_at)
+           VALUES ($1, 'maa', 'success', '243', 1, 1, 'abc_12_6_6', false, 'pending', now(), now() + interval '1 day')`,
+          [id],
+        );
+      }
+
+      for (const [key, dir] of Object.entries(dirs)) {
+        await mkdir(dir, { recursive: true });
+        const id = key === "winner1" ? winner1 : key === "winner2" ? winner2 : key === "freshOrphan" ? freshOrphan : staleOrphan;
+        const stagedPath = path.join(dir, "run-envelope.staged.json");
+        await writeFile(stagedPath, JSON.stringify({
+          version: "plan-run-envelope-v1",
+          diagnosticId: id,
+          dataOwnerTag: null,
+          result: { success: true, runId: id, startedAt: new Date().toISOString(), durationMs: 10, solverDurationMs: 8 },
+        }));
+      }
+      const oneHourAgo = new Date(Date.now() - 3_600_000);
+      await utimes(path.join(dirs.staleOrphan, "run-envelope.staged.json"), oneHourAgo, oneHourAgo);
+
+      // Run two default-grace recoveries concurrently to exercise ENOENT tolerance during parallel promote/prune.
+      await Promise.all([
+        resumePendingPlanArtifactFinalizations(),
+        resumePendingPlanArtifactFinalizations(),
+      ]);
+      assert.equal(await waitForPlanArtifactFinalizers(5_000), true);
+
+      const rows = await pool.query<{ diagnostic_id: string; artifact_status: string }>(
+        `SELECT diagnostic_id, artifact_status FROM app.plan_run WHERE diagnostic_id IN ($1, $2)`,
+        [winner1, winner2],
+      );
+      assert.equal(rows.rows.length, 2);
+      assert.ok(rows.rows.every((r) => r.artifact_status === "complete"));
+
+      // Fresh uncommitted staged run stays intact within default grace; stale >grace orphan is pruned.
+      await assert.doesNotReject(() => stat(dirs.freshOrphan));
+      await assert.rejects(() => stat(dirs.staleOrphan));
+    } finally {
+      for (const dir of Object.values(dirs)) {
+        await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+      }
+      await cleanupTestArtifacts({ diagnosticIds: [winner1, winner2, freshOrphan, staleOrphan] });
     }
   },
 );

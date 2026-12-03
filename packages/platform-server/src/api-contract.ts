@@ -77,6 +77,7 @@ export class PublicApiError extends Error {
     code: AppErrorCode,
     options: {
       message?: string;
+      status?: number;
       fieldErrors?: ApiFieldError[];
       retryAfter?: number;
       retryable?: boolean;
@@ -87,7 +88,7 @@ export class PublicApiError extends Error {
     super(options.message ?? definition.message, { cause: options.cause });
     this.name = "PublicApiError";
     this.code = code;
-    this.status = definition.status;
+    this.status = options.status ?? definition.status;
     this.retryable = options.retryable ?? definition.retryable;
     this.fieldErrors = options.fieldErrors;
     this.retryAfter = options.retryAfter;

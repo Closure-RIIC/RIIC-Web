@@ -1,6 +1,17 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { register } from "node:module";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import process from "node:process";
 import test from "node:test";
+import { pathToFileURL } from "node:url";
+import { promisify } from "node:util";
+
+import type { BaseBlueprint, OperBoxEntry } from "@riic/arknights-domain/types";
 
 import {
   __resetRequestGuardsForTests,
@@ -568,102 +579,451 @@ test("plan start windows limit accounts and shared IPs without charging rejected
   }
 });
 
-test("trusted anonymous samples receive bounded admission after a cache miss", async () => {
-  const source = await readFile(new URL("../../../apps/arknights/src/app/api/plan/route.ts", import.meta.url), "utf8");
-  const sampleBranch = source.indexOf('=== "trusted-sample"');
-  const authenticatedBranch = source.indexOf("} else {", sampleBranch);
-  const optionalSession = source.indexOf("await readWebsiteSession(request).catch(() => null)", sampleBranch);
-  const sampleUserId = source.indexOf("websiteUserId = optionalSession.user.id", optionalSession);
-  const sampleAccountClass = source.indexOf("websiteAccountClass = planAccountAdmissionClass(optionalSession.user)", optionalSession);
-  const anonymousGuard = source.indexOf('if (accessMode !== "trusted-sample" || includeDebug)');
-  const anonymousAdmission = source.indexOf("release = acquireAnonymousSamplePlanSlot({ ip })");
-  const admission = source.indexOf("release = acquirePlanSlot({ ip, accountId: websiteUserId, accountClass: websiteAccountClass })");
-  const anonymousSampleReference = 'const cacheReferenceUserId = sourceType === "sample" ? null : websiteUserId';
-  assert.equal(optionalSession > sampleBranch, true);
-  assert.equal(optionalSession < authenticatedBranch, true);
-  assert.equal(sampleUserId > optionalSession && sampleUserId < authenticatedBranch, true);
-  assert.equal(sampleAccountClass > optionalSession && sampleAccountClass < authenticatedBranch, true);
-  assert.equal(source.includes(anonymousSampleReference), true);
-  assert.equal(source.match(/userId: cacheReferenceUserId/g)?.length, 2);
-  assert.equal(anonymousGuard > source.indexOf("await resolvePlanCache"), true);
-  assert.equal(anonymousGuard < anonymousAdmission, true);
-  assert.equal(anonymousAdmission < admission, true);
-  assert.equal(admission > source.indexOf("await readJsonBody"), true);
-  assert.equal(admission > source.indexOf("await resolvePlanCache"), true);
-  assert.equal(admission < source.indexOf("runResult = await runPlan"), true);
+const execFileAsync = promisify(execFile);
+
+let workerRuntimeModulesPromise: Promise<{
+  tempDir: string;
+  workerRuntime: typeof import("../../../scripts/plan-worker-runtime.mts");
+  prevEnv: Record<string, string | undefined>;
+}> | null = null;
+
+function loadWorkerRuntime() {
+  if (workerRuntimeModulesPromise) return workerRuntimeModulesPromise;
+  workerRuntimeModulesPromise = (async () => {
+    const tempDir = await mkdtemp(path.join(tmpdir(), "arkinfra-api-contract-"));
+    const prevEnv = {
+      BETA_STORAGE_DIR: process.env.BETA_STORAGE_DIR,
+      BETA_CLI_RUN_DIR: process.env.BETA_CLI_RUN_DIR,
+    };
+    process.env.BETA_STORAGE_DIR = tempDir;
+    process.env.BETA_CLI_RUN_DIR = path.join(tempDir, "cli-runs");
+    register("../../../scripts/ts-path-loader.mjs", import.meta.url);
+    const workerRuntime = await import("../../../scripts/plan-worker-runtime.mts");
+    return { tempDir, workerRuntime, prevEnv };
+  })();
+  return workerRuntimeModulesPromise;
+}
+
+test.after(async () => {
+  const loaded = workerRuntimeModulesPromise ? await workerRuntimeModulesPromise.catch(() => null) : null;
+  if (loaded) {
+    process.env.BETA_STORAGE_DIR = loaded.prevEnv.BETA_STORAGE_DIR;
+    process.env.BETA_CLI_RUN_DIR = loaded.prevEnv.BETA_CLI_RUN_DIR;
+    await rm(loaded.tempDir, { recursive: true, force: true }).catch(() => undefined);
+  }
+  const state = globalThis as typeof globalThis & { __aicPool?: { end: () => Promise<void> }; __aicDb?: unknown };
+  if (state.__aicPool) {
+    await state.__aicPool.end().catch(() => undefined);
+    state.__aicPool = undefined;
+    state.__aicDb = undefined;
+  }
 });
 
-test("task queue keeps anonymous samples cache-only and applies persistent authenticated admission", async () => {
-  const source = await readFile(new URL("../../../apps/arknights/src/app/api/tasks/route.ts", import.meta.url), "utf8");
-  const cacheResolution = source.indexOf("await lookupPlanCache");
-  const anonymousGuard = source.indexOf("if (!session?.user?.id)");
-  const taskCreation = source.indexOf("await createPlanTask");
-  assert.equal(cacheResolution > 0, true);
-  assert.equal(anonymousGuard > cacheResolution, true);
-  assert.equal(taskCreation > anonymousGuard, true);
-  assert.equal(source.includes("accountClass: planAccountAdmissionClass(session.user)"), true);
-  assert.equal(source.includes("requestIpHmac: planTaskIpHmac(ip, planCacheHmacKey())"), true);
-  assert.equal(source.includes("cacheReferenceUserId = sourceType === \"sample\" ? null : userId"), true);
-});
-
-test("task queue keeps only the trusted sample on the bounded synchronous endpoint", async () => {
-  const source = await readFile(new URL("../../../apps/arknights/src/app/api/plan/route.ts", import.meta.url), "utf8");
-  const originGuard = source.indexOf("assertSameOrigin(request)");
-  const accessMode = source.indexOf("const accessMode = planAccessMode");
-  const queueGuard = source.indexOf('if (taskQueueEnabled && accessMode !== "trusted-sample")');
-  const solverCall = source.indexOf("runResult = await runPlan");
-  assert.equal(source.includes('throw new PublicApiError("AIC-PLAN-3001")'), true);
-  assert.equal(queueGuard > originGuard, true);
-  assert.equal(queueGuard > accessMode, true);
-  assert.equal(queueGuard < solverCall, true);
-});
-
-test("worker finalization records saved-plan bindings and cache ownership atomically before artifact promotion", async () => {
-  const [workerSource, taskSource] = await Promise.all([
-    readFile(new URL("../../../scripts/plan-worker-runtime.mts", import.meta.url), "utf8"),
-    readFile(new URL("../../../apps/arknights/src/server/plan-task.ts", import.meta.url), "utf8"),
+async function loadContractSample(): Promise<{ layout: BaseBlueprint; operbox: OperBoxEntry[] }> {
+  const [layoutRaw, operboxRaw] = await Promise.all([
+    readFile(new URL("../../arknights-domain/src/layouts/243.json", import.meta.url), "utf8"),
+    readFile(new URL("../../../fixtures/operbox_full_e2.json", import.meta.url), "utf8"),
   ]);
-  const cacheHitFinalize = workerSource.indexOf("await dependencies.finalizeAttempt");
-  const deferredRun = workerSource.indexOf("deferArtifacts: true");
-  const solverFinalize = workerSource.indexOf("await dependencies.finalizeAttempt", deferredRun);
-  const artifactPromote = workerSource.indexOf("await dependencies.promoteStagedArtifact", solverFinalize);
-  const artifactPublication = workerSource.indexOf("dependencies.enqueueArtifact", artifactPromote);
-  assert.equal(workerSource.includes("calculationContext: savedPlanContext"), true);
-  assert.equal(workerSource.includes("publicResultSha256"), true);
-  assert.equal(workerSource.includes("operboxContentHmac"), true);
-  assert.equal(cacheHitFinalize > 0, true);
-  assert.equal(deferredRun > 0, true);
-  assert.equal(solverFinalize > deferredRun, true);
-  assert.equal(artifactPromote > solverFinalize, true);
-  assert.equal(artifactPublication > artifactPromote, true);
+  const layout = JSON.parse(layoutRaw) as BaseBlueprint;
+  const parsed = JSON.parse(operboxRaw) as { operbox?: OperBoxEntry[] } | OperBoxEntry[];
+  const operbox = Array.isArray(parsed) ? parsed : (parsed.operbox ?? []);
+  return { layout, operbox };
+}
 
-  const txFence = taskSource.indexOf("eq(planTask.leaseOwner, input.leaseOwner)");
-  const runWrite = taskSource.indexOf("await recordPlanRunInTx(tx", txFence);
-  const cacheRef = taskSource.indexOf("await recordPlanCacheReferenceInTx(tx", runWrite);
-  const cacheComplete = taskSource.indexOf("await completePlanCacheInTx(tx", cacheRef);
-  assert.equal(txFence > 0, true);
-  assert.equal(runWrite > txFence, true);
-  assert.equal(cacheRef > runWrite, true);
-  assert.equal(cacheComplete > cacheRef, true);
+function sendContractJson(res: ServerResponse, status: number, body: unknown) {
+  res.writeHead(status, { "Content-Type": "application/json" });
+  res.end(JSON.stringify(body));
+}
+
+function readContractBody(req: IncomingMessage): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (chunk: Buffer) => chunks.push(chunk));
+    req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+    req.on("error", reject);
+  });
+}
+
+function validSampleHttpResponse() {
+  const shifts = [24, 24].map((duration, index) => ({
+    index,
+    duration_hours: duration,
+    rooms: {},
+    scores: { trade: 1, manufacture: 2, power: 1, room_lines: [] },
+  }));
+  return {
+    schema_version: 7,
+    rotation_mode: "timed",
+    daily_is_estimate: false,
+    maa_execution_complete: true,
+    profile: {
+      schema_version: 4,
+      rotation_profile: "main_backup_24_24",
+      layout_label: "243",
+      operbox_label: "sample",
+      baseline_label: "baseline",
+      summary: { owned: 10, tier_up_owned: 2, trade_pool_ready: 3 },
+      domains: [{ id: "trade" }],
+      rotation: { daily_trade_efficiency: 2, daily_manufacture_efficiency: 4, daily_power_efficiency: 2 },
+      baseline_rotation: {},
+      actions: [],
+      flags: [],
+      narration_hints: [],
+    },
+    maa: {
+      title: "sample",
+      description: "desc",
+      planTimes: 2,
+      plans: shifts.map((shift, index) => ({
+        name: `shift-${index + 1}`,
+        period: [["00:00", "23:59"]],
+        rooms: { control: [{ operators: ["阿米娅"] }] },
+        duration_hours: shift.duration_hours,
+      })),
+    },
+    rotation: {
+      profile: "main_backup_24_24",
+      rotation_mode: "timed",
+      auto_rotation: null,
+      daily_is_estimate: false,
+      maa_execution_complete: true,
+      warnings: [],
+      shifts,
+      daily: { trade: 2, manufacture: 4, power: 2 },
+    },
+  };
+}
+
+async function runRouteContractProbe(scriptSource: string, extraEnv: Record<string, string | undefined>) {
+  const workDir = await mkdtemp(path.join(tmpdir(), "arkinfra-route-probe-"));
+  const probeEntry = path.join(workDir, "entry.mts");
+  const probeBundle = path.join(workDir, "probe.mjs");
+  const arknightsSrcRoot = path.resolve(import.meta.dirname, "../../../apps/arknights/src");
+  const repoRoot = path.resolve(import.meta.dirname, "../../..");
+  const env: Record<string, string | undefined> = {
+    ...process.env,
+    BETA_STORAGE_DIR: workDir,
+    BETA_CLI_RUN_DIR: path.join(workDir, "cli-runs"),
+    ...extraEnv,
+  };
+  for (const [k, v] of Object.entries(env)) {
+    if (v === undefined) delete env[k];
+  }
+  try {
+    await writeFile(probeEntry, scriptSource, "utf8");
+    const esbuild = await import("esbuild");
+    const repoPkgUrl = pathToFileURL(path.join(repoRoot, "package.json")).href;
+    await esbuild.build({
+      entryPoints: [probeEntry],
+      outfile: probeBundle,
+      bundle: true,
+      format: "esm",
+      platform: "node",
+      absWorkingDir: repoRoot,
+      external: ["node:*", "pg-native", "@node-rs/*"],
+      banner: {
+        js: `import { createRequire as __createContractRequire } from "node:module";\nconst require = __createContractRequire(${JSON.stringify(repoPkgUrl)});\n`,
+      },
+      plugins: [{
+        name: "contract-probe-resolver",
+        setup(build) {
+          build.onResolve({ filter: /^@\// }, async (args) => {
+            const base = path.join(arknightsSrcRoot, args.path.slice(2));
+            for (const candidate of [`${base}.ts`, `${base}.tsx`, `${base}.mts`, `${base}.js`, path.join(base, "index.ts"), base]) {
+              if (await stat(candidate).then((s) => s.isFile()).catch(() => false)) {
+                return { path: candidate };
+              }
+            }
+            return undefined;
+          });
+        },
+      }],
+    });
+    const { stdout } = await execFileAsync(
+      process.execPath,
+      [probeBundle],
+      { cwd: repoRoot, env: env as NodeJS.ProcessEnv, timeout: 15_000 },
+    );
+    return JSON.parse(stdout.trim()) as Record<string, unknown>;
+  } finally {
+    await rm(workDir, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
+test("POST /api/plan permits anonymous trusted samples on synchronous bounded path and rejects non-sample/debug when queue is enabled", async () => {
+  const { layout, operbox } = await loadContractSample();
+  let solveHits = 0;
+
+  const server = createServer(async (req, res) => {
+    const url = req.url ?? "/";
+    if (req.method === "GET" && url === "/healthz") {
+      return sendContractJson(res, 200, { ok: true, data_fingerprint: "fp-contract", solver_executable_sha256: "f".repeat(64) });
+    }
+    if (req.method === "GET" && url === "/v1/capabilities") {
+      return sendContractJson(res, 200, {
+        protocol_version: 1,
+        solver_executable_sha256: "f".repeat(64),
+        data_fingerprint: "fp-contract",
+        supported_plan_schema_versions: [1, 2, 3, 4, 5, 6, 7],
+      });
+    }
+    if (req.method === "POST" && url === "/v1/solve") {
+      await readContractBody(req);
+      solveHits += 1;
+      return sendContractJson(res, 200, validSampleHttpResponse());
+    }
+    return sendContractJson(res, 404, { code: "NOT_FOUND", message: "missing", retryable: false });
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const addr = server.address();
+  assert.ok(addr && typeof addr !== "string");
+
+  try {
+    const planRoutePath = path.resolve(import.meta.dirname, "../../../apps/arknights/src/app/api/plan/route.ts");
+    const outcome = await runRouteContractProbe(
+      `
+      import * as planRoute from ${JSON.stringify(planRoutePath)};
+      const layout = ${JSON.stringify(layout)};
+      const operbox = ${JSON.stringify(operbox)};
+      const req = (url, body, cookie) => new Request(url, {
+        method: "POST",
+        headers: {
+          host: "127.0.0.1:5174",
+          origin: "http://127.0.0.1:5174",
+          "content-type": "application/json",
+          ...(cookie ? { cookie } : {}),
+        },
+        body: JSON.stringify(body),
+      });
+      const sampleRes = await planRoute.POST(req("http://127.0.0.1:5174/api/plan", { layout, boxSource: "sample", rotation: "main_backup_24_24" }));
+      const debugRes = await planRoute.POST(req("http://127.0.0.1:5174/api/plan?beta=1", { layout, boxSource: "sample", rotation: "main_backup_24_24" }));
+      const personalRes = await planRoute.POST(req(
+        "http://127.0.0.1:5174/api/plan",
+        { layout, operbox, boxSource: "maa", sourceName: "personal.json", rotation: "main_backup_24_24" },
+        "aic_local_test_account=enabled",
+      ));
+      const personalBody = await personalRes.json();
+      await globalThis.__aicPool?.end().catch(() => undefined);
+      console.log(JSON.stringify({
+        sampleStatus: sampleRes.status,
+        debugStatus: debugRes.status,
+        personalStatus: personalRes.status,
+        personalCode: personalBody?.error?.code,
+      }));
+      setTimeout(() => process.exit(0), 25).unref();
+      `,
+      {
+        INFRA_SOLVER_URL: `http://127.0.0.1:${addr.port}`,
+        INFRA_SOLVER_MODE: "http",
+        BETA_BUSINESS_DB_ENABLED: "1",
+        PLAN_TASK_QUEUE_ENABLED: "1",
+        PLAN_CACHE_ENABLED: "0",
+        APP_DEPLOYMENT_ENV: "local",
+        LOCAL_TEST_AUTO_SIGN_IN: "0",
+      },
+    );
+    assert.equal(outcome.sampleStatus, 200);
+    assert.equal(outcome.debugStatus, 401);
+    assert.equal(outcome.personalStatus, 503);
+    assert.equal(outcome.personalCode, "AIC-PLAN-3001");
+    assert.equal(solveHits, 1);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
 });
 
-test("worker loads the sealed release environment before evaluating runtime modules", async () => {
-  const source = await readFile(new URL("../../../scripts/plan-worker.mts", import.meta.url), "utf8");
-  const envLoad = source.indexOf("loadEnvConfig(process.cwd())");
-  const runtimeImport = source.indexOf('await import("./plan-worker-runtime.mts")');
-  assert.equal(envLoad > 0, true);
-  assert.equal(runtimeImport > envLoad, true);
-  assert.equal(source.includes('from "./plan-worker-runtime.mts"'), false);
+test("POST /api/tasks keeps anonymous sample cache-only (401 on miss) and enforces authenticated persistent admission", async () => {
+  const { layout, operbox } = await loadContractSample();
+  const tasksRoutePath = path.resolve(import.meta.dirname, "../../../apps/arknights/src/app/api/tasks/route.ts");
+  const outcome = await runRouteContractProbe(
+    `
+    import * as tasksRoute from ${JSON.stringify(tasksRoutePath)};
+    const layout = ${JSON.stringify(layout)};
+    const operbox = ${JSON.stringify(operbox)};
+    const req = (body) => new Request("http://127.0.0.1:5174/api/tasks", {
+      method: "POST",
+      headers: {
+        host: "127.0.0.1:5174",
+        origin: "http://127.0.0.1:5174",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify(body),
+    });
+    const anonSample = await tasksRoute.POST(req({ layout, boxSource: "sample", rotation: "main_backup_24_24" }));
+    const anonSampleBody = await anonSample.json();
+    const anonPersonal = await tasksRoute.POST(req({
+      layout,
+      operbox,
+      boxSource: "maa",
+      sourceName: "personal.json",
+      rotation: "main_backup_24_24",
+    }));
+    await globalThis.__aicPool?.end().catch(() => undefined);
+    console.log(JSON.stringify({
+      anonSampleStatus: anonSample.status,
+      anonSampleCode: anonSampleBody?.error?.code,
+      anonPersonalStatus: anonPersonal.status,
+    }));
+    setTimeout(() => process.exit(0), 25).unref();
+    `,
+    {
+      BETA_BUSINESS_DB_ENABLED: "1",
+      PLAN_TASK_QUEUE_ENABLED: "1",
+      PLAN_CACHE_ENABLED: "0",
+      APP_DEPLOYMENT_ENV: "local",
+      LOCAL_TEST_AUTO_SIGN_IN: "0",
+    },
+  );
+  assert.equal(outcome.anonSampleStatus, 401);
+  assert.equal(outcome.anonSampleCode, "AIC-AUTH-2008");
+  assert.equal(outcome.anonPersonalStatus, 401);
 });
 
-test("the client keeps trusted samples synchronous while personal plans follow queue health", async () => {
-  const source = await readFile(new URL("../../../apps/arknights/src/App.tsx", import.meta.url), "utf8");
-  const healthFlag = source.indexOf("setTaskQueueEnabled(Boolean(health.taskQueue?.enabled))");
-  const fallback = source.indexOf('if (!taskQueueEnabled || payload.boxSource === "sample")');
-  const synchronousCall = source.indexOf("await computePlan(payload)", fallback);
-  const queueCall = source.indexOf("await submitPlanTask(payload)", synchronousCall);
-  assert.equal(healthFlag > 0, true);
-  assert.equal(fallback > healthFlag, true);
-  assert.equal(synchronousCall > fallback, true);
-  assert.equal(queueCall > synchronousCall, true);
+test("worker finalization passes saved-plan bindings and cache ownership atomically before promotion and discards on rejection", async () => {
+  const { workerRuntime } = await loadWorkerRuntime();
+  const { layout, operbox } = await loadContractSample();
+  const calls: string[] = [];
+  const capturedRunRecords: Array<Record<string, unknown>> = [];
+  const lease = {
+    kind: "lease" as const,
+    keyHmac: "c".repeat(64),
+    leaseOwner: "lease-contract",
+    expectedSolver: {
+      protocolVersion: 1,
+      planSchemaVersion: 7,
+      solverExecutableSha256: "f".repeat(64),
+      dataFingerprint: "",
+    },
+  };
+
+  let commitAccepted = true;
+  const makeTask = (id: string) => ({
+    id,
+    userId: "user-contract-1",
+    status: "running" as const,
+    result: null,
+    error: null,
+    attempts: 1,
+    leaseOwner: "worker-contract",
+    leaseExpiresAt: new Date(Date.now() + 60_000),
+    heartbeatAt: new Date(),
+    createdAt: new Date(),
+    startedAt: new Date(),
+    solverStartedAt: null,
+    solverFinishedAt: null,
+    executionSource: null,
+    finishedAt: null,
+    expiresAt: new Date(Date.now() + 3_600_000),
+    payload: {
+      layout,
+      operbox: operbox.slice(0, 5),
+      sourceName: "contract.json",
+      sourceType: "maa" as const,
+      rotation: "abc_12_6_6",
+      fiammettaEnable: false,
+      supportCombinationsEnable: false,
+      layoutTemplate: "243",
+      roomCount: 1,
+      operatorCount: 5,
+      dataOwnerTag: null,
+      calculationContext: { rotation: "abc_12_6_6" },
+      operboxContentHmac: "e".repeat(64),
+      operboxHmacKeyVersion: "v1",
+      cacheReferenceUserId: "user-contract-1",
+    },
+  });
+
+  const makeDeps = () => ({
+    getCacheSolverIdentity: async () => ({
+      protocol_version: 1,
+      plan_schema_version: 7,
+      solver_executable_sha256: "f".repeat(64),
+      observed_at: "2026-12-03T00:00:00.000Z",
+    }),
+    resolveCache: async () => lease,
+    markExecutionStarted: async () => { calls.push("start"); return true; },
+    markSolverFinished: async () => { calls.push("solver-finished"); return true; },
+    toPublicPlanData: () => ({ diagnosticId: "diag-contract-1", durationMs: 12 }),
+    normalizePersisted: (value: unknown) => value as never,
+    resolveCalculationContext: () => ({ rotation: "abc_12_6_6" }),
+    publicResultSha256: () => "d".repeat(64),
+    finalizeAttempt: async (input: { runRecord?: Record<string, unknown> }) => {
+      calls.push("finalize");
+      if (input.runRecord) capturedRunRecords.push(input.runRecord);
+      return { committed: commitAccepted, runStored: commitAccepted, referenceStored: commitAccepted };
+    },
+    renewLease: async () => ({ renewed: true, leaseExpiresAt: new Date(Date.now() + 60_000) }),
+    cancelBackendJob: async () => undefined,
+    runPlan: async (_input: unknown, options: { deferArtifacts?: boolean; runId?: string } = {}) => {
+      calls.push(`runPlan:defer=${String(options.deferArtifacts)}`);
+      return {
+        success: true,
+        runId: options.runId,
+        durationMs: 12,
+        solverDurationMs: 10,
+        solver: {
+          protocol_version: 1,
+          plan_schema_version: 7,
+          solver_executable_sha256: "f".repeat(64),
+          observed_at: "2026-12-03T00:00:00.000Z",
+        },
+        runPath: `/tmp/run/${options.runId}`,
+      };
+    },
+    saveFailureArtifact: async () => null,
+    promoteStagedArtifact: async () => { calls.push("promote"); },
+    discardStagedArtifact: async () => { calls.push("discard"); },
+    enqueueArtifact: () => { calls.push("enqueue"); },
+    describeArtifact: async () => null,
+    releaseCacheLease: async () => { calls.push("release-lease"); },
+  });
+
+  await workerRuntime.executePlanTask(makeTask(randomUUID()) as never, 0, makeDeps() as never);
+  assert.deepEqual(calls, ["start", "runPlan:defer=true", "solver-finished", "finalize", "promote", "enqueue"]);
+  assert.equal(capturedRunRecords[0]?.publicResultSha256, "d".repeat(64));
+  assert.equal(capturedRunRecords[0]?.operboxContentHmac, "e".repeat(64));
+  assert.deepEqual(capturedRunRecords[0]?.calculationContext, { rotation: "abc_12_6_6" });
+
+  calls.length = 0;
+  commitAccepted = false;
+  await workerRuntime.executePlanTask(makeTask(randomUUID()) as never, 0, makeDeps() as never);
+  assert.deepEqual(calls, ["start", "runPlan:defer=true", "solver-finished", "finalize", "discard", "release-lease"]);
+});
+
+test("scripts/plan-worker.mts loads .env.local before evaluating runtime storage configuration", async () => {
+  const workDir = await mkdtemp(path.join(tmpdir(), "arkinfra-worker-env-test-"));
+  const blockerFile = path.join(workDir, "not-a-dir");
+  const workerScript = path.resolve(import.meta.dirname, "../../../scripts/plan-worker.mts");
+  const hooksUrl = pathToFileURL(path.resolve(import.meta.dirname, "../../../scripts/register-hooks.mjs")).href;
+  const cleanEnv = { ...process.env };
+  delete cleanEnv.BETA_STORAGE_DIR;
+  delete cleanEnv.BETA_CLI_RUN_DIR;
+  delete cleanEnv.APP_RELEASE_SHA;
+  delete cleanEnv.INFRA_SOLVER_URL;
+
+  try {
+    await writeFile(blockerFile, "file-blocker", "utf8");
+    await writeFile(
+      path.join(workDir, ".env.local"),
+      `APP_RELEASE_SHA=${"a".repeat(40)}\nBETA_STORAGE_DIR=${blockerFile}\n`,
+      "utf8",
+    );
+
+    const failure = await execFileAsync(
+      process.execPath,
+      ["--experimental-strip-types", "--import", hooksUrl, workerScript],
+      { cwd: workDir, env: cleanEnv, timeout: 10_000 },
+    ).then(
+      () => null,
+      (error: unknown) => error as { code?: number; stderr?: string; message?: string },
+    );
+
+    assert.ok(failure, "plan-worker.mts should fail on file BETA_STORAGE_DIR from .env.local");
+    const combinedOutput = `${failure.stderr ?? ""}\n${failure.message ?? ""}`;
+    assert.match(combinedOutput, /not-a-dir|EEXIST|ENOTDIR/i);
+    await assert.rejects(() => stat(path.join(workDir, ".local-data")));
+  } finally {
+    await rm(workDir, { recursive: true, force: true }).catch(() => undefined);
+  }
 });

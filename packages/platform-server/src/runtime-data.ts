@@ -51,6 +51,8 @@ function isNonEmptyDirectory(directory: string) {
   }
 }
 
+export type SolverDeploymentMode = "http" | "cli";
+
 export function resolveSolverBackendUrl(
   configuredSolverUrl = process.env.INFRA_SOLVER_URL,
 ): string | null {
@@ -68,10 +70,31 @@ export function resolveSolverBackendUrl(
   return parsed.toString().replace(/\/+$/, "");
 }
 
+export function resolveSolverMode(
+  configuredMode = process.env.INFRA_SOLVER_MODE,
+  configuredSolverUrl = process.env.INFRA_SOLVER_URL,
+): SolverDeploymentMode {
+  const mode = configuredMode?.trim().toLowerCase();
+  if (mode === "http") {
+    return "http";
+  }
+  if (mode === "cli") {
+    if (configuredSolverUrl?.trim()) {
+      throw new Error("INFRA_SOLVER_MODE=cli conflicts with INFRA_SOLVER_URL.");
+    }
+    return "cli";
+  }
+  if (mode) {
+    throw new Error(`INFRA_SOLVER_MODE must be "http" or "cli", got "${mode}".`);
+  }
+  return resolveSolverBackendUrl(configuredSolverUrl) ? "http" : "cli";
+}
+
 export function isHttpSolverBackendConfigured(
   configuredSolverUrl = process.env.INFRA_SOLVER_URL,
+  configuredMode = process.env.INFRA_SOLVER_MODE,
 ): boolean {
-  return Boolean(resolveSolverBackendUrl(configuredSolverUrl));
+  return resolveSolverMode(configuredMode, configuredSolverUrl) === "http";
 }
 
 export function resolveRuntimeDataDir(cliPath: string, configuredDataDir = process.env.ARKNIGHTS_INFRA_DATA_DIR) {

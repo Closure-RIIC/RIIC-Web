@@ -1,5 +1,6 @@
 import type { ContractAutoRotationMetadata, ContractRotationMode } from "@riic/contracts/solver-http";
 import { normalizeServeRoomEfficiency } from "./efficiency.ts";
+import { stripInternalFields } from "./internal-field-safety.ts";
 import { isRotationProfile, rotationOption } from "./rotation-settings.ts";
 import type {
   RoomEfficiency,
@@ -172,23 +173,33 @@ function profileRotation(profile: unknown): JsonRecord {
   return isObject(profile) && isObject(profile.rotation) ? profile.rotation : {};
 }
 
-function normalizedAutoRotation(value: unknown): ContractAutoRotationMetadata | null | undefined {
+function normalizedAutoRotation(
+  value: unknown,
+  fallbackDurations?: number[],
+): ContractAutoRotationMetadata | null | undefined {
   if (value === null) return null;
   if (!isObject(value)) return undefined;
   if (typeof value.mode !== "string") return undefined;
-  const timingObj = isObject(value.timing) ? value.timing : null;
+  const sanitized = stripInternalFields(structuredClone(value));
+  const timingObj = isObject(sanitized.timing) ? sanitized.timing : null;
   const rawShiftHours = timingObj && Array.isArray(timingObj.shift_hours) ? timingObj.shift_hours : null;
+  const validFallbackDurations = Array.isArray(fallbackDurations)
+    && fallbackDurations.length === 2
+    && finiteNumber(fallbackDurations[0]) !== undefined
+    && finiteNumber(fallbackDurations[1]) !== undefined
+    ? [Number(fallbackDurations[0]), Number(fallbackDurations[1])] as [number, number]
+    : null;
   const shiftHours: [number, number] = rawShiftHours && rawShiftHours.length === 2
     && finiteNumber(rawShiftHours[0]) !== undefined && finiteNumber(rawShiftHours[1]) !== undefined
     ? [Number(rawShiftHours[0]), Number(rawShiftHours[1])]
-    : [24, 24];
-  const constantDormSupport: [string, string[]][] = Array.isArray(value.constant_dorm_support)
-    ? value.constant_dorm_support
+    : validFallbackDurations ?? [24, 24];
+  const constantDormSupport: [string, string[]][] = Array.isArray(sanitized.constant_dorm_support)
+    ? sanitized.constant_dorm_support
       .filter((entry): entry is [string, unknown[]] => Array.isArray(entry) && typeof entry[0] === "string" && Array.isArray(entry[1]))
       .map(([roomId, ops]) => [roomId, ops.filter((op): op is string => typeof op === "string")])
     : [];
-  const rooms = Array.isArray(value.rooms)
-    ? value.rooms
+  const rooms = Array.isArray(sanitized.rooms)
+    ? sanitized.rooms
       .filter(isObject)
       .filter((room) => typeof room.room_id === "string" && typeof room.facility === "string")
       .map((room) => ({
@@ -203,14 +214,14 @@ function normalizedAutoRotation(value: unknown): ContractAutoRotationMetadata | 
       }))
     : [];
   return {
-    assignment_plans: Array.isArray(value.assignment_plans)
-      ? value.assignment_plans as ContractAutoRotationMetadata["assignment_plans"]
+    assignment_plans: Array.isArray(sanitized.assignment_plans)
+      ? sanitized.assignment_plans as ContractAutoRotationMetadata["assignment_plans"]
       : [],
-    complete: Boolean(value.complete),
+    complete: Boolean(sanitized.complete),
     constant_dorm_support: constantDormSupport,
-    fiammetta: (value.fiammetta ?? null) as ContractAutoRotationMetadata["fiammetta"],
-    maa_execution_complete: Boolean(value.maa_execution_complete),
-    mode: value.mode,
+    fiammetta: (sanitized.fiammetta ?? null) as ContractAutoRotationMetadata["fiammetta"],
+    maa_execution_complete: Boolean(sanitized.maa_execution_complete),
+    mode: sanitized.mode as string,
     rooms,
     timing: { shift_hours: shiftHours },
   };
@@ -243,7 +254,7 @@ export function normalizeRotationResult({
   const rotation = isObject(source) ? source : {};
   const daily = isObject(rotation.daily) ? rotation.daily : {};
   const profileDaily = profileRotation(profile);
-  const autoRotation = normalizedAutoRotation(rotation.auto_rotation);
+  const autoRotation = normalizedAutoRotation(rotation.auto_rotation, explicitFallbackDurations);
   const rotationMode = normalizedRotationMode(rotation.rotation_mode, autoRotation);
   const rawProfile = isRotationProfile(rotation.profile)
     ? rotation.profile
@@ -252,14 +263,16 @@ export function normalizeRotationResult({
       : isObject(profile) && isRotationProfile(profile.rotation_profile)
         ? profile.rotation_profile
         : fallbackProfile;
-  // auto_rotation 模式下绝不对外暴露或折叠成定时 main_backup_24_24。
-  const rotationProfile: RotationProfile = rotationMode === "auto_rotation" && rawProfile === "main_backup_24_24"
+  // auto_rotation 模式下绝不对外暴露或折叠成定时 main_backup_24_24 或 generic_main_backup。
+  const rotationProfile: RotationProfile = rotationMode === "auto_rotation"
     ? "auto"
     : rawProfile;
   const rawShifts = shifts ?? (Array.isArray(rotation.shifts) ? rotation.shifts : []);
   const fallbackDurations = explicitFallbackDurations?.length
     ? explicitFallbackDurations
-    : rotationOption(rotationProfile).durations;
+    : autoRotation
+      ? [...autoRotation.timing.shift_hours]
+      : rotationOption(rotationProfile).durations;
   const production = normalizedDailyProduction(daily.production);
   const droneProduction = normalizedDroneProduction(daily.drone_production);
   const warnings = normalizedWarnings(rotation.warnings);

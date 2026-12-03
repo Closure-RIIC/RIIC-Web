@@ -23,12 +23,49 @@ export type PlanCacheKeyInput = {
   supportCombinationsEnable?: boolean;
   dataFingerprint?: string | null;
   solver: SolverObservation & { data_fingerprint?: string | null };
+  signal?: AbortSignal;
 };
 
-type CacheLease = { kind: "lease"; keyHmac: string; leaseOwner: string; rotation: string };
+export type PlanCacheSolverBinding = {
+  solverExecutableSha256: string;
+  protocolVersion: number;
+  planSchemaVersion: number;
+  dataFingerprint: string;
+};
+
+type CacheLease = {
+  kind: "lease";
+  keyHmac: string;
+  leaseOwner: string;
+  rotation: string;
+  expectedSolver?: PlanCacheSolverBinding;
+};
 type CacheHit = { kind: "hit"; keyHmac: string; result: PublicPlanData; lookupDurationMs: number };
 type CacheBypass = { kind: "bypass" };
 export type PlanCacheResolution = CacheLease | CacheHit | CacheBypass;
+
+function dbClockNow() {
+  return sql`clock_timestamp()`;
+}
+
+function dbClockNowPlusMs(ms: number) {
+  const safeMs = Math.trunc(ms);
+  return sql`clock_timestamp() + (${safeMs}::bigint * interval '1 millisecond')`;
+}
+
+export function doesSolverMatchCacheLease(
+  lease: Pick<CacheLease, "expectedSolver">,
+  actualSolver: (SolverObservation & { data_fingerprint?: string | null }) | null | undefined,
+): boolean {
+  if (!lease.expectedSolver) return true;
+  if (!actualSolver) return false;
+  return (
+    actualSolver.solver_executable_sha256 === lease.expectedSolver.solverExecutableSha256
+    && actualSolver.protocol_version === lease.expectedSolver.protocolVersion
+    && actualSolver.plan_schema_version === lease.expectedSolver.planSchemaVersion
+    && (actualSolver.data_fingerprint ?? "") === lease.expectedSolver.dataFingerprint
+  );
+}
 
 export function createPlanCacheKey(input: PlanCacheKeyInput): string | null {
   if (!isPlanCacheEnabled()) return null;
@@ -59,18 +96,20 @@ function cachedResult(value: unknown, diagnosticId: string, durationMs: number, 
 }
 
 async function readCacheState(keyHmac: string, startedAt: number, rotationKey: string): Promise<{ hit: CacheHit | null; leased: boolean }> {
-  const now = new Date();
-  const [row] = await getDatabase().select({ result: planCache.publicResult, leaseExpiresAt: planCache.leaseExpiresAt }).from(planCache).where(and(
+  const [row] = await getDatabase().select({
+    result: planCache.publicResult,
+    leaseActive: sql<boolean>`(${planCache.leaseExpiresAt} is not null and ${planCache.leaseExpiresAt} > clock_timestamp())`,
+  }).from(planCache).where(and(
     eq(planCache.keyHmac, keyHmac),
-    gt(planCache.expiresAt, now),
+    gt(planCache.expiresAt, dbClockNow()),
   )).limit(1);
   if (!row) return { hit: null, leased: false };
   const durationMs = Math.max(0, Math.round(performance.now() - startedAt));
   const result = cachedResult(row.result, randomUUID(), durationMs, rotationKey);
-  if (!result) return { hit: null, leased: Boolean(row.leaseExpiresAt && row.leaseExpiresAt > now) };
+  if (!result) return { hit: null, leased: Boolean(row.leaseActive) };
   void getDatabase().update(planCache).set({
     hitCount: sql`${planCache.hitCount} + 1`,
-    updatedAt: now,
+    updatedAt: dbClockNow(),
   }).where(eq(planCache.keyHmac, keyHmac)).catch(() => undefined);
   return { hit: { kind: "hit", keyHmac, result, lookupDurationMs: durationMs }, leased: false };
 }
@@ -89,58 +128,73 @@ export async function lookupPlanCache(input: PlanCacheKeyInput): Promise<CacheHi
 
 export async function resolvePlanCache(input: PlanCacheKeyInput): Promise<PlanCacheResolution> {
   const startedAt = performance.now();
+  if (input.signal?.aborted) return { kind: "bypass" };
   let keyHmac: string | null;
   try { keyHmac = createPlanCacheKey(input); } catch { return { kind: "bypass" }; }
   if (!keyHmac) return { kind: "bypass" };
+  const expectedSolver: PlanCacheSolverBinding = {
+    solverExecutableSha256: input.solver.solver_executable_sha256!,
+    protocolVersion: input.solver.protocol_version!,
+    planSchemaVersion: input.solver.plan_schema_version!,
+    dataFingerprint: input.dataFingerprint ?? input.solver.data_fingerprint ?? "",
+  };
   try {
     const leaseDuration = planCacheLeaseDurationMs();
-    return await waitForPlanCache<CacheHit | CacheLease>({
+    const resolution = await waitForPlanCache<CacheHit | CacheLease>({
       read: () => readCacheState(keyHmac, startedAt, input.rotation),
       timeoutMs: leaseDuration + 5_000,
+      signal: input.signal,
       acquire: async () => {
-        const now = new Date();
+        if (input.signal?.aborted) return null;
         const leaseOwner = randomUUID();
-        const leaseExpiresAt = new Date(now.getTime() + leaseDuration);
         const acquired = await getDatabase().insert(planCache).values({
           keyHmac,
-          solverExecutableSha256: input.solver.solver_executable_sha256!,
-          protocolVersion: input.solver.protocol_version!,
-          planSchemaVersion: input.solver.plan_schema_version!,
+          solverExecutableSha256: expectedSolver.solverExecutableSha256,
+          protocolVersion: expectedSolver.protocolVersion,
+          planSchemaVersion: expectedSolver.planSchemaVersion,
           publicResult: null,
-          createdAt: now,
-          updatedAt: now,
-          expiresAt: new Date(now.getTime() + PLAN_CACHE_TTL_MS),
+          createdAt: dbClockNow(),
+          updatedAt: dbClockNow(),
+          expiresAt: dbClockNowPlusMs(PLAN_CACHE_TTL_MS),
           hitCount: 0,
           leaseOwner,
-          leaseExpiresAt,
+          leaseExpiresAt: dbClockNowPlusMs(leaseDuration),
         }).onConflictDoUpdate({
           target: planCache.keyHmac,
           set: {
-            solverExecutableSha256: input.solver.solver_executable_sha256!,
-            protocolVersion: input.solver.protocol_version!,
-            planSchemaVersion: input.solver.plan_schema_version!,
+            solverExecutableSha256: expectedSolver.solverExecutableSha256,
+            protocolVersion: expectedSolver.protocolVersion,
+            planSchemaVersion: expectedSolver.planSchemaVersion,
             publicResult: null,
-            createdAt: now,
-            updatedAt: now,
-            expiresAt: new Date(now.getTime() + PLAN_CACHE_TTL_MS),
+            createdAt: dbClockNow(),
+            updatedAt: dbClockNow(),
+            expiresAt: dbClockNowPlusMs(PLAN_CACHE_TTL_MS),
             hitCount: 0,
             leaseOwner,
-            leaseExpiresAt,
+            leaseExpiresAt: dbClockNowPlusMs(leaseDuration),
           },
           setWhere: or(
-            lte(planCache.expiresAt, now),
+            lte(planCache.expiresAt, dbClockNow()),
             and(
               isNull(planCache.publicResult),
-              or(isNull(planCache.leaseExpiresAt), lte(planCache.leaseExpiresAt, now)),
+              or(isNull(planCache.leaseExpiresAt), lte(planCache.leaseExpiresAt, dbClockNow())),
             ),
           ),
         }).returning({ leaseOwner: planCache.leaseOwner });
         if (acquired[0]?.leaseOwner === leaseOwner) {
-          return { kind: "lease", keyHmac, leaseOwner, rotation: input.rotation };
+          return { kind: "lease", keyHmac, leaseOwner, rotation: input.rotation, expectedSolver };
         }
         return null;
       },
-    }) ?? { kind: "bypass" };
+    });
+    if (!resolution) return { kind: "bypass" };
+    if (input.signal?.aborted) {
+      if (resolution.kind === "lease") {
+        await releasePlanCacheLease(resolution);
+      }
+      return { kind: "bypass" };
+    }
+    return resolution;
   } catch {
     return { kind: "bypass" };
   }
@@ -152,25 +206,37 @@ export async function completePlanCacheInTx(
   tx: DatabaseTransaction,
   lease: CacheLease,
   result: PublicPlanData,
-): Promise<void> {
+  actualSolver?: (SolverObservation & { data_fingerprint?: string | null }) | null,
+): Promise<boolean> {
+  if (actualSolver !== undefined && !doesSolverMatchCacheLease(lease, actualSolver)) {
+    await releasePlanCacheLeaseInTx(tx, lease);
+    return false;
+  }
   const rotationKey = lease.rotation || result.rotation?.profile || "";
   const normalized = normalizePersistedPlanData(result, rotationKey);
   if (!normalized) {
     await releasePlanCacheLeaseInTx(tx, lease);
-    return;
+    return false;
   }
-  const now = new Date();
-  await tx.update(planCache).set({
+  const updated = await tx.update(planCache).set({
     publicResult: { ...normalized, diagnosticId: "cache-template", durationMs: 0, debug: undefined },
-    updatedAt: now,
-    expiresAt: new Date(now.getTime() + PLAN_CACHE_TTL_MS),
+    updatedAt: dbClockNow(),
+    expiresAt: dbClockNowPlusMs(PLAN_CACHE_TTL_MS),
     leaseOwner: null,
     leaseExpiresAt: null,
-  }).where(and(eq(planCache.keyHmac, lease.keyHmac), eq(planCache.leaseOwner, lease.leaseOwner)));
+  }).where(and(
+    eq(planCache.keyHmac, lease.keyHmac),
+    eq(planCache.leaseOwner, lease.leaseOwner),
+  )).returning({ keyHmac: planCache.keyHmac });
+  return updated.length === 1;
 }
 
-export async function completePlanCache(lease: CacheLease, result: PublicPlanData): Promise<void> {
-  await completePlanCacheInTx(getDatabase() as unknown as DatabaseTransaction, lease, result);
+export async function completePlanCache(
+  lease: CacheLease,
+  result: PublicPlanData,
+  actualSolver?: (SolverObservation & { data_fingerprint?: string | null }) | null,
+): Promise<boolean> {
+  return completePlanCacheInTx(getDatabase() as unknown as DatabaseTransaction, lease, result, actualSolver);
 }
 
 export async function releasePlanCacheLeaseInTx(
@@ -194,6 +260,8 @@ export async function recordPlanCacheReferenceInTx(
     cacheKeyHmac: string;
     diagnosticId: string;
     userId?: string | null;
+    expectedLeaseOwner?: string;
+    requirePublished?: boolean;
   },
 ): Promise<boolean> {
   const userId = input.userId ?? null;
@@ -211,6 +279,25 @@ export async function recordPlanCacheReferenceInTx(
       .limit(1);
     if (consent?.revokedAt) return false;
   }
+  const [lockedCache] = await tx.select({
+    keyHmac: planCache.keyHmac,
+    leaseOwner: planCache.leaseOwner,
+    publicResult: planCache.publicResult,
+  })
+    .from(planCache)
+    .where(eq(planCache.keyHmac, input.cacheKeyHmac))
+    .for("update")
+    .limit(1);
+  if (!lockedCache) return false;
+  if (
+    input.expectedLeaseOwner !== undefined
+    && (lockedCache.leaseOwner !== input.expectedLeaseOwner || lockedCache.publicResult !== null)
+  ) {
+    return false;
+  }
+  if (input.requirePublished && lockedCache.publicResult === null) {
+    return false;
+  }
   await tx.insert(planCacheReference).values({
     id: randomUUID(),
     cacheKeyHmac: input.cacheKeyHmac,
@@ -224,6 +311,8 @@ export async function recordPlanCacheReferenceBestEffort(input: {
   cacheKeyHmac: string;
   diagnosticId: string;
   userId?: string | null;
+  expectedLeaseOwner?: string;
+  requirePublished?: boolean;
 }): Promise<boolean> {
   try {
     return await getDatabase().transaction((tx) => recordPlanCacheReferenceInTx(tx, input));

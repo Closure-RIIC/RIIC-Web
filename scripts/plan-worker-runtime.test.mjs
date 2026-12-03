@@ -226,19 +226,24 @@ test("a failed solver releases its cache lease before recording the terminal tas
 
   assert.equal(await executePlanTask(task, 1, dependencies), null);
   assert.equal(await waitForPlanExecutionUpdates(1_000), true);
+  assert.equal(failureArtifacts.length, 1);
+  assert.notEqual(failureArtifacts[0].diagnosticId, task.id);
+  assert.match(failureArtifacts[0].diagnosticId, /^[0-9a-f-]{36}$/i);
   assert.deepEqual(failureArtifacts, [{
-    diagnosticId: task.id,
+    diagnosticId: failureArtifacts[0].diagnosticId,
     layout: task.payload.layout,
     operbox: expectedFailureOperbox,
     sourceName: task.payload.sourceName,
     rotation: task.payload.rotation,
     fiammettaEnable: task.payload.fiammettaEnable,
+    supportCombinationsEnable: false,
     dataOwnerTag: task.payload.dataOwnerTag,
     errorCode: "AIC-SYS-5000",
     diagnosticReason: "solver unavailable",
   }]);
   assert.deepEqual(task.payload.operbox, expectedFailureOperbox);
-  assert.equal(recordedRuns[0].artifact.key, task.id);
+  assert.equal(recordedRuns[0].diagnosticId, failureArtifacts[0].diagnosticId);
+  assert.equal(recordedRuns[0].artifact.key, failureArtifacts[0].diagnosticId);
   assert.equal(recordedRuns[0].artifactStatus, "complete");
   assert.deepEqual(calls, [
     "start:solver",
@@ -591,4 +596,148 @@ test("the dispatcher excludes cache hits and missing solver timings from the ser
   });
 
   assert.equal(state.serviceTimeEwmaMs, 1_200);
+});
+
+test("lease renewal runs throughout resolveCache and finalizeAttempt, and lease loss aborts resolveCache wait", async () => {
+  const renewTimes = [];
+  let finalizeStarted = false;
+  let finalizeResolved = false;
+  let renewsDuringFinalize = 0;
+
+  const { dependencies, finalizations } = executionHarness({
+    leaseRenewIntervalMs: 10,
+    renewLease: async () => {
+      renewTimes.push(Date.now());
+      if (finalizeStarted && !finalizeResolved) renewsDuringFinalize += 1;
+      return { renewed: true, leaseExpiresAt: new Date(Date.now() + 60_000) };
+    },
+    getCacheSolverIdentity: async () => ({
+      protocol_version: 1,
+      plan_schema_version: 3,
+      solver_executable_sha256: "c".repeat(64),
+      observed_at: "2026-09-02T00:00:00.000Z",
+    }),
+    resolveCache: async () => {
+      await new Promise((resolve) => schedule(resolve, 35));
+      return { kind: "bypass" };
+    },
+    finalizeAttempt: async (input) => {
+      finalizeStarted = true;
+      await new Promise((resolve) => schedule(resolve, 35));
+      finalizeResolved = true;
+      finalizations.push(input);
+      return { committed: true, runStored: true, referenceStored: false };
+    },
+  });
+
+  await executePlanTask(claimedTask(), 0, dependencies);
+  assert.ok(renewTimes.length >= 3);
+  assert.ok(renewsDuringFinalize >= 1);
+
+  let abortedResolveCache = false;
+  const { calls: abortCalls, dependencies: abortDeps } = executionHarness({
+    leaseRenewIntervalMs: 10,
+    getCacheSolverIdentity: async () => ({
+      protocol_version: 1,
+      plan_schema_version: 3,
+      solver_executable_sha256: "c".repeat(64),
+      observed_at: "2026-09-02T00:00:00.000Z",
+    }),
+    renewLease: async () => ({ renewed: false, leaseExpiresAt: null }),
+    resolveCache: async (input) => {
+      await new Promise((resolve) => {
+        if (input.signal?.aborted) {
+          abortedResolveCache = true;
+          resolve();
+          return;
+        }
+        input.signal?.addEventListener("abort", () => {
+          abortedResolveCache = true;
+          resolve();
+        }, { once: true });
+      });
+      return { kind: "bypass" };
+    },
+  });
+
+  assert.equal(await executePlanTask(claimedTask(), 0, abortDeps), null);
+  assert.equal(abortedResolveCache, true);
+  assert.ok(!abortCalls.includes("start:solver"));
+});
+
+test("attempt-scoped runId isolates failure/discard cleanup, skips switched solver cache publish, and still enqueues after promote error", async (context) => {
+  const logs = [];
+  context.mock.method(console, "error", (value) => logs.push(JSON.parse(value)));
+  const discarded = [];
+  const runIds = [];
+  const releasedLeases = [];
+  const task = claimedTask("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa");
+  task.attempts = 2;
+
+  const { finalizations, dependencies } = executionHarness({
+    getCacheSolverIdentity: async () => ({
+      protocol_version: 1,
+      plan_schema_version: 3,
+      solver_executable_sha256: "x".repeat(64),
+      data_fingerprint: "fp-x",
+      observed_at: "2026-09-02T00:00:00.000Z",
+    }),
+    resolveCache: async () => ({
+      kind: "lease",
+      keyHmac: "cache-x",
+      leaseOwner: "lease-x",
+      expectedSolver: {
+        protocolVersion: 1,
+        planSchemaVersion: 3,
+        solverExecutableSha256: "x".repeat(64),
+        dataFingerprint: "fp-x",
+      },
+    }),
+    runPlan: async (_input, options) => {
+      runIds.push(options.runId);
+      return {
+        success: true,
+        runId: options.runId,
+        durationMs: 20,
+        solverDurationMs: 15,
+        solver: {
+          protocol_version: 1,
+          plan_schema_version: 3,
+          solver_executable_sha256: "y".repeat(64),
+          data_fingerprint: "fp-y",
+          observed_at: "2026-09-02T00:00:01.000Z",
+        },
+        runPath: `/tmp/staged/${options.runId}`,
+      };
+    },
+    releaseCacheLease: async (lease) => {
+      releasedLeases.push(lease.keyHmac);
+    },
+    discardStagedArtifact: async (input) => {
+      discarded.push(input);
+    },
+    finalizeAttempt: async (input) => {
+      finalizations.push(input);
+      return { committed: false, runStored: false, referenceStored: false };
+    },
+  });
+
+  assert.equal(await executePlanTask(task, 0, dependencies), null);
+  assert.notEqual(runIds[0], task.id);
+  assert.equal(discarded[0]?.diagnosticId, runIds[0]);
+  assert.equal(finalizations[0]?.cacheAction, null);
+  assert.deepEqual(releasedLeases, ["cache-x"]);
+
+  const enqueueCalls = [];
+  const { dependencies: promoteErrDeps } = executionHarness({
+    promoteStagedArtifact: async () => {
+      throw new Error("ENOSPC");
+    },
+    enqueueArtifact: (result) => {
+      enqueueCalls.push(result.runId);
+    },
+  });
+  await executePlanTask(claimedTask(), 0, promoteErrDeps);
+  assert.equal(enqueueCalls.length, 1);
+  assert.ok(logs.some((entry) => entry.event === "plan_artifact_promote_failed"));
 });

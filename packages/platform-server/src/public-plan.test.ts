@@ -3,7 +3,12 @@ import test from "node:test";
 
 import type { PlanApiResponse, UserProfile } from "@riic/arknights-domain/types";
 import { PublicApiError } from "./api-contract.ts";
-import { safeDisplayName, toPublicPlanData } from "./public-plan.ts";
+import {
+  safeDisplayName,
+  toPublicManualEvaluateData,
+  toPublicMoodSimulateData,
+  toPublicPlanData,
+} from "./public-plan.ts";
 
 function internalResult(): PlanApiResponse {
   return {
@@ -320,4 +325,89 @@ test("public plan mapping rejects malformed optional training-room data", () => 
     () => toPublicPlanData(result, { layoutLabel: "243", sourceName: "示例" }, "request"),
     (error: unknown) => error instanceof PublicApiError && error.code === "AIC-PLAN-3004",
   );
+});
+
+test("toPublicPlanData syncs profile.rotation_profile for auto_rotation and redacts debug.command URLs/paths", () => {
+  const previousDeploymentEnvironment = process.env.APP_DEPLOYMENT_ENV;
+  const previousDebugTools = process.env.BETA_DEBUG_TOOLS_ENABLED;
+  process.env.APP_DEPLOYMENT_ENV = "development";
+  process.env.BETA_DEBUG_TOOLS_ENABLED = "1";
+  try {
+    const result = internalResult();
+    result.command = "http://100.64.0.9:8080/v1/solve --cli /home/secret/infra-cli C:\\private\\run\\line.jsonl";
+    (result.profileJson as unknown as Record<string, unknown>).rotation_profile = "generic_main_backup";
+    result.rotationJson = {
+      profile: "auto",
+      rotation_mode: "auto_rotation",
+      auto_rotation: { mode: "auto_rotation", timing: { shift_hours: [16, 8] } },
+      daily_is_estimate: true,
+      maa_execution_complete: true,
+      warnings: ["estimate"],
+      shifts: [],
+      daily: { trade: 2, manufacture: 4, power: 2 },
+    };
+
+    const data = toPublicPlanData(
+      result,
+      { layoutLabel: "243", sourceName: "示例" },
+      "request",
+      { includeDebug: true },
+    );
+    assert.equal(data.profile.rotation_profile, "auto");
+    assert.equal(data.rotation.profile, "auto");
+    assert.doesNotMatch(data.debug?.command ?? "", /100\.64\.0\.9|\/home\/secret|C:\\private/);
+  } finally {
+    if (previousDeploymentEnvironment === undefined) delete process.env.APP_DEPLOYMENT_ENV;
+    else process.env.APP_DEPLOYMENT_ENV = previousDeploymentEnvironment;
+    if (previousDebugTools === undefined) delete process.env.BETA_DEBUG_TOOLS_ENABLED;
+    else process.env.BETA_DEBUG_TOOLS_ENABLED = previousDebugTools;
+  }
+});
+
+test("toPublicManualEvaluateData and toPublicMoodSimulateData enforce field-level whitelist projections", () => {
+  const manual = toPublicManualEvaluateData({
+    mode: "efficiency",
+    daily: {
+      trade: 2,
+      manufacture: 4,
+      power: 2,
+      production: { total_lmd: 100, pure_gold: 10, battle_records: 5, hidden_metric: 99 },
+      internal_daily: true,
+    },
+    shifts: [{ index: 0, duration_hours: 24, scores: { trade: 2, manufacture: 4, power: 2 }, secret: 1 }],
+    rooms_by_shift: [[]],
+    maa_plan: { title: "t", plans: [{ name: "B1", rooms: {} }], private_meta: "strip" },
+    maa_lossy_notes: ["n1"],
+    warnings: [{ code: "W1", message: "ok", secret_trace: "strip" }],
+    drone_accounting: { per_shift: [], total_battle_records_per_day: 0, total_lmd_per_day: 0, total_pure_gold_per_day: 0 },
+    effective_dorm_locks: [],
+    elapsed_ms: 5,
+    stdout: "/secret/stdout",
+  } as never);
+  assert.equal("stdout" in (manual as unknown as Record<string, unknown>), false);
+  assert.equal("secret" in (manual.shifts[0] as unknown as Record<string, unknown>), false);
+  assert.equal("secret_trace" in (manual.warnings[0] as unknown as Record<string, unknown>), false);
+  assert.equal("private_meta" in (manual.maa_plan as unknown as Record<string, unknown>), false);
+  assert.equal("internal_daily" in (manual.daily as unknown as Record<string, unknown>), false);
+  assert.equal("hidden_metric" in (manual.daily.production as unknown as Record<string, unknown>), false);
+
+  const mood = toPublicMoodSimulateData({
+    input_version: "1",
+    total_hours: 24,
+    breakpoints: [0, 24],
+    names: ["阿米娅"],
+    points: [{ hour: 0, moods: { 阿米娅: 24 }, raw_path: "/secret" }],
+    segments: [{ start: 0, end: 24, secret_seg: true }],
+    events: [{ hour: 12, kind: "shift", secret_evt: true }],
+    cycle_ends: [{ 阿米娅: 24 }],
+    idle_candidates: ["空弦"],
+    effective_dorm_locks: [],
+    warnings: ["w"],
+    elapsed_ms: 3,
+    stderr: "/secret/stderr",
+  } as never);
+  assert.equal("stderr" in (mood as unknown as Record<string, unknown>), false);
+  assert.equal("raw_path" in (mood.points[0] as unknown as Record<string, unknown>), false);
+  assert.equal("secret_seg" in (mood.segments[0] as unknown as Record<string, unknown>), false);
+  assert.equal("secret_evt" in (mood.events[0] as unknown as Record<string, unknown>), false);
 });

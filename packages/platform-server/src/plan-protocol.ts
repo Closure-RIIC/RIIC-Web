@@ -179,15 +179,15 @@ export function inspectSolverDeploymentReadiness(
   capability: PlanComputeCapability,
   expectedSolverExecutableSha256: string | undefined
 ): SolverDeploymentReadiness {
-  if (expectedSolverExecutableSha256 === undefined) {
-    return { ready: true, reason: null };
-  }
-
   if (!capability.supported) {
     return {
       ready: false,
       reason: capability.reason ?? "Worker 协议版本不兼容",
     };
+  }
+
+  if (expectedSolverExecutableSha256 === undefined) {
+    return { ready: true, reason: null };
   }
 
   const expected = normalizeSha256(expectedSolverExecutableSha256);

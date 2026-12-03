@@ -213,3 +213,28 @@ test("auto_rotation 24/24 never collapses to main_backup_24_24 and preserves war
   assert.equal(rotation.maa_execution_complete, false);
   assert.deepEqual(rotation.warnings, ["自动轮换估算告警", "基建无人机未分配完"]);
 });
+
+test("auto_rotation 16/8 keeps profile='auto' even when upstream reports generic_main_backup", () => {
+  const rotation = normalizeRotationResult({
+    source: {
+      profile: "generic_main_backup",
+      rotation_mode: "auto_rotation",
+      auto_rotation: {
+        mode: "auto_rotation",
+        timing: { shift_hours: [16, 8] },
+        internal_debug: "must-be-stripped",
+      },
+      shifts: [
+        { index: 0, duration_hours: 16 },
+        { index: 1, duration_hours: 8 },
+      ],
+      daily: { trade: 2, manufacture: 4, power: 2 },
+    },
+    fallbackProfile: "generic_main_backup",
+    fallbackDurations: [16, 8],
+  });
+
+  assert.equal(rotation.profile, "auto");
+  assert.equal(rotation.rotation_mode, "auto_rotation");
+  assert.equal((rotation.auto_rotation as Record<string, unknown> | null)?.internal_debug, undefined);
+});

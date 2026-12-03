@@ -36,6 +36,7 @@ import { planOperboxContentHmac } from "@riic/platform-server/workspace-crypto";
 import type { AppErrorCode, PlanApiResponse } from "@riic/arknights-domain/types";
 import {
   completePlanCache,
+  doesSolverMatchCacheLease,
   evictPlanCacheKeys,
   recordPlanCacheReferenceBestEffort,
   releasePlanCacheLease,
@@ -236,9 +237,10 @@ export async function POST(request: Request) {
       operboxContentHmac,
       operboxHmacKeyVersion,
     };
+    let expectedCacheSolver: Awaited<ReturnType<typeof getPlanCacheSolverIdentity>> = null;
     if (!includeDebug) {
-      const cacheSolver = await getPlanCacheSolverIdentity();
-      if (cacheSolver) {
+      expectedCacheSolver = await getPlanCacheSolverIdentity();
+      if (expectedCacheSolver) {
         const cache = await resolvePlanCache({
           layout: body.layout,
           operbox,
@@ -247,7 +249,8 @@ export async function POST(request: Request) {
           rotation: rotationKey,
           fiammettaEnable,
           supportCombinationsEnable,
-          solver: cacheSolver,
+          solver: expectedCacheSolver,
+          signal: request.signal,
         });
         if (cache.kind === "hit") {
           const persistedResult = normalizePersistedPlanData(cache.result, rotationKey);
@@ -261,7 +264,7 @@ export async function POST(request: Request) {
             status: "success",
             durationMs: cache.result.durationMs,
             executionSource: "cache",
-            solver: cacheSolver,
+            solver: expectedCacheSolver,
             artifact: null,
             calculationContext: savedPlanContext,
             publicResultSha256: savedPlanContext ? publicPlanSha256(persistedResult) : null,
@@ -278,6 +281,13 @@ export async function POST(request: Request) {
         }
         if (cache.kind === "lease") cacheLease = cache;
       }
+    }
+    if (request.signal.aborted) {
+      if (cacheLease) {
+        await releasePlanCacheLease(cacheLease);
+        cacheLease = undefined;
+      }
+      throw new PublicApiError("AIC-PLAN-3001", { status: 499, message: "排班请求已取消。", retryable: false });
     }
     // Only an actual cache miss occupies scarce solver capacity. The anonymous
     // onboarding trial is restricted to the server-owned sample and a dedicated,
@@ -300,6 +310,9 @@ export async function POST(request: Request) {
       fiammettaEnable,
       supportCombinationsEnable,
       dataOwnerTag,
+    }, {
+      signal: request.signal,
+      verifiedSolver: expectedCacheSolver,
     });
     const publicResult = toPublicPlanData(
       runResult,
@@ -310,7 +323,8 @@ export async function POST(request: Request) {
     const runStored = await recordRun("success", null, publicResult);
     if (cacheLease) {
       const activeLease = cacheLease;
-      if (!runStored || runResult.fallbackUsed) {
+      const solverMatches = doesSolverMatchCacheLease(activeLease, runResult.solver);
+      if (!runStored || runResult.fallbackUsed || !solverMatches) {
         await releasePlanCacheLease(activeLease);
         cacheLease = undefined;
       } else {
@@ -319,6 +333,7 @@ export async function POST(request: Request) {
             cacheKeyHmac: activeLease.keyHmac,
             diagnosticId: publicResult.diagnosticId,
             userId: cacheReferenceUserId,
+            expectedLeaseOwner: activeLease.leaseOwner,
           });
           if (!referenceStored) {
             await releasePlanCacheLease(activeLease);
@@ -326,7 +341,7 @@ export async function POST(request: Request) {
             // Publish only after the user reference is durable. Revocation takes
             // the same account lock and may delete this lease before the update,
             // in which case completePlanCache safely becomes a no-op.
-            await completePlanCache(activeLease, publicResult);
+            await completePlanCache(activeLease, publicResult, runResult.solver);
           }
           cacheLease = undefined;
         } catch {

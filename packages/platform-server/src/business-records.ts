@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { PublicApiError } from "./api-contract";
 import { feedbackOperators } from "@riic/arknights-domain/feedback-similarity";
 
-import { and, desc, eq, gt, gte, inArray, lte, lt, notInArray, or, sql, type SQL } from "drizzle-orm";
+import { and, desc, eq, gt, gte, inArray, isNull, lte, lt, notInArray, or, sql, type SQL } from "drizzle-orm";
 
 import { PRIVACY_VERSION, TERMS_VERSION } from "@riic/arknights-domain/legal-policy";
 import {
@@ -554,20 +554,27 @@ export async function deleteFeedbackRecords(feedbackIds: string[]): Promise<stri
   return feedbackIds.filter((id) => deletedSet.has(id));
 }
 
-export async function deleteExpiredBusinessRecords(now = new Date()): Promise<void> {
+export async function deleteExpiredBusinessRecords(explicitCutoff?: Date): Promise<void> {
   if (!isBusinessDatabaseEnabled()) return;
-  const workspaceCutoff = new Date(now.getTime() - BUSINESS_DATA_TTL_MS);
+  const dbNow = sql`clock_timestamp()`;
+  const cutoff = explicitCutoff ?? dbNow;
+  const workspaceCutoff = explicitCutoff
+    ? new Date(explicitCutoff.getTime() - BUSINESS_DATA_TTL_MS)
+    : sql`clock_timestamp() - (${Math.trunc(BUSINESS_DATA_TTL_MS)}::bigint * interval '1 millisecond')`;
   await getDatabase().transaction(async (tx) => {
-    await tx.delete(feedback).where(lt(feedback.expiresAt, now));
-    await tx.delete(planRun).where(lt(planRun.expiresAt, now));
-    await tx.delete(planCache).where(lt(planCache.expiresAt, now));
-    await tx.delete(workspaceRevision).where(lt(workspaceRevision.expiresAt, now));
+    await tx.delete(feedback).where(lt(feedback.expiresAt, cutoff));
+    await tx.delete(planRun).where(lt(planRun.expiresAt, cutoff));
+    await tx.delete(planCache).where(and(
+      lt(planCache.expiresAt, cutoff),
+      or(isNull(planCache.leaseExpiresAt), lte(planCache.leaseExpiresAt, cutoff)),
+    ));
+    await tx.delete(workspaceRevision).where(lt(workspaceRevision.expiresAt, cutoff));
     await tx.delete(userWorkspace).where(lt(userWorkspace.syncedAt, workspaceCutoff));
     await tx.delete(savedPlan).where(and(
       eq(savedPlan.pinned, false),
-      lt(savedPlan.expiresAt, now),
+      lt(savedPlan.expiresAt, cutoff),
     ));
-    await tx.delete(operboxSnapshot).where(lt(operboxSnapshot.expiresAt, now));
+    await tx.delete(operboxSnapshot).where(lt(operboxSnapshot.expiresAt, cutoff));
   });
   // Separate transactions bound lock duration and avoid making other retention
   // work wait for the full telemetry backlog. The cutoff is fixed for this run.
@@ -576,7 +583,7 @@ export async function deleteExpiredBusinessRecords(now = new Date()): Promise<vo
       DELETE FROM ${telemetryEvent}
       WHERE ${telemetryEvent.id} IN (
         SELECT ${telemetryEvent.id} FROM ${telemetryEvent}
-        WHERE ${telemetryEvent.expiresAt} < ${now}
+        WHERE ${telemetryEvent.expiresAt} < ${cutoff}
         ORDER BY ${telemetryEvent.expiresAt}, ${telemetryEvent.id}
         LIMIT 1000
         FOR UPDATE SKIP LOCKED

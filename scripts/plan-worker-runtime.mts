@@ -1,9 +1,11 @@
+import { randomUUID } from "node:crypto";
+
 import { normalizePersistedPlanData } from "@riic/arknights-domain/persistence";
 import { decodeRotationKey } from "@riic/arknights-domain/rotation-settings";
 import { PublicApiError } from "@riic/platform-server/api-contract";
 import { diagnosticText } from "@riic/platform-server/diagnostic-text";
 import { makeDiagnostic, persistDiagnostic } from "@riic/platform-server/request-diagnostics";
-import { getDatabase } from "@riic/platform-server/db";
+import { getDatabasePool } from "@riic/platform-server/db";
 import {
   assertPlanArtifactStorageReady,
   cancelSolverBackendJob,
@@ -20,6 +22,7 @@ import {
   warmPlanServeLane,
 } from "@riic/platform-server/infra";
 import {
+  doesSolverMatchCacheLease,
   releasePlanCacheLease,
   resolvePlanCache,
   type PlanCacheResolution,
@@ -53,8 +56,11 @@ function errorCodeOf(error: unknown) {
   return error instanceof PublicApiError ? error.code : "AIC-SYS-5000";
 }
 
-async function cancelBackendJobBestEffort(jobId: string): Promise<void> {
-  await cancelSolverBackendJob(jobId);
+async function cancelBackendJobBestEffort(
+  jobId: string,
+  expectedIdentity?: { clientJobKey: string; taskId?: string; attempt?: number },
+): Promise<void> {
+  await cancelSolverBackendJob(jobId, expectedIdentity);
 }
 
 type PlanTaskExecutionDependencies = {
@@ -66,7 +72,10 @@ type PlanTaskExecutionDependencies = {
   publicResultSha256: typeof publicPlanSha256;
   finalizeAttempt: typeof finalizePlanTaskAttempt;
   renewLease: typeof renewPlanTaskLease;
-  cancelBackendJob: (jobId: string) => Promise<void>;
+  cancelBackendJob: (
+    jobId: string,
+    expectedIdentity?: { clientJobKey: string; taskId?: string; attempt?: number },
+  ) => Promise<void>;
   runPlan: typeof runPlan;
   markSolverFinished: typeof markPlanTaskSolverFinished;
   toPublicPlanData: typeof toPublicPlanData;
@@ -114,13 +123,17 @@ export async function executePlanTask(
   const { id, attempts, payload } = task;
   const leaseOwner = task.leaseOwner || "unknown-worker";
   const workerStartedAt = performance.now();
-  let diagnosticId = id;
+  const attemptDiagnosticId = randomUUID();
+  const clientJobKey = `task:${id}:attempt:${attempts}`;
+  let diagnosticId: string = attemptDiagnosticId;
   let taskSource: "cache" | "solver" | "failed" = "failed";
   let solverDurationMs: number | null = null;
   let artifactResult: Awaited<ReturnType<typeof runPlan>> | null = null;
   let lease: Extract<PlanCacheResolution, { kind: "lease" }> | null = null;
   let leaseLost = false;
+  let committedOrAbandoned = false;
   let activeJobId: string | null = null;
+  let jobIdentityMismatch = false;
   let renewTimer: ReturnType<typeof setInterval> | null = null;
   let renewalInFlight = false;
   const abortController = new AbortController();
@@ -133,17 +146,38 @@ export async function executePlanTask(
   };
 
   const triggerLeaseLoss = () => {
-    if (leaseLost) return;
+    if (leaseLost || committedOrAbandoned) return;
     leaseLost = true;
     stopRenewLoop();
     abortController.abort(new Error("Task lease expired or reassigned."));
-    if (activeJobId) {
-      void dependencies.cancelBackendJob(activeJobId).catch(() => undefined);
+    if (activeJobId && !jobIdentityMismatch) {
+      void dependencies.cancelBackendJob(activeJobId, {
+        clientJobKey,
+        taskId: id,
+        attempt: attempts,
+      }).catch(() => undefined);
     }
   };
 
+  renewTimer = setInterval(() => {
+    if (leaseLost || committedOrAbandoned || renewalInFlight) return;
+    renewalInFlight = true;
+    void dependencies.renewLease({ id, leaseOwner, attempts })
+      .then((res) => {
+        if (!res.renewed && !committedOrAbandoned) triggerLeaseLoss();
+      })
+      .catch(() => undefined)
+      .finally(() => { renewalInFlight = false; });
+  }, dependencies.leaseRenewIntervalMs);
+  renewTimer.unref?.();
+
   try {
     const cacheSolver = await dependencies.getCacheSolverIdentity();
+    if (leaseLost || abortController.signal.aborted) {
+      committedOrAbandoned = true;
+      stopRenewLoop();
+      return null;
+    }
     if (cacheSolver) {
       const cache = await dependencies.resolveCache({
         layout: payload.layout,
@@ -154,13 +188,24 @@ export async function executePlanTask(
         fiammettaEnable: payload.fiammettaEnable,
         supportCombinationsEnable: payload.supportCombinationsEnable === true,
         solver: cacheSolver,
+        signal: abortController.signal,
       });
+      if (leaseLost || abortController.signal.aborted) {
+        if (cache.kind === "lease") {
+          await dependencies.releaseCacheLease(cache).catch(() => undefined);
+        }
+        committedOrAbandoned = true;
+        stopRenewLoop();
+        return null;
+      }
       if (cache.kind === "hit") {
         taskSource = "cache";
         diagnosticId = cache.result.diagnosticId;
         const started = await dependencies.markExecutionStarted(id, "cache", { leaseOwner, attempts });
-        if (!started) {
+        if (!started || leaseLost || abortController.signal.aborted) {
           leaseLost = true;
+          committedOrAbandoned = true;
+          stopRenewLoop();
           return null;
         }
         const persistedResult = dependencies.normalizePersisted(cache.result, payload.rotation);
@@ -201,6 +246,8 @@ export async function executePlanTask(
             cacheReferenceUserId: payload.cacheReferenceUserId,
           },
         });
+        committedOrAbandoned = true;
+        stopRenewLoop();
         if (!commit.committed) {
           leaseLost = true;
         }
@@ -216,8 +263,10 @@ export async function executePlanTask(
 
     taskSource = "solver";
     const started = await dependencies.markExecutionStarted(id, "solver", { leaseOwner, attempts });
-    if (!started) {
+    if (!started || leaseLost || abortController.signal.aborted) {
       leaseLost = true;
+      committedOrAbandoned = true;
+      stopRenewLoop();
       if (lease) {
         await dependencies.releaseCacheLease(lease).catch(() => undefined);
         lease = null;
@@ -225,19 +274,6 @@ export async function executePlanTask(
       return null;
     }
 
-    renewTimer = setInterval(() => {
-      if (leaseLost || renewalInFlight) return;
-      renewalInFlight = true;
-      void dependencies.renewLease({ id, leaseOwner, attempts })
-        .then((res) => {
-          if (!res.renewed) triggerLeaseLoss();
-        })
-        .catch(() => undefined)
-        .finally(() => { renewalInFlight = false; });
-    }, dependencies.leaseRenewIntervalMs);
-    renewTimer.unref?.();
-
-    const clientJobKey = `task:${id}:attempt:${attempts}`;
     artifactResult = await dependencies.runPlan({
       // runPlan normalizes its input in place. Keep the encrypted task payload intact
       // so a later failure snapshot still contains the user's complete reproduction.
@@ -250,20 +286,34 @@ export async function executePlanTask(
       dataOwnerTag: payload.dataOwnerTag,
     }, Object.assign({ serveLane, deferArtifacts: true }, {
       stageForCommit: true,
+      runId: attemptDiagnosticId,
+      verifiedSolver: cacheSolver,
       clientJobKey,
       signal: abortController.signal,
       onJobSubmitted: (jobId: string) => {
         activeJobId = jobId;
-        if (leaseLost) {
-          void dependencies.cancelBackendJob(jobId).catch(() => undefined);
+        if (leaseLost && !jobIdentityMismatch) {
+          void dependencies.cancelBackendJob(jobId, {
+            clientJobKey,
+            taskId: id,
+            attempt: attempts,
+          }).catch(() => undefined);
+        }
+      },
+      onIdentityMismatch: (jobId: string) => {
+        if (activeJobId === jobId) {
+          jobIdentityMismatch = true;
+          activeJobId = null;
         }
       },
     }));
+    activeJobId = null;
 
-    stopRenewLoop();
     if (leaseLost || abortController.signal.aborted) {
+      committedOrAbandoned = true;
+      stopRenewLoop();
       await dependencies.discardStagedArtifact({
-        diagnosticId: artifactResult.runId ?? id,
+        diagnosticId: artifactResult.runId ?? attemptDiagnosticId,
         runPath: artifactResult.runPath,
       }).catch(() => undefined);
       if (lease) {
@@ -279,7 +329,7 @@ export async function executePlanTask(
     }, { leaseOwner, attempts }).catch(() => undefined);
 
     const result = artifactResult;
-    diagnosticId = result.runId ?? id;
+    diagnosticId = result.runId ?? attemptDiagnosticId;
     solverDurationMs = result.solverDurationMs ?? null;
     if (!result.success) {
       throw new PublicApiError("AIC-PLAN-3004", {
@@ -302,8 +352,10 @@ export async function executePlanTask(
       : null;
     const artifact = await dependencies.describeArtifact(result);
     const workerDurationMs = Math.round(performance.now() - workerStartedAt);
-    const activeLease = lease;
-    lease = null;
+    if (lease && !doesSolverMatchCacheLease(lease, result.solver)) {
+      await dependencies.releaseCacheLease(lease).catch(() => undefined);
+      lease = null;
+    }
     const commit = await dependencies.finalizeAttempt({
       taskId: id,
       leaseOwner,
@@ -334,10 +386,10 @@ export async function executePlanTask(
         operboxHmacKeyVersion: savedPlanContext ? payload.operboxHmacKeyVersion : null,
         createdAt: result.startedAt ? new Date(result.startedAt) : new Date(),
       },
-      cacheAction: activeLease
+      cacheAction: lease
         ? {
             kind: "lease",
-            lease: activeLease,
+            lease,
             diagnosticId: publicResult.diagnosticId,
             cacheReferenceUserId: payload.cacheReferenceUserId,
             result: publicResult,
@@ -345,25 +397,39 @@ export async function executePlanTask(
           }
         : null,
     });
+    committedOrAbandoned = true;
+    stopRenewLoop();
+    const settledLease = lease;
+    lease = null;
 
     if (!commit.committed) {
       leaseLost = true;
       await dependencies.discardStagedArtifact({ diagnosticId, runPath: result.runPath }).catch(() => undefined);
-      if (activeLease) await dependencies.releaseCacheLease(activeLease).catch(() => undefined);
+      if (settledLease) await dependencies.releaseCacheLease(settledLease).catch(() => undefined);
       return null;
     }
 
-    await dependencies.promoteStagedArtifact(result).catch(() => undefined);
+    await dependencies.promoteStagedArtifact(result).catch((promoteError) => {
+      console.error(JSON.stringify({
+        level: "error",
+        event: "plan_artifact_promote_failed",
+        taskId: id,
+        diagnosticId,
+        message: diagnosticText(promoteError instanceof Error ? promoteError.message : String(promoteError)),
+      }));
+    });
     dependencies.enqueueArtifact(result);
     return solverDurationMs === null ? null : Math.max(1, solverDurationMs);
   } catch (error) {
-    stopRenewLoop();
+    activeJobId = null;
     if (lease) {
       await dependencies.releaseCacheLease(lease).catch(() => undefined);
     }
     if (leaseLost || abortController.signal.aborted) {
+      committedOrAbandoned = true;
+      stopRenewLoop();
       await dependencies.discardStagedArtifact({
-        diagnosticId: artifactResult?.runId ?? id,
+        diagnosticId: artifactResult?.runId ?? attemptDiagnosticId,
         runPath: artifactResult?.runPath,
       }).catch(() => undefined);
       return null;
@@ -373,6 +439,7 @@ export async function executePlanTask(
     const diagnosticReason = diagnosticText(artifactResult?.error)
       ?? diagnosticText(error instanceof Error ? error.message : String(error));
     const diagnosticCause = diagnosticText(error instanceof Error && error.cause instanceof Error ? error.cause.message : null);
+    diagnosticId = artifactResult?.runId ?? attemptDiagnosticId;
     const deferredArtifact = artifactResult ? await dependencies.describeArtifact(artifactResult) : null;
     const fallbackArtifact = await dependencies.saveFailureArtifact({
       diagnosticId,
@@ -381,6 +448,7 @@ export async function executePlanTask(
       sourceName: payload.sourceName,
       rotation: payload.rotation,
       fiammettaEnable: payload.fiammettaEnable,
+      supportCombinationsEnable: payload.supportCombinationsEnable === true,
       dataOwnerTag: payload.dataOwnerTag,
       errorCode,
       diagnosticReason,
@@ -430,6 +498,8 @@ export async function executePlanTask(
       },
       cacheAction: null,
     });
+    committedOrAbandoned = true;
+    stopRenewLoop();
 
     if (!commit.committed) {
       leaseLost = true;
@@ -438,7 +508,15 @@ export async function executePlanTask(
     }
 
     if (artifactResult) {
-      await dependencies.promoteStagedArtifact(artifactResult).catch(() => undefined);
+      await dependencies.promoteStagedArtifact(artifactResult).catch((promoteError) => {
+        console.error(JSON.stringify({
+          level: "error",
+          event: "plan_artifact_promote_failed",
+          taskId: id,
+          diagnosticId,
+          message: diagnosticText(promoteError instanceof Error ? promoteError.message : String(promoteError)),
+        }));
+      });
       dependencies.enqueueArtifact(artifactResult);
     }
 
@@ -608,6 +686,7 @@ export async function runPlanWorker(): Promise<void> {
   let heartbeatInFlight = false;
   let cleanupInFlight = false;
   let recoveryInFlight = false;
+  let artifactRecoveryInFlight = false;
   const heartbeatTimer = setInterval(() => {
     if (heartbeatInFlight) return;
     heartbeatInFlight = true;
@@ -640,9 +719,17 @@ export async function runPlanWorker(): Promise<void> {
       .catch((error) => console.error("[plan-worker] lease recovery failed:", error))
       .finally(() => { recoveryInFlight = false; });
   }, LEASE_RECOVERY_INTERVAL_MS);
+  const artifactRecoveryTimer = setInterval(() => {
+    if (artifactRecoveryInFlight) return;
+    artifactRecoveryInFlight = true;
+    void resumePendingPlanArtifactFinalizations()
+      .catch((error) => console.error("[plan-worker] periodic artifact recovery failed:", error))
+      .finally(() => { artifactRecoveryInFlight = false; });
+  }, CLEANUP_INTERVAL_MS);
   heartbeatTimer.unref();
   cleanupTimer.unref();
   recoveryTimer.unref();
+  artifactRecoveryTimer.unref();
 
   void resumePendingPlanArtifactFinalizations()
     .then((resumedArtifacts) => console.log(`[plan-worker] artifact recovery queued=${resumedArtifacts}`))
@@ -673,6 +760,7 @@ export async function runPlanWorker(): Promise<void> {
   clearInterval(heartbeatTimer);
   clearInterval(cleanupTimer);
   clearInterval(recoveryTimer);
+  clearInterval(artifactRecoveryTimer);
   await stopListening?.();
   process.off("SIGINT", beginShutdown);
   process.off("SIGTERM", beginShutdown);
@@ -684,6 +772,6 @@ export async function runPlanWorker(): Promise<void> {
   if (!executionUpdatesDrained) console.warn("[plan-worker] timing updates exceeded the 30s shutdown budget");
   if (!artifactsDrained) console.warn("[plan-worker] artifact finalizers exceeded the 30s shutdown budget; pending envelopes will resume on startup");
   stopInfraServeClients("计划任务 Worker 正在退出。");
-  await (getDatabase().$client as { end: () => Promise<void> }).end().catch(() => undefined);
+  await getDatabasePool().end().catch(() => undefined);
   console.log("[plan-worker] stopped");
 }

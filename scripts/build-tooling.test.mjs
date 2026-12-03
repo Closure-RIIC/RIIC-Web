@@ -243,7 +243,7 @@ test("the plan worker centrally dispatches an eight-task pipeline across four is
   assert.match(infra, /updatePlanRunArtifactBestEffort[\s\S]+artifact-finalized\.json/);
   assert.match(infra, /__infraCliPlanServeClients\?: Map<number, InfraCliServeClient>/);
   assert.match(workerRuntime, /stopInfraServeClients\("计划任务 Worker 正在退出。"\)/);
-  assert.match(workerRuntime, /stopInfraServeClients[\s\S]+getDatabase\(\)\.\$client[\s\S]+\[plan-worker\] stopped/);
+  assert.match(workerRuntime, /stopInfraServeClients[\s\S]+(?:getDatabase\(\)\.\$client|getDatabasePool\(\))[\s\S]+\[plan-worker\] stopped/);
   assert.match(infra, /for \(const client of globalForInfra\.__infraCliPlanServeClients\?\.values\(\) \?\? \[\]\) client\.stop\(reason\)/);
 });
 

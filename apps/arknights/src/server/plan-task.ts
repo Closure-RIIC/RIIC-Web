@@ -23,9 +23,11 @@ import { getDatabase, getDatabasePool } from "@riic/platform-server/db";
 import { planRun, planTask, planWorkerHeartbeat, policyConsent } from "@riic/platform-server/db/schema";
 import {
   completePlanCacheInTx,
+  doesSolverMatchCacheLease,
   evictPlanCacheKeysInTx,
   recordPlanCacheReferenceInTx,
   releasePlanCacheLeaseInTx,
+  type PlanCacheSolverBinding,
 } from "@riic/platform-server/plan-cache";
 import {
   decryptPlanTaskPayload,
@@ -143,6 +145,15 @@ function dbNow() {
   return sql`now()`;
 }
 
+function dbClockNow() {
+  return sql`clock_timestamp()`;
+}
+
+function dbClockNowPlusMs(ms: number) {
+  const safeMs = Math.trunc(ms);
+  return sql`clock_timestamp() + (${safeMs}::bigint * interval '1 millisecond')`;
+}
+
 function dbNowPlusMs(ms: number) {
   const safeMs = Math.trunc(ms);
   return sql`now() + (${safeMs}::bigint * interval '1 millisecond')`;
@@ -156,14 +167,14 @@ function dbNowMinusMs(ms: number) {
 function hasActiveLeaseCondition() {
   return and(
     eq(planTask.status, "running"),
-    gt(planTask.leaseExpiresAt, dbNow()),
+    gt(planTask.leaseExpiresAt, dbClockNow()),
   );
 }
 
 function staleOrUnleasedCondition() {
   return or(
     isNull(planTask.leaseExpiresAt),
-    lte(planTask.leaseExpiresAt, dbNow()),
+    lte(planTask.leaseExpiresAt, dbClockNow()),
   );
 }
 
@@ -461,14 +472,14 @@ async function claimPendingPlanTask(
     const result = await tx.execute<{ id: string }>(sql`
       UPDATE ${planTask}
       SET status = 'running',
-          started_at = now(),
+          started_at = clock_timestamp(),
           attempts = attempts + 1,
           lease_owner = ${workerId},
-          lease_expires_at = now() + (${safeLeaseTtlMs}::bigint * interval '1 millisecond'),
-          heartbeat_at = now()
+          lease_expires_at = clock_timestamp() + (${safeLeaseTtlMs}::bigint * interval '1 millisecond'),
+          heartbeat_at = clock_timestamp()
       WHERE id = (
         SELECT id FROM ${planTask}
-        WHERE status = 'pending' AND expires_at > now() AND attempts < ${PLAN_TASK_MAX_ATTEMPTS}
+        WHERE status = 'pending' AND expires_at > clock_timestamp() AND attempts < ${PLAN_TASK_MAX_ATTEMPTS}
         ORDER BY created_at, id
         LIMIT 1
         FOR UPDATE SKIP LOCKED
@@ -591,6 +602,39 @@ export async function claimNextPlanTask(
   }
 }
 
+async function lockAndVerifyRunningLeaseInTx(
+  tx: DatabaseTransaction,
+  id: string,
+  lease: { leaseOwner: string; attempts: number },
+): Promise<boolean> {
+  const [locked] = await tx
+    .select({
+      status: planTask.status,
+      leaseOwner: planTask.leaseOwner,
+      attempts: planTask.attempts,
+    })
+    .from(planTask)
+    .where(eq(planTask.id, id))
+    .for("update")
+    .limit(1);
+  if (
+    !locked
+    || locked.status !== "running"
+    || locked.leaseOwner !== lease.leaseOwner
+    || locked.attempts !== lease.attempts
+  ) {
+    return false;
+  }
+  const [postLock] = await tx
+    .select({
+      leaseActive: sql<boolean>`(${planTask.leaseExpiresAt} is not null and ${planTask.leaseExpiresAt} > clock_timestamp())`,
+    })
+    .from(planTask)
+    .where(eq(planTask.id, id))
+    .limit(1);
+  return postLock?.leaseActive === true;
+}
+
 export async function renewPlanTaskLease(input: {
   id: string;
   leaseOwner: string;
@@ -598,78 +642,71 @@ export async function renewPlanTaskLease(input: {
   leaseTtlMs?: number;
 }): Promise<{ renewed: boolean; leaseExpiresAt: Date | null }> {
   const safeLeaseTtlMs = Math.max(1_000, Math.trunc(input.leaseTtlMs ?? PLAN_TASK_LEASE_TTL_MS));
-  const updated = await getDatabase()
-    .update(planTask)
-    .set({
-      leaseExpiresAt: dbNowPlusMs(safeLeaseTtlMs),
-      heartbeatAt: dbNow(),
-    })
-    .where(and(
-      eq(planTask.id, input.id),
-      eq(planTask.status, "running"),
-      eq(planTask.leaseOwner, input.leaseOwner),
-      eq(planTask.attempts, input.attempts),
-      gt(planTask.leaseExpiresAt, dbNow()),
-    ))
-    .returning({ leaseExpiresAt: planTask.leaseExpiresAt });
-  return {
-    renewed: updated.length === 1,
-    leaseExpiresAt: updated[0]?.leaseExpiresAt ?? null,
-  };
+  return getDatabase().transaction(async (tx) => {
+    const valid = await lockAndVerifyRunningLeaseInTx(tx, input.id, {
+      leaseOwner: input.leaseOwner,
+      attempts: input.attempts,
+    });
+    if (!valid) return { renewed: false, leaseExpiresAt: null };
+    const updated = await tx
+      .update(planTask)
+      .set({
+        leaseExpiresAt: dbClockNowPlusMs(safeLeaseTtlMs),
+        heartbeatAt: dbClockNow(),
+      })
+      .where(eq(planTask.id, input.id))
+      .returning({ leaseExpiresAt: planTask.leaseExpiresAt });
+    return {
+      renewed: updated.length === 1,
+      leaseExpiresAt: updated[0]?.leaseExpiresAt ?? null,
+    };
+  });
 }
 
 export async function markPlanTaskExecutionStarted(
   id: string,
   source: "cache" | "solver",
-  lease?: { leaseOwner: string; attempts: number },
+  lease: { leaseOwner: string; attempts: number },
 ): Promise<boolean> {
-  const conditions = [
-    eq(planTask.id, id),
-    eq(planTask.status, "running"),
-    ...(lease
-      ? [
-          eq(planTask.leaseOwner, lease.leaseOwner),
-          eq(planTask.attempts, lease.attempts),
-          gt(planTask.leaseExpiresAt, dbNow()),
-        ]
-      : []),
-  ];
-  const updated = await getDatabase().update(planTask).set({
-    executionSource: source,
-    solverStartedAt: source === "solver" ? dbNow() : null,
-    solverFinishedAt: null,
-  }).where(and(...conditions)).returning({ id: planTask.id });
-  return updated.length === 1;
+  if (!lease?.leaseOwner || !Number.isInteger(lease?.attempts)) {
+    throw new Error("markPlanTaskExecutionStarted requires a valid lease fence.");
+  }
+  return getDatabase().transaction(async (tx) => {
+    const valid = await lockAndVerifyRunningLeaseInTx(tx, id, lease);
+    if (!valid) return false;
+    const updated = await tx.update(planTask).set({
+      executionSource: source,
+      solverStartedAt: source === "solver" ? dbClockNow() : null,
+      solverFinishedAt: null,
+    }).where(eq(planTask.id, id)).returning({ id: planTask.id });
+    return updated.length === 1;
+  });
 }
 
 export async function markPlanTaskSolverFinished(
   id: string,
-  timing?: {
+  timing: {
     startedAt?: string;
     finishedAt?: string;
-  },
-  lease?: { leaseOwner: string; attempts: number },
+  } | undefined,
+  lease: { leaseOwner: string; attempts: number },
 ): Promise<boolean> {
+  if (!lease?.leaseOwner || !Number.isInteger(lease?.attempts)) {
+    throw new Error("markPlanTaskSolverFinished requires a valid lease fence.");
+  }
   const startedAt = timing?.startedAt ? new Date(timing.startedAt) : null;
   const finishedAt = timing?.finishedAt ? new Date(timing.finishedAt) : null;
-  const conditions = [
-    eq(planTask.id, id),
-    eq(planTask.status, "running"),
-    ...(lease
-      ? [
-          eq(planTask.leaseOwner, lease.leaseOwner),
-          eq(planTask.attempts, lease.attempts),
-          gt(planTask.leaseExpiresAt, dbNow()),
-        ]
-      : []),
-  ];
-  const updated = await getDatabase().update(planTask).set({
-    ...(startedAt && Number.isFinite(startedAt.getTime()) ? { solverStartedAt: startedAt } : {}),
-    solverFinishedAt: finishedAt && Number.isFinite(finishedAt.getTime()) ? finishedAt : dbNow(),
-  })
-    .where(and(...conditions))
-    .returning({ id: planTask.id });
-  return updated.length === 1;
+  return getDatabase().transaction(async (tx) => {
+    const valid = await lockAndVerifyRunningLeaseInTx(tx, id, lease);
+    if (!valid) return false;
+    const updated = await tx.update(planTask).set({
+      ...(startedAt && Number.isFinite(startedAt.getTime()) ? { solverStartedAt: startedAt } : {}),
+      solverFinishedAt: finishedAt && Number.isFinite(finishedAt.getTime()) ? finishedAt : dbClockNow(),
+    })
+      .where(eq(planTask.id, id))
+      .returning({ id: planTask.id });
+    return updated.length === 1;
+  });
 }
 
 type DatabaseTransaction = Parameters<Parameters<ReturnType<typeof getDatabase>["transaction"]>[0]>[0];
@@ -755,7 +792,13 @@ export type PlanTaskCacheCommitAction =
     }
   | {
       kind: "lease";
-      lease: { kind: "lease"; keyHmac: string; leaseOwner: string; rotation: string };
+      lease: {
+        kind: "lease";
+        keyHmac: string;
+        leaseOwner: string;
+        rotation: string;
+        expectedSolver?: PlanCacheSolverBinding;
+      };
       diagnosticId: string;
       cacheReferenceUserId: string | null;
       result: PublicPlanData;
@@ -773,25 +816,27 @@ export async function finalizePlanTaskAttempt(input: {
   cacheAction?: PlanTaskCacheCommitAction | null;
 }): Promise<{ committed: boolean; runStored: boolean; referenceStored: boolean }> {
   return getDatabase().transaction(async (tx) => {
+    const valid = await lockAndVerifyRunningLeaseInTx(tx, input.taskId, {
+      leaseOwner: input.leaseOwner,
+      attempts: input.attempts,
+    });
+    if (!valid) {
+      return { committed: false, runStored: false, referenceStored: false };
+    }
+
     const updated = await tx
       .update(planTask)
       .set({
         status: input.outcome.status,
         result: input.outcome.status === "done" ? input.outcome.result : null,
         error: input.outcome.status === "failed" ? input.outcome.error?.slice(0, 500) ?? null : null,
-        finishedAt: dbNow(),
+        finishedAt: dbClockNow(),
         leaseOwner: null,
         leaseExpiresAt: null,
         heartbeatAt: null,
         ...clearedPayloadColumns(),
       })
-      .where(and(
-        eq(planTask.id, input.taskId),
-        eq(planTask.status, "running"),
-        eq(planTask.leaseOwner, input.leaseOwner),
-        eq(planTask.attempts, input.attempts),
-        gt(planTask.leaseExpiresAt, dbNow()),
-      ))
+      .where(eq(planTask.id, input.taskId))
       .returning({ id: planTask.id });
 
     if (updated.length !== 1) {
@@ -810,22 +855,35 @@ export async function finalizePlanTaskAttempt(input: {
           cacheKeyHmac: input.cacheAction.cacheKeyHmac,
           diagnosticId: input.cacheAction.diagnosticId,
           userId: input.cacheAction.cacheReferenceUserId,
+          requirePublished: true,
         });
-        if (!referenceStored) {
-          await evictPlanCacheKeysInTx(tx, [input.cacheAction.cacheKeyHmac]);
+        if (!referenceStored && runStored && input.cacheAction.cacheReferenceUserId) {
+          const [consent] = await tx.select({ revokedAt: policyConsent.revokedAt })
+            .from(policyConsent)
+            .where(and(
+              eq(policyConsent.userId, input.cacheAction.cacheReferenceUserId),
+              eq(policyConsent.termsVersion, TERMS_VERSION),
+              eq(policyConsent.privacyVersion, PRIVACY_VERSION),
+            ))
+            .limit(1);
+          if (consent?.revokedAt) {
+            await evictPlanCacheKeysInTx(tx, [input.cacheAction.cacheKeyHmac]);
+          }
         }
       } else {
         const { lease, diagnosticId, cacheReferenceUserId, result, fallbackUsed } = input.cacheAction;
-        if (!runStored || fallbackUsed) {
+        const solverMatches = doesSolverMatchCacheLease(lease, input.runRecord?.solver);
+        if (!runStored || fallbackUsed || !solverMatches) {
           await releasePlanCacheLeaseInTx(tx, lease);
         } else {
           referenceStored = await recordPlanCacheReferenceInTx(tx, {
             cacheKeyHmac: lease.keyHmac,
             diagnosticId,
             userId: cacheReferenceUserId,
+            expectedLeaseOwner: lease.leaseOwner,
           });
           if (referenceStored) {
-            await completePlanCacheInTx(tx, lease, result);
+            await completePlanCacheInTx(tx, lease, result, input.runRecord?.solver);
           } else {
             await releasePlanCacheLeaseInTx(tx, lease);
           }
@@ -841,33 +899,31 @@ export async function finalizePlanTaskAttempt(input: {
 export async function completePlanTask(
   id: string,
   input:
-    | { status: "done"; result: PublicPlanData; leaseOwner?: string; attempts?: number }
-    | { status: "failed"; error?: string | null; leaseOwner?: string; attempts?: number },
+    | { status: "done"; result: PublicPlanData; leaseOwner: string; attempts: number }
+    | { status: "failed"; error?: string | null; leaseOwner: string; attempts: number },
 ): Promise<boolean> {
+  if (!input.leaseOwner || !Number.isInteger(input.attempts)) {
+    throw new Error("completePlanTask requires a valid lease fence.");
+  }
   return getDatabase().transaction(async (tx) => {
-    const hasFence = input.leaseOwner !== undefined && input.attempts !== undefined;
-    const conditions = hasFence
-      ? [
-          eq(planTask.id, id),
-          eq(planTask.status, "running"),
-          eq(planTask.leaseOwner, input.leaseOwner!),
-          eq(planTask.attempts, input.attempts!),
-          gt(planTask.leaseExpiresAt, dbNow()),
-        ]
-      : [eq(planTask.id, id)];
+    const valid = await lockAndVerifyRunningLeaseInTx(tx, id, {
+      leaseOwner: input.leaseOwner,
+      attempts: input.attempts,
+    });
+    if (!valid) return false;
     const updated = await tx
       .update(planTask)
       .set({
         status: input.status,
         result: input.status === "done" ? input.result : null,
         error: input.status === "failed" ? input.error?.slice(0, 500) ?? null : null,
-        finishedAt: dbNow(),
+        finishedAt: dbClockNow(),
         leaseOwner: null,
         leaseExpiresAt: null,
         heartbeatAt: null,
         ...clearedPayloadColumns(),
       })
-      .where(and(...conditions))
+      .where(eq(planTask.id, id))
       .returning({ id: planTask.id });
     if (updated.length !== 1) return false;
     await tx.execute(sql`select pg_notify(${PLAN_TASK_NOTIFY_CHANNEL}, ${id})`);
@@ -876,32 +932,34 @@ export async function completePlanTask(
 }
 
 export async function cancelPlanTask(id: string): Promise<"cancelled" | "running" | "unavailable"> {
-  const updated = await getDatabase()
-    .update(planTask)
-    .set({
-      status: "cancelled",
-      finishedAt: dbNow(),
-      leaseOwner: null,
-      leaseExpiresAt: null,
-      heartbeatAt: null,
-      ...clearedPayloadColumns(),
-    })
-    .where(and(eq(planTask.id, id), inArray(planTask.status, ["buffered", "pending"])))
-    .returning({ id: planTask.id });
-  if (updated.length > 0) {
-    await getDatabase().execute(sql`select pg_notify(${PLAN_TASK_NOTIFY_CHANNEL}, ${id})`);
-    return "cancelled";
-  }
-  const [row] = await getDatabase()
-    .select({ status: planTask.status })
-    .from(planTask)
-    .where(and(
-      eq(planTask.id, id),
-      or(gt(planTask.expiresAt, dbNow()), hasActiveLeaseCondition()),
-    ))
-    .limit(1);
-  if (!row) return "unavailable";
-  return row.status === "running" ? "running" : "unavailable";
+  return getDatabase().transaction(async (tx) => {
+    const updated = await tx
+      .update(planTask)
+      .set({
+        status: "cancelled",
+        finishedAt: dbClockNow(),
+        leaseOwner: null,
+        leaseExpiresAt: null,
+        heartbeatAt: null,
+        ...clearedPayloadColumns(),
+      })
+      .where(and(eq(planTask.id, id), inArray(planTask.status, ["buffered", "pending"])))
+      .returning({ id: planTask.id });
+    if (updated.length > 0) {
+      await tx.execute(sql`select pg_notify(${PLAN_TASK_NOTIFY_CHANNEL}, ${id})`);
+      return "cancelled";
+    }
+    const [row] = await tx
+      .select({ status: planTask.status })
+      .from(planTask)
+      .where(and(
+        eq(planTask.id, id),
+        or(gt(planTask.expiresAt, dbClockNow()), hasActiveLeaseCondition()),
+      ))
+      .limit(1);
+    if (!row) return "unavailable";
+    return row.status === "running" ? "running" : "unavailable";
+  });
 }
 
 export async function planQueuePosition(id: string): Promise<number> {
@@ -976,7 +1034,7 @@ export async function recoverStaleRunningTasks(ignoredNow?: Date): Promise<{ rec
     const failed = await tx.update(planTask).set({
       status: "failed",
       error: "任务执行中断，请重新提交。",
-      finishedAt: dbNow(),
+      finishedAt: dbClockNow(),
       leaseOwner: null,
       leaseExpiresAt: null,
       heartbeatAt: null,
@@ -998,7 +1056,7 @@ export async function recoverStaleRunningTasks(ignoredNow?: Date): Promise<{ rec
     }).where(and(
       eq(planTask.status, "running"),
       staleOrUnleasedCondition(),
-      gt(planTask.expiresAt, dbNow()),
+      gt(planTask.expiresAt, dbClockNow()),
       lt(planTask.attempts, PLAN_TASK_MAX_ATTEMPTS),
     )).returning({ id: planTask.id });
     if (recovered.length > 0) await tx.execute(sql`select pg_notify(${PLAN_TASK_NOTIFY_CHANNEL}, 'recovery')`);
