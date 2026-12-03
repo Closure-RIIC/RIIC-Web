@@ -107,14 +107,46 @@ export function ManualScheduleRoute() {
   }, [clearPosterWorkingCopy]);
   async function importPoster(document: SchedulePosterDocument, signal?: AbortSignal) {
     const importId = ++activeImportIdRef.current;
-    const [{ posterDraftForManual }, { posterOperators }] = await Promise.all([
+    const [{ posterDraftForManual }, { defaultPosterOperator, posterOperators }] = await Promise.all([
       import("@/schedule-poster-document"),
       import("@/schedule-poster-operators"),
     ]);
     if (signal?.aborted || !mountedRef.current || activeImportIdRef.current !== importId) return;
     const operators = posterOperators(document);
+    const seenOperatorNames = new Set(operators.map((entry) => entry.name));
+    const docOperatorByName = new Map(document.operators.map((entry) => [entry.name, entry]));
+    const fiammettaTargets = document.draft.shifts
+      .map((shift) => shift.fiammettaTarget)
+      .filter((name): name is string => Boolean(name));
+    for (const target of fiammettaTargets) {
+      if (seenOperatorNames.has(target)) continue;
+      const docEntry = docOperatorByName.get(target);
+      const resolved = docEntry && docEntry.own
+        ? structuredClone(docEntry)
+        : defaultPosterOperator(target);
+      if (resolved) {
+        operators.push({ ...resolved, own: true });
+        seenOperatorNames.add(target);
+      }
+    }
+    const nextDocumentOperators = [...operators];
+    for (const target of fiammettaTargets) {
+      if (seenOperatorNames.has(target)) continue;
+      const docEntry = docOperatorByName.get(target);
+      if (docEntry) {
+        nextDocumentOperators.push(structuredClone(docEntry));
+        seenOperatorNames.add(target);
+      }
+    }
     const clonedLayout = structuredClone(document.layout);
-    const nextInitial = posterDraftForManual(document);
+    const baseInitial = posterDraftForManual(document);
+    const nextInitial: ManualScheduleDraft = {
+      ...baseInitial,
+      externalOperatorNames: [...new Set([
+        ...baseInitial.externalOperatorNames,
+        ...fiammettaTargets,
+      ])],
+    };
     const durations = document.draft.shifts.map(shift => shift.durationHours);
     const startTime = document.draft.startTime || DEFAULT_MANUAL_SHIFT_START_TIME;
     invalidateManualEvaluation(posterEvalGuardRef.current, { bumpContextRevision: true, resetContextKey: true });
@@ -129,7 +161,7 @@ export function ManualScheduleRoute() {
     setPosterScheduleMode(document.draft.scheduleMode);
     setPosterFiammettaEnabled(document.draft.fiammettaEnabled);
     setPosterEfficiencyMode(document.efficiencyMode);
-    const nextDocument = { ...document, operators };
+    const nextDocument = { ...document, operators: nextDocumentOperators };
     setPoster(nextDocument);
     setRevision(value => value + 1);
     const shared = callbacks.current;
@@ -452,6 +484,11 @@ export function ManualScheduleRoute() {
                   return res;
                 }
                 return undefined;
+              } catch (error) {
+                if (!canCommitManualEvaluation(posterEvalGuardRef.current, token)) {
+                  return undefined;
+                }
+                throw error;
               } finally {
                 if (
                   posterEvalGuardRef.current.latestSeq === token.seq
@@ -482,6 +519,11 @@ export function ManualScheduleRoute() {
                   return res;
                 }
                 return undefined;
+              } catch (error) {
+                if (!canCommitManualEvaluation(posterEvalGuardRef.current, token)) {
+                  return undefined;
+                }
+                throw error;
               } finally {
                 if (
                   posterEvalGuardRef.current.latestSeq === token.seq

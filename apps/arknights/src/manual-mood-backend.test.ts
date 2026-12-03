@@ -1816,13 +1816,14 @@ async function withWorkbenchAppHarness(
     ManualSchedulePage: React.ComponentType<Record<string, unknown>>;
     PosterWorkbench: React.ComponentType<Record<string, unknown>>;
     SklandStatus: React.ComponentType<Record<string, unknown>>;
+    StubApiClientError: new (opts: { code: string; message: string; retryable?: boolean }) => Error;
     useWorkbench: () => Record<string, unknown>;
     useRenderedPathname: () => string;
     lsStore: Map<string, string>;
     ssStore: Map<string, string>;
     localStorageMock: Storage;
     sessionStorageMock: Storage;
-    navState: { pathname: string; search: string; push: (href: string) => void };
+    navState: { pathname: string; search: string; listeners?: Set<() => void>; push: (href: string) => void | Promise<void> };
     messages: Record<string, unknown>;
   }) => Promise<void>,
 ) {
@@ -1846,6 +1847,7 @@ async function withWorkbenchAppHarness(
           export { ManualSchedulePage } from ${JSON.stringify(path.join(root, "src/components/pages/ManualSchedulePage.tsx"))};
           export { default as PosterWorkbench } from ${JSON.stringify(path.join(root, "src/components/schedule-poster/PosterWorkbench.tsx"))};
           export { SklandStatus } from ${JSON.stringify(path.join(root, "src/components/pages/SklandStatus.tsx"))};
+          export { ApiClientError as StubApiClientError } from "@/api";
           export { useWorkbench } from ${JSON.stringify(path.join(root, "src/workbench-context.tsx"))};
           export { useRenderedPathname, useRouter } from "@/navigation";
         `,
@@ -2013,7 +2015,7 @@ async function withWorkbenchAppHarness(
                     }
                     export const useRenderedPathname = () => { useNavTick(); return state.pathname; };
                     export const usePathname = () => { useNavTick(); return state.pathname; };
-                    export const useRouter = () => ({ push: state.push, replace: state.push });
+                    export const useRouter = () => ({ push: (href) => state.push(href), replace: (href) => state.push(href) });
                     export const useSearchParams = () => { useNavTick(); return new URLSearchParams(state.search); };
                   `,
                 };
@@ -2069,6 +2071,9 @@ async function withWorkbenchAppHarness(
               }
               if (args.path === "@/schedule-view-presentation") {
                 return { contents: `export const roomGridTone = () => "";` };
+              }
+              if (args.path === "@/schedule-portrait-preload") {
+                return { contents: `export const scheduleNextShiftPortraitPreload = () => () => {};` };
               }
               if (args.path === "./api" || args.path === "./api.ts" || args.path === "@/api") {
                 return {
@@ -2312,7 +2317,7 @@ async function withWorkbenchAppHarness(
       ],
     });
 
-    const { WorkbenchApp, ManualScheduleRoute, SetupDialog, ManualSchedulePage, PosterWorkbench, SklandStatus, useWorkbench, useRenderedPathname } = await import(pathToFileURL(entry).href);
+    const { WorkbenchApp, ManualScheduleRoute, SetupDialog, ManualSchedulePage, PosterWorkbench, SklandStatus, StubApiClientError, useWorkbench, useRenderedPathname } = await import(pathToFileURL(entry).href);
 
     const lsStore = new Map<string, string>();
     const ssStore = new Map<string, string>();
@@ -2362,7 +2367,7 @@ async function withWorkbenchAppHarness(
       requestAnimationFrame: (cb: FrameRequestCallback) => { cb(0); return 1; },
       matchMedia: () => ({ matches: false }),
     };
-    const navState = ((globalThis as unknown as Record<string, { pathname: string; search: string; listeners?: Set<() => void>; push: (href: string) => void }>).__TEST_NAV__ ??= {
+    const navState = ((globalThis as unknown as Record<string, { pathname: string; search: string; listeners?: Set<() => void>; push: (href: string) => void | Promise<void> }>).__TEST_NAV__ ??= {
       pathname: "/manual",
       search: "",
       listeners: new Set(),
@@ -2388,6 +2393,7 @@ async function withWorkbenchAppHarness(
         ManualSchedulePage,
         PosterWorkbench,
         SklandStatus,
+        StubApiClientError,
         useWorkbench,
         useRenderedPathname,
         lsStore,
@@ -3392,10 +3398,14 @@ test("stale evaluation pending releases immediately on personal shiftStartTime c
       throw new Error(`Unexpected fetch: ${String(url)}`);
     }) as typeof fetch;
 
+    const seenPayloads: ManualEvaluateRequest[] = [];
     const evalResolvers: ((res: ManualEvaluateResponse) => void)[] = [];
-    (globalThis as Record<string, unknown>).__TEST_EVAL_MANUAL__ = () => new Promise<ManualEvaluateResponse>((resolve) => {
-      evalResolvers.push(resolve);
-    });
+    (globalThis as Record<string, unknown>).__TEST_EVAL_MANUAL__ = (payload: ManualEvaluateRequest) => {
+      seenPayloads.push(payload);
+      return new Promise<ManualEvaluateResponse>((resolve) => {
+        evalResolvers.push(resolve);
+      });
+    };
 
     navState.pathname = "/manual";
     navState.search = "";
@@ -3936,7 +3946,13 @@ test("poster-initiated Skland role change resolving after '继续设置' never o
     };
 
     let resolveRoleSwitch!: (session: unknown) => void;
+    let getSklandCallsAfterRoleStart = 0;
+    let roleSwitchStarted = false;
     (globalThis as Record<string, unknown>).__TEST_SKLAND_SESSION__ = initialSklandSession;
+    (globalThis as Record<string, unknown>).__TEST_GET_SKLAND_ACCOUNTS__ = async () => {
+      if (roleSwitchStarted) getSklandCallsAfterRoleStart += 1;
+      return initialSklandSession;
+    };
     (globalThis as Record<string, unknown>).__TEST_SELECT_SKLAND_ROLE__ = () => new Promise((resolve) => {
       resolveRoleSwitch = resolve;
     });
@@ -4008,6 +4024,7 @@ test("poster-initiated Skland role change resolving after '继续设置' never o
       let roleChangePromise!: Promise<void>;
       await act(async () => {
         const sk = (latestCtx as { skland: { skland: { onRoleChange: (a: string, u: string) => Promise<void> } } }).skland.skland;
+        roleSwitchStarted = true;
         roleChangePromise = sk.onRoleChange("sk1", "1002");
         await Promise.resolve();
       });
@@ -4023,12 +4040,42 @@ test("poster-initiated Skland role change resolving after '继续设置' never o
       assert.equal(navState.search, `?code=${posterCode}`);
       assert.equal(renderer!.root.findByType(SetupDialog).props.open, true);
 
-      // Now resolve the delayed role switch AFTER returning to poster!
+      // Verify return-time getSklandAccounts() already resolved with stale role A while B is still pending,
+      // yet SetupDialog MUST NOT expose stale role A's snapshot!
+      assert.ok(getSklandCallsAfterRoleStart >= 1);
+      assert.equal(renderer!.root.findByType(SetupDialog).props.sklandSnapshot, null);
+
+      // Now resolve the delayed role switch B AFTER returning to poster!
       await act(async () => {
         resolveRoleSwitch(switchedSklandSession);
         await roleChangePromise;
         await new Promise((r) => setTimeout(r, 40));
       });
+
+      // SetupDialog now exposes role B's snapshot; click "使用森空岛数据" and verify poster gets B ("银灰") while personal remains untouched!
+      assert.equal(
+        (renderer!.root.findByType(SetupDialog).props.sklandSnapshot as { sourceName?: string } | null)?.sourceName,
+        "SklandRoleB",
+      );
+      await act(async () => {
+        const changeBtn = renderer!.root.findAllByType("button").find((b) => b.props["aria-controls"] === "setup-import-options");
+        if (changeBtn && changeBtn.props["aria-expanded"] !== true) changeBtn.props.onClick();
+        await Promise.resolve();
+      });
+      await act(async () => {
+        const useSklandBtn = renderer!.root.findAllByType("button").find((b) => b.children.some((c) => String(c).includes("使用森空岛数据")));
+        assert.ok(useSklandBtn);
+        useSklandBtn.props.onClick();
+        await new Promise((r) => setTimeout(r, 30));
+      });
+      assert.deepEqual(
+        (renderer!.root.findByType(SetupDialog).props.operbox as OperBoxEntry[]).map((e) => e.name),
+        ["银灰"],
+      );
+      assert.deepEqual(
+        (renderer!.root.findByType(ManualSchedulePage).props.operbox as OperBoxEntry[]).map((e) => e.name),
+        ["银灰"],
+      );
 
       const persisted = JSON.parse(lsStore.get(SESSION_KEY_V5)!);
       assert.deepEqual(persisted.operbox.map((e: OperBoxEntry) => e.name), ["但书"]);
@@ -4043,6 +4090,262 @@ test("poster-initiated Skland role change resolving after '继续设置' never o
         ((latestCtx as { calculator: { result: { diagnosticId: string } | null } }).calculator.result)?.diagnosticId,
         "calc-diag-skland-guard",
       );
+    } finally {
+      if (renderer) {
+        await act(async () => {
+          renderer!.unmount();
+        });
+      }
+    }
+  });
+});
+
+test("async delayed navigation out of /skland keeps personal layout/Box/result protected until route actually commits", async () => {
+  await withWorkbenchAppHarness(async ({
+    WorkbenchApp,
+    ManualScheduleRoute,
+    ManualSchedulePage,
+    SklandStatus,
+    useWorkbench,
+    useRenderedPathname,
+    lsStore,
+    localStorageMock,
+    navState,
+    messages,
+  }) => {
+    const personalBox: OperBoxEntry[] = [
+      { id: "char_personal", name: "但书", own: true, elite: 2, level: 80, potential: 1, rarity: 5 },
+    ];
+    lsStore.set(SESSION_KEY_V5, JSON.stringify({
+      version: 5,
+      savedAt: new Date().toISOString(),
+      expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+      presetLabel: "243",
+      layout,
+      operbox: personalBox,
+      sourceName: "PersonalMaa.json",
+      boxSource: "maa",
+      layoutDirty: false,
+      layoutSource: "local",
+      localLayoutBackup: null,
+      rotationProfile: "abc_12_6_6",
+      fiammettaEnabled: false,
+      result: makePersonalCalcResult("calc-diag-async-nav"),
+      activeShift: 0,
+    }));
+    persistManualScheduleDraft(localStorageMock, reconcileManualScheduleDraft(createManualScheduleDraft([8, 8, 8]), layout, personalBox));
+
+    const sklandSuggestionLayout: BaseBlueprint = { ...layout, template: "252" };
+    const sessionA = {
+      configured: true,
+      authenticated: true,
+      accounts: [{
+        accountId: "sk1",
+        selectedUid: "1001",
+        credentialExpiresAt: 9999999999,
+        roles: [
+          { uid: "1001", nickname: "DoctorA", isDefault: true, channelName: "官服" },
+          { uid: "1002", nickname: "DoctorB", isDefault: false, channelName: "官服" },
+        ],
+      }],
+      activeAccountId: "sk1",
+      bindingCount: 1,
+      scheduleSnapshot: {
+        sourceName: "SklandRoleA",
+        operbox: [{ id: "char_ex", name: "能天使", own: true, elite: 2, level: 90, potential: 1, rarity: 6 }],
+        roles: [{ nickname: "DoctorA", isDefault: true }],
+        warnings: [],
+        infrastructure: { storeTs: 1700000000, rooms: [], layoutLabel: "252", layoutSuggestion: sklandSuggestionLayout },
+      },
+      statusSnapshot: {
+        player: { uid: "1001", nickname: "DoctorA", registerTs: 1600000000, mainStageProgress: "14-1", secretary: null, subscriptionEnd: null, resume: "", sanity: { current: 100, max: 135, completeRecoveryTime: 1700010000 }, counts: { operators: 10, skins: 1, furniture: 1 } },
+        progress: { recruit: [], routine: null, campaign: null, tower: null, rogue: null, activities: [], bossRush: [] },
+        operators: [],
+        skins: [],
+        operbox: [{ id: "char_ex", name: "能天使", own: true, elite: 2, level: 90, potential: 1, rarity: 6 }],
+        warnings: [],
+        infrastructure: { currentTs: 1700000000, storeTs: 1700000000, labor: { value: 100, maxValue: 200, remainSecs: 3600 }, tiredOperators: [], rooms: [], training: null, layoutLabel: "252", layoutSuggestion: sklandSuggestionLayout },
+      },
+    };
+    const sessionB = {
+      ...sessionA,
+      accounts: [{ ...sessionA.accounts[0]!, selectedUid: "1002" }],
+      scheduleSnapshot: {
+        sourceName: "SklandRoleB",
+        operbox: [{ id: "char_sa", name: "银灰", own: true, elite: 2, level: 90, potential: 1, rarity: 6 }],
+        roles: [{ nickname: "DoctorB", isDefault: false }],
+        warnings: [],
+        infrastructure: { storeTs: 1700000100, rooms: [], layoutLabel: "252", layoutSuggestion: sklandSuggestionLayout },
+      },
+      statusSnapshot: {
+        ...sessionA.statusSnapshot,
+        player: { ...sessionA.statusSnapshot.player, uid: "1002", nickname: "DoctorB" },
+      },
+    };
+    (globalThis as Record<string, unknown>).__TEST_SKLAND_SESSION__ = sessionA;
+    (globalThis as Record<string, unknown>).__TEST_SELECT_SKLAND_ROLE__ = async () => sessionB;
+
+    const posterBox: OperBoxEntry[] = [{ id: "char_wulian", name: "巫恋", own: true, elite: 2, level: 80, potential: 1, rarity: 5 }];
+    const posterDoc = createPosterDocument(layout, reconcileManualScheduleDraft(createManualScheduleDraft([12, 12]), layout, posterBox), posterBox);
+    const posterCode = "aa11bb22cc33";
+    globalThis.fetch = (async (url: unknown) => {
+      if (String(url).includes(`/api/schedule-posters?code=${posterCode}`)) {
+        return { ok: true, json: async () => ({ document: posterDoc }) } as Response;
+      }
+      throw new Error(`Unexpected fetch: ${String(url)}`);
+    }) as typeof fetch;
+
+    navState.pathname = "/manual";
+    navState.search = `?code=${posterCode}`;
+    (globalThis.window as { location: { pathname: string; search: string; href: string } }).location = {
+      pathname: "/manual",
+      search: `?code=${posterCode}`,
+      href: `http://localhost/manual?code=${posterCode}`,
+    };
+
+    let latestCtx = null as Record<string, unknown> | null;
+    function RouteHost() {
+      const pathname = useRenderedPathname();
+      latestCtx = useWorkbench();
+      if (pathname === "/skland") {
+        const sk = (latestCtx as { skland: { skland: Record<string, unknown>; bindingSummary: unknown } }).skland;
+        return React.createElement(SklandStatus, { ...sk.skland, bindingSummary: sk.bindingSummary });
+      }
+      if (pathname === "/calculator" || pathname === "/") {
+        return React.createElement("div", { "data-calculator-page-mock": "true" });
+      }
+      return React.createElement(ManualScheduleRoute);
+    }
+
+    let renderer: ReturnType<typeof create> | undefined;
+    try {
+      await act(async () => {
+        renderer = create(
+          React.createElement(
+            IntlProvider,
+            {
+              locale: "zh-CN",
+              messages,
+              timeZone: "Asia/Shanghai",
+              children: React.createElement(WorkbenchApp, null, React.createElement(RouteHost)),
+            },
+          ),
+        );
+        await new Promise((r) => setTimeout(r, 40));
+      });
+
+      const enterPosterSkland = async () => {
+        await act(async () => {
+          (renderer!.root.findByType(ManualSchedulePage).props.onOpenSetup as () => void)();
+          await Promise.resolve();
+        });
+        await act(async () => {
+          const changeBtn = renderer!.root.findAllByType("button").find((b) => b.props["aria-controls"] === "setup-import-options");
+          if (changeBtn && changeBtn.props["aria-expanded"] !== true) changeBtn.props.onClick();
+          await Promise.resolve();
+        });
+        await act(async () => {
+          const syncBtn = renderer!.root.findAllByType("button").find((b) => b.children.some((c) => String(c).includes("重新同步")));
+          assert.ok(syncBtn);
+          syncBtn.props.onClick();
+          await new Promise((r) => setTimeout(r, 40));
+        });
+        assert.equal(navState.pathname, "/skland");
+      };
+
+      const assertPersonalProtected = () => {
+        assert.equal((latestCtx as { calculator: { layout: BaseBlueprint } }).calculator.layout.template, "243");
+        assert.deepEqual(
+          ((latestCtx as { calculator: { operbox: OperBoxEntry[] | null } }).calculator.operbox ?? []).map((e) => e.name),
+          ["但书"],
+        );
+        assert.equal(
+          ((latestCtx as { calculator: { result: { diagnosticId: string } | null } }).calculator.result)?.diagnosticId,
+          "calc-diag-async-nav",
+        );
+        const persisted = JSON.parse(lsStore.get(SESSION_KEY_V5)!);
+        assert.equal(persisted.layout.template, "243");
+        assert.deepEqual(persisted.operbox.map((e: OperBoxEntry) => e.name), ["但书"]);
+        assert.equal(persisted.result?.diagnosticId, "calc-diag-async-nav");
+      };
+
+      // Case 1: Delayed navigation for "继续设置" (onContinueSetup)
+      await enterPosterSkland();
+      const syncPush = navState.push;
+      let commitNav!: () => void;
+      navState.push = (href: string) => new Promise<void>((resolve) => {
+        commitNav = () => {
+          syncPush(href);
+          resolve();
+        };
+      });
+
+      await act(async () => {
+        const continueBtn = renderer!.root.findAllByType("button").find((b) => b.children.some((c) => String(c).includes("继续配置布局")));
+        assert.ok(continueBtn);
+        continueBtn.props.onClick();
+        await Promise.resolve();
+      });
+      // Route has NOT committed yet -> still on /skland!
+      assert.equal(navState.pathname, "/skland");
+      const layoutSyncBox = renderer!.root.find((n) => n.props?.["data-slot"] === "skland-layout-sync");
+      const applyBtnWhileLeaving = layoutSyncBox.findByType("button");
+      assert.equal(applyBtnWhileLeaving.props.disabled, true);
+      await act(async () => {
+        const sk = (latestCtx as { skland: { skland: { applyLayoutDisabled?: boolean; onApplyLayout: () => void; onRoleChange: (a: string, u: string) => Promise<void> } } }).skland.skland;
+        assert.equal(sk.applyLayoutDisabled, true);
+        sk.onApplyLayout();
+        await sk.onRoleChange("sk1", "1002");
+        await new Promise((r) => setTimeout(r, 20));
+      });
+      assertPersonalProtected();
+
+      // Commit delayed navigation to /manual?code=...
+      navState.push = syncPush;
+      await act(async () => {
+        commitNav();
+        await new Promise((r) => setTimeout(r, 50));
+      });
+      assert.equal(navState.pathname, "/manual");
+
+      // Case 2: Delayed navigation for "生成排班" (onOpenCalculator)
+      await enterPosterSkland();
+      navState.push = (href: string) => new Promise<void>((resolve) => {
+        commitNav = () => {
+          syncPush(href);
+          resolve();
+        };
+      });
+      const generateScheduleLabel = (messages as { components_pages_SklandStatus: { generateSchedule: string } }).components_pages_SklandStatus.generateSchedule;
+      await act(async () => {
+        const calcBtn = renderer!.root.findAllByType("button").find((b) => b.children.some((c) => String(c).includes(generateScheduleLabel)));
+        assert.ok(calcBtn);
+        calcBtn.props.onClick();
+        await Promise.resolve();
+      });
+      assert.equal(navState.pathname, "/skland");
+      const applyBtnWhileLeavingCalc = renderer!.root.find((n) => n.props?.["data-slot"] === "skland-layout-sync").findByType("button");
+      assert.equal(applyBtnWhileLeavingCalc.props.disabled, true);
+      await act(async () => {
+        const sk = (latestCtx as { skland: { skland: { applyLayoutDisabled?: boolean; onApplyLayout: () => void; onRoleChange: (a: string, u: string) => Promise<void> } } }).skland.skland;
+        assert.equal(sk.applyLayoutDisabled, true);
+        sk.onApplyLayout();
+        await sk.onRoleChange("sk1", "1002");
+        await new Promise((r) => setTimeout(r, 20));
+      });
+      assertPersonalProtected();
+
+      navState.push = syncPush;
+      await act(async () => {
+        commitNav();
+        await new Promise((r) => setTimeout(r, 40));
+      });
+      assert.equal(navState.pathname, "/");
+      assert.equal(
+        (latestCtx as { skland: { skland: { applyLayoutDisabled?: boolean } } }).skland.skland.applyLayoutDisabled,
+        false,
+      );
+      assertPersonalProtected();
     } finally {
       if (renderer) {
         await act(async () => {
@@ -4261,10 +4564,14 @@ test("switching poster efficiencyMode mid-evaluation immediately releases pendin
       throw new Error(`Unexpected fetch: ${String(url)}`);
     }) as typeof fetch;
 
+    const seenPayloads: ManualEvaluateRequest[] = [];
     const evalResolvers: ((res: ManualEvaluateResponse) => void)[] = [];
-    (globalThis as Record<string, unknown>).__TEST_EVAL_MANUAL__ = () => new Promise<ManualEvaluateResponse>((resolve) => {
-      evalResolvers.push(resolve);
-    });
+    (globalThis as Record<string, unknown>).__TEST_EVAL_MANUAL__ = (payload: ManualEvaluateRequest) => {
+      seenPayloads.push(payload);
+      return new Promise<ManualEvaluateResponse>((resolve) => {
+        evalResolvers.push(resolve);
+      });
+    };
 
     navState.pathname = "/manual";
     navState.search = `?code=${posterCode}`;
@@ -4324,12 +4631,14 @@ test("switching poster efficiencyMode mid-evaluation immediately releases pendin
       assert.equal(renderer!.root.find((n) => n.props["data-manual-summary-mode"] !== undefined).props["data-manual-summary-mode"], "none");
       assert.equal(renderer!.root.findByType(PosterWorkbench).props.result, null);
 
-      // Now calculate in "manual" mode -> succeeds cleanly!
+      // Now calculate in "manual" mode -> verify real request payload sends mode: "efficiency"!
       await act(async () => {
         getRecalcBtn().props.onClick();
         await new Promise((r) => setTimeout(r, 20));
       });
       assert.equal(evalResolvers.length, 2);
+      assert.equal(seenPayloads[0]?.mode, "schedule");
+      assert.equal(seenPayloads[1]?.mode, "efficiency");
       assert.equal(getRecalcBtn().props.disabled, true);
       await act(async () => {
         evalResolvers[1]!(makeBackendResponse("efficiency"));
@@ -4337,6 +4646,297 @@ test("switching poster efficiencyMode mid-evaluation immediately releases pendin
       });
       assert.equal(getRecalcBtn().props.disabled, false);
       assert.equal(renderer!.root.find((n) => n.props["data-manual-summary-mode"] !== undefined).props["data-manual-summary-mode"], "efficiency");
+    } finally {
+      if (renderer) {
+        await act(async () => {
+          renderer!.unmount();
+        });
+      }
+    }
+  });
+});
+
+test("switching efficiencyMode discards stale 500 and 401 failures without polluting new mode UI", async () => {
+  await withWorkbenchAppHarness(async ({
+    WorkbenchApp,
+    ManualScheduleRoute,
+    PosterWorkbench,
+    StubApiClientError,
+    navState,
+    messages,
+  }) => {
+    const posterBox: OperBoxEntry[] = [
+      { id: "char_wulian", name: "巫恋", own: true, elite: 2, level: 80, potential: 1, rarity: 5 },
+    ];
+    const posterDraft = reconcileManualScheduleDraft(createManualScheduleDraft([12, 12]), layout, posterBox);
+    const posterDoc = createPosterDocument(layout, posterDraft, posterBox);
+    const posterCode = "fa1150040100";
+    globalThis.fetch = (async (url: unknown) => {
+      if (String(url).includes(`/api/schedule-posters?code=${posterCode}`)) {
+        return { ok: true, json: async () => ({ document: posterDoc }) } as Response;
+      }
+      throw new Error(`Unexpected fetch: ${String(url)}`);
+    }) as typeof fetch;
+
+    const seenModes: string[] = [];
+    const evalRejectors: ((err: unknown) => void)[] = [];
+    (globalThis as Record<string, unknown>).__TEST_EVAL_MANUAL__ = (payload: ManualEvaluateRequest) => {
+      seenModes.push(payload.mode);
+      return new Promise<ManualEvaluateResponse>((_resolve, reject) => {
+        evalRejectors.push(reject);
+      });
+    };
+
+    navState.pathname = "/manual";
+    navState.search = `?code=${posterCode}`;
+    (globalThis.window as { location: { pathname: string; search: string; href: string } }).location = {
+      pathname: "/manual",
+      search: `?code=${posterCode}`,
+      href: `http://localhost/manual?code=${posterCode}`,
+    };
+
+    let renderer: ReturnType<typeof create> | undefined;
+    try {
+      await act(async () => {
+        renderer = create(
+          React.createElement(
+            IntlProvider,
+            {
+              locale: "zh-CN",
+              messages,
+              timeZone: "Asia/Shanghai",
+              children: React.createElement(WorkbenchApp, null, React.createElement(ManualScheduleRoute)),
+            },
+          ),
+        );
+        await new Promise((r) => setTimeout(r, 40));
+      });
+
+      const getRecalcBtn = () => renderer!.root.findByType(PosterWorkbench).findAllByType("button").find((b) =>
+        b.children.some((c) => String(c).includes("重新计算") || String(c).includes("正在计算")),
+      )!;
+      const getModeCombo = () => renderer!.root.findByType(PosterWorkbench).findAll((n) =>
+        typeof n.props?.onValueChange === "function"
+        && n.findAll((child) => child.type === "input" && child.props?.["aria-label"] === "产出计算").length > 0,
+      )[0]!;
+
+      // 1) Start "native" request -> switch to "manual" -> old request rejects with 500 -> NO error banner!
+      await act(async () => {
+        getRecalcBtn().props.onClick();
+        await new Promise((r) => setTimeout(r, 20));
+      });
+      assert.deepEqual(seenModes, ["schedule"]);
+      await act(async () => {
+        getModeCombo().props.onValueChange({ value: "manual", label: "干员 + 手填技能效率 → 自动产出" });
+        await Promise.resolve();
+      });
+      await act(async () => {
+        evalRejectors[0]!(new Error("HTTP 500 Internal Server Error"));
+        await new Promise((r) => setTimeout(r, 30));
+      });
+      assert.equal(renderer!.root.findAll((n) => n.props?.["data-manual-calculation-error"] !== undefined).length, 0);
+      assert.equal(renderer!.root.findAll((n) => n.props?.["data-manual-auth-signin"] !== undefined).length, 0);
+
+      // 2) Start "manual" request -> switch back to "native" -> old request rejects with 401 AIC-AUTH-2008 -> NO error or sign-in prompt!
+      await act(async () => {
+        getRecalcBtn().props.onClick();
+        await new Promise((r) => setTimeout(r, 20));
+      });
+      assert.deepEqual(seenModes, ["schedule", "efficiency"]);
+      await act(async () => {
+        getModeCombo().props.onValueChange({ value: "native", label: "自动根据排班计算产出" });
+        await Promise.resolve();
+      });
+      await act(async () => {
+        evalRejectors[1]!(new StubApiClientError({ code: "AIC-AUTH-2008", message: "请先登录", retryable: false }));
+        await new Promise((r) => setTimeout(r, 30));
+      });
+      assert.equal(renderer!.root.findAll((n) => n.props?.["data-manual-calculation-error"] !== undefined).length, 0);
+      assert.equal(renderer!.root.findAll((n) => n.props?.["data-manual-auth-signin"] !== undefined).length, 0);
+    } finally {
+      if (renderer) {
+        await act(async () => {
+          renderer!.unmount();
+        });
+      }
+    }
+  });
+});
+
+test("fiammettaTarget-only operator X and custom training levels survive initial ?code= load, Box switch, /skland round-trip, and evaluation payload", async () => {
+  await withWorkbenchAppHarness(async ({
+    WorkbenchApp,
+    ManualScheduleRoute,
+    SetupDialog,
+    ManualSchedulePage,
+    PosterWorkbench,
+    useWorkbench,
+    useRenderedPathname,
+    navState,
+    messages,
+  }) => {
+    (globalThis as Record<string, unknown>).__TEST_SKLAND_SESSION__ = {
+      configured: true,
+      authenticated: true,
+      accounts: [{ accountId: "sk1", selectedUid: "1001", credentialExpiresAt: 9999999999 }],
+      activeAccountId: "sk1",
+      bindingCount: 1,
+      scheduleSnapshot: {
+        sourceName: "SklandSnapshot",
+        operbox: [{ id: "char_sa", name: "银灰", own: true, elite: 2, level: 90, potential: 1, rarity: 6 }],
+        roles: [{ nickname: "Doctor", isDefault: true }],
+        warnings: [],
+        infrastructure: { storeTs: 1700000000, layoutLabel: "243", layoutSuggestion: layout },
+      },
+    };
+
+    const initialPosterBox: OperBoxEntry[] = [
+      { id: "char_wulian", name: "巫恋", own: true, elite: 2, level: 80, potential: 1, rarity: 5 },
+      { id: "char_fia", name: "菲亚梅塔", own: true, elite: 2, level: 90, potential: 1, rarity: 6 },
+      { id: "char_144_red", name: "红", own: true, elite: 1, level: 55, potential: 4, rarity: 5 },
+    ];
+    let initialPosterDraft = reconcileManualScheduleDraft(
+      { ...createManualScheduleDraft([12, 12]), fiammettaEnabled: true },
+      layout,
+      initialPosterBox,
+    );
+    initialPosterDraft = assignManualOperator({
+      draft: initialPosterDraft,
+      layout,
+      shiftIndex: 0,
+      roomId: "trade_1",
+      slotIndex: 0,
+      operator: "巫恋",
+    }).draft;
+    initialPosterDraft = {
+      ...initialPosterDraft,
+      fiammettaEnabled: true,
+      shifts: initialPosterDraft.shifts.map((shift, index) => (
+        index === 0 ? { ...shift, fiammettaTarget: "红" } : shift
+      )),
+    };
+    const posterDoc = createPosterDocument(layout, initialPosterDraft, initialPosterBox);
+    const posterCode = "f1a000112233";
+    globalThis.fetch = (async (url: unknown) => {
+      if (String(url).includes(`/api/schedule-posters?code=${posterCode}`)) {
+        return { ok: true, json: async () => ({ document: posterDoc }) } as Response;
+      }
+      throw new Error(`Unexpected fetch: ${String(url)}`);
+    }) as typeof fetch;
+
+    const capturedPayloads: ManualEvaluateRequest[] = [];
+    (globalThis as Record<string, unknown>).__TEST_EVAL_MANUAL__ = async (payload: ManualEvaluateRequest) => {
+      capturedPayloads.push(payload);
+      return makeBackendResponse(payload.mode);
+    };
+
+    navState.pathname = "/manual";
+    navState.search = `?code=${posterCode}`;
+    (globalThis.window as { location: { pathname: string; search: string; href: string } }).location = {
+      pathname: "/manual",
+      search: `?code=${posterCode}`,
+      href: `http://localhost/manual?code=${posterCode}`,
+    };
+
+    let latestCtx: Record<string, unknown> | null = null;
+    function RouteHost() {
+      const pathname = useRenderedPathname();
+      latestCtx = useWorkbench();
+      if (pathname === "/skland") {
+        return React.createElement("div", { "data-skland-page-mock": "true" });
+      }
+      return React.createElement(ManualScheduleRoute);
+    }
+
+    let renderer: ReturnType<typeof create> | undefined;
+    try {
+      await act(async () => {
+        renderer = create(
+          React.createElement(
+            IntlProvider,
+            {
+              locale: "zh-CN",
+              messages,
+              timeZone: "Asia/Shanghai",
+              children: React.createElement(WorkbenchApp, null, React.createElement(RouteHost)),
+            },
+          ),
+        );
+        await new Promise((r) => setTimeout(r, 40));
+      });
+
+      // 1) Initial ?code= load preserves fiammettaTarget-only "红" and her author training levels!
+      const docInitial = renderer!.root.findByType(PosterWorkbench).props.document as ReturnType<typeof createPosterDocument>;
+      assert.equal(docInitial.draft.shifts[0]?.fiammettaTarget, "红");
+      const redInitialDoc = docInitial.operators.find((entry) => entry.name === "红");
+      assert.ok(redInitialDoc);
+      assert.equal(redInitialDoc.elite, 1);
+      assert.equal(redInitialDoc.level, 55);
+      assert.equal(redInitialDoc.potential, 4);
+      const pageOperboxInitial = renderer!.root.findByType(ManualSchedulePage).props.operbox as OperBoxEntry[];
+      const redInitialPage = pageOperboxInitial.find((entry) => entry.name === "红");
+      assert.ok(redInitialPage);
+      assert.equal(redInitialPage.elite, 1);
+      assert.equal(redInitialPage.level, 55);
+
+      // 2) Switch poster Box away to [银灰] (without "红") -> fiammettaTarget and training levels still preserved!
+      await act(async () => {
+        (renderer!.root.findByType(ManualSchedulePage).props.onOpenSetup as () => void)();
+        await Promise.resolve();
+      });
+      await act(async () => {
+        (renderer!.root.findByType(SetupDialog).props.onManualBox as (b: OperBoxEntry[]) => void)([
+          { id: "char_sa", name: "银灰", own: true, elite: 2, level: 90, potential: 1, rarity: 6 },
+        ]);
+        await Promise.resolve();
+      });
+      const docAfterBoxSwitch = renderer!.root.findByType(PosterWorkbench).props.document as ReturnType<typeof createPosterDocument>;
+      assert.equal(docAfterBoxSwitch.draft.shifts[0]?.fiammettaTarget, "红");
+      const redAfterSwitch = docAfterBoxSwitch.operators.find((entry) => entry.name === "红");
+      assert.equal(redAfterSwitch?.elite, 1);
+      assert.equal(redAfterSwitch?.level, 55);
+
+      // 3) Round-trip through /skland -> 继续设置
+      await act(async () => {
+        const changeBtn = renderer!.root.findAllByType("button").find((b) => b.props["aria-controls"] === "setup-import-options");
+        if (changeBtn && changeBtn.props["aria-expanded"] !== true) changeBtn.props.onClick();
+        await Promise.resolve();
+      });
+      await act(async () => {
+        const syncBtn = renderer!.root.findAllByType("button").find((b) => b.children.some((c) => String(c).includes("重新同步")));
+        assert.ok(syncBtn);
+        syncBtn.props.onClick();
+        await new Promise((r) => setTimeout(r, 30));
+      });
+      assert.equal(navState.pathname, "/skland");
+      await act(async () => {
+        (latestCtx as { skland: { skland: { onContinueSetup: () => void } } }).skland.skland.onContinueSetup();
+        await new Promise((r) => setTimeout(r, 50));
+      });
+      assert.equal(navState.pathname, "/manual");
+
+      const docAfterRoundTrip = renderer!.root.findByType(PosterWorkbench).props.document as ReturnType<typeof createPosterDocument>;
+      assert.equal(docAfterRoundTrip.draft.shifts[0]?.fiammettaTarget, "红");
+      const redAfterRoundTrip = docAfterRoundTrip.operators.find((entry) => entry.name === "红");
+      assert.ok(redAfterRoundTrip);
+      assert.equal(redAfterRoundTrip.elite, 1);
+      assert.equal(redAfterRoundTrip.level, 55);
+      assert.equal(redAfterRoundTrip.potential, 4);
+
+      // 4) Trigger evaluation and verify request payload keeps fiammetta_target: "红" and her training level!
+      const recalcBtn = renderer!.root.findByType(PosterWorkbench).findAllByType("button").find((b) =>
+        b.children.some((c) => String(c).includes("重新计算")),
+      )!;
+      await act(async () => {
+        recalcBtn.props.onClick();
+        await new Promise((r) => setTimeout(r, 30));
+      });
+      assert.equal(capturedPayloads.length, 1);
+      assert.equal(capturedPayloads[0]!.shifts[0]?.fiammetta_target, "红");
+      const redInPayload = capturedPayloads[0]!.operbox.find((entry) => entry.name === "红");
+      assert.ok(redInPayload);
+      assert.equal(redInPayload.elite, 1);
+      assert.equal(redInPayload.level, 55);
     } finally {
       if (renderer) {
         await act(async () => {

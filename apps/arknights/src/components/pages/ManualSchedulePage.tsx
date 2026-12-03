@@ -409,11 +409,12 @@ export function ManualSchedulePage({
     if (draft.fiammettaEnabled) names.add("菲亚梅塔");
     for (const name of names) {
       if (!name || entries.get(name)?.own) continue;
-      const operator = defaultPosterOperator(name);
+      const operator = posterSettings?.operators.find(entry => entry.name === name && entry.own)
+        ?? defaultPosterOperator(name);
       if (operator) entries.set(name, { ...operator, own: true });
     }
     return [...entries.values()];
-  }, [sourceOperbox, assignedNamesKey, draft.fiammettaEnabled]);
+  }, [sourceOperbox, assignedNamesKey, draft.fiammettaEnabled, posterSettings]);
   const activeEfficiencyMode: "native" | "manual" = posterSettings?.efficiencyMode
     ?? (suppliedResult?.mode === "efficiency" ? "manual" : "native");
   const evaluationKey = buildManualEvaluationKey({ layout, draft, operbox, mode: activeEfficiencyMode });
@@ -437,7 +438,9 @@ export function ManualSchedulePage({
     const hangerNames = new Set(posterSettings.presentation.dormHangerOperators.filter((name): name is string => Boolean(name)));
     for (const name of hangerNames) names.add(name);
     const operators = [...names].flatMap(name => {
-      const operator = operbox.find(entry => entry.name === name && entry.own) ?? defaultPosterOperator(name);
+      const operator = operbox.find(entry => entry.name === name && entry.own)
+        ?? posterSettings.operators.find(entry => entry.name === name && entry.own)
+        ?? defaultPosterOperator(name);
       return operator ? [{ ...operator, own: true }] : [];
     });
     return {
@@ -1036,6 +1039,9 @@ export function ManualSchedulePage({
 
   function updatePoster(next: SchedulePosterDocument) {
     if (posterSettings && next.efficiencyMode !== posterSettings.efficiencyMode) {
+      evalSeqRef.current += 1;
+      setCalculationError("");
+      setCalculationAuthRequired(false);
       onPosterEfficiencyModeChange?.(next.efficiencyMode);
     }
     setPosterSettings(next);
@@ -1050,9 +1056,30 @@ export function ManualSchedulePage({
   function importPoster(next: SchedulePosterDocument) {
     if (onImportPoster) { onImportPoster(next); return; }
     const operators = posterOperators(next);
+    const seenNames = new Set(operators.map((entry) => entry.name));
+    const docOperatorByName = new Map(next.operators.map((entry) => [entry.name, entry]));
+    const fiammettaTargets = next.draft.shifts
+      .map((shift) => shift.fiammettaTarget)
+      .filter((name): name is string => Boolean(name));
+    for (const target of fiammettaTargets) {
+      if (seenNames.has(target)) continue;
+      const docEntry = docOperatorByName.get(target);
+      const resolved = docEntry && docEntry.own ? structuredClone(docEntry) : defaultPosterOperator(target);
+      if (resolved) {
+        operators.push({ ...resolved, own: true });
+        seenNames.add(target);
+      }
+    }
+    const nextDraft: ManualScheduleDraft = {
+      ...next.draft,
+      externalOperatorNames: [...new Set([
+        ...next.draft.externalOperatorNames,
+        ...fiammettaTargets,
+      ])],
+    };
     onPosterWorkingBoxChange?.(operators);
     onImportedLayoutChange(next.layout);
-    updatePoster({ ...next, operators });
+    updatePoster({ ...next, draft: nextDraft, operators });
   }
   function selectPosterSlot(target: PosterTarget) {
     setPickerQuery(""); setPickerRoomFilter(null); setPickerSkillTag(null); setPickerRarity(null); setPickerPage(1);
@@ -1065,11 +1092,14 @@ export function ManualSchedulePage({
   }
   const calculationAuthPending = Boolean(authPending || authenticated === undefined);
   const evalSeqRef = useRef(0);
-  const draftInputKey = canonicalJsonStringify([layout, { ...draft, activeShift: 0 }, operbox]);
+  const baseDraftInputKey = canonicalJsonStringify([layout, { ...draft, activeShift: 0 }, operbox]);
+  const latestBaseDraftInputKeyRef = useRef(baseDraftInputKey);
+  const draftInputKey = canonicalJsonStringify([layout, { ...draft, activeShift: 0 }, operbox, activeEfficiencyMode]);
   const latestDraftInputKeyRef = useRef(draftInputKey);
   useEffect(() => {
+    latestBaseDraftInputKeyRef.current = baseDraftInputKey;
     latestDraftInputKeyRef.current = draftInputKey;
-  }, [draftInputKey]);
+  }, [baseDraftInputKey, draftInputKey]);
 
   async function calculateSchedule(mode: "native" | "manual") {
     if (evaluationPending) return;
@@ -1090,11 +1120,13 @@ export function ManualSchedulePage({
       return;
     }
     const seq = ++evalSeqRef.current;
-    const startInputKey = latestDraftInputKeyRef.current;
+    const startBaseInputKey = latestBaseDraftInputKeyRef.current;
     // posterSettings 为空时（海报尚未初始化）先把它建出来：否则 efficiencyMode 写不进去，
     // evaluationKey 末尾会一直停在 "native"，纸面模式算完的结果会被当作过期数据丢掉。
     if (!posterSettings) await ensurePosterReady();
-    if (evalSeqRef.current !== seq || latestDraftInputKeyRef.current !== startInputKey) return;
+    if (evalSeqRef.current !== seq || latestBaseDraftInputKeyRef.current !== startBaseInputKey) return;
+    const targetInputKey = canonicalJsonStringify([layout, { ...draft, activeShift: 0 }, operbox, mode]);
+    latestDraftInputKeyRef.current = targetInputKey;
     setPosterSettings(current => current ? { ...current, efficiencyMode: mode } : current);
     const nextEvaluationKey = buildManualEvaluationKey({ layout, draft, operbox, mode });
     try {
@@ -1108,12 +1140,12 @@ export function ManualSchedulePage({
       if (
         response !== undefined
         && evalSeqRef.current === seq
-        && latestDraftInputKeyRef.current === startInputKey
+        && latestDraftInputKeyRef.current === targetInputKey
       ) {
         setEvaluatedKey(nextEvaluationKey);
       }
     } catch (error) {
-      if (evalSeqRef.current !== seq || latestDraftInputKeyRef.current !== startInputKey) return;
+      if (evalSeqRef.current !== seq || latestDraftInputKeyRef.current !== targetInputKey) return;
       if (error instanceof ApiClientError && error.code === "AIC-AUTH-2008") {
         setCalculationAuthRequired(true);
         setCalculationError(intl("components_pages_ManualSchedulePage.signInRequiredForManualCalculation"));
