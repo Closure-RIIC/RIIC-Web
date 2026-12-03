@@ -62,5 +62,11 @@
   "orirockRecipe": "固源巖：1,600 龍門幣/枚",
   "deviceRecipe": "裝置：1,000 龍門幣/枚",
   "shardCostAssumption": "按{recipe}配方每枚 {cost} 龍門幣估算；可在上方切換。按碎片製造量扣費，不按合成玉兌換量；未計材料成本、庫存及搓玉無人機增量。",
-  "deficit": "虧損"
+  "deficit": "虧損",
+  "rotationWarningsTitle": "排班警告",
+  "autoRotationLabel": "自動輪換",
+  "autoRotationComplete": "循環完整",
+  "autoRotationIncomplete": "循環未閉合",
+  "maaExecutionComplete": "MAA 排班完整",
+  "maaExecutionPartial": "MAA 排班不完整"
 }

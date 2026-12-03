@@ -74,5 +74,20 @@
   "resultOutdated": "Result is out of date",
   "unsupportedSpecialTrade": "Shift {shift}, {room}: the special order of {operators} is not supported yet; calculated as a regular trading post.",
   "eliteShort": "E",
-  "scheduleNeedsAtLeastTwoShifts": "At least 2 shifts are required; this schedule has only 1."
+  "scheduleNeedsAtLeastTwoShifts": "At least 2 shifts are required; this schedule has only 1.",
+  "dormLocksLabel": "Dormitory locks (this shift)",
+  "dormLocksHint": "Locks assigned dormitory operators for scheduling and mood simulation; separate from room MAA autofill and idle rules.",
+  "lockDormOperator": "Lock in dorm",
+  "unlockDormOperator": "Unlock dorm",
+  "effectiveDormLocks": "Effective dorm locks: {locks}",
+  "maaLossyNotesTitle": "MAA export notes",
+  "signInRequiredForManualCalculation": "Please sign in before calculating.",
+  "authPendingForManualCalculation": "Checking sign-in status. Please try calculating again in a moment.",
+  "offlineRequiredForManualCalculation": "You are offline and cannot start a new calculation. Editing drafts and viewing existing results remain available.",
+  "signInAction": "Sign in",
+  "maaExportFailed": "Could not export the MAA schedule. Check your current schedule and complete layout, then try again.",
+  "maaExportInvalidImportRecord": "Could not export MAA: the MAA import record in this work file is invalid.",
+  "maaExportAutofillConflict": "Shift {shift} {room} uses candidate groups that conflict with autofill slots, and lacks concrete operators or a complete base layout to safely export MAA. Complete the layout and try again.",
+  "maaExportDormLockConflict": "Shift {shift} {room} uses candidate groups that conflict with dormitory locks, and lacks concrete operators or a complete base layout to safely export MAA. Complete the layout and try again.",
+  "maaExportUnmatchedDormLock": "Dormitory lock ({operators}) in shift {shift} cannot be uniquely matched to a dormitory without a complete base layout to safely export MAA. Complete the layout and try again."
 }

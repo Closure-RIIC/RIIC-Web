@@ -90,6 +90,7 @@ export interface MaaRoom {
   skip?: boolean;
   sort?: boolean;
   autofill?: boolean;
+  autofill_slots?: number[];
   candidates?: string[];
   use_operator_groups?: boolean;
 }
@@ -131,6 +132,7 @@ export interface MaaPlan {
 export interface MaaJson {
   author?: string;
   id?: string | number;
+  buildingType?: number;
   title: string;
   description?: string;
   planTimes?: string | number;

@@ -74,5 +74,20 @@
   "resultOutdated": "目前結果已過期",
   "unsupportedSpecialTrade": "第{shift}班 {room} 的 {operators} 特殊訂單暫未支援，已按普通貿易站計算。",
   "eliteShort": "精",
-  "scheduleNeedsAtLeastTwoShifts": "至少需要 2 個班次，目前排班只有 1 個班次。"
+  "scheduleNeedsAtLeastTwoShifts": "至少需要 2 個班次，目前排班只有 1 個班次。",
+  "dormLocksLabel": "宿舍幹員鎖（本班次）",
+  "dormLocksHint": "僅鎖定宿舍休息位與心情模擬，不同於房間級 MAA 自動補位或空閒回宿。",
+  "lockDormOperator": "鎖定宿舍位置",
+  "unlockDormOperator": "取消宿舍鎖定",
+  "effectiveDormLocks": "已生效宿舍鎖：{locks}",
+  "maaLossyNotesTitle": "MAA 匯出說明",
+  "signInRequiredForManualCalculation": "請先登入後再計算",
+  "authPendingForManualCalculation": "正在確認登入狀態，請稍後再計算。",
+  "offlineRequiredForManualCalculation": "目前處於離線狀態，無法發起新計算；仍可編輯草稿與檢視已有結果。",
+  "signInAction": "前往登入",
+  "maaExportFailed": "MAA 匯出失敗，請檢查目前排班與完整佈局後重試。",
+  "maaExportInvalidImportRecord": "無法匯出 MAA：作業檔案中的 MAA 匯入記錄無效。",
+  "maaExportAutofillConflict": "班次 {shift} 的 {room} 候選分組與欄位自動補位衝突，且缺少該房間的具體幹員或完整排班佈局，無法安全匯出 MAA；請補全排班佈局後重試。",
+  "maaExportDormLockConflict": "班次 {shift} 的 {room} 候選分組與宿舍鎖定衝突，且缺少該房間的具體幹員或完整排班佈局，無法安全匯出 MAA；請補全排班佈局後重試。",
+  "maaExportUnmatchedDormLock": "班次 {shift} 的宿舍鎖定（{operators}）無法在缺少完整排班佈局時唯一定位到具體宿舍，無法安全匯出 MAA；請補全排班佈局後重試。"
 }

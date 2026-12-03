@@ -40,6 +40,9 @@
   "entry": "換心情",
   "idle": "閒置入宿",
   "skipped": "未執行",
+  "shift_change": "換班",
+  "mood_zero": "心情耗盡",
+  "mood_full": "心情回滿",
   "entry_target_missing": "交換目標不在基建內",
   "dorm_unavailable": "指定宿舍不存在或已滿",
   "no_candidate": "沒有可替換的宿舍幹員",
@@ -64,5 +67,9 @@
   "idleTarget": "{name} 的入宿目標",
   "automatic": "自動",
   "vacancy": "空位",
-  "noIdle": "當前沒有需要入宿的閒置幹員；可增加週期數檢視後續班次。"
+  "noIdle": "當前沒有需要入宿的閒置幹員；可增加週期數檢視後續班次。",
+  "signInRequired": "請先登入後再發起心情模擬計算。",
+  "offlineBlocked": "目前處於離線狀態，無法發起新計算；仍可檢視已有模擬結果與拖動時間軸。",
+  "signInAction": "前往登入",
+  "effectiveDormLocks": "生效宿舍鎖：{locks}"
 }

@@ -13,6 +13,7 @@ import type {
   MaaRooms,
   OperBoxEntry,
   RoomKind,
+  RotationShift,
   TrainingRoomShift,
 } from "@riic/arknights-domain/types";
 import {
@@ -24,7 +25,8 @@ import {
 } from "./manual-schedule-config.ts";
 import { factoryRecipeFromMaaProduct, normalizeProductForLevel } from "@riic/arknights-domain/factory-recipes";
 import { droneTargetShiftIndex } from "@riic/arknights-domain/drone-plan-mapping";
-import { RECYCLING_ROOM_ID, manualEditableRooms, type EditableRoom } from "./recycling-room.ts";
+import { RECYCLING_ROOM_ID, manualEditableRooms, withRecyclingRoom, type EditableRoom } from "./recycling-room.ts";
+import { planToRows, type RoomRow } from "./schedule.ts";
 
 export {
   DEFAULT_MANUAL_SHIFT_DURATIONS,
@@ -37,7 +39,15 @@ export {
 export interface ManualRoomAssignment {
   operators: Array<string | null>;
   /** Preserve MAA choices that a single editable position cannot display. */
-  maaSource?: { primary: (string | null)[]; operators?: MaaRoom["operators"]; useGroups?: boolean; candidates?: string[]; skip?: boolean };
+  maaSource?: {
+    primary: (string | null)[];
+    operators?: MaaRoom["operators"];
+    useGroups?: boolean;
+    candidates?: string[];
+    skip?: boolean;
+    kind?: keyof MaaPlan["rooms"];
+    roomIndex?: number;
+  };
   autofill?: boolean;
   /** Slots explicitly marked as automatic in the editor; MAA exports autofill per room. */
   autofillSlots?: number[];
@@ -45,6 +55,20 @@ export interface ManualRoomAssignment {
   product?: BlueprintRoom["product"];
   /** User-entered paper skill efficiency in percentage points, per shift and room. */
   manualSkillEfficiencyPct?: number;
+  /** Synthesized default placeholder for an unconfigured dormitory; never represents an explicit room edit/clear. */
+  implicitDefault?: boolean;
+}
+
+export function isImplicitRoomPlaceholder(assignment: ManualRoomAssignment | undefined): boolean {
+  return Boolean(
+    assignment
+    && assignment.implicitDefault === true
+    && assignment.autofill !== false
+    && !assignment.maaSource
+    && !assignment.autofillSlots?.length
+    && assignment.manualSkillEfficiencyPct === undefined
+    && assignment.operators.every((op) => op === null),
+  );
 }
 
 export function manualRoomForShift(room: BlueprintRoom, assignment?: ManualRoomAssignment): BlueprintRoom {
@@ -83,10 +107,312 @@ export interface ManualScheduleDraft {
   startTime: string;
   activeShift: number;
   fiammettaEnabled: boolean;
+  /** 宿舍锁定干员（0-based，例如 `"0:夜莺"` 或 `"0:1:阿米娅"`；缺失或为空表示无锁定）。 */
+  dormLocks?: string[];
   shifts: ManualShift[];
   source?: ManualScheduleSource;
   /** Original MAA plans and their editable projection, used only when downloading. */
   maaImport?: string;
+}
+
+export interface ParsedDormLock {
+  cycle: number | null;
+  shiftIndex: number | null;
+  operator: string;
+}
+
+export function formatDormLock(shiftIndex: number, operator: string): string {
+  return `${shiftIndex}:${operator}`;
+}
+
+export function parseDormLock(raw: string): ParsedDormLock | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const parts = trimmed.split(":");
+  if (parts.length === 1) {
+    return { cycle: null, shiftIndex: null, operator: trimmed };
+  }
+  if (parts.length === 2) {
+    const shiftIndex = /^\d+$/.test(parts[0] ?? "") ? Number(parts[0]) : Number.NaN;
+    const operator = parts[1]?.trim() ?? "";
+    if (!Number.isInteger(shiftIndex) || shiftIndex < 0 || !operator) return null;
+    return { cycle: null, shiftIndex, operator };
+  }
+  const cycle = /^\d+$/.test(parts[0] ?? "") ? Number(parts[0]) : Number.NaN;
+  const shiftIndex = /^\d+$/.test(parts[1] ?? "") ? Number(parts[1]) : Number.NaN;
+  const operator = parts.slice(2).join(":").trim();
+  if (!Number.isInteger(cycle) || cycle < 0 || !Number.isInteger(shiftIndex) || shiftIndex < 0 || !operator) {
+    return null;
+  }
+  return { cycle, shiftIndex, operator };
+}
+
+export interface PruneDormLocksOptions {
+  preserveMissingDormShifts?: boolean;
+  sourceShifts?: readonly ManualShift[];
+}
+
+function dormOperatorsInShift(shift: ManualShift, layout: BaseBlueprint): Set<string> {
+  const result = new Set<string>();
+  for (const room of layout.rooms) {
+    if (room.kind !== "dormitory") continue;
+    for (const name of shift.rooms[room.id]?.operators ?? []) {
+      if (typeof name !== "string") continue;
+      const trimmed = name.trim();
+      if (trimmed.length > 0) result.add(trimmed);
+    }
+  }
+  return result;
+}
+
+function shiftHasMissingDormRoom(shift: ManualShift, layout: BaseBlueprint): boolean {
+  for (const room of layout.rooms) {
+    if (room.kind !== "dormitory") continue;
+    const assignment = shift.rooms[room.id];
+    if (!assignment || isImplicitRoomPlaceholder(assignment)) return true;
+  }
+  return false;
+}
+
+export function pruneDormLocks(
+  dormLocks: readonly string[] | undefined,
+  shifts: readonly ManualShift[],
+  layout?: BaseBlueprint,
+  options?: PruneDormLocksOptions,
+): string[] | undefined {
+  if (!dormLocks?.length) return undefined;
+  const preserveMissingDormShifts = Boolean(options?.preserveMissingDormShifts);
+  const sourceShifts = options?.sourceShifts;
+  const kept: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of dormLocks) {
+    if (typeof raw !== "string") continue;
+    const parsed = parseDormLock(raw);
+    if (!parsed) continue;
+    if (parsed.shiftIndex !== null) {
+      const shift = shifts[parsed.shiftIndex];
+      if (!shift) continue;
+      if (layout && !dormOperatorsInShift(shift, layout).has(parsed.operator)) {
+        const sourceShift = sourceShifts?.[parsed.shiftIndex];
+        const wasPresentInExplicitSourceDorm = sourceShift
+          ? dormOperatorsInShift(sourceShift, layout).has(parsed.operator)
+          : false;
+        if (!(preserveMissingDormShifts && shiftHasMissingDormRoom(shift, layout) && !wasPresentInExplicitSourceDorm)) {
+          continue;
+        }
+      }
+      const canonical = parsed.cycle !== null
+        ? `${parsed.cycle}:${parsed.shiftIndex}:${parsed.operator}`
+        : formatDormLock(parsed.shiftIndex, parsed.operator);
+      if (seen.has(canonical)) continue;
+      seen.add(canonical);
+      kept.push(canonical);
+    } else {
+      if (layout && !shifts.some((shift) => dormOperatorsInShift(shift, layout).has(parsed.operator))) {
+        const preservedByMissingDorm = preserveMissingDormShifts && shifts.some((shift, idx) => {
+          const sourceShift = sourceShifts?.[idx];
+          const wasPresentInExplicitSourceDorm = sourceShift
+            ? dormOperatorsInShift(sourceShift, layout).has(parsed.operator)
+            : false;
+          return shiftHasMissingDormRoom(shift, layout) && !wasPresentInExplicitSourceDorm;
+        });
+        if (!preservedByMissingDorm) continue;
+      }
+      if (seen.has(parsed.operator)) continue;
+      seen.add(parsed.operator);
+      kept.push(parsed.operator);
+    }
+  }
+  return kept.length ? kept : undefined;
+}
+
+export function withPrunedDormLocks(
+  draft: ManualScheduleDraft,
+  layout?: BaseBlueprint,
+  options?: PruneDormLocksOptions,
+): ManualScheduleDraft {
+  const nextOptions: PruneDormLocksOptions = {
+    preserveMissingDormShifts: options?.preserveMissingDormShifts ?? true,
+    ...(options?.sourceShifts !== undefined ? { sourceShifts: options.sourceShifts } : {}),
+  };
+  const nextLocks = pruneDormLocks(draft.dormLocks, draft.shifts, layout, nextOptions);
+  const currentLocks = draft.dormLocks ?? [];
+  if (JSON.stringify(nextLocks ?? []) === JSON.stringify(currentLocks)) return draft;
+  const next = { ...draft };
+  if (nextLocks?.length) next.dormLocks = nextLocks;
+  else delete next.dormLocks;
+  return next;
+}
+
+export function canonicalJsonValue(value: unknown): unknown {
+  if (value === null || typeof value !== "object") return value;
+  if (typeof (value as { toJSON?: unknown }).toJSON === "function") {
+    return canonicalJsonValue((value as { toJSON: () => unknown }).toJSON());
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => (
+      item === undefined || typeof item === "function" || typeof item === "symbol"
+        ? null
+        : canonicalJsonValue(item)
+    ));
+  }
+  const result: Record<string, unknown> = {};
+  for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+    const entry = (value as Record<string, unknown>)[key];
+    if (entry === undefined || typeof entry === "function" || typeof entry === "symbol") continue;
+    result[key] = canonicalJsonValue(entry);
+  }
+  return result;
+}
+
+export function canonicalJsonStringify(value: unknown): string {
+  return JSON.stringify(canonicalJsonValue(value));
+}
+
+function dormLockMatches(
+  parsed: ParsedDormLock,
+  shiftIndex: number,
+  operator: string,
+  cycle = 0,
+): boolean {
+  if (parsed.operator !== operator) return false;
+  if (parsed.shiftIndex !== null && parsed.shiftIndex !== shiftIndex) return false;
+  if (parsed.cycle !== null && parsed.cycle !== cycle) return false;
+  return true;
+}
+
+export function isDormOperatorLocked(
+  draft: ManualScheduleDraft,
+  shiftIndex: number,
+  operator: string,
+  cycle = 0,
+): boolean {
+  if (!operator || !draft.dormLocks?.length) return false;
+  return draft.dormLocks.some((raw) => {
+    const parsed = parseDormLock(raw);
+    return Boolean(parsed && dormLockMatches(parsed, shiftIndex, operator, cycle));
+  });
+}
+
+export function toggleDormOperatorLock(
+  draft: ManualScheduleDraft,
+  layout: BaseBlueprint,
+  shiftIndex: number,
+  operator: string,
+  cycle?: number,
+  cycles?: number,
+): ManualScheduleDraft {
+  const shift = draft.shifts[shiftIndex];
+  if (!shift || !operator || !dormOperatorsInShift(shift, layout).has(operator)) return draft;
+  const targetCycle = cycle ?? 0;
+  const key = cycle !== undefined
+    ? `${cycle}:${shiftIndex}:${operator}`
+    : formatDormLock(shiftIndex, operator);
+  const current = draft.dormLocks ?? [];
+  const hasMatchingLock = current.some((raw) => {
+    const parsed = parseDormLock(raw);
+    return Boolean(parsed && dormLockMatches(parsed, shiftIndex, operator, targetCycle));
+  });
+  let nextLocks: string[];
+  if (hasMatchingLock) {
+    let maxCycle = cycle !== undefined && Number.isInteger(cycle) && cycle >= 0 ? cycle : 0;
+    if (cycle !== undefined) {
+      for (const item of current) {
+        const parsedItem = parseDormLock(item);
+        if (parsedItem?.cycle !== null && parsedItem?.cycle !== undefined && parsedItem.cycle > maxCycle) {
+          maxCycle = parsedItem.cycle;
+        }
+      }
+    }
+    const cycleList = typeof cycles === "number" && Number.isInteger(cycles) && cycles > 0
+      ? Array.from({ length: cycles }, (_, idx) => idx)
+      : Array.from({ length: maxCycle + 1 }, (_, idx) => idx);
+
+    nextLocks = [];
+    for (const raw of current) {
+      const parsed = parseDormLock(raw);
+      if (!parsed) continue;
+      if (!dormLockMatches(parsed, shiftIndex, operator, targetCycle)) {
+        nextLocks.push(raw);
+        continue;
+      }
+      if (parsed.shiftIndex === shiftIndex) {
+        if (cycle !== undefined && parsed.cycle === null) {
+          // 显式按周期解锁无周期前缀锁时，保留其余已知周期的显式锁，避免误失锁。
+          for (const c of cycleList) {
+            if (c !== cycle) nextLocks.push(`${c}:${shiftIndex}:${operator}`);
+          }
+        }
+        continue;
+      }
+      if (parsed.shiftIndex === null) {
+        // 全局锁拆成其余班次的显式锁，避免误解锁其他班次或含缺失/占位宿舍的未知归属班次。
+        for (let idx = 0; idx < draft.shifts.length; idx++) {
+          if (idx === shiftIndex) continue;
+          const otherShift = draft.shifts[idx]!;
+          if (dormOperatorsInShift(otherShift, layout).has(operator) || shiftHasMissingDormRoom(otherShift, layout)) {
+            nextLocks.push(formatDormLock(idx, operator));
+          }
+        }
+        if (cycle !== undefined && parsed.cycle === null) {
+          for (const c of cycleList) {
+            if (c !== cycle) nextLocks.push(`${c}:${shiftIndex}:${operator}`);
+          }
+        }
+        continue;
+      }
+      nextLocks.push(raw);
+    }
+  } else {
+    nextLocks = [...current, key];
+  }
+  const pruned = pruneDormLocks(nextLocks, draft.shifts, layout, {
+    preserveMissingDormShifts: true,
+    sourceShifts: draft.shifts,
+  });
+  const next = structuredClone(draft);
+  if (pruned?.length) next.dormLocks = pruned;
+  else delete next.dormLocks;
+  return next;
+}
+
+export function expandDormLocksForCycles(
+  dormLocks: readonly string[] | undefined,
+  shiftCount: number,
+  cycles: number,
+): string[] {
+  if (!dormLocks?.length || shiftCount <= 0 || cycles <= 0) return [];
+  const expanded: string[] = [];
+  const seen = new Set<string>();
+  const pushUnique = (entry: string) => {
+    if (!seen.has(entry)) {
+      seen.add(entry);
+      expanded.push(entry);
+    }
+  };
+  for (const raw of dormLocks) {
+    const parsed = parseDormLock(raw);
+    if (!parsed) continue;
+    if (parsed.shiftIndex !== null) {
+      if (parsed.shiftIndex >= shiftCount) continue;
+      if (parsed.cycle !== null) {
+        if (parsed.cycle >= 0 && parsed.cycle < cycles) {
+          pushUnique(`${parsed.cycle}:${parsed.shiftIndex}:${parsed.operator}`);
+        }
+      } else {
+        for (let cycle = 0; cycle < cycles; cycle++) {
+          pushUnique(`${cycle}:${parsed.shiftIndex}:${parsed.operator}`);
+        }
+      }
+    } else {
+      for (let cycle = 0; cycle < cycles; cycle++) {
+        for (let shiftIndex = 0; shiftIndex < shiftCount; shiftIndex++) {
+          pushUnique(`${cycle}:${shiftIndex}:${parsed.operator}`);
+        }
+      }
+    }
+  }
+  return expanded;
 }
 
 export type ManualScheduleMode = "sequential" | "period";
@@ -98,7 +424,7 @@ export interface ManualOperatorConflict {
 
 type StorageLike = Pick<Storage, "getItem" | "setItem">;
 
-const MAA_GROUP_BY_ROOM_KIND: Partial<Record<RoomKind, keyof MaaRooms>> = {
+export const MAA_GROUP_BY_ROOM_KIND: Partial<Record<RoomKind, keyof MaaRooms>> = {
   control_center: "control",
   trade_post: "trading",
   factory: "manufacture",
@@ -114,14 +440,22 @@ function supportsMaaAutofill(room: EditableRoom): boolean {
   return Boolean(MAA_GROUP_BY_ROOM_KIND[room.kind as RoomKind]);
 }
 
-function normalizedAutofillSlots(value: unknown, capacity = 5, operators: readonly (string | null)[] = []): number[] {
-  if (!Array.isArray(value)) return [];
-  return [...new Set(value.filter((index): index is number => (
-    Number.isInteger(index)
-    && index >= 0
-    && index < capacity
-    && !operators[index]
-  )))].sort((left, right) => left - right);
+export function hasRecycleFacilityInLayout(layout: BaseBlueprint): boolean {
+  return manualEditableRooms(layout).some((room) => room.kind === "recycle");
+}
+
+export function normalizedAutofillSlots(
+  value: unknown,
+  capacity = 5,
+  operators: readonly (string | null)[] = [],
+  autofill?: boolean | null,
+): number[] {
+  if (autofill === false || !Array.isArray(value)) return [];
+  return [...new Set(value.filter((index): index is number => {
+    if (!Number.isInteger(index) || index < 0 || index >= capacity) return false;
+    const op = operators[index];
+    return typeof op !== "string" || op.trim().length === 0;
+  }))].sort((left, right) => left - right);
 }
 
 const MINUTES_PER_DAY = 24 * 60;
@@ -661,14 +995,24 @@ export function createManualScheduleDraftFromCalculator(input: {
             : undefined)
         : undefined;
       const operators = Array.from({ length: manualRoomCapacity(room) }, (_, i) => maaOperatorName(sourceOperators[i] ?? null));
+      const autofill = supportsMaaAutofill(room)
+        ? sourceRoom.autofill ?? (room.kind === "dormitory")
+        : undefined;
+      const autofillSlots = supportsMaaAutofill(room)
+        ? normalizedAutofillSlots(
+            (sourceRoom as { autofill_slots?: unknown }).autofill_slots,
+            operators.length,
+            operators,
+            autofill,
+          )
+        : [];
       shift.rooms[room.id] = {
         operators,
         ...(group === "recycle" || sourceRoom.use_operator_groups || sourceRoom.candidates || sourceRoom.skip || roomOperators.some(op => typeof op === "object" && op !== null)
           ? { maaSource: { primary: operators.slice(), operators: structuredClone(roomOperators), useGroups: sourceRoom.use_operator_groups,
-              candidates: sourceRoom.candidates?.slice(), skip: sourceRoom.skip } } : {}),
-        ...(supportsMaaAutofill(room)
-          ? { autofill: sourceRoom.autofill ?? (room.kind === "dormitory") }
-          : {}),
+              candidates: sourceRoom.candidates?.slice(), skip: sourceRoom.skip, kind: group, roomIndex } } : {}),
+        ...(typeof autofill === "boolean" ? { autofill } : {}),
+        ...(autofillSlots.length ? { autofillSlots } : {}),
         ...(importedProduct ? { product: normalizedManualProduct(room, importedProduct, input.layout) } : {}),
       };
     }
@@ -718,37 +1062,49 @@ export function loadManualScheduleDraft(storage: StorageLike): ManualScheduleDra
         ? Object.fromEntries(Object.entries(candidate.rooms).flatMap(([roomId, assignment]) => {
           if (!assignment || typeof assignment !== "object" || !Array.isArray((assignment as ManualRoomAssignment).operators)) return [];
           const manualSkillEfficiencyPct = Number((assignment as ManualRoomAssignment).manualSkillEfficiencyPct);
-          const operators = (assignment as ManualRoomAssignment).operators.map((name) => typeof name === "string" ? name : null);
+          const operators = (assignment as ManualRoomAssignment).operators.map((name) => {
+            if (typeof name !== "string") return null;
+            const trimmed = name.trim();
+            return trimmed.length > 0 ? trimmed : null;
+          });
+          const autofill = typeof (assignment as ManualRoomAssignment).autofill === "boolean"
+            ? (assignment as ManualRoomAssignment).autofill
+            : undefined;
           const autofillSlots = normalizedAutofillSlots(
             (assignment as ManualRoomAssignment).autofillSlots,
             5,
             operators,
+            autofill,
           );
           const rawProduct = (assignment as ManualRoomAssignment).product;
           const product = rawProduct && typeof rawProduct === "object" && !Array.isArray(rawProduct)
             ? structuredClone(rawProduct)
             : undefined;
-          return [[roomId, {
+          const normalizedAssignment: ManualRoomAssignment = {
             ...(Array.isArray(assignment.maaSource?.primary) ? { maaSource: assignment.maaSource } : {}),
             operators,
-            ...(typeof (assignment as ManualRoomAssignment).autofill === "boolean"
-              ? { autofill: (assignment as ManualRoomAssignment).autofill }
-              : {}),
+            ...(typeof autofill === "boolean" ? { autofill } : {}),
             ...(autofillSlots.length ? { autofillSlots } : {}),
             ...(Number.isFinite(manualSkillEfficiencyPct) && manualSkillEfficiencyPct >= 0
               ? { manualSkillEfficiencyPct: Math.round(manualSkillEfficiencyPct * 100) / 100 }
               : {}),
             ...(product ? { product } : {}),
-          }]];
+            ...((assignment as ManualRoomAssignment).implicitDefault === true ? { implicitDefault: true } : {}),
+          };
+          if (normalizedAssignment.implicitDefault && !isImplicitRoomPlaceholder(normalizedAssignment)) {
+            delete normalizedAssignment.implicitDefault;
+          }
+          return [[roomId, normalizedAssignment]];
         }))
         : {};
+      const rawFiammetta = typeof candidate.fiammettaTarget === "string" ? candidate.fiammettaTarget.trim() : "";
       return {
         ...(Array.isArray(candidate.maaTraining) ? { maaTraining: candidate.maaTraining } : {}),
         ...(Array.isArray(candidate.maaGroups) ? { maaGroups: candidate.maaGroups } : {}),
         ...(candidate.emptyRecycle ? { emptyRecycle: true } : {}),
         durationHours: finitePositive(candidate.durationHours, 12),
         rooms,
-        fiammettaTarget: typeof candidate.fiammettaTarget === "string" ? candidate.fiammettaTarget : null,
+        fiammettaTarget: rawFiammetta || null,
         droneTargetRoomId: typeof candidate.droneTargetRoomId === "string" ? candidate.droneTargetRoomId : null,
       };
     });
@@ -770,15 +1126,19 @@ export function loadManualScheduleDraft(storage: StorageLike): ManualScheduleDra
           createdAt: new Date(rawSource.createdAt).toISOString(),
         }
       : undefined;
+    const rawDormLocks = "dormLocks" in value && Array.isArray(value.dormLocks)
+      ? pruneDormLocks(value.dormLocks, shifts)
+      : undefined;
     return {
       version: 3,
       scheduleMode: "scheduleMode" in value && value.scheduleMode === "period" ? "period" : "sequential",
       externalOperatorNames: "externalOperatorNames" in value && Array.isArray(value.externalOperatorNames)
-        ? value.externalOperatorNames.filter((name): name is string => typeof name === "string" && name.trim().length > 0)
+        ? value.externalOperatorNames.map((name) => (typeof name === "string" ? name.trim() : "")).filter(Boolean)
         : [],
       startTime: normalizeStartTime("startTime" in value ? value.startTime : null),
       activeShift,
       fiammettaEnabled: "fiammettaEnabled" in value && value.fiammettaEnabled === true,
+      ...(rawDormLocks?.length ? { dormLocks: rawDormLocks } : {}),
       shifts,
       ...("maaImport" in value && typeof value.maaImport === "string" ? { maaImport: value.maaImport } : {}),
       ...(source ? { source } : {}),
@@ -792,6 +1152,118 @@ export function persistManualScheduleDraft(storage: StorageLike, draft: ManualSc
   storage.setItem(MANUAL_SCHEDULE_STORAGE_KEY, JSON.stringify(draft));
 }
 
+function resizeMaaImport(raw: string, normalizedDurations: readonly number[]): string | undefined {
+  let original: MaaJson;
+  let baseline: MaaJson;
+  let sourceIndexes: (number | null)[];
+  let originalPlanCount: number | undefined;
+  let originalShiftCount: number | undefined;
+  let shiftCountChanged = false;
+  try {
+    const record = JSON.parse(raw);
+    original = parseMaaScheduleText(JSON.stringify(record.original));
+    baseline = parseMaaScheduleText(JSON.stringify(record.baseline));
+    const indexes: unknown = record.sourceIndexes;
+    if (
+      !Array.isArray(indexes)
+      || indexes.length !== baseline.plans.length
+      || !indexes.every((i) => i === null || (Number.isInteger(i) && i >= 0 && i < original.plans.length))
+    ) {
+      return raw;
+    }
+    sourceIndexes = indexes;
+    if (
+      typeof record.originalPlanCount === "number"
+      && Number.isInteger(record.originalPlanCount)
+      && record.originalPlanCount >= original.plans.length
+    ) {
+      originalPlanCount = record.originalPlanCount;
+    }
+    if (
+      typeof record.originalShiftCount === "number"
+      && Number.isInteger(record.originalShiftCount)
+      && record.originalShiftCount > 0
+    ) {
+      originalShiftCount = record.originalShiftCount;
+    }
+    if (record.shiftCountChanged === true) {
+      shiftCountChanged = true;
+    }
+    if (originalShiftCount === undefined && originalPlanCount !== undefined) {
+      try {
+        const expandedShiftCount = normalizeMaaScheduleForManualImport(original).plans.length;
+        if (expandedShiftCount > baseline.plans.length) {
+          originalShiftCount = expandedShiftCount;
+          shiftCountChanged = true;
+        }
+      } catch {
+        // Ignore malformed period metadata in legacy records.
+      }
+    }
+  } catch {
+    return raw;
+  }
+
+  const count = normalizedDurations.length;
+  if (count === sourceIndexes.length && count === baseline.plans.length) {
+    return raw;
+  }
+
+  const nextOriginalShiftCount = originalShiftCount ?? baseline.plans.length;
+  const nextShiftCountChanged = shiftCountChanged || count !== nextOriginalShiftCount || count !== sourceIndexes.length;
+
+  if (count < sourceIndexes.length) {
+    const slicedIndexes = sourceIndexes.slice(0, count);
+    const nextBaselinePlans = baseline.plans.slice(0, count);
+    const previouslyMapped = new Set(sourceIndexes.filter((i): i is number => typeof i === "number"));
+    const stillMapped = new Set(slicedIndexes.filter((i): i is number => typeof i === "number"));
+    const droppedOriginalIndexes = new Set([...previouslyMapped].filter((i) => !stillMapped.has(i)));
+
+    const indexRemap = new Map<number, number>();
+    const nextOriginalPlans: MaaPlan[] = [];
+    original.plans.forEach((plan, oldIndex) => {
+      if (droppedOriginalIndexes.has(oldIndex)) return;
+      indexRemap.set(oldIndex, nextOriginalPlans.length);
+      nextOriginalPlans.push(plan);
+    });
+
+    if (nextOriginalPlans.length === 0) return undefined;
+
+    const nextSourceIndexes = slicedIndexes.map((si) => (si === null ? null : (indexRemap.get(si) ?? null)));
+    const nextOriginal: MaaJson = { ...original, plans: nextOriginalPlans };
+    if (nextOriginalPlans.length !== original.plans.length || nextOriginalPlans.length === count || nextShiftCountChanged) {
+      nextOriginal.planTimes = `${nextOriginalPlans.length}班`;
+    }
+    return JSON.stringify({
+      original: nextOriginal,
+      baseline: { ...baseline, plans: nextBaselinePlans },
+      sourceIndexes: nextSourceIndexes,
+      originalPlanCount: originalPlanCount ?? original.plans.length,
+      originalShiftCount: nextOriginalShiftCount,
+      ...(nextShiftCountChanged ? { shiftCountChanged: true } : {}),
+    });
+  }
+
+  const nextSourceIndexes: (number | null)[] = [...sourceIndexes];
+  const nextBaselinePlans: MaaPlan[] = [...baseline.plans];
+  for (let index = sourceIndexes.length; index < count; index += 1) {
+    nextSourceIndexes.push(null);
+    nextBaselinePlans.push({
+      name: `班次 ${index + 1}`,
+      duration: Math.round(normalizedDurations[index]! * 60),
+      rooms: {},
+    });
+  }
+  return JSON.stringify({
+    original,
+    baseline: { ...baseline, plans: nextBaselinePlans },
+    sourceIndexes: nextSourceIndexes,
+    ...(originalPlanCount !== undefined ? { originalPlanCount } : {}),
+    originalShiftCount: nextOriginalShiftCount,
+    ...(nextShiftCountChanged ? { shiftCountChanged: true } : {}),
+  });
+}
+
 export function resizeManualScheduleDraft(
   draft: ManualScheduleDraft,
   durations: readonly number[],
@@ -803,6 +1275,8 @@ export function resizeManualScheduleDraft(
     ...(draft.shifts[index] ?? emptyShift(normalizedDurations[index]!)),
     durationHours: normalizedDurations[index]!,
   }));
+  const dormLocks = pruneDormLocks(draft.dormLocks, shifts);
+  const maaImport = draft.maaImport ? resizeMaaImport(draft.maaImport, normalizedDurations) : undefined;
   return {
     version: 3,
     scheduleMode: draft.scheduleMode,
@@ -810,8 +1284,9 @@ export function resizeManualScheduleDraft(
     startTime: normalizeStartTime(startTime),
     activeShift: Math.min(draft.activeShift, shifts.length - 1),
     fiammettaEnabled: draft.fiammettaEnabled,
+    ...(dormLocks?.length ? { dormLocks } : {}),
     shifts,
-    ...(draft.maaImport ? { maaImport: draft.maaImport } : {}),
+    ...(maaImport ? { maaImport } : {}),
     ...(draft.source ? { source: { ...draft.source } } : {}),
   };
 }
@@ -822,57 +1297,102 @@ export function reconcileManualScheduleDraft(
   operbox?: OperBoxEntry[] | null,
   preserveImportedPositions = Boolean(draft.maaImport),
 ): ManualScheduleDraft {
+  const normalizedExternalNames = [
+    ...new Set(draft.externalOperatorNames.map((name) => name.trim()).filter(Boolean)),
+  ];
   const owned = operbox ? new Set([
-    ...operbox.filter((entry) => entry.own).map((entry) => entry.name),
-    ...draft.externalOperatorNames,
+    ...operbox.filter((entry) => entry.own).map((entry) => entry.name.trim()),
+    ...normalizedExternalNames,
   ]) : null;
   const normalizedDurations = normalizeManualShiftDurations(draft.shifts.map((shift) => shift.durationHours));
-  return {
+  const reconciled: ManualScheduleDraft = {
     version: 3,
     scheduleMode: draft.scheduleMode === "period" ? "period" : "sequential",
-    externalOperatorNames: [...new Set(draft.externalOperatorNames)],
+    externalOperatorNames: normalizedExternalNames,
     startTime: normalizeStartTime(draft.startTime),
     activeShift: Math.min(Math.max(0, draft.activeShift), Math.max(0, draft.shifts.length - 1)),
     fiammettaEnabled: draft.fiammettaEnabled === true,
+    ...(draft.dormLocks?.length ? { dormLocks: [...draft.dormLocks] } : {}),
     ...(draft.maaImport ? { maaImport: draft.maaImport } : {}),
     ...(draft.source ? { source: { ...draft.source } } : {}),
     shifts: draft.shifts.map((shift, shiftIndex) => {
       const assigned = new Set<string>();
+      const rawFiammetta = typeof shift.fiammettaTarget === "string" ? shift.fiammettaTarget.trim() : "";
       return {
         ...(shift.maaTraining ? { maaTraining: structuredClone(shift.maaTraining) } : {}),
         ...(shift.maaGroups ? { maaGroups: structuredClone(shift.maaGroups) } : {}),
         ...(shift.emptyRecycle ? { emptyRecycle: true } : {}),
         durationHours: normalizedDurations[shiftIndex]!,
-        fiammettaTarget: shift.fiammettaTarget && (!owned || owned.has(shift.fiammettaTarget))
-          ? shift.fiammettaTarget
+        fiammettaTarget: rawFiammetta && (!owned || owned.has(rawFiammetta))
+          ? rawFiammetta
           : null,
         droneTargetRoomId: layout.rooms.some((room) => (
           room.id === shift.droneTargetRoomId && (room.kind === "trade_post" || room.kind === "factory")
         )) ? shift.droneTargetRoomId : null,
-        rooms: Object.fromEntries(manualEditableRooms(layout).map((room) => {
+        rooms: Object.fromEntries(manualEditableRooms(layout).flatMap((room): Array<[string, ManualRoomAssignment]> => {
           const assignment = shift.rooms[room.id];
-          const operators = Array.from(
-            { length: manualRoomCapacity(room) },
-            (_, index) => {
-              const name = assignment?.operators[index];
-              if (typeof name !== "string" || name.length === 0 || (owned && !owned.has(name)) || (!preserveImportedPositions && assigned.has(name))) return null;
-              assigned.add(name);
-              return name;
-            },
+          const capacity = manualRoomCapacity(room);
+          if (!assignment || isImplicitRoomPlaceholder(assignment)) {
+            if (!draft.maaImport) {
+              const product = normalizedManualProduct(room, assignment?.product, layout);
+              return [[room.id, {
+                operators: Array.from({ length: capacity }, () => null),
+                ...(supportsMaaAutofill(room) && room.kind === "dormitory" ? { autofill: true } : {}),
+                ...(product ? { product } : {}),
+                implicitDefault: true,
+              } satisfies ManualRoomAssignment]];
+            }
+            return [];
+          }
+          const rawValid = assignment.operators.map((raw) => {
+            if (typeof raw !== "string") return null;
+            const trimmed = raw.trim();
+            if (trimmed.length === 0) return null;
+            if (owned && !owned.has(trimmed)) return null;
+            return trimmed;
+          });
+          const validEntries: Array<[number, string]> = [];
+          const localSeen = new Set<string>();
+          for (let index = 0; index < rawValid.length; index += 1) {
+            const name = rawValid[index];
+            if (!name) continue;
+            if (!preserveImportedPositions && (assigned.has(name) || localSeen.has(name))) continue;
+            localSeen.add(name);
+            validEntries.push([index, name]);
+            if (validEntries.length >= capacity) break;
+          }
+          for (const [, name] of validEntries) assigned.add(name);
+
+          const preTruncatedSlots = Array.from(
+            { length: Math.max(capacity, rawValid.length) },
+            () => null as string | null,
           );
-          const manualSkillEfficiencyPct = Number(assignment?.manualSkillEfficiencyPct);
+          for (const [idx, name] of validEntries) {
+            preTruncatedSlots[idx] = name;
+          }
+          const manualSkillEfficiencyPct = Number(assignment.manualSkillEfficiencyPct);
           const isProductionRoom = room.kind === "trade_post" || room.kind === "factory" || room.kind === "power_plant";
-          const product = normalizedManualProduct(room, assignment?.product, layout);
-          const autofillSlots = supportsMaaAutofill(room)
-            ? normalizedAutofillSlots(assignment?.autofillSlots, operators.length, operators)
-            : [];
+          const product = normalizedManualProduct(room, assignment.product, layout);
           const autofill = supportsMaaAutofill(room)
             ? room.kind === "dormitory"
-              ? assignment?.autofill ?? true
-              : assignment?.autofill
+              ? assignment.autofill ?? true
+              : assignment.autofill
             : undefined;
-          return [room.id, {
-            ...(assignment?.maaSource ? { maaSource: structuredClone(assignment.maaSource) } : {}),
+          const kind = MAA_GROUP_BY_ROOM_KIND[room.kind] ?? "control";
+          const projected = projectManualRoomOperatorsAndSlots(
+            kind,
+            preTruncatedSlots,
+            capacity,
+            assignment.autofillSlots,
+            autofill,
+          );
+          const operators = Array.from(
+            { length: capacity },
+            (_, index) => projected.positionalOperators[index] ?? null,
+          );
+          const autofillSlots = supportsMaaAutofill(room) ? projected.autofillSlots : [];
+          return [[room.id, {
+            ...(assignment.maaSource ? { maaSource: structuredClone(assignment.maaSource) } : {}),
             operators,
             ...(typeof autofill === "boolean" ? { autofill } : {}),
             ...(autofillSlots.length ? { autofillSlots } : {}),
@@ -880,26 +1400,32 @@ export function reconcileManualScheduleDraft(
             ...(isProductionRoom && Number.isFinite(manualSkillEfficiencyPct) && manualSkillEfficiencyPct >= 0
               ? { manualSkillEfficiencyPct: Math.round(manualSkillEfficiencyPct * 100) / 100 }
               : {}),
-          } satisfies ManualRoomAssignment];
+          } satisfies ManualRoomAssignment]];
         })),
       };
     }),
   };
+  return withPrunedDormLocks(reconciled, layout, {
+    preserveMissingDormShifts: true,
+    sourceShifts: draft.shifts,
+  });
 }
 
 export function manualScheduleDraftContentEqual(
   left: ManualScheduleDraft,
   right: ManualScheduleDraft,
 ): boolean {
-  return JSON.stringify({
+  return canonicalJsonStringify({
     scheduleMode: left.scheduleMode,
     startTime: left.startTime,
     fiammettaEnabled: left.fiammettaEnabled,
+    dormLocks: left.dormLocks ?? [],
     shifts: left.shifts,
-  }) === JSON.stringify({
+  }) === canonicalJsonStringify({
     scheduleMode: right.scheduleMode,
     startTime: right.startTime,
     fiammettaEnabled: right.fiammettaEnabled,
+    dormLocks: right.dormLocks ?? [],
     shifts: right.shifts,
   });
 }
@@ -942,6 +1468,7 @@ export function assignManualOperator(input: {
   if (conflict?.roomId === roomId) {
     const next = structuredClone(input.draft);
     const assignment = next.shifts[shiftIndex]!.rooms[roomId]!;
+    delete assignment.implicitDefault;
     const operators = assignment.operators;
     operators[slotIndex] = operator;
     operators[conflict.slotIndex] = currentOperator;
@@ -955,12 +1482,16 @@ export function assignManualOperator(input: {
   const nextShift = next.shifts[shiftIndex]!;
   if (conflict) {
     const previous = nextShift.rooms[conflict.roomId];
-    if (previous) previous.operators[conflict.slotIndex] = null;
+    if (previous) {
+      delete previous.implicitDefault;
+      previous.operators[conflict.slotIndex] = null;
+    }
   }
   const assignment = nextShift.rooms[roomId] ?? {
     operators: Array.from({ length: manualRoomCapacity(room) }, () => null),
     ...(room.kind === "dormitory" ? { autofill: true } : {}),
   };
+  delete assignment.implicitDefault;
   assignment.operators = Array.from(
     { length: manualRoomCapacity(room) },
     (_, index) => index === slotIndex ? operator : assignment.operators[index] ?? null,
@@ -972,7 +1503,13 @@ export function assignManualOperator(input: {
     delete assignment.autofillSlots;
   }
   nextShift.rooms[roomId] = assignment;
-  return { draft: next, conflict };
+  return {
+    draft: withPrunedDormLocks(next, layout, {
+      preserveMissingDormShifts: true,
+      sourceShifts: input.draft.shifts,
+    }),
+    conflict,
+  };
 }
 
 export function swapManualOperators(
@@ -995,8 +1532,15 @@ export function swapManualOperators(
     || secondSlotIndex >= manualRoomCapacity(room)
   ) return draft;
   const next = structuredClone(draft);
-  const operators = next.shifts[shiftIndex]!.rooms[roomId]!.operators;
+  const nextAssignment = next.shifts[shiftIndex]!.rooms[roomId]!;
+  delete nextAssignment.implicitDefault;
+  const operators = nextAssignment.operators;
   [operators[firstSlotIndex], operators[secondSlotIndex]] = [operators[secondSlotIndex], operators[firstSlotIndex]];
+  if (nextAssignment.autofillSlots?.length) {
+    const filtered = normalizedAutofillSlots(nextAssignment.autofillSlots, operators.length, operators, nextAssignment.autofill);
+    if (filtered.length) nextAssignment.autofillSlots = filtered;
+    else delete nextAssignment.autofillSlots;
+  }
   return next;
 }
 
@@ -1014,6 +1558,7 @@ export function setManualRoomSkillEfficiency(
   const assignment = shift.rooms[roomId] ?? {
     operators: Array.from({ length: manualRoomCapacity(room) }, () => null),
   };
+  delete assignment.implicitDefault;
   if (value === null || !Number.isFinite(value) || value < 0) {
     delete assignment.manualSkillEfficiencyPct;
   } else {
@@ -1037,6 +1582,7 @@ export function setManualRoomProduct(
   const assignment = next.shifts[shiftIndex]!.rooms[roomId] ?? {
     operators: Array.from({ length: manualRoomCapacity(room) }, () => null),
   };
+  delete assignment.implicitDefault;
   assignment.product = normalized;
   next.shifts[shiftIndex]!.rooms[roomId] = assignment;
   return next;
@@ -1056,6 +1602,7 @@ export function setManualDormAutofill(
   const assignment = shift.rooms[roomId] ?? {
     operators: Array.from({ length: manualRoomCapacity(room) }, () => null),
   };
+  delete assignment.implicitDefault;
   assignment.autofill = enabled;
   if (!enabled) delete assignment.autofillSlots;
   shift.rooms[roomId] = assignment;
@@ -1085,6 +1632,7 @@ export function clearManualRoom(
   if (!room || !draft.shifts[shiftIndex]) return draft;
   const next = structuredClone(draft);
   if (room.kind === "training_room") delete next.shifts[shiftIndex]!.maaTraining;
+  if (room.kind === "recycle") delete next.shifts[shiftIndex]!.emptyRecycle;
   const previousProduct = next.shifts[shiftIndex]!.rooms[roomId]?.product;
   next.shifts[shiftIndex]!.rooms[roomId] = {
     operators: Array.from({ length: manualRoomCapacity(room) }, () => null),
@@ -1093,7 +1641,10 @@ export function clearManualRoom(
       ? { product: previousProduct ? structuredClone(previousProduct) : roomProduct(room) }
       : {}),
   };
-  return next;
+  return withPrunedDormLocks(next, layout, {
+    preserveMissingDormShifts: true,
+    sourceShifts: draft.shifts,
+  });
 }
 
 export function clearManualShift(
@@ -1118,7 +1669,10 @@ export function clearManualShift(
         : {}),
     } satisfies ManualRoomAssignment];
   }));
-  return next;
+  return withPrunedDormLocks(next, layout, {
+    preserveMissingDormShifts: true,
+    sourceShifts: draft.shifts,
+  });
 }
 
 /** Fill current shift dormitories with previous-shift workers who are off this shift. */
@@ -1155,7 +1709,10 @@ export function restPreviousShiftOperators(
       autofill: false,
     };
   }
-  return next;
+  return withPrunedDormLocks(next, layout, {
+    preserveMissingDormShifts: true,
+    sourceShifts: draft.shifts,
+  });
 }
 
 function maaProduct(room: BlueprintRoom, productOverride?: BlueprintRoom["product"]): string | undefined {
@@ -1173,22 +1730,319 @@ function maaProduct(room: BlueprintRoom, productOverride?: BlueprintRoom["produc
   return "Pure Gold";
 }
 
-function maaRoom(room: EditableRoom, assignment: ManualRoomAssignment | undefined): MaaRoom {
-  const operators = (assignment?.operators ?? []).slice(0, manualRoomCapacity(room)).filter(
-    (operator): operator is string => typeof operator === "string" && operator.length > 0,
+export function maaOperatorSlotName(entry: string | { name?: string } | null | undefined): string | null {
+  if (typeof entry === "string") {
+    const trimmed = entry.trim();
+    return trimmed.length > 0 ? trimmed : null;
+  }
+  if (entry && typeof entry === "object" && typeof entry.name === "string") {
+    const trimmed = entry.name.trim();
+    return trimmed.length > 0 ? trimmed : null;
+  }
+  return null;
+}
+
+export function sameAssignedSlots(
+  left: readonly (string | null | undefined)[],
+  right: readonly (string | null | undefined)[],
+): boolean {
+  const maxLen = Math.max(left.length, right.length);
+  for (let index = 0; index < maxLen; index += 1) {
+    const l = typeof left[index] === "string" && left[index]!.trim().length > 0 ? left[index]!.trim() : null;
+    const r = typeof right[index] === "string" && right[index]!.trim().length > 0 ? right[index]!.trim() : null;
+    if (l !== r) return false;
+  }
+  return true;
+}
+
+export function roomGroupConflictsWithAutofillSlots(input: {
+  capacity: number;
+  groupOperators: readonly (string | { name?: string } | null | undefined)[];
+  planGroups?: MaaPlan["groups"];
+  autofill?: boolean | null;
+  autofillSlots?: readonly number[];
+}): boolean {
+  if (input.autofill === false || !input.autofillSlots?.length) return false;
+  const validSlots = input.autofillSlots.filter(
+    (idx) => Number.isInteger(idx) && idx >= 0 && idx < input.capacity,
   );
+  if (validSlots.length === 0) return false;
+  const groupMap = new Map(
+    (input.planGroups ?? [])
+      .filter((group) => typeof group?.name === "string" && Array.isArray(group.operators))
+      .map((group) => [group.name.trim(), group.operators]),
+  );
+  const candidateOccupiedSlots = new Set<number>();
+  for (const entry of input.groupOperators) {
+    const groupName = (typeof entry === "string" ? entry : entry?.name ?? "").trim();
+    const members = groupName ? groupMap.get(groupName) : undefined;
+    if (!members) continue;
+    members.slice(0, input.capacity).forEach((member, idx) => {
+      if (maaOperatorSlotName(member)) candidateOccupiedSlots.add(idx);
+    });
+  }
+  return validSlots.some((idx) => candidateOccupiedSlots.has(idx));
+}
+
+export function roomGroupConflictsWithDormLocks(input: {
+  roomKind: EditableRoom["kind"];
+  capacity: number;
+  groupOperators: readonly (string | { name?: string } | null | undefined)[];
+  planGroups?: MaaPlan["groups"];
+  lockedInThisDorm: ReadonlySet<string>;
+  allDormLockedInShift: ReadonlySet<string>;
+}): boolean {
+  if (input.allDormLockedInShift.size === 0 && input.lockedInThisDorm.size === 0) {
+    return false;
+  }
+  const groupNames = input.groupOperators
+    .map((entry) => (typeof entry === "string" ? entry : entry?.name ?? "").trim())
+    .filter(Boolean);
+  if (groupNames.length === 0) return input.roomKind === "dormitory" && input.lockedInThisDorm.size > 0;
+  const groupMap = new Map(
+    (input.planGroups ?? [])
+      .filter((group) => typeof group?.name === "string" && Array.isArray(group.operators))
+      .map((group) => [group.name.trim(), group.operators]),
+  );
+  for (const groupName of groupNames) {
+    const members = groupMap.get(groupName);
+    if (!members) return true;
+    const activeMembers = members
+      .slice(0, input.capacity)
+      .map((name) => maaOperatorSlotName(name))
+      .filter((name): name is string => Boolean(name));
+    const allMembers = members
+      .map((name) => maaOperatorSlotName(name))
+      .filter((name): name is string => Boolean(name));
+    if (input.roomKind === "dormitory") {
+      for (const locked of input.lockedInThisDorm) {
+        if (!activeMembers.includes(locked)) return true;
+      }
+      for (const member of allMembers) {
+        if (input.allDormLockedInShift.has(member) && !input.lockedInThisDorm.has(member)) return true;
+      }
+    } else {
+      for (const member of allMembers) {
+        if (input.allDormLockedInShift.has(member)) return true;
+      }
+    }
+  }
+  return false;
+}
+
+const layoutByGeneratedMaa = new WeakMap<MaaJson, BaseBlueprint>();
+
+export function layoutForGeneratedMaa(maa: MaaJson): BaseBlueprint | undefined {
+  return layoutByGeneratedMaa.get(maa);
+}
+
+function importedRecycleOperatorsByShift(
+  maaImportRaw: string | undefined,
+  shiftCount: number,
+  roomIndex = 0,
+): Array<MaaRoom["operators"] | undefined> {
+  const result: Array<MaaRoom["operators"] | undefined> = Array.from({ length: shiftCount }, () => undefined);
+  if (!maaImportRaw) return result;
+  try {
+    const parsed = JSON.parse(maaImportRaw) as {
+      original?: { plans?: MaaPlan[] };
+      sourceIndexes?: Array<number | null>;
+    };
+    const origPlans = parsed?.original?.plans;
+    const sourceIndexes = parsed?.sourceIndexes;
+    if (!Array.isArray(origPlans) || !Array.isArray(sourceIndexes)) return result;
+    for (let shiftIndex = 0; shiftIndex < shiftCount; shiftIndex += 1) {
+      const si = sourceIndexes[shiftIndex];
+      if (typeof si !== "number" || !Number.isInteger(si) || si < 0 || si >= origPlans.length) continue;
+      const origRecycle = origPlans[si]?.rooms?.recycle?.[roomIndex];
+      if (origRecycle && origRecycle.use_operator_groups !== true && Array.isArray(origRecycle.operators)) {
+        result[shiftIndex] = origRecycle.operators;
+      }
+    }
+  } catch {
+    // Ignore malformed maaImport metadata here; downloadManualMaa validates it separately.
+  }
+  return result;
+}
+
+export function assignmentMatchesOriginalGroupSelection(
+  assignment: ManualRoomAssignment | undefined,
+): boolean {
+  const source = assignment?.maaSource;
+  return Boolean(
+    source?.useGroups === true
+    && Array.isArray(source.operators)
+    && sameAssignedSlots(source.primary, assignment?.operators ?? []),
+  );
+}
+
+export function projectManualRoomOperatorsAndSlots(
+  kind: keyof MaaPlan["rooms"],
+  rawOperators: readonly (string | null)[] | undefined,
+  capacity: number,
+  rawAutofillSlots?: readonly number[],
+  autofill?: boolean,
+): {
+  operators: MaaRoom["operators"];
+  positionalOperators: Array<string | null>;
+  compactOperators: string[];
+  autofillSlots: number[];
+  occupiedCount: number;
+} {
+  const rawSlots = rawOperators ?? [];
+  const occupiedEntries: Array<[number, string]> = [];
+  rawSlots.forEach((operator, index) => {
+    if (typeof operator !== "string") return;
+    const trimmed = operator.trim();
+    if (trimmed.length > 0) occupiedEntries.push([index, trimmed]);
+  });
+  const boundedOccupied = occupiedEntries.slice(0, capacity);
+  const validAutofillSlots = normalizedAutofillSlots(
+    rawAutofillSlots,
+    capacity,
+    rawSlots,
+    autofill,
+  );
+
+  const fitsPositionally = boundedOccupied.every(([index]) => index < capacity);
+  let positionalOperators: Array<string | null>;
+  let remappedAutofillSlots: number[];
+  if (fitsPositionally) {
+    const maxOcc = boundedOccupied.reduce((max, [index]) => Math.max(max, index + 1), 0);
+    positionalOperators = Array.from({ length: maxOcc }, () => null);
+    for (const [index, name] of boundedOccupied) {
+      positionalOperators[index] = name;
+    }
+    remappedAutofillSlots = validAutofillSlots;
+  } else {
+    positionalOperators = boundedOccupied.map(([, name]) => name);
+    const used = new Set<number>(Array.from({ length: positionalOperators.length }, (_, i) => i));
+    const remap = new Map<number, number>();
+    for (const rawIndex of validAutofillSlots) {
+      if (rawIndex >= positionalOperators.length && rawIndex < capacity && !used.has(rawIndex)) {
+        used.add(rawIndex);
+        remap.set(rawIndex, rawIndex);
+      }
+    }
+    for (const rawIndex of validAutofillSlots) {
+      if (remap.has(rawIndex)) continue;
+      for (let candidate = positionalOperators.length; candidate < capacity; candidate += 1) {
+        if (!used.has(candidate)) {
+          used.add(candidate);
+          remap.set(rawIndex, candidate);
+          break;
+        }
+      }
+    }
+    remappedAutofillSlots = [...new Set(
+      validAutofillSlots.flatMap((rawIndex) => {
+        const mapped = remap.get(rawIndex);
+        return mapped !== undefined ? [mapped] : [];
+      }),
+    )].sort((left, right) => left - right);
+  }
+  const compactOperators = boundedOccupied.map(([, name]) => name);
+  return {
+    operators: kind === "recycle" ? compactOperators : positionalOperators,
+    positionalOperators,
+    compactOperators,
+    autofillSlots: remappedAutofillSlots,
+    occupiedCount: boundedOccupied.length,
+  };
+}
+
+function maaRoom(
+  room: EditableRoom,
+  assignment: ManualRoomAssignment | undefined,
+  options?: {
+    planGroups?: MaaPlan["groups"];
+    lockedInThisDorm?: ReadonlySet<string>;
+    allDormLockedInShift?: ReadonlySet<string>;
+    importedRecycleOperators?: MaaRoom["operators"];
+  },
+): MaaRoom {
+  const capacity = manualRoomCapacity(room);
+  const rawSlots = assignment?.operators ?? [];
+  const kind = MAA_GROUP_BY_ROOM_KIND[room.kind] ?? "control";
+  const projected = projectManualRoomOperatorsAndSlots(
+    kind,
+    rawSlots,
+    capacity,
+    assignment?.autofillSlots,
+    assignment?.autofill,
+  );
+  const { positionalOperators, compactOperators, autofillSlots: remappedAutofillSlots, occupiedCount } = projected;
+
   const product = room.kind === "recycle" ? undefined : maaProduct(manualRoomForShift(room, assignment));
   const source = assignment?.maaSource;
-  const keepSelection = source?.operators && source.primary.every((name, i) => name === assignment?.operators[i]);
+  let keepSelection = Boolean(
+    source?.operators && (
+      source.useGroups
+        ? assignmentMatchesOriginalGroupSelection(assignment)
+        : (
+            sameAssignedSlots(source.operators.map(maaOperatorSlotName), rawSlots)
+            && !source.operators.slice(capacity).some((op) => maaOperatorSlotName(op) !== null)
+          )
+    ),
+  );
+  if (keepSelection && source?.useGroups && source.operators) {
+    const groupAutofillConflict = roomGroupConflictsWithAutofillSlots({
+      capacity,
+      groupOperators: source.operators,
+      planGroups: options?.planGroups,
+      autofill: assignment?.autofill,
+      autofillSlots: remappedAutofillSlots,
+    });
+    const groupDormLockConflict = roomGroupConflictsWithDormLocks({
+      roomKind: room.kind,
+      capacity,
+      groupOperators: source.operators,
+      planGroups: options?.planGroups,
+      lockedInThisDorm: options?.lockedInThisDorm ?? new Set(),
+      allDormLockedInShift: options?.allDormLockedInShift ?? new Set(),
+    });
+    if (groupAutofillConflict || groupDormLockConflict) {
+      keepSelection = false;
+    }
+  }
+
+  const isDorm = room.kind === "dormitory";
+  const hasLockedInDorm = isDorm && (options?.lockedInThisDorm?.size ?? 0) > 0;
+  const freeBeds = Math.max(0, capacity - occupiedCount);
+  const baseAutofill = assignment?.autofill === true
+    || remappedAutofillSlots.length > 0
+    || (isDorm && assignment?.autofill !== false);
+  const effectiveAutofill = hasLockedInDorm && freeBeds === 0 ? false : baseAutofill;
+  const finalAutofillSlots = hasLockedInDorm && freeBeds === 0 ? [] : remappedAutofillSlots;
+  const importedRecycleMatches = Boolean(
+    !keepSelection
+    && room.kind === "recycle"
+    && occupiedCount > 0
+    && options?.importedRecycleOperators
+    && !options.importedRecycleOperators.slice(capacity).some((op) => maaOperatorSlotName(op) !== null)
+    && sameAssignedSlots(options.importedRecycleOperators.map(maaOperatorSlotName), rawSlots),
+  );
+
+  const filteredCandidates = source?.candidates?.filter((name) => {
+    const trimmed = typeof name === "string" ? name.trim() : "";
+    if (!trimmed) return false;
+    return !options?.allDormLockedInShift?.has(trimmed) || Boolean(options?.lockedInThisDorm?.has(trimmed));
+  });
+
   return {
-    operators: keepSelection ? structuredClone(source.operators!) : operators,
-    ...(keepSelection && source.useGroups ? { use_operator_groups: true } : {}),
-    ...(source?.candidates ? { candidates: source.candidates.slice() } : {}),
+    operators: keepSelection
+      ? structuredClone(source!.operators!)
+      : importedRecycleMatches
+        ? structuredClone(options!.importedRecycleOperators!)
+        : room.kind === "recycle"
+          ? compactOperators
+          : positionalOperators,
+    ...(keepSelection && source?.useGroups ? { use_operator_groups: true } : {}),
+    ...(filteredCandidates?.length ? { candidates: filteredCandidates } : {}),
     sort: true,
     skip: source?.skip ?? false,
-    autofill: assignment?.autofill === true
-      || Boolean(assignment?.autofillSlots?.length)
-      || (room.kind === "dormitory" && assignment?.autofill !== false),
+    autofill: effectiveAutofill,
+    ...(room.kind !== "recycle" && finalAutofillSlots.length > 0 ? { autofill_slots: finalAutofillSlots } : {}),
     ...(product ? { product } : {}),
   };
 }
@@ -1197,11 +2051,16 @@ export function manualScheduleToMaa(
   draft: ManualScheduleDraft,
   layout: BaseBlueprint,
   fiammettaEnabled: boolean,
+  exportCycle = 0,
 ): MaaJson {
+  const cycleIndex = typeof exportCycle === "number" && Number.isInteger(exportCycle) && exportCycle >= 0
+    ? exportCycle
+    : 0;
   const ranges = manualShiftTimeRanges(draft.startTime, draft.shifts.map((shift) => shift.durationHours));
   const cycleMinutes = ranges.reduce((sum, range) => sum + range.durationMinutes, 0);
   const useDailyPeriods = draft.scheduleMode === "period" && cycleMinutes === MINUTES_PER_DAY;
-  return {
+  const importedRecycleByShift = importedRecycleOperatorsByShift(draft.maaImport, draft.shifts.length);
+  const generated: MaaJson = {
     title: `手动排班 · ${layout.template}`,
     description: "由可露希尔基建终端手动排班生成",
     planTimes: `${draft.shifts.length}班`,
@@ -1219,18 +2078,50 @@ export function manualScheduleToMaa(
       const droneIndex = droneGroup === "trading" || droneGroup === "manufacture"
         ? layout.rooms.filter((room) => MAA_GROUP_BY_ROOM_KIND[room.kind] === droneGroup).findIndex((room) => room.id === droneRoom?.id) + 1
         : 0;
+      const lockedByDormRoom = new Map<string, Set<string>>();
+      const allDormLockedInShift = new Set<string>();
+      for (const room of layout.rooms) {
+        if (room.kind !== "dormitory") continue;
+        const locked = new Set<string>();
+        for (const op of shift.rooms[room.id]?.operators ?? []) {
+          if (typeof op !== "string") continue;
+          const trimmed = op.trim();
+          if (trimmed.length > 0 && isDormOperatorLocked(draft, shiftIndex, trimmed, cycleIndex)) {
+            locked.add(trimmed);
+            allDormLockedInShift.add(trimmed);
+          }
+        }
+        lockedByDormRoom.set(room.id, locked);
+      }
       const rooms: MaaPlan["rooms"] = {};
-      const recyclingRoom = manualEditableRooms(layout).find(room => room.kind === "recycle")!;
-      const recycling = shift.rooms[recyclingRoom.id];
-      if (recycling?.operators.some(Boolean) || recycling?.maaSource || recycling?.autofill || recycling?.autofillSlots?.length) {
-        rooms.recycle = [maaRoom(recyclingRoom, recycling)];
-      } else if (shift.emptyRecycle) rooms.recycle = [];
+      const recyclingRoom = manualEditableRooms(layout).find(room => room.kind === "recycle");
+      if (recyclingRoom) {
+        const recycling = shift.rooms[recyclingRoom.id];
+        if (recycling?.operators.some(Boolean) || recycling?.maaSource || recycling?.autofill || recycling?.autofillSlots?.length) {
+          rooms.recycle = [maaRoom(recyclingRoom, recycling, {
+            planGroups: shift.maaGroups,
+            allDormLockedInShift,
+            importedRecycleOperators: !shift.emptyRecycle ? importedRecycleByShift[shiftIndex] : undefined,
+          })];
+        } else if (shift.emptyRecycle) rooms.recycle = [];
+      }
       const trainingRoom = layout.rooms.find(room => room.kind === "training_room");
       const positions = trainingRoom && shift.rooms[trainingRoom.id]?.operators;
       if (positions?.some(Boolean) || shift.maaTraining?.length) {
         const original = shift.maaTraining?.[0];
-        const candidates = (value: string | null | undefined, list?: string[]) =>
-          value ? [value, ...(list ?? []).slice(1).filter(name => name !== value)] : [];
+        const candidates = (value: string | null | undefined, list?: string[]) => {
+          const primary = typeof value === "string" ? value.trim() : "";
+          if (!primary) return [];
+          const seen = new Set<string>([primary]);
+          const rest: string[] = [];
+          for (const raw of (list ?? []).slice(1)) {
+            const name = typeof raw === "string" ? raw.trim() : "";
+            if (!name || seen.has(name) || allDormLockedInShift.has(name)) continue;
+            seen.add(name);
+            rest.push(name);
+          }
+          return [primary, ...rest];
+        };
         rooms.training = [{ operatorsB: candidates(positions?.[0], original?.operatorsB),
           operatorsA: candidates(positions?.[1], original?.operatorsA), ...(original?.skip !== undefined ? { skip: original.skip } : {}) }];
       } else if (shift.maaTraining) rooms.training = [];
@@ -1239,7 +2130,11 @@ export function manualScheduleToMaa(
         const group = MAA_GROUP_BY_ROOM_KIND[room.kind];
         if (!group) continue;
         const groupRooms = rooms[group] ?? [];
-        groupRooms.push(maaRoom(room, shift.rooms[room.id]));
+        groupRooms.push(maaRoom(room, shift.rooms[room.id], {
+          planGroups: shift.maaGroups,
+          lockedInThisDorm: lockedByDormRoom.get(room.id),
+          allDormLockedInShift,
+        }));
         rooms[group] = groupRooms;
       }
       return {
@@ -1257,4 +2152,53 @@ export function manualScheduleToMaa(
       };
     }),
   };
+  layoutByGeneratedMaa.set(generated, layout);
+  return generated;
+}
+
+export function buildManualEditorRows(input: {
+  layout: BaseBlueprint;
+  draft: ManualScheduleDraft;
+  activeShift: number;
+  activePlan: MaaPlan | undefined;
+  activeEvaluationShift?: RotationShift;
+  activeTrainingRoomShift?: TrainingRoomShift;
+  recyclingRoomLevel?: number;
+}): RoomRow[] {
+  const { layout, draft, activeShift, activePlan, activeEvaluationShift, activeTrainingRoomShift, recyclingRoomLevel = 3 } = input;
+  const recycleRoom = layout.rooms.find((room) => room.kind === "recycle");
+  const baseRows = planToRows(activePlan, activeEvaluationShift, layout, activeTrainingRoomShift);
+  const editableRows = recycleRoom
+    ? withRecyclingRoom(baseRows, recycleRoom.level ?? recyclingRoomLevel, recycleRoom.id)
+    : baseRows.filter((row) => row.group !== "recycle");
+  const editableRooms = manualEditableRooms(layout, recyclingRoomLevel);
+  return editableRows.map((row) => {
+    const assignment = draft.shifts[activeShift]?.rooms[row.roomId];
+    const room = editableRooms.find((candidate) => candidate.id === row.roomId)
+      ?? (row.group === "recycle" ? recycleRoom : undefined);
+    const capacity = room ? manualRoomCapacity(room) : 0;
+    const visibleSlots = row.group === "control" ? 5 : row.group === "trading" || row.group === "manufacture" ? 3 : capacity;
+    return {
+      ...row,
+      ...(row.group === "recycle" ? {
+        operators: (assignment?.operators ?? []).filter((name): name is string => Boolean(name)),
+        operatorSlots: (assignment?.operators ?? []).flatMap((name) => name ? [{ name, label: name }] : []),
+      } : {}),
+      ...(row.positionSlots ? {} : {
+        slotAssignments: Array.from(
+          { length: visibleSlots },
+          (_, index) => {
+            const name = index < capacity ? assignment?.operators[index] : undefined;
+            return name ? { name, label: name } : undefined;
+          },
+        ),
+        unavailableSlotIndices: Array.from({ length: Math.max(0, visibleSlots - capacity) }, (_, index) => capacity + index),
+      }),
+      autofill: Boolean((room?.kind === "dormitory" ? (assignment?.autofill ?? true) : assignment?.autofill) || assignment?.autofillSlots?.length),
+      autofillSlotIndices: assignment?.autofillSlots,
+      ...(room?.kind === "trade_post" || room?.kind === "factory" || room?.kind === "power_plant"
+        ? { manualSkillEfficiencyPct: assignment?.manualSkillEfficiencyPct }
+        : {}),
+    };
+  });
 }

@@ -26,10 +26,27 @@ import { planToRows, type RoomRow } from "@/schedule";
 import { addOperatorPresentations } from "@/schedule-presentation";
 import { localizedBuildingSkill, localizedOperatorName, localizedRoomTitle } from "@/i18n/game-data";
 import { useGameCatalog } from "@/i18n/game-data-client";
+import { ApiClientError, simulateMood } from "@/api";
+import type { MoodSimulateRequest, MoodSimulateResponse } from "@riic/contracts/solver-http";
 import { moodSummary, segmentAt, shiftMoodSummaries } from "@/mood-simulation/presentation";
 import { MOOD_STORAGE_KEY, pruneSettings, readSettings } from "@/mood-simulation/settings";
-import { defaultMoodSettings, type MoodSettings, type MoodSimulationInput, type MoodSimulationResult, type MoodWorkerResponse } from "@/mood-simulation/types";
-import { MoodDetailStore, MoodPlaybackStore, MoodViewStore, MoodVisibilityStore, useMood, useMoodCursor, useMoodDetail } from "@/mood-view-store";
+import { defaultMoodSettings, type MoodSettings, type MoodSimulationInput, type MoodSimulationResult } from "@/mood-simulation/types";
+import {
+  MoodDetailStore,
+  MoodPlaybackStore,
+  MoodViewStore,
+  MoodVisibilityStore,
+  buildMoodSimulateRequest,
+  createMoodSimulationSchedulerState,
+  detailAtBackend,
+  moodAtBackend,
+  scheduleMoodSimulationRequest,
+  useMood,
+  useMoodCursor,
+  useMoodDetail,
+  type AdaptedMoodEvent,
+  type AdaptedMoodSimulation,
+} from "@/mood-view-store";
 import type { BaseBlueprint, OperBoxEntry } from "@riic/arknights-domain/types";
 
 function MoodSelect({label,value,options,onChange,className="w-44"}: {
@@ -88,7 +105,7 @@ const MoodCursorOverlay = memo(function MoodCursorOverlay({playback,width,total}
 });
 
 const MoodFrameWriter = function MoodFrameWriter({playback,result,store,moodAt,selected}: {
-  playback:MoodPlaybackStore; result:MoodSimulationResult|null; store:MoodViewStore;
+  playback:MoodPlaybackStore; result:AdaptedMoodSimulation|null; store:MoodViewStore;
   moodAt:(name:string,time:number) => number; selected:string;
 }) {
   useEffect(() => {
@@ -103,30 +120,23 @@ const MoodFrameWriter = function MoodFrameWriter({playback,result,store,moodAt,s
   return null;
 };
 
-const MoodDetailRequester = function MoodDetailRequester({playback,result,selected,pending,requestDetail}: {
-  playback:MoodPlaybackStore; result:MoodSimulationResult|null; selected:string; pending:boolean;
-  requestDetail:(time:number,name:string) => void;
+const MoodDetailRequester = function MoodDetailRequester({playback,result,selected,pending,detailStore}: {
+  playback:MoodPlaybackStore; result:AdaptedMoodSimulation|null; selected:string; pending:boolean;
+  detailStore:MoodDetailStore;
 }) {
   useEffect(() => {
     if (pending || !result || !selected) return;
     let last="";
     const update=() => {
-      let low=0,high=result.points.length;
       const cursor=playback.getCursor();
-      while (low<high) {
-        const middle=(low+high)>>1;
-        if (result.points[middle]!.time<=cursor) low=middle+1;
-        else high=middle;
-      }
-      const time=result.points[Math.max(0,low-1)]?.time ?? 0;
-      const key=`${selected}:${time}`;
+      const key=`${selected}:${cursor}:${result.inputVersion}`;
       if (key===last) return;
       last=key;
-      requestDetail(time,selected);
+      detailStore.set({name:selected,time:cursor,rate:detailAtBackend(result,cursor,selected)});
     };
     update();
     return playback.subscribe(update);
-  },[playback,result,selected,pending,requestDetail]);
+  },[playback,result,selected,pending,detailStore]);
   return null;
 };
 
@@ -136,7 +146,7 @@ const MoodCurrentTime = memo(function MoodCurrentTime({playback,clock,total}: {p
 });
 
 const MoodPlaybackToolbar = memo(function MoodPlaybackToolbar({playback,result,valid,settings,setSettings,playing,setPlaying,speed,setSpeed,setMode,clock}: {
-  playback:MoodPlaybackStore; result:MoodSimulationResult|null; valid:boolean; settings:MoodSettings;
+  playback:MoodPlaybackStore; result:AdaptedMoodSimulation|null; valid:boolean; settings:MoodSettings;
   setSettings:(updater:(current:MoodSettings) => MoodSettings) => void; playing:boolean; setPlaying:(updater:(playing:boolean) => boolean) => void;
   speed:number; setSpeed:(speed:number) => void; setMode:(mode:string) => void; clock:(hours:number) => string;
 }) {
@@ -167,19 +177,22 @@ const MoodShiftStats = memo(function MoodShiftStats({stats}: {
   const t=useTranslations("MoodSimulation");
   return <details><summary className="cursor-pointer text-sm text-muted-foreground">{t("shiftStats")}</summary>
     <ScrollArea direction="both" className="mt-2 max-h-48"><table className="w-full text-left text-sm"><thead><tr><th>{t("shiftLabel")}</th><th>{t("minimum")}</th><th>{t("meanNet")}</th></tr></thead><tbody>
-      {stats.map(s => <tr key={s.start}><td className="py-1">{t("position",{cycle:s.cycle+1,shift:s.shift+1})}</td><td className="font-number">{round(s.min)}</td><td className="font-number">{round(s.meanNet)}</td></tr>)}
+      {stats.map(s => <tr key={`${s.cycle}:${s.shift}`}><td className="py-1">{t("position",{cycle:s.cycle+1,shift:s.shift+1})}</td><td className="font-number">{round(s.min)}</td><td className="font-number">{round(s.meanNet)}</td></tr>)}
     </tbody></table></ScrollArea>
   </details>;
 });
 
+const KNOWN_EVENT_KINDS=new Set(["entry","idle","skipped","shift_change","mood_zero","mood_full"]);
+const KNOWN_EVENT_REASONS=new Set(["entry_target_missing","dorm_unavailable","no_candidate","target_not_higher"]);
+
 const MoodEventsList = memo(function MoodEventsList({events,name,roomName,clock}: {
-  events:MoodSimulationResult["events"];
+  events:AdaptedMoodEvent[];
   name:(operator:string) => string;
   roomName:(room:string) => string;
   clock:(hours:number) => string;
 }) {
   const t=useTranslations("MoodSimulation");
-  return <details><summary className="cursor-pointer text-sm text-muted-foreground">{t("events")}</summary><ScrollArea className="mt-2 max-h-48"><ul className="space-y-1 text-sm">{events.map((e,i) => <li key={i}><span className="font-number">{clock(e.time)}</span> · {t(e.kind)} · {name(e.operator)}{e.target?` → ${name(e.target)}`:""}{e.room?` · ${roomName(e.room)}`:""}{e.reason?` · ${t(e.reason)}`:""}</li>)}</ul></ScrollArea></details>;
+  return <details><summary className="cursor-pointer text-sm text-muted-foreground">{t("events")}</summary><ScrollArea className="mt-2 max-h-48"><ul className="space-y-1 text-sm">{events.map((e,i) => <li key={i}><span className="font-number">{clock(e.time)}</span> · {KNOWN_EVENT_KINDS.has(e.kind)?t(e.kind as "entry"):e.kind} · {name(e.operator)}{e.target?` → ${name(e.target)}`:""}{e.room?` · ${roomName(e.room)}`:""}{e.reason?` · ${KNOWN_EVENT_REASONS.has(e.reason)?t(e.reason as "no_candidate"):e.reason}`:""}</li>)}</ul></ScrollArea></details>;
 });
 
 const MoodChart = memo(function MoodChart({chart,total,clock,red,segments,events,moodLabel}: {
@@ -187,8 +200,8 @@ const MoodChart = memo(function MoodChart({chart,total,clock,red,segments,events
   total: number;
   clock: (hours: number) => string;
   red?: [number,number][];
-  segments: MoodSimulationResult["segments"];
-  events: MoodSimulationResult["events"];
+  segments: AdaptedMoodSimulation["segments"];
+  events: AdaptedMoodEvent[];
   moodLabel: string;
 }) {
   return <ChartContainer className="h-[280px] min-h-[280px] w-full sm:h-[320px]" config={{mood:{label:moodLabel,theme:{light:"oklch(0.58 0.14 166)",dark:"oklch(0.72 0.13 166)"}}}}>
@@ -219,7 +232,26 @@ const MoodDetailPanel = memo(function MoodDetailPanel({store,selected,name}: {
 });
 
 export type MoodBoardState = {rows:RoomRow[];shift:number;cycle:number;store:MoodViewStore;selected:string;onSelect:(name:string) => void};
-export default function MoodSimulationPanel({layout,operbox,draft,fiammettaEnabled,onFiammettaEnabledChange,onTargetChange,renderBoard,settingsOpen,onSettingsOpenChange,view,onViewChange,posterContent}: {
+export default function MoodSimulationPanel({
+  layout,
+  operbox,
+  draft,
+  fiammettaEnabled,
+  onFiammettaEnabledChange,
+  onTargetChange,
+  renderBoard,
+  settingsOpen,
+  onSettingsOpenChange,
+  view,
+  onViewChange,
+  posterContent,
+  authenticated,
+  authPending,
+  onRequireWebsiteAccount,
+  isOffline,
+  persistSettings = true,
+  simulateRunner,
+}: {
   layout: BaseBlueprint; operbox: OperBoxEntry[]; draft: ManualScheduleDraft; fiammettaEnabled: boolean;
   onFiammettaEnabledChange: (enabled: boolean) => void;
   onTargetChange: (shift: number,target: string | null) => void;
@@ -229,6 +261,12 @@ export default function MoodSimulationPanel({layout,operbox,draft,fiammettaEnabl
   posterContent?: ReactNode;
   settingsOpen:boolean;
   onSettingsOpenChange:(open:boolean) => void;
+  authenticated?: boolean;
+  authPending?: boolean;
+  onRequireWebsiteAccount?: () => void;
+  isOffline?: boolean;
+  persistSettings?: boolean;
+  simulateRunner?: (payload: MoodSimulateRequest, options?: { signal?: AbortSignal }) => Promise<MoodSimulateResponse>;
 }) {
   const rawLocale = useRawLocale();
   const t=useTranslations("MoodSimulation"),locale=useLocale(),gameCatalog=useGameCatalog();
@@ -243,17 +281,14 @@ export default function MoodSimulationPanel({layout,operbox,draft,fiammettaEnabl
   const [localMode,setLocalMode]=useState("edit");
   const mode=view ?? localMode;
   const setMode=(value: string) => {setLocalMode(value);onViewChange?.(value);};
-  const [result,setResult]=useState<MoodSimulationResult|null>(null);
-  const [error,setError]=useState<string|null>(null),[storageWarning,setStorageWarning]=useState(false);
+  const [result,setResult]=useState<AdaptedMoodSimulation|null>(null);
+  const [error,setError]=useState<string|null>(null),[blockedReason,setBlockedReason]=useState<"auth"|"offline"|null>(null),[authRequired,setAuthRequired]=useState(false),[storageWarning,setStorageWarning]=useState(false);
   const [pending,setPending]=useState(true),[playing,setPlaying]=useState(false),[speed,setSpeed]=useState(1);
   const [selected,setSelected]=useState("");
   const [playback]=useState(() => new MoodPlaybackStore());
   const [moodStore]=useState(() => new MoodViewStore(setSelected));
   const [detailStore]=useState(() => new MoodDetailStore());
-  const worker=useRef<Worker|null>(null),requestId=useRef(0),detailId=useRef(0);
-  const requestDetail=useCallback((time:number,name:string) => {
-    worker.current?.postMessage({id:++detailId.current,type:"detail",time,name});
-  },[]);
+  const schedulerState=useRef(createMoodSimulationSchedulerState());
   const initialSignature=useRef(signature);
   const configScope=useMemo(() => JSON.stringify({shifts:draft.shifts.length,names:[...new Set([...operbox.filter(o => o.own).map(o => o.name),...draft.shifts.flatMap(s => Object.values(s.rooms).flatMap(r => r.operators.filter(Boolean)))])],rooms:layout.rooms.filter(r => r.kind==="dormitory").map(r => r.id)}),[draft.shifts,operbox,layout.rooms]);
   useEffect(() => {
@@ -267,9 +302,11 @@ export default function MoodSimulationPanel({layout,operbox,draft,fiammettaEnabl
     return () => observer.disconnect();
   },[result,mode,pending]);
   useEffect(() => {
-    try {setSettings(readSettings(localStorage.getItem(MOOD_STORAGE_KEY),initialSignature.current));} catch {setStorageWarning(true);}
+    if (persistSettings) {
+      try {setSettings(readSettings(localStorage.getItem(MOOD_STORAGE_KEY),initialSignature.current));} catch {setStorageWarning(true);}
+    }
     setReady(true);
-  },[]);
+  },[persistSettings]);
   useEffect(() => {
     const scope=JSON.parse(configScope) as {shifts:number;names:string[];rooms:string[]};
     setSettings(current => {
@@ -278,42 +315,46 @@ export default function MoodSimulationPanel({layout,operbox,draft,fiammettaEnabl
     });
   },[configScope,settings.cycles]);
   useEffect(() => {
-    if (!ready) return;
+    if (!ready || !persistSettings) return;
     try {localStorage.setItem(MOOD_STORAGE_KEY,JSON.stringify({signature,settings}));} catch {setStorageWarning(true);}
-  },[ready,signature,settings]);
+  },[persistSettings,ready,signature,settings]);
   const input=useMemo<MoodSimulationInput>(() => ({layout,operbox,draft,settings,fiammettaEnabled}),[layout,operbox,draft,settings,fiammettaEnabled]);
   // The active editor tab and display start clock must not trigger a new calculation.
   const calculationKey=useMemo(() => JSON.stringify({...input,draft:{...draft,activeShift:0,startTime:"00:00"}}),[input,draft]);
+  const runner=simulateRunner ?? simulateMood;
   useEffect(() => {
-    if (!ready) return;
-    setPending(true);setPlaying(false);playback.setCursor(0);detailStore.set(null);setError(null);
-    const id=++requestId.current;
-    const timer=setTimeout(() => {
-      try {
-        const next=new Worker(new URL("../../mood-simulation/worker.ts",import.meta.url),{type:"module"});
-        worker.current=next;
-        next.onmessage=(event: MessageEvent<MoodWorkerResponse>) => {
-          if (id!==requestId.current || worker.current!==next) return;
-          const response=event.data;
-          if (response.type==="result" && response.id===id) {
-            setResult(response.result);setPending(false);
-            setSelected(current => response.result.names.includes(current) ? current : response.result.names[0] ?? "");
-          } else if (response.type==="detail" && response.id===detailId.current) detailStore.set({name:response.name,time:response.time,rate:response.rate});
-          else if (response.type==="error") {setError(response.message);setPending(false);setPlaying(false);}
-        };
-        next.onerror=(event) => {
-          // Terminating an obsolete worker can report aborted chunk loads later.
-          if (id!==requestId.current || worker.current!==next) return;
-          setError(event.message || "Worker failed");setPending(false);setPlaying(false);
-        };
-        next.postMessage({id,type:"simulate",input:JSON.parse(calculationKey)});
-      } catch (cause) {setError(String(cause));setPending(false);}
-    },250);
-    return () => {
-      clearTimeout(timer);
-      if (worker.current) {worker.current.onmessage=null;worker.current.onerror=null;worker.current.terminate();worker.current=null;}
-    };
-  },[calculationKey,ready,detailStore,playback]);
+    if (!ready || authPending) return;
+    const parsed=JSON.parse(calculationKey) as MoodSimulationInput;
+    return scheduleMoodSimulationRequest({
+      state:schedulerState.current,
+      authenticated,
+      isOffline,
+      debounceMs:250,
+      buildPayload:(inputVersion) => buildMoodSimulateRequest({...parsed,inputVersion}),
+      runner,
+      onStart:() => {setBlockedReason(null);setAuthRequired(false);setPending(true);setPlaying(false);setError(null);},
+      onResult:(adapted) => {
+        playback.setCursor(0);detailStore.set(null);
+        setBlockedReason(null);setResult(adapted);setPending(false);
+        setSelected(current => adapted.names.includes(current) ? current : adapted.names[0] ?? "");
+      },
+      onBlocked:(reason) => {
+        setBlockedReason(reason);
+        setAuthRequired(reason==="auth");
+        setError(reason==="auth" ? "@mood:auth" : "@mood:offline");
+        setPending(false);
+        setPlaying(false);
+      },
+      onError:(cause) => {
+        setBlockedReason(null);
+        setError(cause instanceof Error ? cause.message : String(cause));
+        setPending(false);
+        setPlaying(false);
+      },
+      isAuthError:(cause) => cause instanceof ApiClientError && cause.code==="AIC-AUTH-2008",
+      isOfflineError:(cause) => cause instanceof ApiClientError && cause.isNetworkError===true,
+    });
+  },[authenticated,authPending,calculationKey,detailStore,isOffline,playback,ready,runner]);
   useEffect(() => {
     if (!playing || !result) return;
     const started=performance.now(),from=playback.getCursor();
@@ -325,28 +366,12 @@ export default function MoodSimulationPanel({layout,operbox,draft,fiammettaEnabl
     return () => clearInterval(timer);
     // Cursor is advanced by this clock; restarting the interval per tick loses elapsed time.
   },[playing,speed,result,playback]);
-  const seriesByName=useMemo(() => {
-    const map=new Map<string,{time:number;mood:number}[]>();
-    for (const group of result?.series ?? []) for (const name of group.names) map.set(name,group.points);
-    return map;
-  },[result]);
-  const moodAt=useCallback((name: string,time: number) => {
-    const points=seriesByName.get(name);
-    if (!points?.length) return 24;
-    let low=0,high=points.length;
-    while (low<high) {
-      const middle=(low+high)>>1;
-      if (points[middle]!.time<=time) low=middle+1;
-      else high=middle;
-    }
-    const before=points[low-1],after=points[low];
-    if (!before) return after?.mood ?? 24;
-    if (!after || after.time===before.time) return before.mood;
-    return before.mood+(after.mood-before.mood)*(time-before.time)/(after.time-before.time);
-  },[seriesByName]);
+  const moodAt=useCallback((operatorName: string,time: number) => (
+    result ? moodAtBackend(result,operatorName,time) : 24
+  ),[result]);
   const segment=useSyncExternalStore(
     playback.subscribe,
-    useCallback(() => result ? segmentAt(result,playback.getCursor()) : null,[result,playback]),
+    useCallback(() => result ? segmentAt(result as unknown as MoodSimulationResult,playback.getCursor()) : null,[result,playback]),
     () => null,
   );
   // Build every shift's rows once when the worker result arrives. Switching
@@ -375,19 +400,29 @@ export default function MoodSimulationPanel({layout,operbox,draft,fiammettaEnabl
     return map;
   },[result,draft,layout]);
   const rows=useMemo(() => segment ? rowsBySegment.get(segment.start) ?? [] : [],[segment,rowsBySegment]);
-  const layerStarts=useMemo(() => (result?.segments ?? []).map(item => item.start),[result]);
-  const segmentsByStart=useMemo(() => new Map((result?.segments ?? []).map(item => [item.start,item])),[result]);
-  const visibilityStores=useMemo(() => new Map(layerStarts.map(start => [start,new MoodVisibilityStore(false)])),[layerStarts]);
-  const visibilityFor=useCallback((start:number) => visibilityStores.get(start)!, [visibilityStores]);
+  const shiftLayers=useMemo(() => {
+    const seen=new Set<string>();
+    const layers:Array<{key:string;cycle:number;shift:number;firstStart:number}>=[];
+    for (const item of result?.segments ?? []) {
+      const key=`${item.cycle}:${item.shift}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      layers.push({key,cycle:item.cycle,shift:item.shift,firstStart:item.start});
+    }
+    return layers;
+  },[result]);
+  const visibilityStores=useMemo(() => new Map(shiftLayers.map(layer => [layer.key,new MoodVisibilityStore(false)])),[shiftLayers]);
+  const visibilityFor=useCallback((key:string) => visibilityStores.get(key)!, [visibilityStores]);
   useLayoutEffect(() => {
-    for (const start of layerStarts) visibilityFor(start).setVisible(start===segment?.start);
-  },[layerStarts,segment?.start,visibilityFor]);
+    const activeKey=segment ? `${segment.cycle}:${segment.shift}` : "";
+    for (const layer of shiftLayers) visibilityFor(layer.key).setVisible(layer.key===activeKey);
+  },[segment,shiftLayers,visibilityFor]);
   const roomName=useCallback((id: string) => {
     const row=rows.find(r => r.roomId===id);
     return row ? localizedRoomTitle(row.title,row.group,locale,gameCatalog) : id;
   },[rows,locale,gameCatalog]);
-  const stats=useMemo(() => result && selected ? moodSummary(result,selected) : null,[result,selected]);
-  const shiftStats=useMemo(() => result && selected ? shiftMoodSummaries(result,selected) : [],[result,selected]);
+  const stats=useMemo(() => result && selected ? moodSummary(result as unknown as MoodSimulationResult,selected) : null,[result,selected]);
+  const shiftStats=useMemo(() => result && selected ? shiftMoodSummaries(result as unknown as MoodSimulationResult,selected) : [],[result,selected]);
   const chart=useMemo(() => result?.points.map(point => ({time:point.time,mood:point.moods[selected] ?? 24})) ?? [],[result,selected]);
   const graphEvents=useMemo(() => result?.events.filter(e => e.kind!=="skipped" && (e.operator===selected || e.target===selected)) ?? [],[result,selected]);
   const selectedEvents=useMemo(() => result?.events.filter(e => e.operator===selected || e.target===selected) ?? [],[result,selected]);
@@ -398,7 +433,7 @@ export default function MoodSimulationPanel({layout,operbox,draft,fiammettaEnabl
   },[draft.startTime]);
   const names=useMemo(() => result?.names ?? operbox.filter(o => o.own).map(o => o.name),[result,operbox]);
   const targetOptions=useMemo(() => names.filter(n => n!=="菲亚梅塔").map(n => ({value:n,label:name(n)})),[names,name]);
-  const valid=result && !pending && !error;
+  const canInspectExisting=Boolean(result && !pending);
   const cycles=useMemo(() => result?.cycleEnds ?? [], [result]);
   const stable=useMemo(() => cycles.length>=2 && Object.keys(cycles[cycles.length-1]!).every(n => Math.abs(cycles[cycles.length-1]![n]!-cycles[cycles.length-2]![n]!)<1e-9),[cycles]);
   const bottleneck=useMemo(() => result?.points.find(p => Object.values(p.moods).some(v => v===0)),[result]);
@@ -411,15 +446,13 @@ export default function MoodSimulationPanel({layout,operbox,draft,fiammettaEnabl
     </div>
     <div hidden={mode!=="poster"}>{posterContent}</div>
     <div hidden={mode==="poster"} className="space-y-5">
-    {mode==="edit" ? renderBoard(null) : valid && segment ? (
+    {mode==="edit" ? renderBoard(null) : canInspectExisting && segment ? (
       <div className="grid">
-        {layerStarts.map(start => {
-          const item=segmentsByStart.get(start);
-          if (!item) return null;
-          const active=start===segment.start;
-          const layerRows=active ? rows : rowsBySegment.get(start) ?? [];
-          return <div key={start} aria-hidden={!active} style={{gridArea:"1 / 1",visibility:active?"visible":"hidden",pointerEvents:active?"auto":"none"}}>
-            {renderBoard({rows:layerRows,shift:item.shift,cycle:item.cycle,store:moodStore,selected,onSelect:setSelected},visibilityFor(start))}
+        {shiftLayers.map(layer => {
+          const active=segment.cycle===layer.cycle && segment.shift===layer.shift;
+          const layerRows=active ? rows : rowsBySegment.get(layer.firstStart) ?? [];
+          return <div key={layer.key} aria-hidden={!active} style={{gridArea:"1 / 1",visibility:active?"visible":"hidden",pointerEvents:active?"auto":"none"}}>
+            {renderBoard({rows:layerRows,shift:layer.shift,cycle:layer.cycle,store:moodStore,selected,onSelect:setSelected},visibilityFor(layer.key))}
           </div>;
         })}
       </div>
@@ -427,12 +460,26 @@ export default function MoodSimulationPanel({layout,operbox,draft,fiammettaEnabl
     {/* Recalculation messages stay below the editor so its controls do not move under the pointer. */}
     {storageWarning && <p role="status" className="text-sm text-amber-700">{t("storageWarning")}</p>}
     {pending && <div role="status"><p className="text-sm text-muted-foreground">{t("calculating")}</p>{mode==="simulation" && <Skeleton className="mt-3 h-40 w-full"/>}</div>}
-    {error && <p role="alert" className="rounded-md border border-destructive/40 p-3 text-sm text-destructive">{t("error",{message:error})}</p>}
+    {error && (
+      <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/40 p-3 text-sm text-destructive" data-mood-simulation-error>
+        <span>{blockedReason==="auth" ? t("signInRequired") : blockedReason==="offline" ? t("offlineBlocked") : t("error",{message:error})}</span>
+        {authRequired && onRequireWebsiteAccount ? (
+          <Button type="button" size="sm" variant="outline" onClick={onRequireWebsiteAccount} data-mood-auth-signin>
+            {t("signInAction")}
+          </Button>
+        ) : null}
+      </div>
+    )}
     <MoodFrameWriter playback={playback} result={result} store={moodStore} moodAt={moodAt} selected={selected}/>
-    <MoodDetailRequester playback={playback} result={result} selected={selected} pending={pending} requestDetail={requestDetail}/>
-    <MoodPlaybackToolbar playback={playback} result={result} valid={Boolean(valid)} settings={settings} setSettings={setSettings} playing={playing} setPlaying={setPlaying} speed={speed} setSpeed={setSpeed} setMode={setMode} clock={clock}/>
-    <MoodTimelineSlider playback={playback} total={result?.total ?? settings.cycles*24} valid={Boolean(valid)} setMode={setMode} setPlaying={setPlaying}/>
-    {mode==="simulation" && valid && segment && <div className="space-y-5">
+    <MoodDetailRequester playback={playback} result={result} selected={selected} pending={pending} detailStore={detailStore}/>
+    <MoodPlaybackToolbar playback={playback} result={result} valid={canInspectExisting} settings={settings} setSettings={setSettings} playing={playing} setPlaying={setPlaying} speed={speed} setSpeed={setSpeed} setMode={setMode} clock={clock}/>
+    <MoodTimelineSlider playback={playback} total={result?.total ?? settings.cycles*24} valid={canInspectExisting} setMode={setMode} setPlaying={setPlaying}/>
+    {mode==="simulation" && canInspectExisting && result && segment && <div className="space-y-5">
+      {result.effectiveDormLocks.length > 0 ? (
+        <p className="text-xs text-muted-foreground" data-mood-effective-dorm-locks>
+          {t("effectiveDormLocks", { locks: result.effectiveDormLocks.join("、") })}
+        </p>
+      ) : null}
       <div className="flex flex-wrap gap-x-6 gap-y-2 text-sm text-muted-foreground">
         <span>{t("position",{cycle:segment.cycle+1,shift:segment.shift+1})}</span>
         <span>{cycles.length<2?t("needCycles"):stable?t("stable"):t("notStable")}</span>
@@ -479,10 +526,10 @@ export default function MoodSimulationPanel({layout,operbox,draft,fiammettaEnabl
         <p className="text-xs text-muted-foreground">{t("idleRules")}</p>
         {pending && <p role="status" className="text-sm text-muted-foreground">{t("calculating")}</p>}
         <Accordion multiple value={idleExpanded} onValueChange={values => setIdleExpanded(values.map(String))}>
-        {!pending && settings.idleEnabled && result?.segments.map(s => {
-          const candidates=result.idleCandidates.filter(c => c.cycle===s.cycle && c.shift===s.shift);
+        {!pending && settings.idleEnabled && shiftLayers.map(layer => {
+          const candidates=result?.idleCandidates.filter(c => c.cycle===layer.cycle && c.shift===layer.shift) ?? [];
           if (!candidates.length) return null;
-          return <AccordionItem key={s.start} value={String(s.start)}><AccordionTrigger>{t("position",{cycle:s.cycle+1,shift:s.shift+1})} · {candidates.length}</AccordionTrigger><AccordionPanel className="space-y-3 p-3">
+          return <AccordionItem key={layer.key} value={layer.key}><AccordionTrigger>{t("position",{cycle:layer.cycle+1,shift:layer.shift+1})} · {candidates.length}</AccordionTrigger><AccordionPanel className="space-y-3 p-3">
             <div className="flex gap-2"><Button variant="outline" size="sm" onClick={() => setSettings(current => ({...current,idle:{...current.idle,...Object.fromEntries(candidates.map(c => [`${c.cycle}:${c.shift}:${c.operator}`,{...current.idle[`${c.cycle}:${c.shift}:${c.operator}`],enabled:true}]))}}))}>{t("all")}</Button><Button variant="outline" size="sm" onClick={() => setSettings(current => ({...current,idle:{...current.idle,...Object.fromEntries(candidates.map(c => [`${c.cycle}:${c.shift}:${c.operator}`,{...current.idle[`${c.cycle}:${c.shift}:${c.operator}`],enabled:false}]))}}))}>{t("none")}</Button></div>
             {candidates.map(c => {
               const key=`${c.cycle}:${c.shift}:${c.operator}`,rule=settings.idle[key] ?? {enabled:true};

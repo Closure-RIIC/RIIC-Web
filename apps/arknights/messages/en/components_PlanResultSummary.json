@@ -62,5 +62,11 @@
   "orirockRecipe": "Orirock: 1,600 LMD/shard",
   "deviceRecipe": "Device: 1,000 LMD/shard",
   "shardCostAssumption": "Estimated at {cost} LMD per shard using {recipe}; change the recipe above. Charged on shards manufactured, not Orundum traded. Material costs, stock limits and drone output for Orundum lines are excluded.",
-  "deficit": "Deficit"
+  "deficit": "Deficit",
+  "rotationWarningsTitle": "Rotation warnings",
+  "autoRotationLabel": "Auto rotation",
+  "autoRotationComplete": "Cycle complete",
+  "autoRotationIncomplete": "Cycle incomplete",
+  "maaExecutionComplete": "MAA export complete",
+  "maaExecutionPartial": "MAA export incomplete"
 }

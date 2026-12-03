@@ -184,6 +184,7 @@ export interface SklandStatusProps {
   onLogout: () => Promise<void>;
   onRetryStatus: () => void;
   onDeleteAllData: () => Promise<void>;
+  applyLayoutDisabled?: boolean;
   onApplyLayout: () => void;
   onContinueSetup: () => void;
   onOpenCalculator: () => void;
@@ -828,11 +829,13 @@ function LayoutSyncControl({
   snapshot,
   layoutMatches,
   layoutDirty,
+  applyLayoutDisabled = false,
   onApplyLayout,
 }: {
   snapshot: SklandStatusSnapshot;
   layoutMatches: boolean;
   layoutDirty: boolean;
+  applyLayoutDisabled?: boolean;
   onApplyLayout: () => void;
 }) {
   const intl = useTranslations();
@@ -842,30 +845,34 @@ function LayoutSyncControl({
   const { infrastructure } = snapshot;
 
   function requestApplyLayout() {
+    if (applyLayoutDisabled) return;
     if (layoutDirty) setConfirmOpen(true);
     else onApplyLayout();
   }
 
   const hasSuggestion = Boolean(infrastructure.layoutSuggestion);
-  const status = hasSuggestion
-    ? intl("components_pages_SklandStatus.sklandLayout", { value2: en === "en" ? (((infrastructure.layoutLabel ?? "Unrecognized"))) : (((infrastructure.layoutLabel ?? rawText.text(en, "unknownLayout")))) })
-    : intl("components_pages_SklandStatus.noSyncableLayoutRecognized");
+  const status = applyLayoutDisabled
+    ? `${intl("Common.copiedTraining")} · ${intl("components_pages_SklandStatus.unavailable")}`
+    : hasSuggestion
+      ? intl("components_pages_SklandStatus.sklandLayout", { value2: en === "en" ? (((infrastructure.layoutLabel ?? "Unrecognized"))) : (((infrastructure.layoutLabel ?? rawText.text(en, "unknownLayout")))) })
+      : intl("components_pages_SklandStatus.noSyncableLayoutRecognized");
 
   return (
     <>
       <div
         className="flex min-w-0 items-center gap-2"
         data-slot="skland-layout-sync"
+        data-skland-apply-layout-disabled={applyLayoutDisabled ? "true" : undefined}
         aria-label={intl("components_pages_SklandStatus.layoutSync")}
         aria-live="polite"
       >
         <span
           className={cn(
             "inline-flex min-w-0 items-center gap-1.5 text-xs",
-            layoutMatches ? "text-foreground" : "text-muted-foreground"
+            !applyLayoutDisabled && layoutMatches ? "text-foreground" : "text-muted-foreground"
           )}
         >
-          {layoutMatches
+          {!applyLayoutDisabled && layoutMatches
             ? <Check className="size-3.5 shrink-0" aria-hidden="true" />
             : <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />}
           <span className="font-number truncate">{status}</span>
@@ -875,11 +882,18 @@ function LayoutSyncControl({
           size="sm"
           variant="outline"
           className="shrink-0 max-sm:h-11"
-          disabled={!hasSuggestion || layoutMatches}
+          disabled={!hasSuggestion || layoutMatches || applyLayoutDisabled}
+          title={applyLayoutDisabled ? intl("Common.copiedTraining") : undefined}
           onClick={requestApplyLayout}
         >
           <Building2 />
-          {layoutMatches ? (intl("components_pages_SklandStatus.synced")) : hasSuggestion ? (intl("components_pages_SklandStatus.applyLayout")) : (intl("components_pages_SklandStatus.unavailable"))}
+          {applyLayoutDisabled
+            ? (intl("components_pages_SklandStatus.unavailable"))
+            : layoutMatches
+              ? (intl("components_pages_SklandStatus.synced"))
+              : hasSuggestion
+                ? (intl("components_pages_SklandStatus.applyLayout"))
+                : (intl("components_pages_SklandStatus.unavailable"))}
         </Button>
       </div>
 
@@ -1420,6 +1434,7 @@ export function SklandStatus({
   onLogout,
   onRetryStatus,
   onDeleteAllData,
+  applyLayoutDisabled = false,
   onApplyLayout,
   onContinueSetup,
   onOpenCalculator,
@@ -1596,6 +1611,7 @@ export function SklandStatus({
             snapshot={snapshot}
             layoutMatches={layoutMatches}
             layoutDirty={layoutDirty}
+            applyLayoutDisabled={applyLayoutDisabled}
             onApplyLayout={onApplyLayout}
           />
         </div>
