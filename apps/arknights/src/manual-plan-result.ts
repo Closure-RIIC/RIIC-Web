@@ -210,6 +210,71 @@ function trainingAssistFromShift(
   return typeof maaTrainer === "string" && maaTrainer.trim().length > 0 ? maaTrainer.trim() : null;
 }
 
+function buildEvaluatedMaaImportRawJson(
+  draft: ManualScheduleDraft,
+  layout: BaseBlueprint,
+): string | undefined {
+  if (!draft.maaImport) return undefined;
+  const hasTrainingRoom = layout.rooms.some((room) => room.kind === "training_room");
+  if (!hasTrainingRoom || draft.shifts.every((shift) => Boolean(shift.maaTraining))) {
+    return draft.maaImport;
+  }
+  try {
+    const parsed = JSON.parse(draft.maaImport) as {
+      original?: { plans?: Array<{ rooms?: Record<string, unknown> }> };
+      sourceIndexes?: Array<number | null>;
+      plans?: Array<{ rooms?: Record<string, unknown> }>;
+    };
+    if (
+      parsed
+      && typeof parsed === "object"
+      && Array.isArray(parsed.original?.plans)
+      && Array.isArray(parsed.sourceIndexes)
+    ) {
+      const sourceIndexes = parsed.sourceIndexes;
+      const plansWithKeptTraining = new Set<number>();
+      draft.shifts.forEach((shift, shiftIdx) => {
+        const si = sourceIndexes[shiftIdx];
+        if (typeof si === "number" && shift.maaTraining) {
+          plansWithKeptTraining.add(si);
+        }
+      });
+      let changed = false;
+      draft.shifts.forEach((shift, shiftIdx) => {
+        if (shift.maaTraining) return;
+        const si = sourceIndexes[shiftIdx];
+        if (typeof si !== "number" || plansWithKeptTraining.has(si)) return;
+        const origPlan = parsed.original?.plans?.[si];
+        if (origPlan?.rooms && "training" in origPlan.rooms) {
+          delete origPlan.rooms.training;
+          changed = true;
+        }
+      });
+      return changed ? JSON.stringify(parsed) : draft.maaImport;
+    }
+    if (
+      parsed
+      && typeof parsed === "object"
+      && Array.isArray(parsed.plans)
+      && parsed.plans.length === draft.shifts.length
+    ) {
+      let changed = false;
+      draft.shifts.forEach((shift, shiftIdx) => {
+        if (shift.maaTraining) return;
+        const plan = parsed.plans?.[shiftIdx];
+        if (plan?.rooms && "training" in plan.rooms) {
+          delete plan.rooms.training;
+          changed = true;
+        }
+      });
+      return changed ? JSON.stringify(parsed) : draft.maaImport;
+    }
+  } catch {
+    return draft.maaImport;
+  }
+  return draft.maaImport;
+}
+
 export function buildManualEvaluateRequest(input: {
   draft: ManualScheduleDraft;
   layout: BaseBlueprint;
@@ -231,17 +296,16 @@ export function buildManualEvaluateRequest(input: {
     const rooms: Record<string, ManualRoomAssignmentInput> = {};
     for (const [roomId, assignment] of Object.entries(shift.rooms)) {
       const room = layout.rooms.find((candidate) => candidate.id === roomId);
-      const product = room ? manualRoomForShift(room, assignment).product : assignment.product;
-      const isProductionRoom = room
-        ? (room.kind === "trade_post" || room.kind === "factory" || room.kind === "power_plant")
-        : false;
+      if (!room) continue;
+      const product = manualRoomForShift(room, assignment).product;
+      const isProductionRoom = room.kind === "trade_post" || room.kind === "factory" || room.kind === "power_plant";
       const hasManualPct = input.mode === "efficiency"
         && isProductionRoom
         && typeof assignment.manualSkillEfficiencyPct === "number"
         && Number.isFinite(assignment.manualSkillEfficiencyPct)
         && assignment.manualSkillEfficiencyPct >= 0;
 
-      const capacity = room ? manualRoomCapacity(room) : assignment.operators.length;
+      const capacity = manualRoomCapacity(room);
       const autofillSlots = normalizedAutofillSlots(
         assignment.autofillSlots,
         capacity,
@@ -250,12 +314,10 @@ export function buildManualEvaluateRequest(input: {
       );
       const hasAnyOperator = assignment.operators.some((op) => typeof op === "string" && op.trim().length > 0);
       const canExplicitlyClearImportedRoomMeta = Boolean(draft.maaImport) && (
-        room
-          ? (room.kind !== "training_room" && (room.kind !== "recycle" || hasAnyOperator || Boolean(assignment.maaSource)))
-          : true
+        room.kind !== "training_room" && (room.kind !== "recycle" || hasAnyOperator || Boolean(assignment.maaSource))
       );
       const explicitTrainingClearSkip = Boolean(draft.maaImport)
-        && room?.kind === "training_room"
+        && room.kind === "training_room"
         && hasAnyOperator
         && !shift.maaTraining;
       const candidates = assignment.maaSource?.candidates?.length
@@ -268,6 +330,11 @@ export function buildManualEvaluateRequest(input: {
         : (canExplicitlyClearImportedRoomMeta || explicitTrainingClearSkip)
           ? false
           : undefined;
+      const useGroups = typeof assignment.maaSource?.useGroups === "boolean"
+        ? assignment.maaSource.useGroups
+        : canExplicitlyClearImportedRoomMeta
+          ? false
+          : undefined;
 
       rooms[roomId] = {
         operators: [...assignment.operators],
@@ -275,7 +342,7 @@ export function buildManualEvaluateRequest(input: {
         ...(assignment.autofill !== false ? { autofill_slots: autofillSlots } : {}),
         ...(candidates !== undefined ? { candidates } : {}),
         ...(skip !== undefined ? { skip } : {}),
-        ...(typeof assignment.maaSource?.useGroups === "boolean" ? { use_groups: assignment.maaSource.useGroups } : {}),
+        ...(useGroups !== undefined ? { use_groups: useGroups } : {}),
         ...(product ? { product } : {}),
         ...(hasManualPct ? { manual_skill_efficiency_pct: assignment.manualSkillEfficiencyPct } : {}),
       };
@@ -296,6 +363,7 @@ export function buildManualEvaluateRequest(input: {
     draft.shifts.length,
     cycles ?? 1,
   );
+  const evaluatedMaaImport = buildEvaluatedMaaImportRawJson(draft, layout);
 
   return {
     mode: input.mode,
@@ -309,7 +377,7 @@ export function buildManualEvaluateRequest(input: {
     ...(dormLocks.length ? { dorm_locks: dormLocks } : {}),
     ...(cycles !== null ? { cycles } : {}),
     ...(exportCycle !== null ? { export_cycle: exportCycle } : {}),
-    ...(draft.maaImport ? { maa_import: { raw_json: draft.maaImport } } : {}),
+    ...(evaluatedMaaImport ? { maa_import: { raw_json: evaluatedMaaImport } } : {}),
   };
 }
 

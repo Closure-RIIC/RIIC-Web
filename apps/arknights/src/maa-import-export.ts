@@ -3,9 +3,12 @@ import { prepareMaaForExport, sanitizeMaaJson } from "@riic/arknights-domain/maa
 import {
   isDormOperatorLocked,
   MAA_GROUP_BY_ROOM_KIND,
+  maaOperatorSlotName,
   manualRoomCapacity,
   parseMaaScheduleText,
+  roomGroupConflictsWithAutofillSlots,
   roomGroupConflictsWithDormLocks,
+  sameAssignedSlots,
   type ManualScheduleDraft,
 } from "./manual-schedule.ts";
 import { manualEditableRooms } from "./recycling-room.ts";
@@ -96,7 +99,7 @@ function sanitizeRoomAutofillSlots(
       Number.isInteger(index)
       && index >= 0
       && index < capacity
-      && (matchedGroups.length === 0 || !matchedGroups.every((members) => isOccupiedMaaOperator(members[index])))
+      && (matchedGroups.length === 0 || !matchedGroups.some((members) => isOccupiedMaaOperator(members[index])))
     )))].sort((left, right) => left - right);
   } else {
     filtered = [...new Set(roomWithSlots.autofill_slots.filter((index): index is number => (
@@ -162,7 +165,6 @@ function editedPlan(
   original: MaaPlan,
   before: MaaPlan,
   after: MaaPlan,
-  capacitiesByKind: Partial<Record<keyof MaaPlan["rooms"], number[]>>,
 ): MaaPlan {
   const result = structuredClone(original);
   if (!same(before.groups, after.groups)) result.groups = after.groups;
@@ -187,9 +189,6 @@ function editedPlan(
         delete edited.candidates;
       }
       if ("candidates" in edited && edited.candidates?.length) edited.autofill = false;
-      if (kind !== "training") {
-        sanitizeRoomAutofillSlots(edited as MaaRoom, roomCapacityFor(kind, i, capacitiesByKind), result.groups);
-      }
       rooms[i] = edited;
     });
     Object.assign(result.rooms, { [kind]: rooms });
@@ -205,7 +204,6 @@ function editedPlan(
     if (after.drones) result.drones = changedFields(original.drones, before.drones, after.drones);
     else delete result.drones;
   }
-  sanitizePlanAutofillSlots(result, capacitiesByKind);
   return result;
 }
 
@@ -290,7 +288,7 @@ export function downloadManualMaa(
     const sourceIndex = sourceIndexes[i];
     const source = typeof sourceIndex === "number" ? original.plans[sourceIndex] : undefined;
     return source && baseline.plans[i]
-      ? editedPlan(source, baseline.plans[i]!, plan, capacitiesByKind)
+      ? editedPlan(source, baseline.plans[i]!, plan)
       : structuredClone(plan);
   });
   const editedByIndex = new Map(projected.map(({ index }, offset) => [index, edited[offset]!]));
@@ -341,20 +339,32 @@ export function downloadManualMaa(
             delete room.autofill_slots;
           }
         }
+        const capacity = roomCapacityFor(kind, roomIndex, capacitiesByKind);
+        const concreteRoom = currentPlan?.rooms[kind]?.[roomIndex];
         if (room.use_operator_groups && roomKind && shiftIndex >= 0) {
-          const capacity = roomCapacityFor(kind, roomIndex, capacitiesByKind);
           const lockedInThisDorm = kind === "dormitory"
             ? (lockedByDormIndex[roomIndex] ?? new Set<string>())
             : new Set<string>();
-          if (roomGroupConflictsWithDormLocks({
-            roomKind,
-            capacity,
-            groupOperators: room.operators,
-            planGroups: plan.groups,
-            lockedInThisDorm,
-            allDormLockedInShift: allDormLocked,
-          })) {
-            const concreteRoom = currentPlan?.rooms[kind]?.[roomIndex];
+          const rawAutofillSlots = kind !== "recycle" && "autofill_slots" in room && Array.isArray(room.autofill_slots)
+            ? room.autofill_slots
+            : undefined;
+          if (
+            roomGroupConflictsWithAutofillSlots({
+              capacity,
+              groupOperators: room.operators,
+              planGroups: plan.groups,
+              autofill: room.autofill,
+              autofillSlots: rawAutofillSlots,
+            })
+            || roomGroupConflictsWithDormLocks({
+              roomKind,
+              capacity,
+              groupOperators: room.operators,
+              planGroups: plan.groups,
+              lockedInThisDorm,
+              allDormLockedInShift: allDormLocked,
+            })
+          ) {
             if (concreteRoom && !concreteRoom.use_operator_groups) {
               room.operators = structuredClone(concreteRoom.operators);
             } else if (shift && layoutRooms?.[roomIndex]) {
@@ -366,12 +376,24 @@ export function downloadManualMaa(
             delete room.use_operator_groups;
           }
         }
+        if (
+          !room.use_operator_groups
+          && shiftIndex >= 0
+          && concreteRoom
+          && !concreteRoom.use_operator_groups
+          && !sameAssignedSlots(
+            (room.operators ?? []).map(maaOperatorSlotName),
+            (concreteRoom.operators ?? []).map(maaOperatorSlotName),
+          )
+        ) {
+          room.operators = structuredClone(concreteRoom.operators);
+        }
       });
     }
     sanitizePlanAutofillSlots(plan, capacitiesByKind);
   });
-  if (!keepTiming && original.planTimes !== undefined && plans.length !== original.plans.length) {
-    output.planTimes = typeof original.planTimes === "string" ? `${plans.length}班` : plans.length;
+  if (!keepTiming && (plans.length !== original.plans.length || projected.some(({ index }) => sourceIndexes[index] === null))) {
+    output.planTimes = `${plans.length}班`;
   }
   return output;
 }

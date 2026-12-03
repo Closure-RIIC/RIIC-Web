@@ -1533,7 +1533,19 @@ function maaProduct(room: BlueprintRoom, productOverride?: BlueprintRoom["produc
   return "Pure Gold";
 }
 
-function sameAssignedSlots(
+export function maaOperatorSlotName(entry: string | { name?: string } | null | undefined): string | null {
+  if (typeof entry === "string") {
+    const trimmed = entry.trim();
+    return trimmed.length > 0 ? trimmed : null;
+  }
+  if (entry && typeof entry === "object" && typeof entry.name === "string") {
+    const trimmed = entry.name.trim();
+    return trimmed.length > 0 ? trimmed : null;
+  }
+  return null;
+}
+
+export function sameAssignedSlots(
   left: readonly (string | null | undefined)[],
   right: readonly (string | null | undefined)[],
 ): boolean {
@@ -1546,6 +1558,35 @@ function sameAssignedSlots(
   return true;
 }
 
+export function roomGroupConflictsWithAutofillSlots(input: {
+  capacity: number;
+  groupOperators: readonly (string | { name?: string } | null | undefined)[];
+  planGroups?: MaaPlan["groups"];
+  autofill?: boolean | null;
+  autofillSlots?: readonly number[];
+}): boolean {
+  if (input.autofill === false || !input.autofillSlots?.length) return false;
+  const validSlots = input.autofillSlots.filter(
+    (idx) => Number.isInteger(idx) && idx >= 0 && idx < input.capacity,
+  );
+  if (validSlots.length === 0) return false;
+  const groupMap = new Map(
+    (input.planGroups ?? [])
+      .filter((group) => typeof group?.name === "string" && Array.isArray(group.operators))
+      .map((group) => [group.name.trim(), group.operators]),
+  );
+  const candidateOccupiedSlots = new Set<number>();
+  for (const entry of input.groupOperators) {
+    const groupName = (typeof entry === "string" ? entry : entry?.name ?? "").trim();
+    const members = groupName ? groupMap.get(groupName) : undefined;
+    if (!members) continue;
+    members.slice(0, input.capacity).forEach((member, idx) => {
+      if (maaOperatorSlotName(member)) candidateOccupiedSlots.add(idx);
+    });
+  }
+  return validSlots.some((idx) => candidateOccupiedSlots.has(idx));
+}
+
 export function roomGroupConflictsWithDormLocks(input: {
   roomKind: EditableRoom["kind"];
   capacity: number;
@@ -1554,9 +1595,7 @@ export function roomGroupConflictsWithDormLocks(input: {
   lockedInThisDorm: ReadonlySet<string>;
   allDormLockedInShift: ReadonlySet<string>;
 }): boolean {
-  if (input.roomKind === "dormitory") {
-    if (input.lockedInThisDorm.size === 0) return false;
-  } else if (input.allDormLockedInShift.size === 0) {
+  if (input.allDormLockedInShift.size === 0 && input.lockedInThisDorm.size === 0) {
     return false;
   }
   const groupNames = input.groupOperators
@@ -1573,14 +1612,20 @@ export function roomGroupConflictsWithDormLocks(input: {
     if (!members) return true;
     const activeMembers = members
       .slice(0, input.capacity)
-      .map((name) => (typeof name === "string" ? name.trim() : ""))
-      .filter(Boolean);
+      .map((name) => maaOperatorSlotName(name))
+      .filter((name): name is string => Boolean(name));
+    const allMembers = members
+      .map((name) => maaOperatorSlotName(name))
+      .filter((name): name is string => Boolean(name));
     if (input.roomKind === "dormitory") {
       for (const locked of input.lockedInThisDorm) {
         if (!activeMembers.includes(locked)) return true;
       }
+      for (const member of allMembers) {
+        if (input.allDormLockedInShift.has(member) && !input.lockedInThisDorm.has(member)) return true;
+      }
     } else {
-      for (const member of activeMembers) {
+      for (const member of allMembers) {
         if (input.allDormLockedInShift.has(member)) return true;
       }
     }
@@ -1653,23 +1698,21 @@ function maaRoom(
 
   const product = room.kind === "recycle" ? undefined : maaProduct(manualRoomForShift(room, assignment));
   const source = assignment?.maaSource;
-  let keepSelection = Boolean(source?.operators && sameAssignedSlots(source.primary, rawSlots));
+  let keepSelection = Boolean(
+    source?.operators && (
+      source.useGroups
+        ? sameAssignedSlots(source.primary, rawSlots)
+        : sameAssignedSlots(source.operators.map(maaOperatorSlotName), rawSlots)
+    ),
+  );
   if (keepSelection && source?.useGroups && source.operators) {
-    const groupMap = new Map(
-      (options?.planGroups ?? [])
-        .filter((group) => typeof group?.name === "string" && Array.isArray(group.operators))
-        .map((group) => [group.name.trim(), group.operators]),
-    );
-    const candidateOccupiedSlots = new Set<number>();
-    for (const entry of source.operators) {
-      const groupName = (typeof entry === "string" ? entry : entry?.name ?? "").trim();
-      const members = groupName ? groupMap.get(groupName) : undefined;
-      if (!members) continue;
-      members.slice(0, capacity).forEach((member, idx) => {
-        if (typeof member === "string" && member.trim().length > 0) candidateOccupiedSlots.add(idx);
-      });
-    }
-    const groupAutofillConflict = remappedAutofillSlots.some((idx) => candidateOccupiedSlots.has(idx));
+    const groupAutofillConflict = roomGroupConflictsWithAutofillSlots({
+      capacity,
+      groupOperators: source.operators,
+      planGroups: options?.planGroups,
+      autofill: assignment?.autofill,
+      autofillSlots: remappedAutofillSlots,
+    });
     const groupDormLockConflict = roomGroupConflictsWithDormLocks({
       roomKind: room.kind,
       capacity,

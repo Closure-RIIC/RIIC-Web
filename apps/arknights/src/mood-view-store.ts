@@ -422,8 +422,9 @@ export function buildMoodSimulateRequest(input: {
     const rooms: Record<string, ManualRoomAssignmentInput> = {};
     for (const [roomId, assignment] of Object.entries(shift.rooms)) {
       const room = layout.rooms.find((candidate) => candidate.id === roomId);
-      const product = room ? manualRoomForShift(room, assignment).product : assignment.product;
-      const capacity = room ? manualRoomCapacity(room) : assignment.operators.length;
+      if (!room) continue;
+      const product = manualRoomForShift(room, assignment).product;
+      const capacity = manualRoomCapacity(room);
       const autofillSlots = normalizedAutofillSlots(
         assignment.autofillSlots,
         capacity,
