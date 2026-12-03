@@ -1035,6 +1035,7 @@ export function ManualSchedulePage({
       currentMaa: maa,
       strictMaaOperatorOrder,
       allowReplacementOperatorSort,
+      layout,
     });
     downloadJson("arknights-infra-schedule-maa.json", exported);
   }

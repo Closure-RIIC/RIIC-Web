@@ -351,7 +351,7 @@ export interface ManualOperatorConflict {
 
 type StorageLike = Pick<Storage, "getItem" | "setItem">;
 
-const MAA_GROUP_BY_ROOM_KIND: Partial<Record<RoomKind, keyof MaaRooms>> = {
+export const MAA_GROUP_BY_ROOM_KIND: Partial<Record<RoomKind, keyof MaaRooms>> = {
   control_center: "control",
   trade_post: "trading",
   factory: "manufacture",
@@ -367,14 +367,18 @@ function supportsMaaAutofill(room: EditableRoom): boolean {
   return Boolean(MAA_GROUP_BY_ROOM_KIND[room.kind as RoomKind]);
 }
 
-function normalizedAutofillSlots(value: unknown, capacity = 5, operators: readonly (string | null)[] = []): number[] {
-  if (!Array.isArray(value)) return [];
-  return [...new Set(value.filter((index): index is number => (
-    Number.isInteger(index)
-    && index >= 0
-    && index < capacity
-    && !operators[index]
-  )))].sort((left, right) => left - right);
+export function normalizedAutofillSlots(
+  value: unknown,
+  capacity = 5,
+  operators: readonly (string | null)[] = [],
+  autofill?: boolean | null,
+): number[] {
+  if (autofill === false || !Array.isArray(value)) return [];
+  return [...new Set(value.filter((index): index is number => {
+    if (!Number.isInteger(index) || index < 0 || index >= capacity) return false;
+    const op = operators[index];
+    return typeof op !== "string" || op.trim().length === 0;
+  }))].sort((left, right) => left - right);
 }
 
 const MINUTES_PER_DAY = 24 * 60;
@@ -914,14 +918,24 @@ export function createManualScheduleDraftFromCalculator(input: {
             : undefined)
         : undefined;
       const operators = Array.from({ length: manualRoomCapacity(room) }, (_, i) => maaOperatorName(sourceOperators[i] ?? null));
+      const autofill = supportsMaaAutofill(room)
+        ? sourceRoom.autofill ?? (room.kind === "dormitory")
+        : undefined;
+      const autofillSlots = supportsMaaAutofill(room)
+        ? normalizedAutofillSlots(
+            (sourceRoom as { autofill_slots?: unknown }).autofill_slots,
+            operators.length,
+            operators,
+            autofill,
+          )
+        : [];
       shift.rooms[room.id] = {
         operators,
         ...(group === "recycle" || sourceRoom.use_operator_groups || sourceRoom.candidates || sourceRoom.skip || roomOperators.some(op => typeof op === "object" && op !== null)
           ? { maaSource: { primary: operators.slice(), operators: structuredClone(roomOperators), useGroups: sourceRoom.use_operator_groups,
               candidates: sourceRoom.candidates?.slice(), skip: sourceRoom.skip } } : {}),
-        ...(supportsMaaAutofill(room)
-          ? { autofill: sourceRoom.autofill ?? (room.kind === "dormitory") }
-          : {}),
+        ...(typeof autofill === "boolean" ? { autofill } : {}),
+        ...(autofillSlots.length ? { autofillSlots } : {}),
         ...(importedProduct ? { product: normalizedManualProduct(room, importedProduct, input.layout) } : {}),
       };
     }
@@ -972,10 +986,14 @@ export function loadManualScheduleDraft(storage: StorageLike): ManualScheduleDra
           if (!assignment || typeof assignment !== "object" || !Array.isArray((assignment as ManualRoomAssignment).operators)) return [];
           const manualSkillEfficiencyPct = Number((assignment as ManualRoomAssignment).manualSkillEfficiencyPct);
           const operators = (assignment as ManualRoomAssignment).operators.map((name) => typeof name === "string" ? name : null);
+          const autofill = typeof (assignment as ManualRoomAssignment).autofill === "boolean"
+            ? (assignment as ManualRoomAssignment).autofill
+            : undefined;
           const autofillSlots = normalizedAutofillSlots(
             (assignment as ManualRoomAssignment).autofillSlots,
             5,
             operators,
+            autofill,
           );
           const rawProduct = (assignment as ManualRoomAssignment).product;
           const product = rawProduct && typeof rawProduct === "object" && !Array.isArray(rawProduct)
@@ -984,9 +1002,7 @@ export function loadManualScheduleDraft(storage: StorageLike): ManualScheduleDra
           return [[roomId, {
             ...(Array.isArray(assignment.maaSource?.primary) ? { maaSource: assignment.maaSource } : {}),
             operators,
-            ...(typeof (assignment as ManualRoomAssignment).autofill === "boolean"
-              ? { autofill: (assignment as ManualRoomAssignment).autofill }
-              : {}),
+            ...(typeof autofill === "boolean" ? { autofill } : {}),
             ...(autofillSlots.length ? { autofillSlots } : {}),
             ...(Number.isFinite(manualSkillEfficiencyPct) && manualSkillEfficiencyPct >= 0
               ? { manualSkillEfficiencyPct: Math.round(manualSkillEfficiencyPct * 100) / 100 }
@@ -1049,6 +1065,80 @@ export function persistManualScheduleDraft(storage: StorageLike, draft: ManualSc
   storage.setItem(MANUAL_SCHEDULE_STORAGE_KEY, JSON.stringify(draft));
 }
 
+function resizeMaaImport(raw: string, normalizedDurations: readonly number[]): string | undefined {
+  let original: MaaJson;
+  let baseline: MaaJson;
+  let sourceIndexes: (number | null)[];
+  try {
+    const record = JSON.parse(raw);
+    original = parseMaaScheduleText(JSON.stringify(record.original));
+    baseline = parseMaaScheduleText(JSON.stringify(record.baseline));
+    const indexes: unknown = record.sourceIndexes;
+    if (
+      !Array.isArray(indexes)
+      || indexes.length !== baseline.plans.length
+      || !indexes.every((i) => i === null || (Number.isInteger(i) && i >= 0 && i < original.plans.length))
+    ) {
+      return raw;
+    }
+    sourceIndexes = indexes;
+  } catch {
+    return raw;
+  }
+
+  const count = normalizedDurations.length;
+  if (count === sourceIndexes.length && count === baseline.plans.length) {
+    return raw;
+  }
+
+  if (count < sourceIndexes.length) {
+    const slicedIndexes = sourceIndexes.slice(0, count);
+    const nextBaselinePlans = baseline.plans.slice(0, count);
+    const previouslyMapped = new Set(sourceIndexes.filter((i): i is number => typeof i === "number"));
+    const stillMapped = new Set(slicedIndexes.filter((i): i is number => typeof i === "number"));
+    const droppedOriginalIndexes = new Set([...previouslyMapped].filter((i) => !stillMapped.has(i)));
+
+    const indexRemap = new Map<number, number>();
+    const nextOriginalPlans: MaaPlan[] = [];
+    original.plans.forEach((plan, oldIndex) => {
+      if (droppedOriginalIndexes.has(oldIndex)) return;
+      indexRemap.set(oldIndex, nextOriginalPlans.length);
+      nextOriginalPlans.push(plan);
+    });
+
+    if (nextOriginalPlans.length === 0) return undefined;
+
+    const nextSourceIndexes = slicedIndexes.map((si) => (si === null ? null : (indexRemap.get(si) ?? null)));
+    const nextOriginal: MaaJson = { ...original, plans: nextOriginalPlans };
+    if (nextOriginal.planTimes !== undefined && nextOriginalPlans.length !== original.plans.length) {
+      nextOriginal.planTimes = typeof original.planTimes === "string"
+        ? `${nextOriginalPlans.length}班`
+        : nextOriginalPlans.length;
+    }
+    return JSON.stringify({
+      original: nextOriginal,
+      baseline: { ...baseline, plans: nextBaselinePlans },
+      sourceIndexes: nextSourceIndexes,
+    });
+  }
+
+  const nextSourceIndexes: (number | null)[] = [...sourceIndexes];
+  const nextBaselinePlans: MaaPlan[] = [...baseline.plans];
+  for (let index = sourceIndexes.length; index < count; index += 1) {
+    nextSourceIndexes.push(null);
+    nextBaselinePlans.push({
+      name: `班次 ${index + 1}`,
+      duration: Math.round(normalizedDurations[index]! * 60),
+      rooms: {},
+    });
+  }
+  return JSON.stringify({
+    original,
+    baseline: { ...baseline, plans: nextBaselinePlans },
+    sourceIndexes: nextSourceIndexes,
+  });
+}
+
 export function resizeManualScheduleDraft(
   draft: ManualScheduleDraft,
   durations: readonly number[],
@@ -1061,6 +1151,7 @@ export function resizeManualScheduleDraft(
     durationHours: normalizedDurations[index]!,
   }));
   const dormLocks = pruneDormLocks(draft.dormLocks, shifts);
+  const maaImport = draft.maaImport ? resizeMaaImport(draft.maaImport, normalizedDurations) : undefined;
   return {
     version: 3,
     scheduleMode: draft.scheduleMode,
@@ -1070,7 +1161,7 @@ export function resizeManualScheduleDraft(
     fiammettaEnabled: draft.fiammettaEnabled,
     ...(dormLocks?.length ? { dormLocks } : {}),
     shifts,
-    ...(draft.maaImport ? { maaImport: draft.maaImport } : {}),
+    ...(maaImport ? { maaImport } : {}),
     ...(draft.source ? { source: { ...draft.source } } : {}),
   };
 }
@@ -1123,14 +1214,14 @@ export function reconcileManualScheduleDraft(
           const manualSkillEfficiencyPct = Number(assignment?.manualSkillEfficiencyPct);
           const isProductionRoom = room.kind === "trade_post" || room.kind === "factory" || room.kind === "power_plant";
           const product = normalizedManualProduct(room, assignment?.product, layout);
-          const autofillSlots = supportsMaaAutofill(room)
-            ? normalizedAutofillSlots(assignment?.autofillSlots, operators.length, operators)
-            : [];
           const autofill = supportsMaaAutofill(room)
             ? room.kind === "dormitory"
               ? assignment?.autofill ?? true
               : assignment?.autofill
             : undefined;
+          const autofillSlots = supportsMaaAutofill(room)
+            ? normalizedAutofillSlots(assignment?.autofillSlots, operators.length, operators, autofill)
+            : [];
           return [room.id, {
             ...(assignment?.maaSource ? { maaSource: structuredClone(assignment.maaSource) } : {}),
             operators,
@@ -1258,8 +1349,14 @@ export function swapManualOperators(
     || secondSlotIndex >= manualRoomCapacity(room)
   ) return draft;
   const next = structuredClone(draft);
-  const operators = next.shifts[shiftIndex]!.rooms[roomId]!.operators;
+  const nextAssignment = next.shifts[shiftIndex]!.rooms[roomId]!;
+  const operators = nextAssignment.operators;
   [operators[firstSlotIndex], operators[secondSlotIndex]] = [operators[secondSlotIndex], operators[firstSlotIndex]];
+  if (nextAssignment.autofillSlots?.length) {
+    const filtered = normalizedAutofillSlots(nextAssignment.autofillSlots, operators.length, operators, nextAssignment.autofill);
+    if (filtered.length) nextAssignment.autofillSlots = filtered;
+    else delete nextAssignment.autofillSlots;
+  }
   return next;
 }
 
@@ -1443,6 +1540,12 @@ function maaRoom(room: EditableRoom, assignment: ManualRoomAssignment | undefine
   const product = room.kind === "recycle" ? undefined : maaProduct(manualRoomForShift(room, assignment));
   const source = assignment?.maaSource;
   const keepSelection = source?.operators && source.primary.every((name, i) => name === assignment?.operators[i]);
+  const validAutofillSlots = normalizedAutofillSlots(
+    assignment?.autofillSlots,
+    manualRoomCapacity(room),
+    assignment?.operators ?? [],
+    assignment?.autofill,
+  );
   return {
     operators: keepSelection ? structuredClone(source.operators!) : operators,
     ...(keepSelection && source.useGroups ? { use_operator_groups: true } : {}),
@@ -1450,7 +1553,7 @@ function maaRoom(room: EditableRoom, assignment: ManualRoomAssignment | undefine
     sort: true,
     skip: source?.skip ?? false,
     autofill: assignment?.autofill === true
-      || Boolean(assignment?.autofillSlots?.length)
+      || validAutofillSlots.length > 0
       || (room.kind === "dormitory" && assignment?.autofill !== false),
     ...(product ? { product } : {}),
   };

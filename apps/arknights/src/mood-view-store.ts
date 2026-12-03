@@ -14,7 +14,13 @@ import type {
   MoodTimelinePoint,
   MoodTimelineSegment,
 } from "@riic/contracts/solver-http";
-import { expandDormLocksForCycles, manualRoomForShift, type ManualScheduleDraft } from "./manual-schedule.ts";
+import {
+  expandDormLocksForCycles,
+  manualRoomCapacity,
+  manualRoomForShift,
+  normalizedAutofillSlots,
+  type ManualScheduleDraft,
+} from "./manual-schedule.ts";
 import type {
   IdleCandidate,
   MoodContribution,
@@ -417,10 +423,17 @@ export function buildMoodSimulateRequest(input: {
     for (const [roomId, assignment] of Object.entries(shift.rooms)) {
       const room = layout.rooms.find((candidate) => candidate.id === roomId);
       const product = room ? manualRoomForShift(room, assignment).product : assignment.product;
+      const capacity = room ? manualRoomCapacity(room) : assignment.operators.length;
+      const autofillSlots = normalizedAutofillSlots(
+        assignment.autofillSlots,
+        capacity,
+        assignment.operators,
+        assignment.autofill,
+      );
       rooms[roomId] = {
         operators: [...assignment.operators],
         ...(typeof assignment.autofill === "boolean" ? { autofill: assignment.autofill } : {}),
-        ...(assignment.autofillSlots?.length ? { autofill_slots: [...assignment.autofillSlots] } : {}),
+        ...(autofillSlots.length ? { autofill_slots: autofillSlots } : {}),
         ...(product ? { product } : {}),
       };
     }

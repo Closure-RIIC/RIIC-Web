@@ -26,7 +26,9 @@ import { downloadManualMaa } from "./maa-import-export.ts";
 import {
   canonicalJsonStringify,
   expandDormLocksForCycles,
+  manualRoomCapacity,
   manualRoomForShift,
+  normalizedAutofillSlots,
   type ManualScheduleDraft,
 } from "./manual-schedule.ts";
 import type { ManualEvaluationWarning, ManualRoomEvaluation } from "./manual-schedule-evaluator.ts";
@@ -162,7 +164,9 @@ export function resolveManualMaaExport(input: {
   currentMaa: MaaJson;
   strictMaaOperatorOrder: boolean;
   allowReplacementOperatorSort: boolean;
+  layout?: BaseBlueprint;
 }): MaaJson {
+  const layout = input.layout ?? (input.result && !input.resultOutdated ? input.result.layout : undefined);
   if (input.result && !input.resultOutdated && !input.maaDraft.maaImport) {
     return prepareMaaForExport(
       input.result.maa,
@@ -176,6 +180,7 @@ export function resolveManualMaaExport(input: {
     input.result && !input.resultOutdated ? input.result.maa : input.currentMaa,
     input.strictMaaOperatorOrder,
     input.allowReplacementOperatorSort,
+    layout,
   );
 }
 
@@ -225,10 +230,18 @@ export function buildManualEvaluateRequest(input: {
         && Number.isFinite(assignment.manualSkillEfficiencyPct)
         && assignment.manualSkillEfficiencyPct >= 0;
 
+      const capacity = room ? manualRoomCapacity(room) : assignment.operators.length;
+      const autofillSlots = normalizedAutofillSlots(
+        assignment.autofillSlots,
+        capacity,
+        assignment.operators,
+        assignment.autofill,
+      );
+
       rooms[roomId] = {
         operators: [...assignment.operators],
         ...(typeof assignment.autofill === "boolean" ? { autofill: assignment.autofill } : {}),
-        ...(assignment.autofillSlots?.length ? { autofill_slots: [...assignment.autofillSlots] } : {}),
+        ...(autofillSlots.length ? { autofill_slots: autofillSlots } : {}),
         ...(assignment.maaSource?.candidates?.length ? { candidates: [...assignment.maaSource.candidates] } : {}),
         ...(typeof assignment.maaSource?.skip === "boolean" ? { skip: assignment.maaSource.skip } : {}),
         ...(typeof assignment.maaSource?.useGroups === "boolean" ? { use_groups: assignment.maaSource.useGroups } : {}),
