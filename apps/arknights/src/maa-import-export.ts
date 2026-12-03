@@ -257,6 +257,14 @@ function editedPlan(
     const previous = before.rooms[kind];
     const next = after.rooms[kind]!;
     if (same(previous, next)) continue;
+    if (
+      originals
+      && next.length === 0
+      && originals.length > 0
+      && shouldPreserveOmittedFacility?.(kind, previous, originals)
+    ) {
+      continue;
+    }
     // Preserve [] and missing keys unless a change actually reaches that facility.
     const rooms = (originals ?? []).slice(0, next.length).map(room => structuredClone(room));
     next.forEach((room, i) => {
@@ -487,7 +495,7 @@ function resolveDormAssignmentsWithoutLayout(
           || (onlyEntry.maaSource?.roomIndex !== undefined && onlyEntry.maaSource.roomIndex !== onlyIdx)
           || onlyEntry.maaSource?.useGroups,
         );
-        if (targetPlanDorm && !targetPlanDorm.use_operator_groups && !sourceConflict) {
+        if (targetPlanDorm && !targetPlanDorm.use_operator_groups && !sourceConflict && !isImplicitRoomPlaceholder(onlyEntry)) {
           verifiedByIdx.set(onlyIdx, { roomId: onlyRoomId, assignment: onlyEntry });
           matchedRoomIds.add(onlyRoomId);
         }
@@ -607,6 +615,30 @@ function isEmptyConcreteProjection(room: MaaRoom | undefined): boolean {
   const autofillSlots = (room as MaaRoom & { autofill_slots?: unknown }).autofill_slots;
   if (Array.isArray(autofillSlots) && autofillSlots.length > 0) return false;
   return true;
+}
+
+function filteredSourceCandidates(
+  assignment: ManualRoomAssignment | undefined,
+  allDormLocked: ReadonlySet<string>,
+  lockedInThisRoom: ReadonlySet<string>,
+): string[] {
+  return (assignment?.maaSource?.candidates ?? [])
+    .map((name) => (typeof name === "string" ? name.trim() : ""))
+    .filter((trimmed) => trimmed.length > 0 && (!allDormLocked.has(trimmed) || lockedInThisRoom.has(trimmed)));
+}
+
+function shouldActivateSkippedRoomFromDraft(input: {
+  locatedAssignment: ManualRoomAssignment | undefined;
+  locatedOperators: MaaRoom["operators"] | undefined;
+  isLockedDorm: boolean;
+  allDormLocked: ReadonlySet<string>;
+  lockedInThisRoom: ReadonlySet<string>;
+}): boolean {
+  const { locatedAssignment, locatedOperators, isLockedDorm, allDormLocked, lockedInThisRoom } = input;
+  if (isLockedDorm) return true;
+  if (!locatedAssignment || locatedAssignment.maaSource?.skip === true) return false;
+  if ((locatedOperators ?? []).some(isOccupiedMaaOperator)) return true;
+  return filteredSourceCandidates(locatedAssignment, allDormLocked, lockedInThisRoom).length > 0;
 }
 
 function syncStaleRoomCandidatesFromSource(
@@ -816,7 +848,8 @@ function findShiftAssignmentEntryWithoutLayout(
     // When historical snapshots confirm a single room of this kind, an ID suffix like dorm_2 still maps to index 0.
     const roomIdIndexOk = maxPlanRoomCount >= 1 || inferredIndex === undefined || inferredIndex === 0;
     if (
-      sourceKindOk
+      !isImplicitRoomPlaceholder(candidate)
+      && sourceKindOk
       && sourceIndexOk
       && roomIdIndexOk
       && (!groupOperators || hasMatchingGroupSource)
@@ -1312,11 +1345,7 @@ function enforceDormLocksOnPlan(input: {
     const occupiedCount = projected.occupiedCount;
     const draftOccupiedCount = locatedAssignment ? occupiedCount : undefined;
     const concreteDorm = currentPlan.rooms.dormitory?.[dormIndex];
-    const filteredCandidates = (locatedAssignment?.maaSource?.candidates ?? []).filter((name) => {
-      if (typeof name !== "string") return false;
-      const trimmed = name.trim();
-      return trimmed.length > 0 && (!allDormLocked.has(trimmed) || lockedInThisDorm.has(trimmed));
-    });
+    const filteredCandidates = filteredSourceCandidates(locatedAssignment, allDormLocked, lockedInThisDorm);
     const hasCandidates = filteredCandidates.length > 0;
     const isFullWithLock = lockedInThisDorm.size > 0 && occupiedCount >= (verifiedCapacity ?? 5);
     const reconstructedAutofill = isFullWithLock || hasCandidates
@@ -1414,6 +1443,7 @@ function enforceDormLocksOnPlan(input: {
       && (
         locatedOperators.some(isOccupiedMaaOperator)
         || (locatedAssignment?.autofill !== false && projected.autofillSlots.length > 0)
+        || filteredSourceCandidates(locatedAssignment, allDormLocked, lockedInThisDorm).length > 0
       )
     ) {
       const mergedDorms = merged.rooms.dormitory ?? (merged.rooms.dormitory = []);
@@ -1650,10 +1680,13 @@ function enforceDormLocksOnPlan(input: {
         if (room.use_operator_groups) {
           if (locatedAssignment) {
             if (room.skip === true) {
-              const shouldActivate = isLockedDorm || Boolean(
-                locatedAssignment.maaSource?.skip !== true
-                && concreteOperatorsFromAssignment(kind, locatedAssignment, capacity).some(isOccupiedMaaOperator),
-              );
+              const shouldActivate = shouldActivateSkippedRoomFromDraft({
+                locatedAssignment,
+                locatedOperators: concreteOperatorsFromAssignment(kind, locatedAssignment, capacity),
+                isLockedDorm,
+                allDormLocked,
+                lockedInThisRoom: lockedInThisRoom,
+              });
               if (shouldActivate) {
                 activateSkippedRoomFromDraft({
                   room,
@@ -1759,11 +1792,15 @@ function enforceDormLocksOnPlan(input: {
       }
 
       if (room.skip === true) {
-        const shouldActivate = isLockedDorm || Boolean(
-          locatedAssignment
-          && locatedAssignment.maaSource?.skip !== true
-          && concreteOperatorsFromAssignment(kind, locatedAssignment, capacity).some(isOccupiedMaaOperator),
-        );
+        const shouldActivate = shouldActivateSkippedRoomFromDraft({
+          locatedAssignment,
+          locatedOperators: locatedAssignment
+            ? concreteOperatorsFromAssignment(kind, locatedAssignment, capacity)
+            : undefined,
+          isLockedDorm,
+          allDormLocked,
+          lockedInThisRoom: lockedInThisRoom,
+        });
         if (shouldActivate && locatedAssignment) {
           activateSkippedRoomFromDraft({
             room,
@@ -2123,10 +2160,13 @@ export function downloadManualMaa(
         if (locatedAssignment) {
           if (room.skip === true) {
             const locatedOps = concreteOperatorsFromAssignment(kind, locatedAssignment, capacity);
-            const shouldActivate = isLockedDorm || Boolean(
-              locatedAssignment.maaSource?.skip !== true
-              && locatedOps.some(isOccupiedMaaOperator),
-            );
+            const shouldActivate = shouldActivateSkippedRoomFromDraft({
+              locatedAssignment,
+              locatedOperators: locatedOps,
+              isLockedDorm,
+              allDormLocked,
+              lockedInThisRoom: lockedInThisDorm,
+            });
             if (shouldActivate) {
               activateSkippedRoomFromDraft({
                 room,

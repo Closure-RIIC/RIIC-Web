@@ -147,23 +147,42 @@ export function parseDormLock(raw: string): ParsedDormLock | null {
   return { cycle, shiftIndex, operator };
 }
 
+export interface PruneDormLocksOptions {
+  preserveMissingDormShifts?: boolean;
+  sourceShifts?: readonly ManualShift[];
+}
+
 function dormOperatorsInShift(shift: ManualShift, layout: BaseBlueprint): Set<string> {
   const result = new Set<string>();
   for (const room of layout.rooms) {
     if (room.kind !== "dormitory") continue;
     for (const name of shift.rooms[room.id]?.operators ?? []) {
-      if (typeof name === "string" && name.length > 0) result.add(name);
+      if (typeof name !== "string") continue;
+      const trimmed = name.trim();
+      if (trimmed.length > 0) result.add(trimmed);
     }
   }
   return result;
+}
+
+function shiftHasMissingDormRoom(shift: ManualShift, layout: BaseBlueprint): boolean {
+  for (const room of layout.rooms) {
+    if (room.kind !== "dormitory") continue;
+    const assignment = shift.rooms[room.id];
+    if (!assignment || isImplicitRoomPlaceholder(assignment)) return true;
+  }
+  return false;
 }
 
 export function pruneDormLocks(
   dormLocks: readonly string[] | undefined,
   shifts: readonly ManualShift[],
   layout?: BaseBlueprint,
+  options?: PruneDormLocksOptions,
 ): string[] | undefined {
   if (!dormLocks?.length) return undefined;
+  const preserveMissingDormShifts = Boolean(options?.preserveMissingDormShifts);
+  const sourceShifts = options?.sourceShifts;
   const kept: string[] = [];
   const seen = new Set<string>();
   for (const raw of dormLocks) {
@@ -173,7 +192,15 @@ export function pruneDormLocks(
     if (parsed.shiftIndex !== null) {
       const shift = shifts[parsed.shiftIndex];
       if (!shift) continue;
-      if (layout && !dormOperatorsInShift(shift, layout).has(parsed.operator)) continue;
+      if (layout && !dormOperatorsInShift(shift, layout).has(parsed.operator)) {
+        const sourceShift = sourceShifts?.[parsed.shiftIndex];
+        const wasPresentInExplicitSourceDorm = sourceShift
+          ? dormOperatorsInShift(sourceShift, layout).has(parsed.operator)
+          : false;
+        if (!(preserveMissingDormShifts && shiftHasMissingDormRoom(shift, layout) && !wasPresentInExplicitSourceDorm)) {
+          continue;
+        }
+      }
       const canonical = parsed.cycle !== null
         ? `${parsed.cycle}:${parsed.shiftIndex}:${parsed.operator}`
         : formatDormLock(parsed.shiftIndex, parsed.operator);
@@ -181,7 +208,16 @@ export function pruneDormLocks(
       seen.add(canonical);
       kept.push(canonical);
     } else {
-      if (layout && !shifts.some((shift) => dormOperatorsInShift(shift, layout).has(parsed.operator))) continue;
+      if (layout && !shifts.some((shift) => dormOperatorsInShift(shift, layout).has(parsed.operator))) {
+        const preservedByMissingDorm = preserveMissingDormShifts && shifts.some((shift, idx) => {
+          const sourceShift = sourceShifts?.[idx];
+          const wasPresentInExplicitSourceDorm = sourceShift
+            ? dormOperatorsInShift(sourceShift, layout).has(parsed.operator)
+            : false;
+          return shiftHasMissingDormRoom(shift, layout) && !wasPresentInExplicitSourceDorm;
+        });
+        if (!preservedByMissingDorm) continue;
+      }
       if (seen.has(parsed.operator)) continue;
       seen.add(parsed.operator);
       kept.push(parsed.operator);
@@ -190,8 +226,12 @@ export function pruneDormLocks(
   return kept.length ? kept : undefined;
 }
 
-export function withPrunedDormLocks(draft: ManualScheduleDraft, layout?: BaseBlueprint): ManualScheduleDraft {
-  const nextLocks = pruneDormLocks(draft.dormLocks, draft.shifts, layout);
+export function withPrunedDormLocks(
+  draft: ManualScheduleDraft,
+  layout?: BaseBlueprint,
+  options?: PruneDormLocksOptions,
+): ManualScheduleDraft {
+  const nextLocks = pruneDormLocks(draft.dormLocks, draft.shifts, layout, options);
   const currentLocks = draft.dormLocks ?? [];
   if (JSON.stringify(nextLocks ?? []) === JSON.stringify(currentLocks)) return draft;
   const next = { ...draft };
@@ -1009,7 +1049,11 @@ export function loadManualScheduleDraft(storage: StorageLike): ManualScheduleDra
         ? Object.fromEntries(Object.entries(candidate.rooms).flatMap(([roomId, assignment]) => {
           if (!assignment || typeof assignment !== "object" || !Array.isArray((assignment as ManualRoomAssignment).operators)) return [];
           const manualSkillEfficiencyPct = Number((assignment as ManualRoomAssignment).manualSkillEfficiencyPct);
-          const operators = (assignment as ManualRoomAssignment).operators.map((name) => typeof name === "string" ? name : null);
+          const operators = (assignment as ManualRoomAssignment).operators.map((name) => {
+            if (typeof name !== "string") return null;
+            const trimmed = name.trim();
+            return trimmed.length > 0 ? trimmed : null;
+          });
           const autofill = typeof (assignment as ManualRoomAssignment).autofill === "boolean"
             ? (assignment as ManualRoomAssignment).autofill
             : undefined;
@@ -1040,13 +1084,14 @@ export function loadManualScheduleDraft(storage: StorageLike): ManualScheduleDra
           return [[roomId, normalizedAssignment]];
         }))
         : {};
+      const rawFiammetta = typeof candidate.fiammettaTarget === "string" ? candidate.fiammettaTarget.trim() : "";
       return {
         ...(Array.isArray(candidate.maaTraining) ? { maaTraining: candidate.maaTraining } : {}),
         ...(Array.isArray(candidate.maaGroups) ? { maaGroups: candidate.maaGroups } : {}),
         ...(candidate.emptyRecycle ? { emptyRecycle: true } : {}),
         durationHours: finitePositive(candidate.durationHours, 12),
         rooms,
-        fiammettaTarget: typeof candidate.fiammettaTarget === "string" ? candidate.fiammettaTarget : null,
+        fiammettaTarget: rawFiammetta || null,
         droneTargetRoomId: typeof candidate.droneTargetRoomId === "string" ? candidate.droneTargetRoomId : null,
       };
     });
@@ -1075,7 +1120,7 @@ export function loadManualScheduleDraft(storage: StorageLike): ManualScheduleDra
       version: 3,
       scheduleMode: "scheduleMode" in value && value.scheduleMode === "period" ? "period" : "sequential",
       externalOperatorNames: "externalOperatorNames" in value && Array.isArray(value.externalOperatorNames)
-        ? value.externalOperatorNames.filter((name): name is string => typeof name === "string" && name.trim().length > 0)
+        ? value.externalOperatorNames.map((name) => (typeof name === "string" ? name.trim() : "")).filter(Boolean)
         : [],
       startTime: normalizeStartTime("startTime" in value ? value.startTime : null),
       activeShift,
@@ -1239,15 +1284,18 @@ export function reconcileManualScheduleDraft(
   operbox?: OperBoxEntry[] | null,
   preserveImportedPositions = Boolean(draft.maaImport),
 ): ManualScheduleDraft {
+  const normalizedExternalNames = [
+    ...new Set(draft.externalOperatorNames.map((name) => name.trim()).filter(Boolean)),
+  ];
   const owned = operbox ? new Set([
-    ...operbox.filter((entry) => entry.own).map((entry) => entry.name),
-    ...draft.externalOperatorNames,
+    ...operbox.filter((entry) => entry.own).map((entry) => entry.name.trim()),
+    ...normalizedExternalNames,
   ]) : null;
   const normalizedDurations = normalizeManualShiftDurations(draft.shifts.map((shift) => shift.durationHours));
   const reconciled: ManualScheduleDraft = {
     version: 3,
     scheduleMode: draft.scheduleMode === "period" ? "period" : "sequential",
-    externalOperatorNames: [...new Set(draft.externalOperatorNames)],
+    externalOperatorNames: normalizedExternalNames,
     startTime: normalizeStartTime(draft.startTime),
     activeShift: Math.min(Math.max(0, draft.activeShift), Math.max(0, draft.shifts.length - 1)),
     fiammettaEnabled: draft.fiammettaEnabled === true,
@@ -1256,13 +1304,14 @@ export function reconcileManualScheduleDraft(
     ...(draft.source ? { source: { ...draft.source } } : {}),
     shifts: draft.shifts.map((shift, shiftIndex) => {
       const assigned = new Set<string>();
+      const rawFiammetta = typeof shift.fiammettaTarget === "string" ? shift.fiammettaTarget.trim() : "";
       return {
         ...(shift.maaTraining ? { maaTraining: structuredClone(shift.maaTraining) } : {}),
         ...(shift.maaGroups ? { maaGroups: structuredClone(shift.maaGroups) } : {}),
         ...(shift.emptyRecycle ? { emptyRecycle: true } : {}),
         durationHours: normalizedDurations[shiftIndex]!,
-        fiammettaTarget: shift.fiammettaTarget && (!owned || owned.has(shift.fiammettaTarget))
-          ? shift.fiammettaTarget
+        fiammettaTarget: rawFiammetta && (!owned || owned.has(rawFiammetta))
+          ? rawFiammetta
           : null,
         droneTargetRoomId: layout.rooms.some((room) => (
           room.id === shift.droneTargetRoomId && (room.kind === "trade_post" || room.kind === "factory")
@@ -1283,9 +1332,11 @@ export function reconcileManualScheduleDraft(
             return [];
           }
           const rawValid = assignment.operators.map((raw) => {
-            if (typeof raw !== "string" || raw.trim().length === 0) return null;
-            if (owned && !owned.has(raw)) return null;
-            return raw;
+            if (typeof raw !== "string") return null;
+            const trimmed = raw.trim();
+            if (trimmed.length === 0) return null;
+            if (owned && !owned.has(trimmed)) return null;
+            return trimmed;
           });
           const validEntries: Array<[number, string]> = [];
           const localSeen = new Set<string>();
@@ -1341,7 +1392,10 @@ export function reconcileManualScheduleDraft(
       };
     }),
   };
-  return withPrunedDormLocks(reconciled, layout);
+  return withPrunedDormLocks(reconciled, layout, {
+    preserveMissingDormShifts: true,
+    sourceShifts: draft.shifts,
+  });
 }
 
 export function manualScheduleDraftContentEqual(
