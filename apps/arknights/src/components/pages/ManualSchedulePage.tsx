@@ -1011,16 +1011,21 @@ export function ManualSchedulePage({
   }
 
   function exportMaa() {
-    const exported = resolveManualMaaExport({
-      result,
-      resultOutdated,
-      maaDraft,
-      currentMaa: maa,
-      strictMaaOperatorOrder,
-      allowReplacementOperatorSort,
-      layout,
-    });
-    downloadJson("arknights-infra-schedule-maa.json", exported);
+    try {
+      const exported = resolveManualMaaExport({
+        result,
+        resultOutdated,
+        maaDraft,
+        currentMaa: maa,
+        strictMaaOperatorOrder,
+        allowReplacementOperatorSort,
+        layout,
+      });
+      downloadJson("arknights-infra-schedule-maa.json", exported);
+      setMaaImportError(null);
+    } catch (error) {
+      setMaaImportError(error instanceof Error ? error.message : intl("components_pages_ManualSchedulePage.mowerExportFailed"));
+    }
   }
 
   function updatePoster(next: SchedulePosterDocument) {

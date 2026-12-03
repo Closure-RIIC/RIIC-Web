@@ -343,6 +343,56 @@ test("R17 #2: clearing imported sparse recycle and reassigning original operator
   assert.equal(movedSlot0Downloaded.plans[0]?.rooms.recycle?.[0]?.skip, false);
 });
 
+test("R18 #3: recycle import match compares full rawSlots so oversized [null, op1, op2] never falsely matches [null, op1]", () => {
+  const sparseSource = parseMaaScheduleText(JSON.stringify({
+    plans: [
+      { name: "班次 1", duration: 720, rooms: { recycle: [{ operators: [null, "阿米娅"] }] } },
+      { name: "班次 2", duration: 720, rooms: {} },
+    ],
+  }));
+  const indexes: number[] = [];
+  const normalized = normalizeMaaScheduleForManualImport(sparseSource, indexes);
+  const importedDraft = reconcileManualScheduleDraft(
+    createManualScheduleDraftFromCalculator({
+      layout: layoutWithRecycle,
+      maa: normalized,
+      fallbackDurations: [],
+      fiammettaEnabled: false,
+      preferMaaTiming: true,
+      preserveExternalOperators: true,
+    }),
+    layoutWithRecycle,
+    [],
+    true,
+  );
+  importedDraft.maaImport = rememberMaaImport(
+    sparseSource,
+    manualScheduleToMaa(importedDraft, layoutWithRecycle, false),
+    indexes,
+  );
+
+  // Oversized un-trimmed slots [null, "阿米娅", "银灰"] on capacity-2 recycle room after clearing maaSource.
+  const oversizedDraft = clearManualRoom(importedDraft, layoutWithRecycle, 0, RECYCLING_ROOM_ID);
+  oversizedDraft.shifts[0]!.rooms[RECYCLING_ROOM_ID]!.operators = [null, "阿米娅", "银灰"];
+  const evalReq = buildManualEvaluateRequest({
+    draft: oversizedDraft,
+    layout: layoutWithRecycle,
+    operbox: [],
+    mode: "schedule",
+  });
+  assert.deepEqual(evalReq.shifts[0]?.rooms?.[RECYCLING_ROOM_ID]?.operators, [null, "阿米娅", "银灰"]);
+  const exported = manualScheduleToMaa(oversizedDraft, layoutWithRecycle, false);
+  assert.deepEqual(exported.plans[0]?.rooms.recycle?.[0]?.operators, ["阿米娅", "银灰"]);
+
+  // Normal 2-slot sparse draft (with or without trailing null) still matches original [null, "阿米娅"].
+  const normalSparseDraft = clearManualRoom(importedDraft, layoutWithRecycle, 0, RECYCLING_ROOM_ID);
+  normalSparseDraft.shifts[0]!.rooms[RECYCLING_ROOM_ID]!.operators = [null, "阿米娅", null];
+  assert.deepEqual(
+    manualScheduleToMaa(normalSparseDraft, layoutWithRecycle, false).plans[0]?.rooms.recycle?.[0]?.operators,
+    [null, "阿米娅"],
+  );
+});
+
 test("recycling participates in same-shift conflicts and clearing without affecting other shifts", () => {
   let draft = reconcileManualScheduleDraft(createManualScheduleDraft(), layoutWithRecycle);
   draft = assignManualOperator({ draft, layout: layoutWithRecycle, shiftIndex: 0, roomId: "control", slotIndex: 0, operator: "阿米娅" }).draft;

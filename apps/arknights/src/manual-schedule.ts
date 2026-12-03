@@ -1824,7 +1824,7 @@ function maaRoom(
     && room.kind === "recycle"
     && boundedOccupied.length > 0
     && options?.importedRecycleOperators
-    && sameAssignedSlots(options.importedRecycleOperators.map(maaOperatorSlotName), rawSlots.slice(0, capacity)),
+    && sameAssignedSlots(options.importedRecycleOperators.map(maaOperatorSlotName), rawSlots),
   );
 
   return {

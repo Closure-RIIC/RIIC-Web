@@ -2568,7 +2568,7 @@ test("R16 #1: no-layout download syncs stale autofill_slots against concrete pro
 
   // When neither concreteRoom nor shift.rooms can provide concrete operators while a conflict DOES trigger
   // (e.g. another dorm locks 甲 so allDormLocked triggers conflict on dorm_2, whose shift.rooms entry is missing),
-  // downloadManualMaa must NOT delete use_operator_groups while leaving group names ["G1", "G2"] in operators.
+  // downloadManualMaa must block export and ask the user to complete the layout rather than silently exporting conflicting groups.
   const unmappedDraft = structuredClone(conflictDraft);
   unmappedDraft.shifts[0]!.rooms = { dorm_1: { operators: ["甲"] } };
   const unmappedCurrentMaa = structuredClone(staleCurrentMaa);
@@ -2596,7 +2596,39 @@ test("R16 #1: no-layout download syncs stale autofill_slots against concrete pro
     ],
   }));
   unmappedDraft.maaImport = rememberMaaImport(unmappedSource, unmappedCurrentMaa, conflictIdx);
-  const preservedGroupNoLayout = downloadManualMaa(unmappedDraft, unmappedCurrentMaa);
+  assert.throws(
+    () => downloadManualMaa(unmappedDraft, unmappedCurrentMaa),
+    /冲突.*补全排班布局/,
+  );
+
+  // When the unmapped room's groups do NOT conflict with any dorm lock or autofill_slots, no-layout export still succeeds.
+  const safeUnmappedSource = parseMaaScheduleText(JSON.stringify({
+    plans: [
+      {
+        name: "班次 1",
+        duration: 720,
+        groups: [
+          { name: "G1", operators: ["丁"] },
+          { name: "G2", operators: ["乙", "丙"] },
+        ],
+        rooms: {
+          dormitory: [
+            { operators: ["甲"] },
+            { operators: ["G1", "G2"], use_operator_groups: true, autofill: true },
+          ],
+        },
+      },
+      { name: "班次 2", duration: 720, rooms: {} },
+    ],
+  }));
+  const safeUnmappedDraft = structuredClone(unmappedDraft);
+  safeUnmappedDraft.maaImport = rememberMaaImport(safeUnmappedSource, unmappedCurrentMaa, conflictIdx);
+  const safeUnmappedMaa = structuredClone(unmappedCurrentMaa);
+  safeUnmappedMaa.plans[0]!.groups = [
+    { name: "G1", operators: ["丁"] },
+    { name: "G2", operators: ["乙", "丙"] },
+  ];
+  const preservedGroupNoLayout = downloadManualMaa(safeUnmappedDraft, safeUnmappedMaa);
   const unmappedDorm = preservedGroupNoLayout.plans[0]?.rooms.dormitory?.[1];
   assert.equal(unmappedDorm?.use_operator_groups, true);
   assert.deepEqual(unmappedDorm?.operators, ["G1", "G2"]);
@@ -2774,9 +2806,22 @@ test("R17 #1: reversed dorm order [dorm_2, dorm_1] never maps locked dorm_1 onto
   const withoutLayoutDetached = downloadManualMaa(draft, detachedCurrentMaa);
   const legacyWithoutLayoutDetached = downloadManualMaa(legacyNoKindDraft, detachedCurrentMaa);
 
+  // R18 #1: Reordering shift.rooms keys as [dorm_1, dorm_2] on a legacy draft without kind/roomIndex
+  // must match dorm_2 by its unique group signature, never swapping dorm_1's lock onto dorm_2.
+  const reorderedLegacyDraft = structuredClone(legacyNoKindDraft);
+  reorderedLegacyDraft.shifts[0]!.rooms = {
+    dorm_1: structuredClone(legacyNoKindDraft.shifts[0]!.rooms.dorm_1!),
+    dorm_2: structuredClone(legacyNoKindDraft.shifts[0]!.rooms.dorm_2!),
+    ...Object.fromEntries(
+      Object.entries(legacyNoKindDraft.shifts[0]!.rooms).filter(([id]) => id !== "dorm_1" && id !== "dorm_2"),
+    ),
+  };
+  const reorderedLegacyDetached = downloadManualMaa(reorderedLegacyDraft, structuredClone(currentMaa));
+
   assert.deepEqual(viaWeakMap, withLayout);
   assert.deepEqual(withoutLayoutDetached, withLayout);
   assert.deepEqual(legacyWithoutLayoutDetached, withLayout);
+  assert.deepEqual(reorderedLegacyDetached, withLayout);
 
   const dorm0 = withLayout.plans[0]?.rooms.dormitory?.[0];
   const dorm1 = withLayout.plans[0]?.rooms.dormitory?.[1];
@@ -2841,11 +2886,82 @@ test("R17 #1: reversed dorm order [dorm_2, dorm_1] never maps locked dorm_1 onto
   assert.deepEqual(conflictDetached.plans[0]?.rooms.dormitory?.[0]?.operators, ["甲"]);
   assert.deepEqual(conflictDetached.plans[0]?.rooms.dormitory?.[1]?.operators, ["乙"]);
 
-  // Partial shift.rooms missing dorm_2 must never guess dorm_1 for dorm_2.
+  // Reordered legacy no-kind/no-roomIndex cross-dorm conflict must also resolve dorm_2 to ["甲"] via group signature.
+  const reorderedConflictLegacy = structuredClone(conflictDraft);
+  for (const room of Object.values(reorderedConflictLegacy.shifts[0]!.rooms)) {
+    if (room.maaSource) {
+      delete room.maaSource.kind;
+      delete room.maaSource.roomIndex;
+    }
+  }
+  reorderedConflictLegacy.shifts[0]!.rooms = {
+    dorm_1: structuredClone(reorderedConflictLegacy.shifts[0]!.rooms.dorm_1!),
+    dorm_2: structuredClone(reorderedConflictLegacy.shifts[0]!.rooms.dorm_2!),
+    ...Object.fromEntries(
+      Object.entries(reorderedConflictLegacy.shifts[0]!.rooms).filter(([id]) => id !== "dorm_1" && id !== "dorm_2"),
+    ),
+  };
+  assert.deepEqual(downloadManualMaa(reorderedConflictLegacy, structuredClone(staleCurrentMaa)), conflictWithLayout);
+
+  // R18 #2: Partial shift.rooms missing dorm_2 when G2=[乙] conflicts with dorm_1 locking 乙
+  // must block export and prompt to complete the layout rather than silently exporting conflicting groups.
   const partialDraft = structuredClone(conflictDraft);
   partialDraft.shifts[0]!.rooms = { dorm_1: { operators: ["乙"] } };
-  const partialExport = downloadManualMaa(partialDraft, structuredClone(staleCurrentMaa));
-  assert.equal(partialExport.plans[0]?.rooms.dormitory?.[0]?.use_operator_groups, true);
-  assert.deepEqual(partialExport.plans[0]?.rooms.dormitory?.[0]?.operators, ["G1", "G2"]);
-  assert.deepEqual(partialExport.plans[0]?.rooms.dormitory?.[1]?.operators, ["乙"]);
+  assert.throws(
+    () => downloadManualMaa(partialDraft, structuredClone(staleCurrentMaa)),
+    /宿舍锁定冲突.*补全排班布局/,
+  );
+  // With explicit layout, dorm_2 is resolved to empty concrete operators instead of conflicting groups.
+  const partialWithLayout = downloadManualMaa(partialDraft, structuredClone(staleCurrentMaa), true, false, reversedDormLayout);
+  assert.equal("use_operator_groups" in (partialWithLayout.plans[0]?.rooms.dormitory?.[0] ?? {}), false);
+  assert.deepEqual(partialWithLayout.plans[0]?.rooms.dormitory?.[0]?.operators, []);
+  assert.deepEqual(partialWithLayout.plans[0]?.rooms.dormitory?.[1]?.operators, ["乙"]);
+
+  // Unmatched dorm lock (dorm_1 locks 乙 with no maaSource while stale currentMaa dormitory[1] still has groups)
+  // must also block no-layout export instead of guessing or exporting potentially conflicting groups.
+  const unmatchedLockCurrentMaa = structuredClone(staleCurrentMaa);
+  unmatchedLockCurrentMaa.plans[0]!.groups = [
+    { name: "G1", operators: ["甲"] },
+    { name: "G2", operators: ["丙"] },
+    { name: "G3", operators: ["丁"] },
+  ];
+  unmatchedLockCurrentMaa.plans[0]!.rooms.dormitory = [
+    { operators: ["G1", "G2"], use_operator_groups: true, autofill: true },
+    { operators: ["G3"], use_operator_groups: true, autofill: false },
+  ];
+  assert.throws(
+    () => downloadManualMaa(partialDraft, unmatchedLockCurrentMaa),
+    /宿舍锁定冲突.*补全排班布局/,
+  );
+
+  // Autofill_slots conflict on a partial draft without layout must also block export instead of preserving conflicting groups.
+  const autofillConflictSource = parseMaaScheduleText(JSON.stringify({
+    plans: [
+      {
+        name: "班次 1",
+        duration: 720,
+        groups: [{ name: "G1", operators: ["甲"] }],
+        rooms: {
+          dormitory: [
+            { operators: ["G1"], use_operator_groups: true, autofill: true, autofill_slots: [0] },
+            { operators: ["丁"], autofill: false },
+          ],
+        },
+      },
+      { name: "班次 2", duration: 720, rooms: {} },
+    ],
+  }));
+  const afDraft = structuredClone(partialDraft);
+  delete afDraft.dormLocks;
+  const afCurrentMaa = structuredClone(staleCurrentMaa);
+  afCurrentMaa.plans[0]!.groups = [{ name: "G1", operators: ["甲"] }];
+  afCurrentMaa.plans[0]!.rooms.dormitory = [
+    { operators: ["G1"], use_operator_groups: true, autofill: true, autofill_slots: [0] },
+    { operators: ["乙"], sort: true, skip: false, autofill: true },
+  ];
+  afDraft.maaImport = rememberMaaImport(autofillConflictSource, afCurrentMaa, cIndexes);
+  assert.throws(
+    () => downloadManualMaa(afDraft, afCurrentMaa),
+    /槽位自动补位冲突.*补全排班布局/,
+  );
 });
