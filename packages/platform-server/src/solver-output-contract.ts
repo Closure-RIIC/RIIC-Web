@@ -7,6 +7,7 @@ import type {
   MoodSimulateResponse,
 } from "@riic/contracts/solver-http";
 import { ROTATION_TOPOLOGY_SHIFTS, rotationDurations, rotationShiftCount } from "@riic/arknights-domain/rotation-settings";
+import { isValidAutoRotationShape } from "@riic/arknights-domain/rotation-result";
 import type { RotationProfile, RotationTiming } from "@riic/arknights-domain/types";
 
 const FACILITY_KINDS = new Set<ContractFacilityKind>([
@@ -156,19 +157,7 @@ export function assertCompleteSolverOutput(payload: {
       throw new Error("Solver returned an incomplete or mismatched rotation.");
     }
   }
-  if (rotation.auto_rotation !== undefined && rotation.auto_rotation !== null && !record(rotation.auto_rotation)) {
-    throw new Error("Solver returned an incomplete or mismatched rotation.");
-  }
-  if (
-    record(rotation.auto_rotation)
-    && rotation.auto_rotation.rooms !== undefined
-    && (
-      !Array.isArray(rotation.auto_rotation.rooms)
-      || !rotation.auto_rotation.rooms.every((room) =>
-        record(room) && typeof room.room_id === "string" && isValidFacilityKind(room.facility),
-      )
-    )
-  ) {
+  if (rotation.auto_rotation !== undefined && rotation.auto_rotation !== null && !isValidAutoRotationShape(rotation.auto_rotation)) {
     throw new Error("Solver returned an incomplete or mismatched rotation.");
   }
   if (typeof maa.title!=="string" || !maa.title.trim() || typeof maa.description!=="string"

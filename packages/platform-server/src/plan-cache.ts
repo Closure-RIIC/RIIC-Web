@@ -8,7 +8,7 @@ import { isBusinessDatabaseEnabled, isPlanCacheEnabled, PLAN_CACHE_TTL_MS, planC
 import { recordPlanRunInTx, type PlanRunSummaryInput } from "./business-records";
 import { getDatabase } from "./db";
 import { planCache, planCacheReference, planRun, policyConsent } from "./db/schema";
-import { stablePlanCacheHmac } from "./plan-cache-key";
+import { PUBLIC_PLAN_PROJECTION_VERSION, stablePlanCacheHmac } from "./plan-cache-key";
 import { normalizeSolverOperbox } from "./plan-solver-input";
 import { waitForPlanCache } from "./plan-cache-wait";
 import { sanitizePublicPlanOutput } from "./public-plan";
@@ -156,6 +156,7 @@ export function createPlanCacheKey(input: PlanCacheKeyInput): string | null {
     fiammettaEnable: input.fiammettaEnable,
     supportCombinationsEnable: input.supportCombinationsEnable === true,
     dataFingerprint,
+    publicProjectionVersion: PUBLIC_PLAN_PROJECTION_VERSION,
     solverExecutableSha256: sha,
     protocolVersion: protocol,
     planSchemaVersion: schema,

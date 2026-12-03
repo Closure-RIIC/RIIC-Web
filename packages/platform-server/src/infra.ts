@@ -2029,6 +2029,7 @@ export async function resumePendingPlanArtifactFinalizations(
                 taskId: typeof stagedEnvelope.taskId === "string" ? stagedEnvelope.taskId : null,
                 attempt: typeof stagedEnvelope.attempt === "number" ? stagedEnvelope.attempt : null,
                 diagnosticId: stagedEnvelope.diagnosticId,
+                signal,
               });
               if (signal?.aborted) return null;
               if (cleanupSafety === "committed_run") {
@@ -2045,7 +2046,7 @@ export async function resumePendingPlanArtifactFinalizations(
               }
               return null;
             }
-            const committedRun = await lookupPlanRun(stagedEnvelope.diagnosticId).catch(() => undefined);
+            const committedRun = await lookupPlanRun(stagedEnvelope.diagnosticId, { signal }).catch(() => undefined);
             if (signal?.aborted) return null;
             if (committedRun) {
               const promoted = await promoteStagedEnvelopeFile(stagedPath, targetPath);

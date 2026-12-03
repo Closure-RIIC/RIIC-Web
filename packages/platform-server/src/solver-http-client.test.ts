@@ -130,7 +130,7 @@ function validSolveResponse(overrides: {
       profile: profileName,
       rotation_mode: rotationMode,
       auto_rotation: rotationMode === "auto_rotation"
-        ? { mode: "auto_rotation", timing: { shift_hours: shiftHours } }
+        ? { mode: "auto_rotation", timing: { shift_hours: shiftHours }, rooms: [] }
         : null,
       daily_is_estimate: rotationMode === "auto_rotation",
       maa_execution_complete: true,

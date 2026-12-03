@@ -38,7 +38,7 @@ test("bare 'auto' accepts both new HTTP auto_rotation contract and legacy auto_p
         {
           profile: "auto",
           rotation_mode: "auto_rotation",
-          auto_rotation: { mode: "auto_rotation", timing: { shift_hours: [24, 24] } },
+          auto_rotation: { mode: "auto_rotation", timing: { shift_hours: [24, 24] }, rooms: [] },
           shifts: [
             { index: 0, duration_hours: 24 },
             { index: 1, duration_hours: 24 },
@@ -72,7 +72,7 @@ test("bare 'auto' accepts both new HTTP auto_rotation contract and legacy auto_p
     assertCompleteSolverOutput(
       makeValidPayload({
         profile: "main_backup_24_24",
-        auto_rotation: { mode: "auto_rotation", timing: { shift_hours: [24, 24] } },
+        auto_rotation: { mode: "auto_rotation", timing: { shift_hours: [24, 24] }, rooms: [] },
         shifts: [
           { index: 0, duration_hours: 24 },
           { index: 1, duration_hours: 24 },
@@ -136,7 +136,7 @@ test("explicit { topology: 'auto', shift_hours: [24, 24] } requires auto_rotatio
         {
           profile: "main_backup_24_24",
           rotation_mode: "auto_rotation",
-          auto_rotation: { mode: "auto_rotation", timing: { shift_hours: [24, 24] } },
+          auto_rotation: { mode: "auto_rotation", timing: { shift_hours: [24, 24] }, rooms: [] },
           shifts: [
             { index: 0, duration_hours: 24 },
             { index: 1, duration_hours: 24 },
@@ -153,7 +153,7 @@ test("explicit { topology: 'auto', shift_hours: [24, 24] } requires auto_rotatio
     assertCompleteSolverOutput(
       makeValidPayload({
         profile: "generic_main_backup",
-        auto_rotation: { mode: "auto_rotation", timing: { shift_hours: [16, 8] } },
+        auto_rotation: { mode: "auto_rotation", timing: { shift_hours: [16, 8] }, rooms: [] },
         shifts: [
           { index: 0, duration_hours: 16 },
           { index: 1, duration_hours: 8 },
@@ -264,7 +264,7 @@ test("explicit auto shift_hours (e.g. [16, 8]) rejects silent [24, 24] fallback 
         {
           profile: "auto",
           rotation_mode: "auto_rotation",
-          auto_rotation: { mode: "auto_rotation", timing: { shift_hours: [16, 8] } },
+          auto_rotation: { mode: "auto_rotation", timing: { shift_hours: [16, 8] }, rooms: [] },
           shifts: [
             { index: 0, duration_hours: 16 },
             { index: 1, duration_hours: 8 },
@@ -285,7 +285,7 @@ test("explicit auto shift_hours (e.g. [16, 8]) rejects silent [24, 24] fallback 
           {
             profile: "auto",
             rotation_mode: "auto_rotation",
-            auto_rotation: { mode: "auto_rotation", timing: { shift_hours: [24, 24] } },
+            auto_rotation: { mode: "auto_rotation", timing: { shift_hours: [24, 24] }, rooms: [] },
             shifts: [
               { index: 0, duration_hours: 24 },
               { index: 1, duration_hours: 24 },
@@ -307,7 +307,7 @@ test("explicit auto shift_hours (e.g. [16, 8]) rejects silent [24, 24] fallback 
           {
             profile: "auto",
             rotation_mode: "auto_rotation",
-            auto_rotation: { mode: "auto_rotation", timing: { shift_hours: [16, 8] } },
+            auto_rotation: { mode: "auto_rotation", timing: { shift_hours: [16, 8] }, rooms: [] },
             shifts: [
               { index: 0, duration_hours: 16 },
               { index: 1, duration_hours: 8 },
@@ -359,7 +359,7 @@ test("assertCompleteSolverOutput strictly checks positive numeric shift duration
         makeValidPayload({
           profile: "auto",
           rotation_mode: "auto_rotation",
-          auto_rotation: { mode: "auto_rotation", timing: { shift_hours: [24, 24] } },
+          auto_rotation: { mode: "auto_rotation", timing: { shift_hours: [24, 24] }, rooms: [] },
           shifts: [
             { index: 0, duration_hours: 16 },
             { index: 1, duration_hours: 8 },
@@ -375,7 +375,7 @@ test("assertCompleteSolverOutput strictly checks positive numeric shift duration
     {
       profile: "auto",
       rotation_mode: "auto_rotation",
-      auto_rotation: { mode: "auto_rotation", timing: { shift_hours: [16, 8] } },
+      auto_rotation: { mode: "auto_rotation", timing: { shift_hours: [16, 8] }, rooms: [] },
       shifts: [
         { index: 0, duration_hours: 16 },
         { index: 1, duration_hours: 8 },
@@ -625,7 +625,7 @@ test("assertValidManualEvaluateResponse, assertValidMoodSimulateResponse, and as
     /incomplete or mismatched rotation/,
   );
 
-  for (const badRooms of [null, {}, "not-an-array", 123]) {
+  for (const badRooms of [undefined, null, {}, "not-an-array", 123]) {
     assert.throws(
       () =>
         assertCompleteSolverOutput(
@@ -636,8 +636,34 @@ test("assertValidManualEvaluateResponse, assertValidMoodSimulateResponse, and as
               auto_rotation: {
                 mode: "auto_rotation",
                 timing: { shift_hours: [24, 24] },
-                rooms: badRooms,
+                ...(badRooms !== undefined ? { rooms: badRooms } : {}),
               },
+              shifts: [
+                { index: 0, duration_hours: 24 },
+                { index: 1, duration_hours: 24 },
+              ],
+            },
+            2,
+            { rotation_mode: "auto_rotation" },
+          ),
+          "auto",
+        ),
+      /incomplete or mismatched rotation/,
+    );
+  }
+
+  for (const badAutoRotation of [
+    { mode: "auto_rotation", timing: { shift_hours: [24, 24] }, complete: "false", rooms: [] },
+    { mode: "auto_rotation", timing: { shift_hours: [24, 24] }, complete: true, rooms: [{ room_id: "manu_1", facility: ["factory"] }] },
+  ]) {
+    assert.throws(
+      () =>
+        assertCompleteSolverOutput(
+          makeValidPayload(
+            {
+              profile: "auto",
+              rotation_mode: "auto_rotation",
+              auto_rotation: badAutoRotation,
               shifts: [
                 { index: 0, duration_hours: 24 },
                 { index: 1, duration_hours: 24 },

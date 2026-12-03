@@ -67,11 +67,11 @@ export function normalizeServeRoomEfficiency(
   const resolvedFacility = normalizeEfficiencyFacility(facility ?? line.facility);
   let final: number | undefined;
   if (resolvedFacility === "trade_post") {
-    final = explicitFinal ?? trade;
+    final = explicitFinal ?? trade ?? 0;
   } else if (resolvedFacility === "factory") {
-    final = explicitFinal ?? manufacture;
+    final = explicitFinal ?? manufacture ?? 0;
   } else if (resolvedFacility === "power_plant") {
-    final = explicitFinal ?? power;
+    final = explicitFinal ?? power ?? 0;
   } else if (resolvedFacility === "recycle") {
     final = explicitFinal ?? totalEfficiency;
   } else if (resolvedFacility === "other") {

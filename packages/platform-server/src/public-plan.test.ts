@@ -392,7 +392,7 @@ test("toPublicPlanData syncs profile.rotation_profile for auto_rotation and reda
     result.rotationJson = {
       profile: "auto",
       rotation_mode: "auto_rotation",
-      auto_rotation: { mode: "auto_rotation", timing: { shift_hours: [16, 8] } },
+      auto_rotation: { mode: "auto_rotation", timing: { shift_hours: [16, 8] }, rooms: [] },
       daily_is_estimate: true,
       maa_execution_complete: true,
       warnings: ["estimate"],
@@ -878,23 +878,43 @@ test("trainingAdvice nested condition negative case is stripped on both toPublic
   }
 });
 
-test("80-char layoutLabel produces identical MAA title and SHA-256 across toPublicPlanData and sanitizePublicPlanOutput", () => {
-  const longLayoutLabel = "L".repeat(80);
-  const fresh = toPublicPlanData(internalResult(), { layoutLabel: longLayoutLabel, sourceName: "示例" }, "req-long-title");
-  assert.equal(fresh.maa.title.length, 80);
-  const reprojected = sanitizePublicPlanOutput(fresh);
-  assert.ok(reprojected);
-  assert.equal(reprojected.maa.title, fresh.maa.title);
-  assert.deepEqual(reprojected, fresh);
-  const freshPersisted = normalizePersistedPlanData(fresh, "abc_12_6_6");
-  const reprojectedPersisted = normalizePersistedPlanData(reprojected, "abc_12_6_6");
-  assert.ok(freshPersisted && reprojectedPersisted);
-  assert.equal(publicPlanSha256(freshPersisted), publicPlanSha256(reprojectedPersisted));
+test("80-char layoutLabel, space-at-80 truncation, and missing-title fallback produce identical MAA title and SHA-256 across toPublicPlanData and sanitizePublicPlanOutput", () => {
+  for (const layoutLabel of ["L".repeat(80), `${"A".repeat(68)} B`]) {
+    const fresh = toPublicPlanData(internalResult(), { layoutLabel, sourceName: "示例" }, "req-long-title");
+    assert.equal(fresh.maa.title.endsWith(" "), false);
+    assert.ok(fresh.maa.title.length <= 80);
+    const reprojected = sanitizePublicPlanOutput(fresh);
+    assert.ok(reprojected);
+    assert.equal(reprojected.maa.title, fresh.maa.title);
+    assert.deepEqual(reprojected, fresh);
+    const freshPersisted = normalizePersistedPlanData(fresh, "abc_12_6_6");
+    const reprojectedPersisted = normalizePersistedPlanData(reprojected, "abc_12_6_6");
+    assert.ok(freshPersisted && reprojectedPersisted);
+    assert.equal(publicPlanSha256(freshPersisted), publicPlanSha256(reprojectedPersisted));
+
+    const missingTitlePayload = structuredClone(fresh) as unknown as Record<string, unknown>;
+    delete (missingTitlePayload.maa as Record<string, unknown>).title;
+    const fromMissingTitle = sanitizePublicPlanOutput(missingTitlePayload);
+    assert.ok(fromMissingTitle);
+    assert.equal(fromMissingTitle.maa.title, fresh.maa.title);
+    assert.equal(fromMissingTitle.maa.title.length <= 80, true);
+    assert.equal(fromMissingTitle.maa.title.endsWith(" "), false);
+    const reprojectedMissing = sanitizePublicPlanOutput(fromMissingTitle);
+    assert.ok(reprojectedMissing);
+    assert.deepEqual(reprojectedMissing, fromMissingTitle);
+    const missingPersisted1 = normalizePersistedPlanData(fromMissingTitle, "abc_12_6_6");
+    const missingPersisted2 = normalizePersistedPlanData(reprojectedMissing, "abc_12_6_6");
+    assert.ok(missingPersisted1 && missingPersisted2);
+    assert.equal(publicPlanSha256(missingPersisted1), publicPlanSha256(missingPersisted2));
+  }
 });
 
-test("sanitizePublicPlanOutput and toPublicPlanData reject corrupt auto_rotation.rooms or invalid facility instead of dropping rooms", () => {
+test("sanitizePublicPlanOutput and toPublicPlanData reject corrupt auto_rotation fields and malformed maa.plans without throwing", () => {
   const base = toPublicPlanData(internalResult(), { layoutLabel: "243", sourceName: "示例", rotationKey: "auto" }, "req-auto-valid");
   const corruptCases = [
+    { mode: "auto_rotation", timing: { shift_hours: [24, 24] }, complete: true },
+    { mode: "auto_rotation", timing: { shift_hours: [24, 24] }, complete: "false", rooms: [] },
+    { mode: "auto_rotation", timing: { shift_hours: [24, 24] }, complete: true, rooms: [{ room_id: "trade_1", facility: ["factory"] }] },
     { mode: "auto_rotation", timing: { shift_hours: [24, 24] }, complete: true, rooms: [{ room_id: "trade_1", facility: "bad_facility" }] },
     { mode: "auto_rotation", timing: { shift_hours: [24, 24] }, complete: true, rooms: "not-an-array" },
     { mode: "auto_rotation", timing: { shift_hours: [24, 24] }, complete: true, rooms: [{ room_id: 123, facility: "trade_post" }] },
@@ -937,4 +957,15 @@ test("sanitizePublicPlanOutput and toPublicPlanData reject corrupt auto_rotation
       (error: unknown) => error instanceof PublicApiError && error.code === "AIC-PLAN-3004",
     );
   }
+
+  assert.equal(
+    sanitizePublicPlanOutput({
+      diagnosticId: "bad-maa-plans-cache",
+      durationMs: 5,
+      profile: base.profile,
+      maa: { title: "排班", plans: [{ name: "B1" }] },
+      rotation: base.rotation,
+    }),
+    null,
+  );
 });

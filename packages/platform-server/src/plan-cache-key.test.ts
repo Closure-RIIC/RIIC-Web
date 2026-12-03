@@ -3,7 +3,7 @@ import test from "node:test";
 
 import type { BaseBlueprint, OperBoxEntry } from "@riic/arknights-domain/types";
 import { encodeRotationKey } from "../../arknights-domain/src/rotation-settings.ts";
-import { stablePlanCacheHmac, type StablePlanCacheKeyInput } from "./plan-cache-key.ts";
+import { PUBLIC_PLAN_PROJECTION_VERSION, stablePlanCacheHmac, type StablePlanCacheKeyInput } from "./plan-cache-key.ts";
 import { normalizeSolverOperbox } from "./plan-solver-input.ts";
 
 const key = Buffer.alloc(32, 3);
@@ -29,6 +29,7 @@ const base: StablePlanCacheKeyInput = {
 test("plan cache key is canonical and stable across object key order", () => {
   const reordered = { ...base, layout: { rooms: layout.rooms, scenario: {}, drone_cap: 0, template: "243" } as BaseBlueprint };
   assert.equal(stablePlanCacheHmac(key, base), stablePlanCacheHmac(key, reordered));
+  assert.equal(stablePlanCacheHmac(key, base), stablePlanCacheHmac(key, { ...base, publicProjectionVersion: PUBLIC_PLAN_PROJECTION_VERSION }));
 });
 
 test("every solver or planning input dimension invalidates the shared cache key", () => {
@@ -42,6 +43,8 @@ test("every solver or planning input dimension invalidates the shared cache key"
     { ...base, fiammettaEnable: true },
     { ...base, supportCombinationsEnable: true },
     { ...base, dataFingerprint: "data-fp-v2" },
+    { ...base, publicProjectionVersion: "v1" },
+    { ...base, publicProjectionVersion: "v3" },
     { ...base, solverExecutableSha256: "b".repeat(64) },
     { ...base, protocolVersion: 2 },
     { ...base, planSchemaVersion: 4 },

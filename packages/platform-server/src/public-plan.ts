@@ -50,10 +50,10 @@ import type {
   MoodTimelineSegment,
   SolverJsonValue,
 } from "@riic/contracts/solver-http";
-import { sanitizeMaaJson } from "@riic/arknights-domain/maa-safety";
+import { hasValidMaaShape, sanitizeMaaJson } from "@riic/arknights-domain/maa-safety";
 import { DEFAULT_ROTATION_PROFILE, decodeRotationKey, isRotationProfile } from "@riic/arknights-domain/rotation-settings";
 import { isDebugToolsEnabled, PublicApiError } from "./api-contract.ts";
-import { normalizeRotationResult, rotationFallbackProfile } from "@riic/arknights-domain/rotation-result";
+import { isValidAutoRotationShape, normalizeRotationResult, rotationFallbackProfile } from "@riic/arknights-domain/rotation-result";
 import { parseTrainingAdviceReport } from "@riic/arknights-domain/training-advice-contract";
 import { parseTrainingRoomSchedule } from "@riic/arknights-domain/training-room-contract";
 import { applyDroneAllocationsToMaa, droneProductionForRotation, equivalentGoldForRotation } from "./drone-production.ts";
@@ -90,8 +90,8 @@ function safeDuration(value: unknown): number {
   return Number.isFinite(duration) ? Math.max(0, duration) : 0;
 }
 
-export function safeDisplayName(value: unknown, fallback: string, maxLength = 80): string {
-  const normalized = String(value ?? "")
+function cleanDisplayText(value: unknown): string {
+  return String(value ?? "")
     .split("")
     .filter((character) => {
       const code = character.charCodeAt(0);
@@ -100,9 +100,13 @@ export function safeDisplayName(value: unknown, fallback: string, maxLength = 80
     .join("")
     .replace(PATH_SEPARATOR, " ")
     .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, maxLength);
-  return normalized || fallback;
+    .trim();
+}
+
+export function safeDisplayName(value: unknown, fallback: string, maxLength = 80): string {
+  const primary = cleanDisplayText(value);
+  const selected = primary || cleanDisplayText(fallback) || fallback.trim();
+  return selected.slice(0, maxLength).trim();
 }
 
 function projectProfileSummary(value: unknown): UserProfileSummary {
@@ -946,17 +950,7 @@ function projectAutoFiammetta(value: unknown): SolverJsonValue {
 }
 
 function isValidAutoRotationMetadata(value: unknown): boolean {
-  if (value === undefined || value === null) return true;
-  if (!isObjectRecord(value)) return false;
-  if (value.rooms !== undefined) {
-    if (!Array.isArray(value.rooms)) return false;
-    for (const room of value.rooms) {
-      if (!isObjectRecord(room) || typeof room.room_id !== "string" || !asFacilityKind(room.facility)) {
-        return false;
-      }
-    }
-  }
-  return true;
+  return isValidAutoRotationShape(value);
 }
 
 function projectAutoRotation(
@@ -979,39 +973,37 @@ function projectAutoRotation(
       .filter((entry): entry is [string, unknown[]] => Array.isArray(entry) && typeof entry[0] === "string" && Array.isArray(entry[1]))
       .map(([roomId, ops]) => [roomId, ops.filter((op): op is string => typeof op === "string")])
     : [];
-  if (value.rooms !== undefined && !Array.isArray(value.rooms)) {
+  if (!Array.isArray(value.rooms)) {
     throw new PublicApiError("AIC-PLAN-3004");
   }
-  const rooms: ContractAutoRoomSummary[] = Array.isArray(value.rooms)
-    ? value.rooms.map((room): ContractAutoRoomSummary => {
-      if (!isObjectRecord(room)) {
-        throw new PublicApiError("AIC-PLAN-3004");
-      }
-      const roomId = asString(room.room_id);
-      const facility = asFacilityKind(room.facility);
-      if (roomId === undefined || !facility) {
-        throw new PublicApiError("AIC-PLAN-3004");
-      }
-      return {
-        room_id: roomId,
-        facility,
-        main: projectAutoRoomState(room.main),
-        main_complete: Boolean(room.main_complete),
-        main_missing_seats: asFiniteNumber(room.main_missing_seats) ?? 0,
-        backup: projectAutoRoomState(room.backup),
-        backup_complete: Boolean(room.backup_complete),
-        backup_missing_seats: asFiniteNumber(room.backup_missing_seats) ?? 0,
-      };
-    })
-    : [];
+  const rooms: ContractAutoRoomSummary[] = value.rooms.map((room): ContractAutoRoomSummary => {
+    if (!isObjectRecord(room)) {
+      throw new PublicApiError("AIC-PLAN-3004");
+    }
+    const roomId = asString(room.room_id);
+    const facility = asFacilityKind(room.facility);
+    if (roomId === undefined || !facility) {
+      throw new PublicApiError("AIC-PLAN-3004");
+    }
+    return {
+      room_id: roomId,
+      facility,
+      main: projectAutoRoomState(room.main),
+      main_complete: room.main_complete === true,
+      main_missing_seats: asFiniteNumber(room.main_missing_seats) ?? 0,
+      backup: projectAutoRoomState(room.backup),
+      backup_complete: room.backup_complete === true,
+      backup_missing_seats: asFiniteNumber(room.backup_missing_seats) ?? 0,
+    };
+  });
   return {
     assignment_plans: Array.isArray(value.assignment_plans)
       ? value.assignment_plans.map(projectAutoAssignmentPlan).filter((plan): plan is SolverJsonValue => plan !== null)
       : [],
-    complete: Boolean(value.complete),
+    complete: value.complete === true,
     constant_dorm_support: constantDormSupport,
     fiammetta: projectAutoFiammetta(value.fiammetta),
-    maa_execution_complete: Boolean(value.maa_execution_complete),
+    maa_execution_complete: value.maa_execution_complete === true,
     mode: asString(value.mode) ?? "auto_rotation",
     rooms,
     timing: { shift_hours: shiftHours },
@@ -1128,7 +1120,7 @@ export function sanitizePublicPlanOutput(
       ? value.rotationJson
       : null;
   if (!rawProfile || !rawMaa || !rawRotation) return null;
-  if (!Array.isArray(rawMaa.plans) || !Array.isArray(rawRotation.shifts)) return null;
+  if (!hasValidMaaShape(rawMaa) || !Array.isArray(rawRotation.shifts)) return null;
   if (!isValidAutoRotationMetadata(rawRotation.auto_rotation)) return null;
 
   const resolvedFallback = resolveFallbackRotationForPublic(options.rotationKey, rawRotation, rawProfile);
@@ -1154,30 +1146,34 @@ export function sanitizePublicPlanOutput(
     }
   }
 
-  const normalizedRotation = normalizeRotationResult({
-    source: rawRotation,
-    profile: rawProfile,
-    fallbackProfile: resolvedFallback.profile,
-    fallbackDurations: resolvedFallback.durations,
-  });
-  const rotation = projectPublicRotation(normalizedRotation);
-  const layoutLabel = options.layoutLabel ?? asString(rawProfile.layout_label) ?? "当前布局";
-  const sourceName = options.sourceName ?? asString(rawProfile.operbox_label) ?? "已导入的干员数据";
+  try {
+    const normalizedRotation = normalizeRotationResult({
+      source: rawRotation,
+      profile: rawProfile,
+      fallbackProfile: resolvedFallback.profile,
+      fallbackDurations: resolvedFallback.durations,
+    });
+    const rotation = projectPublicRotation(normalizedRotation);
+    const layoutLabel = options.layoutLabel ?? asString(rawProfile.layout_label) ?? "当前布局";
+    const sourceName = options.sourceName ?? asString(rawProfile.operbox_label) ?? "已导入的干员数据";
 
-  return {
-    profile: sanitizeProfile(rawProfile as unknown as UserProfile, layoutLabel, sourceName, rotation.profile),
-    maa: sanitizeMaa(rawMaa as unknown as MaaJson, options.layoutLabel, layoutLabel),
-    ...(trainingRoom ? { trainingRoom } : {}),
-    ...(trainingAdvice ? { trainingAdvice } : {}),
-    rotation,
-    durationMs: safeDuration(options.durationMs ?? value.durationMs),
-    diagnosticId: (
-      asString(options.diagnosticId)
-      ?? asString(value.diagnosticId)
-      ?? asString(value.runId)
-      ?? "migrated-session"
-    ).slice(0, 80),
-  };
+    return {
+      profile: sanitizeProfile(rawProfile as unknown as UserProfile, layoutLabel, sourceName, rotation.profile),
+      maa: sanitizeMaa(rawMaa as unknown as MaaJson, options.layoutLabel, layoutLabel),
+      ...(trainingRoom ? { trainingRoom } : {}),
+      ...(trainingAdvice ? { trainingAdvice } : {}),
+      rotation,
+      durationMs: safeDuration(options.durationMs ?? value.durationMs),
+      diagnosticId: (
+        asString(options.diagnosticId)
+        ?? asString(value.diagnosticId)
+        ?? asString(value.runId)
+        ?? "migrated-session"
+      ).slice(0, 80),
+    };
+  } catch {
+    return null;
+  }
 }
 
 export function toPublicPlanData(
@@ -1198,6 +1194,9 @@ export function toPublicPlanData(
     if (message.includes("没有找到可运行") || message.includes("未找到可运行")) {
       throw new PublicApiError("AIC-PLAN-3001");
     }
+    throw new PublicApiError("AIC-PLAN-3004");
+  }
+  if (!hasValidMaaShape(result.maaJson)) {
     throw new PublicApiError("AIC-PLAN-3004");
   }
 

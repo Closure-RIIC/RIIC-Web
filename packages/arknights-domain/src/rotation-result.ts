@@ -14,6 +14,80 @@ import type {
 
 type JsonRecord = Record<string, unknown>;
 
+const AUTO_ROTATION_FACILITY_KINDS = new Set([
+  "control_center",
+  "trade_post",
+  "factory",
+  "power_plant",
+  "dormitory",
+  "office",
+  "meeting_room",
+  "training_room",
+  "workshop",
+  "recycle",
+]);
+
+export function isValidAutoRotationShape(value: unknown): boolean {
+  if (value === undefined || value === null) return true;
+  if (!isObject(value)) return false;
+  if (typeof value.mode !== "string" || value.mode.trim().length === 0) return false;
+  if (value.complete !== undefined && typeof value.complete !== "boolean") return false;
+  if (value.maa_execution_complete !== undefined && typeof value.maa_execution_complete !== "boolean") return false;
+  if (value.fiammetta !== undefined && value.fiammetta !== null && !isObject(value.fiammetta)) return false;
+  if (value.timing !== undefined) {
+    if (!isObject(value.timing)) return false;
+    if (
+      value.timing.shift_hours !== undefined
+      && (
+        !Array.isArray(value.timing.shift_hours)
+        || value.timing.shift_hours.length !== 2
+        || !value.timing.shift_hours.every((hour) => typeof hour === "number" && Number.isFinite(hour) && hour > 0)
+      )
+    ) {
+      return false;
+    }
+  }
+  if (value.constant_dorm_support !== undefined) {
+    if (
+      !Array.isArray(value.constant_dorm_support)
+      || !value.constant_dorm_support.every(
+        (entry) =>
+          Array.isArray(entry)
+          && entry.length === 2
+          && typeof entry[0] === "string"
+          && Array.isArray(entry[1])
+          && entry[1].every((op) => typeof op === "string"),
+      )
+    ) {
+      return false;
+    }
+  }
+  if (value.assignment_plans !== undefined && !Array.isArray(value.assignment_plans)) return false;
+  if (!Array.isArray(value.rooms)) return false;
+  for (const room of value.rooms) {
+    if (!isObject(room)) return false;
+    if (typeof room.room_id !== "string") return false;
+    if (typeof room.facility !== "string" || !AUTO_ROTATION_FACILITY_KINDS.has(room.facility)) return false;
+    if (room.main_complete !== undefined && typeof room.main_complete !== "boolean") return false;
+    if (room.backup_complete !== undefined && typeof room.backup_complete !== "boolean") return false;
+    if (
+      room.main_missing_seats !== undefined
+      && (typeof room.main_missing_seats !== "number" || !Number.isFinite(room.main_missing_seats) || room.main_missing_seats < 0)
+    ) {
+      return false;
+    }
+    if (
+      room.backup_missing_seats !== undefined
+      && (typeof room.backup_missing_seats !== "number" || !Number.isFinite(room.backup_missing_seats) || room.backup_missing_seats < 0)
+    ) {
+      return false;
+    }
+    if (room.main !== undefined && room.main !== null && !isObject(room.main)) return false;
+    if (room.backup !== undefined && room.backup !== null && !isObject(room.backup)) return false;
+  }
+  return true;
+}
+
 const ROOM_EFFICIENCY_FIELDS = [
   "final_efficiency",
   "gold_equivalent_efficiency",
@@ -270,10 +344,10 @@ function normalizedAutoRotation(
         room_id: room.room_id as string,
         facility: room.facility as ContractAutoRotationMetadata["rooms"][number]["facility"],
         main: (room.main ?? null) as ContractAutoRotationMetadata["rooms"][number]["main"],
-        main_complete: Boolean(room.main_complete),
+        main_complete: room.main_complete === true,
         main_missing_seats: finiteNumber(room.main_missing_seats) ?? 0,
         backup: (room.backup ?? null) as ContractAutoRotationMetadata["rooms"][number]["backup"],
-        backup_complete: Boolean(room.backup_complete),
+        backup_complete: room.backup_complete === true,
         backup_missing_seats: finiteNumber(room.backup_missing_seats) ?? 0,
       }))
     : [];
@@ -281,10 +355,10 @@ function normalizedAutoRotation(
     assignment_plans: Array.isArray(sanitized.assignment_plans)
       ? sanitized.assignment_plans as ContractAutoRotationMetadata["assignment_plans"]
       : [],
-    complete: Boolean(sanitized.complete),
+    complete: sanitized.complete === true,
     constant_dorm_support: constantDormSupport,
     fiammetta: (sanitized.fiammetta ?? null) as ContractAutoRotationMetadata["fiammetta"],
-    maa_execution_complete: Boolean(sanitized.maa_execution_complete),
+    maa_execution_complete: sanitized.maa_execution_complete === true,
     mode: sanitized.mode as string,
     rooms,
     timing: { shift_hours: shiftHours },

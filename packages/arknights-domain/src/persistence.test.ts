@@ -478,12 +478,18 @@ test("unknown rotation keys never silently fall back to abc_12_6_6 while custom_
   const invalidResult = normalizePersistedPlanData(structuredClone(basePayload), "not_a_real_profile");
   assert.equal(invalidResult, null);
 
-  const corruptAutoPayload = structuredClone(basePayload) as unknown as Record<string, unknown>;
-  (corruptAutoPayload.rotation as Record<string, unknown>).auto_rotation = {
-    mode: "auto_rotation",
-    timing: { shift_hours: [24, 24] },
-    complete: true,
-    rooms: [{ room_id: "trade_1", facility: "bad_facility" }],
-  };
-  assert.equal(normalizePersistedPlanData(corruptAutoPayload, "auto"), null);
+  for (const badAuto of [
+    { mode: "auto_rotation", timing: { shift_hours: [24, 24] }, complete: true },
+    { mode: "auto_rotation", timing: { shift_hours: [24, 24] }, complete: "false", rooms: [] },
+    { mode: "auto_rotation", timing: { shift_hours: [24, 24] }, complete: true, rooms: [{ room_id: "trade_1", facility: ["factory"] }] },
+    { mode: "auto_rotation", timing: { shift_hours: [24, 24] }, complete: true, rooms: [{ room_id: "trade_1", facility: "bad_facility" }] },
+  ]) {
+    const corruptAutoPayload = structuredClone(basePayload) as unknown as Record<string, unknown>;
+    (corruptAutoPayload.rotation as Record<string, unknown>).auto_rotation = badAuto;
+    assert.equal(normalizePersistedPlanData(corruptAutoPayload, "auto"), null);
+  }
+
+  const malformedMaaPayload = structuredClone(basePayload) as unknown as Record<string, unknown>;
+  (malformedMaaPayload.maa as Record<string, unknown>).plans = [{ name: "B1" }];
+  assert.equal(normalizePersistedPlanData(malformedMaaPayload, "abc_12_6_6"), null);
 });

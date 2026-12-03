@@ -12,6 +12,29 @@ const MAA_ROOM_KINDS = [
   "processing",
 ] as const satisfies readonly (keyof MaaRooms)[];
 
+const ALL_MAA_ROOM_KINDS = [
+  ...MAA_ROOM_KINDS,
+  "recycle",
+  "training",
+] as const;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+export function hasValidMaaShape(value: unknown): value is MaaJson {
+  if (!isRecord(value) || !Array.isArray(value.plans)) return false;
+  for (const plan of value.plans) {
+    if (!isRecord(plan) || !isRecord(plan.rooms)) return false;
+    for (const roomKind of ALL_MAA_ROOM_KINDS) {
+      const rooms = (plan.rooms as Record<string, unknown>)[roomKind];
+      if (rooms === undefined) continue;
+      if (!Array.isArray(rooms) || !rooms.every(isRecord)) return false;
+    }
+  }
+  return true;
+}
+
 function validCandidates(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((candidate) => typeof candidate === "string");
 }
@@ -25,31 +48,48 @@ export function sanitizeMaaJson<T extends MaaJson>(maa: T): T {
   const source = structuredClone(maa);
   const sanitized = stripInternalFields(source);
 
+  if (!Array.isArray(source.plans) || !Array.isArray(sanitized.plans)) {
+    return sanitized;
+  }
+
   source.plans.forEach((sourcePlan, planIndex) => {
     const sanitizedPlan = sanitized.plans[planIndex];
-    if (!sanitizedPlan) return;
+    if (!sanitizedPlan || !isRecord(sourcePlan) || !isRecord(sourcePlan.rooms) || !isRecord(sanitizedPlan.rooms)) return;
 
     // Training uses role-specific candidate lists; only these public fields travel to MAA.
-    if (sourcePlan.rooms.training) sanitizedPlan.rooms.training = sourcePlan.rooms.training.map(room => ({
-      ...(validCandidates(room.operatorsA) ? { operatorsA: [...room.operatorsA] } : {}),
-      ...(validCandidates(room.operatorsB) ? { operatorsB: [...room.operatorsB] } : {}),
-      ...(typeof room.skip === "boolean" ? { skip: room.skip } : {}),
-    }));
-    // Older solver payloads stored an unrelated private training object under this key.
-    if (sourcePlan.rooms.training?.length && sourcePlan.rooms.training.every(room => "operators" in room) && !sanitizedPlan.rooms.training?.some(room => Object.keys(room).length)) {
-      delete sanitizedPlan.rooms.training;
+    if (Array.isArray(sourcePlan.rooms.training)) {
+      const sanitizedTraining = sourcePlan.rooms.training
+        .filter(isRecord)
+        .map((room) => ({
+          ...(validCandidates(room.operatorsA) ? { operatorsA: [...room.operatorsA] } : {}),
+          ...(validCandidates(room.operatorsB) ? { operatorsB: [...room.operatorsB] } : {}),
+          ...(typeof room.skip === "boolean" ? { skip: room.skip } : {}),
+        }));
+      sanitizedPlan.rooms.training = sanitizedTraining;
+      // Older solver payloads stored an unrelated private training object under this key.
+      if (
+        sourcePlan.rooms.training.length
+        && sourcePlan.rooms.training.every((room) => isRecord(room) && "operators" in room)
+        && !sanitizedTraining.some((room) => Object.keys(room).length)
+      ) {
+        delete sanitizedPlan.rooms.training;
+      }
     }
-    sourcePlan.rooms.recycle?.forEach((room, index) => {
-      if (validCandidates(room.candidates)) sanitizedPlan.rooms.recycle![index]!.candidates = [...room.candidates];
-    });
+    if (Array.isArray(sourcePlan.rooms.recycle) && Array.isArray(sanitizedPlan.rooms.recycle)) {
+      sourcePlan.rooms.recycle.forEach((room, index) => {
+        if (isRecord(room) && validCandidates(room.candidates) && isRecord(sanitizedPlan.rooms.recycle![index])) {
+          sanitizedPlan.rooms.recycle![index]!.candidates = [...room.candidates];
+        }
+      });
+    }
 
     for (const roomKind of MAA_ROOM_KINDS) {
       const sourceRooms = sourcePlan.rooms[roomKind];
       const sanitizedRooms = sanitizedPlan.rooms[roomKind];
-      if (!sourceRooms || !sanitizedRooms) continue;
+      if (!Array.isArray(sourceRooms) || !Array.isArray(sanitizedRooms)) continue;
 
       sourceRooms.forEach((sourceRoom: MaaRoom, roomIndex) => {
-        if (validCandidates(sourceRoom.candidates) && sanitizedRooms[roomIndex]) {
+        if (isRecord(sourceRoom) && validCandidates(sourceRoom.candidates) && sanitizedRooms[roomIndex]) {
           sanitizedRooms[roomIndex].candidates = [...sourceRoom.candidates];
         }
       });

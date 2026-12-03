@@ -810,12 +810,14 @@ export async function runPlanWorkerDispatcher(input: {
 export type RunPlanWorkerOptions = {
   resumePendingArtifacts?: typeof resumePendingPlanArtifactFinalizations;
   waitForArtifactFinalizers?: typeof waitForPlanArtifactFinalizers;
+  listenForTasks?: typeof listenForPlanTaskAvailability;
   shutdownBudgetMs?: number;
 };
 
 export async function runPlanWorker(options: RunPlanWorkerOptions = {}): Promise<void> {
   const resumePendingArtifacts = options.resumePendingArtifacts ?? resumePendingPlanArtifactFinalizations;
   const waitForFinalizers = options.waitForArtifactFinalizers ?? waitForPlanArtifactFinalizers;
+  const listenForTasks = options.listenForTasks ?? listenForPlanTaskAvailability;
   const shutdownBudgetMs = Math.max(0, options.shutdownBudgetMs ?? 30_000);
   const releaseSha = process.env.APP_RELEASE_SHA?.trim() ?? "";
   if (!/^[0-9a-f]{40}$/.test(releaseSha)) throw new Error("APP_RELEASE_SHA must be a full lowercase Git commit SHA.");
@@ -842,9 +844,25 @@ export async function runPlanWorker(options: RunPlanWorkerOptions = {}): Promise
   console.log(`[plan-worker] started worker=${workerId} release=${releaseSha} solverLanes=${PLAN_TASK_WORKER_CONCURRENCY} pipelineDepth=${PLAN_TASK_PIPELINE_DEPTH} capacity=${PLAN_TASK_WORKER_CONCURRENCY * PLAN_TASK_PIPELINE_DEPTH} recovered=${recovery.recovered} failed=${recovery.failed}`);
 
   let shuttingDown = false;
+  let shutdownSignalAt: number | null = null;
+  let shutdownBudgetTimer: ReturnType<typeof setTimeout> | null = null;
   const recoveryScanAbortController = new AbortController();
+  const triggerRecoveryBudgetExpiry = () => {
+    if (!recoveryScanAbortController.signal.aborted) {
+      recoveryScanAbortController.abort(new Error("Worker shutdown budget exceeded."));
+    }
+  };
   const beginShutdown = () => {
     shuttingDown = true;
+    if (shutdownSignalAt === null) {
+      shutdownSignalAt = Date.now();
+      if (shutdownBudgetMs === 0) {
+        triggerRecoveryBudgetExpiry();
+      } else {
+        shutdownBudgetTimer = setTimeout(triggerRecoveryBudgetExpiry, shutdownBudgetMs);
+        shutdownBudgetTimer.unref?.();
+      }
+    }
     wake.notify();
   };
   process.on("SIGINT", beginShutdown);
@@ -930,7 +948,7 @@ export async function runPlanWorker(options: RunPlanWorkerOptions = {}): Promise
       console.log(`[plan-worker] artifact recovery queued=${resumedArtifacts}`);
     });
 
-    stopListening = await listenForPlanTaskAvailability(() => wake.notify()).catch((error) => {
+    stopListening = await listenForTasks(() => wake.notify()).catch((error) => {
       console.error("[plan-worker] LISTEN unavailable; using 2s fallback polling:", error);
       return null;
     });
@@ -956,8 +974,8 @@ export async function runPlanWorker(options: RunPlanWorkerOptions = {}): Promise
   }
 
   console.log("[plan-worker] shutting down");
-  const shutdownStartedAt = Date.now();
-  // 先等待在途恢复扫描把恢复包推入队列，再排空 finalizer 与关闭 PG 连接池。
+  const shutdownStartedAt = shutdownSignalAt ?? Date.now();
+  // 先等待在途恢复扫描把恢复包推入队列，再排空 finalizer 与关闭 PG 连接池；预算从收到信号起算。
   const backgroundCandidates: Array<Promise<void> | null> = [
     activeArtifactRecovery,
     activeHeartbeat,
@@ -967,26 +985,38 @@ export async function runPlanWorker(options: RunPlanWorkerOptions = {}): Promise
   const backgroundTasks = backgroundCandidates.filter(
     (task): task is Promise<void> => task !== null,
   );
-  let backgroundDrained = true;
-  if (backgroundTasks.length > 0) {
-    let budgetTimer: ReturnType<typeof setTimeout> | undefined;
-    backgroundDrained = await Promise.race([
-      Promise.allSettled(backgroundTasks).then(() => true),
-      new Promise<false>((resolve) => {
-        budgetTimer = setTimeout(() => resolve(false), shutdownBudgetMs);
-      }),
-    ]);
-    if (budgetTimer) clearTimeout(budgetTimer);
+  let backgroundDrained = !recoveryScanAbortController.signal.aborted;
+  if (backgroundTasks.length > 0 && backgroundDrained) {
+    const remainingBeforeBackgroundMs = Math.max(0, shutdownBudgetMs - (Date.now() - shutdownStartedAt));
+    if (remainingBeforeBackgroundMs === 0) {
+      triggerRecoveryBudgetExpiry();
+      backgroundDrained = false;
+    } else {
+      let budgetTimer: ReturnType<typeof setTimeout> | undefined;
+      backgroundDrained = await Promise.race([
+        Promise.allSettled(backgroundTasks).then(() => true),
+        new Promise<false>((resolve) => {
+          budgetTimer = setTimeout(() => resolve(false), remainingBeforeBackgroundMs);
+        }),
+      ]);
+      if (budgetTimer) clearTimeout(budgetTimer);
+    }
+  }
+  if (shutdownBudgetTimer) {
+    clearTimeout(shutdownBudgetTimer);
+    shutdownBudgetTimer = null;
   }
   if (!backgroundDrained) {
-    recoveryScanAbortController.abort(new Error("Worker shutdown budget exceeded."));
+    triggerRecoveryBudgetExpiry();
   }
   const remainingBudgetMs = Math.max(0, shutdownBudgetMs - (Date.now() - shutdownStartedAt));
   const [executionUpdatesDrained, artifactsDrained] = await Promise.all([
     waitForPlanExecutionUpdates(remainingBudgetMs),
     waitForFinalizers(remainingBudgetMs),
   ]);
-  if (!backgroundDrained) console.warn("[plan-worker] background recovery tasks exceeded the 30s shutdown budget");
+  if (!backgroundDrained || recoveryScanAbortController.signal.aborted) {
+    console.warn("[plan-worker] background recovery tasks exceeded the 30s shutdown budget");
+  }
   if (!executionUpdatesDrained) console.warn("[plan-worker] timing updates exceeded the 30s shutdown budget");
   if (!artifactsDrained) console.warn("[plan-worker] artifact finalizers exceeded the 30s shutdown budget; pending envelopes will resume on startup");
   stopInfraServeClients("计划任务 Worker 正在退出。");

@@ -143,6 +143,21 @@ function planTitle(context: SavedPlanCalculationContext, sourceName: string | nu
   return `${context.presetLabel || context.layout.template} · ${sourceName || "排班"}`.slice(0, 120);
 }
 
+function legacySafeLayoutLabel(value: string): string {
+  const normalized = value
+    .split("")
+    .filter((character) => {
+      const code = character.charCodeAt(0);
+      return code >= 32 && code !== 127;
+    })
+    .join("")
+    .replace(/[/\\]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 80);
+  return normalized || "当前布局";
+}
+
 function invalidSavedPlanBinding(message: string): never {
   throw new PublicApiError("AIC-DATA-8003", {
     fieldErrors: [{ path: "result", code: "plan_context_mismatch", message }],
@@ -232,6 +247,7 @@ async function storeSavedPlan(
     return ownedPlan.id;
   }
   const [binding] = await db.select({
+    layoutTemplate: planRun.layoutTemplate,
     calculationContext: planRun.calculationContext,
     publicResultSha256: planRun.publicResultSha256,
     operboxContentHmac: planRun.operboxContentHmac,
@@ -251,8 +267,10 @@ async function storeSavedPlan(
   }
   if (publicPlanSha256(normalized) !== binding.publicResultSha256) {
     // 升级前已完成的任务在 GET /api/tasks/[id] 时会经新版白名单脱敏（剥离历史多余字段或统一标题），
-    // 仅当服务端已持久化且可核验匹配 plan_run.publicResultSha256 的旧任务结果重新脱敏后
-    // 与客户端提交结果完全一致时，才放行首次云保存，绝不放宽对客户端任意输入的校验。
+    // 在 3d82e061 旧版中 plan_run.publicResultSha256 按未截断的长标题计算，而 plan_task.result
+    // 落库前经过重投影把 maa.title 截断到了 80 字符。仅当服务端持久化任务与同用户的 plan_run
+    // 布局元数据能够重建并严格匹配 plan_run.publicResultSha256，且客户端提交结果与服务端重脱敏后
+    // 的结果完全一致时，才放行首次云保存，绝不放宽对客户端任意输入的校验。
     const [legacyTask] = await db.select({
       result: planTask.result,
     }).from(planTask).where(and(
@@ -264,13 +282,57 @@ async function storeSavedPlan(
     const serverLegacyPersisted = serverLegacyResult
       ? normalizePersistedPlanData(serverLegacyResult, calculationContext.rotationProfile)
       : null;
-    const legacyMatchesBinding = Boolean(
-      serverLegacyResult
-      && (
-        (serverLegacyPersisted !== null && publicPlanSha256(serverLegacyPersisted) === binding.publicResultSha256)
-        || publicPlanSha256(serverLegacyResult as PublicPlanData) === binding.publicResultSha256
-      ),
-    );
+    const legacyResultMatchesBinding = (candidateTitle?: string): boolean => {
+      if (!serverLegacyResult) return false;
+      if (serverLegacyPersisted) {
+        const persistedCandidate = candidateTitle === undefined
+          ? serverLegacyPersisted
+          : {
+              ...serverLegacyPersisted,
+              maa: { ...serverLegacyPersisted.maa, title: candidateTitle },
+            };
+        if (publicPlanSha256(persistedCandidate) === binding.publicResultSha256) {
+          return true;
+        }
+      }
+      if (isObject(serverLegacyResult)) {
+        const rawCandidate = (candidateTitle === undefined
+          ? serverLegacyResult
+          : {
+              ...serverLegacyResult,
+              maa: isObject(serverLegacyResult.maa)
+                ? { ...serverLegacyResult.maa, title: candidateTitle }
+                : serverLegacyResult.maa,
+            }) as unknown as PublicPlanData;
+        if (publicPlanSha256(rawCandidate) === binding.publicResultSha256) {
+          return true;
+        }
+      }
+      return false;
+    };
+    let legacyMatchesBinding = legacyResultMatchesBinding();
+    if (!legacyMatchesBinding && serverLegacyPersisted) {
+      const labelCandidates = new Set(
+        [binding.layoutTemplate, calculationContext.presetLabel, calculationContext.layout.template]
+          .filter((item): item is string => typeof item === "string" && item.trim().length > 0),
+      );
+      for (const label of labelCandidates) {
+        const reconstructedLongTitle = `可露希尔基建终端 · ${legacySafeLayoutLabel(label)}`;
+        if (reconstructedLongTitle.length <= 80) continue;
+        const truncatedRaw = reconstructedLongTitle.slice(0, 80);
+        const truncatedTrimmed = truncatedRaw.trim();
+        if (
+          serverLegacyPersisted.maa.title !== truncatedRaw
+          && serverLegacyPersisted.maa.title !== truncatedTrimmed
+        ) {
+          continue;
+        }
+        if (legacyResultMatchesBinding(reconstructedLongTitle)) {
+          legacyMatchesBinding = true;
+          break;
+        }
+      }
+    }
     const serverReprojected = serverLegacyResult
       ? sanitizePublicPlanOutput(serverLegacyResult, { rotationKey: calculationContext.rotationProfile })
       : null;

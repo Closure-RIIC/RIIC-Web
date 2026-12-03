@@ -191,3 +191,33 @@ test("HTTP DTO real shapes select efficiency strictly by facility and preserve t
   assert.equal(zeroPowerRoom.final_efficiency, 0);
   assert.equal(zeroPowerRoom.power_score, 0);
 });
+
+test("local Rust serve omitted-zero efficiency shapes emit final_efficiency: 0 for trade, factory, and power_plant", () => {
+  const omittedZeroTrade = normalizeServeRoomEfficiency({
+    room_id: "trade_empty",
+    operator_count: 0,
+    order_multiplier: 1,
+  }, "trade_post");
+  assert.equal(omittedZeroTrade.final_efficiency, 0);
+
+  const omittedZeroFactory = normalizeServeRoomEfficiency({
+    room_id: "manu_empty",
+    operator_count: 0,
+    order_multiplier: 1,
+  }, "factory");
+  assert.equal(omittedZeroFactory.final_efficiency, 0);
+
+  const omittedZeroPower = normalizeServeRoomEfficiency({
+    room_id: "power_empty",
+    operator_count: 0,
+    order_multiplier: 1,
+  }, "power_plant");
+  assert.equal(omittedZeroPower.final_efficiency, 0);
+
+  const nonProductionRoom = normalizeServeRoomEfficiency({
+    room_id: "control_1",
+    operator_count: 0,
+    order_multiplier: 1,
+  }, "control_center");
+  assert.equal("final_efficiency" in nonProductionRoom, false);
+});

@@ -133,8 +133,8 @@ test("first cloud save accepts legacy completed task sanitized on upgrade and fr
     assert.ok(activeKey);
     const operboxContentHmac = planOperboxContentHmac({ userId, operbox, masterKey: activeKey });
 
-    // 1. Pre-upgrade completed task whose stored result contains legacy extra fields and a 90-char title
-    //    (pre-upgrade plan_run.publicResultSha256 was hashed from that legacy shape).
+    // 1. Pre-3d82e061 legacy task whose stored result contains legacy extra fields and a 91-char title
+    //    (plan_run.publicResultSha256 was hashed from that legacy shape).
     const legacyDiagId = randomUUID();
     const legacyTaskId = randomUUID();
     const legacyResult = {
@@ -209,7 +209,6 @@ test("first cloud save accepts legacy completed task sanitized on upgrade and fr
       expiresAt,
     });
 
-    // Post-upgrade read sanitizes the task result, changing its SHA relative to legacySha256.
     const sanitizedForClient = sanitizePublicPlanOutput(legacyResult);
     assert.ok(sanitizedForClient);
     assert.equal(sanitizedForClient.maa.title.length, 80);
@@ -224,10 +223,152 @@ test("first cloud save accepts legacy completed task sanitized on upgrade and fr
       { code: "AIC-DATA-8003" },
     );
 
-    // Legitimate post-upgrade sanitized task output succeeds on first cloud save!
     const savedLegacy = await putWorkspace(userId, { baseRevision: 0, state, operbox, result: sanitizedForClient });
     assert.equal(savedLegacy.revision, 1);
     assert.equal(savedLegacy.result?.diagnosticId, legacyDiagId);
+
+    // 1b. Exact 3d82e061 write order:
+    //     - Worker toPublicPlanData produced a sanitized result EXCEPT maa.title was untruncated (91 chars),
+    //       and plan_run.publicResultSha256 was hashed from that 91-char version;
+    //     - plan-task.ts finalizePlanTaskAttempt re-projected via sanitizePublicPlanOutput (truncating maa.title
+    //       to 80 chars) before writing plan_task.result.
+    const splitTitleDiagId = randomUUID();
+    const splitTitleTaskId = randomUUID();
+    const splitWorkerProjected = toPublicPlanData({
+      success: true,
+      durationMs: 14,
+      runId: splitTitleDiagId,
+      profileJson: legacyResult.profile,
+      maaJson: { title: "ignored", plans: [{ name: "B1", rooms: { control: [{ operators: ["阿米娅"] }] } }] },
+      rotationJson: legacyResult.rotation,
+    }, { layoutLabel: longLayoutTemplate, sourceName: "测试 Box", layout, rotationKey: "abc_12_6_6" }, splitTitleDiagId);
+    const splitLongTitleVersion = {
+      ...splitWorkerProjected,
+      maa: { ...splitWorkerProjected.maa, title: `可露希尔基建终端 · ${longLayoutTemplate}` },
+    };
+    const splitLongPersisted = normalizePersistedPlanData(splitLongTitleVersion, "abc_12_6_6");
+    assert.ok(splitLongPersisted);
+    assert.equal(splitLongPersisted.maa.title.length, 91);
+    const splitLongSha256 = publicPlanSha256(splitLongPersisted);
+    const splitTaskStoredResult = sanitizePublicPlanOutput(splitLongTitleVersion);
+    assert.ok(splitTaskStoredResult);
+    assert.equal(splitTaskStoredResult.maa.title.length, 80);
+    assert.notEqual(publicPlanSha256(normalizePersistedPlanData(splitTaskStoredResult, "abc_12_6_6")), splitLongSha256);
+
+    await db.insert(schema.planRun).values({
+      diagnosticId: splitTitleDiagId,
+      userId,
+      sourceType: "maa",
+      status: "success",
+      layoutTemplate: longLayoutTemplate,
+      roomCount: 2,
+      operatorCount: 1,
+      rotation: "abc_12_6_6",
+      fiammettaEnable: false,
+      calculationContext,
+      publicResultSha256: splitLongSha256,
+      operboxContentHmac,
+      operboxHmacKeyVersion: activeVersion,
+      createdAt: now,
+      expiresAt,
+    });
+    await db.insert(schema.planTask).values({
+      id: splitTitleTaskId,
+      userId,
+      accountClass: "established",
+      requestIpHmac: "c".repeat(64),
+      status: "done",
+      result: splitTaskStoredResult,
+      attempts: 1,
+      createdAt: now,
+      finishedAt: now,
+      expiresAt,
+    });
+
+    const splitClientResult = sanitizePublicPlanOutput(splitTaskStoredResult);
+    assert.ok(splitClientResult);
+    assert.equal(splitClientResult.maa.title.length, 80);
+    await assert.rejects(
+      putWorkspace(userId, { baseRevision: 1, state, operbox, result: { ...splitClientResult, durationMs: 8888 } }),
+      { code: "AIC-DATA-8003" },
+    );
+    const savedSplitLegacy = await putWorkspace(userId, { baseRevision: 1, state, operbox, result: splitClientResult });
+    assert.equal(savedSplitLegacy.revision, 2);
+    assert.equal(savedSplitLegacy.result?.diagnosticId, splitTitleDiagId);
+
+    // 1c. Exact 3d82e061 task whose 80th title char was a space ("A".repeat(68) + " B"):
+    //     plan_run hashed 81 chars, old plan_task stored 80 chars with trailing space,
+    //     and new GET /api/tasks/[id] trims the cut trailing space to 79 chars.
+    const spaceBoundaryTemplate = `${"A".repeat(68)} B`;
+    const spaceDiagId = randomUUID();
+    const spaceTaskId = randomUUID();
+    const spaceLayout = { ...layout, template: spaceBoundaryTemplate };
+    const spaceState = { ...state, presetLabel: spaceBoundaryTemplate, layout: spaceLayout };
+    const spaceContext = { ...calculationContext, presetLabel: spaceBoundaryTemplate, layout: spaceLayout };
+    const spaceWorkerProjected = toPublicPlanData({
+      success: true,
+      durationMs: 16,
+      runId: spaceDiagId,
+      profileJson: { ...legacyResult.profile, layout_label: spaceBoundaryTemplate },
+      maaJson: { title: "ignored", plans: [{ name: "B1", rooms: { control: [{ operators: ["阿米娅"] }] } }] },
+      rotationJson: legacyResult.rotation,
+    }, { layoutLabel: spaceBoundaryTemplate, sourceName: "测试 Box", layout: spaceLayout, rotationKey: "abc_12_6_6" }, spaceDiagId);
+    const spaceLongRaw = {
+      ...spaceWorkerProjected,
+      maa: { ...spaceWorkerProjected.maa, title: `可露希尔基建终端 · ${spaceBoundaryTemplate}` },
+    };
+    const spaceLongPersisted = normalizePersistedPlanData(spaceLongRaw, "abc_12_6_6");
+    assert.ok(spaceLongPersisted);
+    assert.equal(spaceLongPersisted.maa.title.length, 81);
+    const spaceOldSanitized = sanitizePublicPlanOutput(spaceLongRaw);
+    assert.ok(spaceOldSanitized);
+    const spaceOldTaskStored = {
+      ...spaceOldSanitized,
+      // Simulate 3d82e061's trim().slice(0, 80) leaving a trailing space at char 80.
+      maa: { ...spaceOldSanitized.maa, title: `可露希尔基建终端 · ${spaceBoundaryTemplate}`.slice(0, 80) },
+    };
+    assert.equal(spaceOldTaskStored.maa.title.length, 80);
+    assert.equal(spaceOldTaskStored.maa.title.endsWith(" "), true);
+    await db.insert(schema.planRun).values({
+      diagnosticId: spaceDiagId,
+      userId,
+      sourceType: "maa",
+      status: "success",
+      layoutTemplate: spaceBoundaryTemplate,
+      roomCount: 2,
+      operatorCount: 1,
+      rotation: "abc_12_6_6",
+      fiammettaEnable: false,
+      calculationContext: spaceContext,
+      publicResultSha256: publicPlanSha256(spaceLongPersisted),
+      operboxContentHmac,
+      operboxHmacKeyVersion: activeVersion,
+      createdAt: now,
+      expiresAt,
+    });
+    await db.insert(schema.planTask).values({
+      id: spaceTaskId,
+      userId,
+      accountClass: "established",
+      requestIpHmac: "b".repeat(64),
+      status: "done",
+      result: spaceOldTaskStored,
+      attempts: 1,
+      createdAt: now,
+      finishedAt: now,
+      expiresAt,
+    });
+    const spaceClientResult = sanitizePublicPlanOutput(spaceOldTaskStored);
+    assert.ok(spaceClientResult);
+    assert.equal(spaceClientResult.maa.title.length, 79);
+    const savedSpaceLegacy = await putWorkspace(userId, {
+      baseRevision: 2,
+      state: spaceState,
+      operbox,
+      result: spaceClientResult,
+    });
+    assert.equal(savedSpaceLegacy.revision, 3);
+    assert.equal(savedSpaceLegacy.result?.diagnosticId, spaceDiagId);
 
     // 2. Fresh 80-char layout from toPublicPlanData -> sanitizePublicPlanOutput roundtrips via direct SHA match.
     const freshDiagId = randomUUID();
@@ -260,8 +401,8 @@ test("first cloud save accepts legacy completed task sanitized on upgrade and fr
       createdAt: now,
       expiresAt,
     });
-    const savedFresh = await putWorkspace(userId, { baseRevision: 1, state, operbox, result: freshFinal });
-    assert.equal(savedFresh.revision, 2);
+    const savedFresh = await putWorkspace(userId, { baseRevision: 3, state, operbox, result: freshFinal });
+    assert.equal(savedFresh.revision, 4);
     assert.equal(savedFresh.result?.diagnosticId, freshDiagId);
     assert.equal(savedFresh.result?.maa.title.length, 80);
   } finally {

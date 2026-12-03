@@ -191,6 +191,7 @@ test("auto_rotation 24/24 never collapses to main_backup_24_24 and preserves war
       auto_rotation: {
         mode: "auto_rotation",
         timing: { shift_hours: [24, 24] },
+        rooms: [],
       },
       daily_is_estimate: true,
       maa_execution_complete: false,
@@ -223,6 +224,7 @@ test("auto_rotation 16/8 keeps profile='auto' even when upstream reports generic
         mode: "auto_rotation",
         timing: { shift_hours: [16, 8] },
         internal_debug: "must-be-stripped",
+        rooms: [],
       },
       shifts: [
         { index: 0, duration_hours: 16 },
@@ -247,6 +249,7 @@ test("normalizeRotationResult preserves HTTP manufacture/power/zero room efficie
       auto_rotation: {
         mode: "auto_rotation",
         timing: { shift_hours: [24, 24] },
+        rooms: [],
         candidates: ["/secret/global"],
         assignment_plans: [{
           mode: "peak",
@@ -333,4 +336,43 @@ test("normalizeRotationResult preserves HTTP manufacture/power/zero room efficie
   assert.equal("candidates" in slots[0]!, false);
   assert.deepEqual(slots[1]!.candidates, ["迷迭香", "清流"]);
   assert.deepEqual(plan.control_candidate_requirements, [{ candidates: ["令", "夕"], min_count: 1, backend_note: "keep-only-candidates-and-min-count" }]);
+
+  const serveOmittedZeroRotation = normalizeRotationResult({
+    source: {
+      profile: "auto",
+      rotation_mode: "auto_rotation",
+      auto_rotation: { mode: "auto_rotation", timing: { shift_hours: [24, 24] }, rooms: [] },
+      shifts: [{
+        index: 0,
+        duration_hours: 24,
+        efficiencies: {
+          trade_efficiency: 0,
+          manufacture_efficiency: 0,
+          power_efficiency: 0,
+          room_lines: [
+            { room_id: "trade_empty", operator_count: 0, order_multiplier: 1 },
+            { room_id: "manu_empty", operator_count: 0, order_multiplier: 1 },
+            { room_id: "power_empty", operator_count: 0, order_multiplier: 1 },
+          ],
+        },
+      }],
+      daily: { trade: 0, manufacture: 0, power: 0 },
+    },
+    layout: {
+      template: "243",
+      drone_cap: 135,
+      scenario: {},
+      rooms: [
+        { id: "trade_empty", kind: "trade_post", level: 3 },
+        { id: "manu_empty", kind: "factory", level: 3 },
+        { id: "power_empty", kind: "power_plant", level: 3 },
+      ],
+    },
+    fallbackProfile: "auto",
+    fallbackDurations: [24, 24],
+  });
+  const serveLines = serveOmittedZeroRotation.shifts[0]?.scores.room_lines ?? [];
+  assert.equal(serveLines[0]?.final_efficiency, 0);
+  assert.equal(serveLines[1]?.final_efficiency, 0);
+  assert.equal(serveLines[2]?.final_efficiency, 0);
 });

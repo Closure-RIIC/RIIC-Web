@@ -2055,6 +2055,117 @@ test(
       const { releasePlanCacheLease } = await import("@riic/platform-server/plan-cache");
       await releasePlanCacheLease(corruptResolve);
 
+      // 1c. Legacy-generation cache row (no PUBLIC_PLAN_PROJECTION_VERSION / old "v1" key) with stale final_efficiency=0
+      //     and missing candidates MUST NOT hit the current web projection version.
+      const legacyCacheSourceName = `legacy-proj-cache-${randomUUID()}`;
+      const { stablePlanCacheHmac } = await import("@riic/platform-server/plan-cache-key");
+      const { planCacheHmacKey } = await import("@riic/platform-server/business-config");
+      const { normalizeSolverOperbox } = await import("@riic/platform-server/plan-solver-input");
+      const legacyProjKey = stablePlanCacheHmac(planCacheHmacKey(), {
+        layout: sampleLayout,
+        operbox: normalizeSolverOperbox(sampleOperbox),
+        sourceType: "maa",
+        sourceName: legacyCacheSourceName,
+        rotation: "auto",
+        fiammettaEnable: false,
+        supportCombinationsEnable: false,
+        dataFingerprint: dummySolver.data_fingerprint,
+        publicProjectionVersion: "v1",
+        solverExecutableSha256: dummySolver.solver_executable_sha256,
+        protocolVersion: dummySolver.protocol_version,
+        planSchemaVersion: dummySolver.plan_schema_version,
+      });
+      const currentProjKey = createPlanCacheKey({
+        layout: sampleLayout,
+        operbox: sampleOperbox,
+        sourceType: "maa",
+        sourceName: legacyCacheSourceName,
+        rotation: "auto",
+        fiammettaEnable: false,
+        supportCombinationsEnable: false,
+        solver: dummySolver,
+      });
+      assert.ok(currentProjKey);
+      assert.notEqual(legacyProjKey, currentProjKey);
+      cacheKeys.push(legacyProjKey, currentProjKey);
+      const legacyStaleCachedResult = makePublicPlanResult("legacy-proj-diag", legacyCacheSourceName);
+      await pool.query(
+        `INSERT INTO app.plan_cache
+          (key_hmac, solver_executable_sha256, protocol_version, plan_schema_version, public_result, created_at, updated_at, expires_at, hit_count)
+         VALUES ($1, $2, $3, $4, $5::jsonb, now(), now(), now() + interval '1 hour', 0)`,
+        [legacyProjKey, dummySolver.solver_executable_sha256, dummySolver.protocol_version, dummySolver.plan_schema_version, JSON.stringify(legacyStaleCachedResult)],
+      );
+      const legacyProjLookup = await lookupPlanCache({
+        layout: sampleLayout,
+        operbox: sampleOperbox,
+        sourceType: "maa",
+        sourceName: legacyCacheSourceName,
+        rotation: "auto",
+        fiammettaEnable: false,
+        supportCombinationsEnable: false,
+        solver: dummySolver,
+      });
+      assert.equal(legacyProjLookup.kind, "bypass");
+      const legacyProjResolve = await resolvePlanCache({
+        layout: sampleLayout,
+        operbox: sampleOperbox,
+        sourceType: "maa",
+        sourceName: legacyCacheSourceName,
+        rotation: "auto",
+        fiammettaEnable: false,
+        supportCombinationsEnable: false,
+        solver: dummySolver,
+      });
+      assert.equal(legacyProjResolve.kind, "lease");
+      assert.equal(legacyProjResolve.keyHmac, currentProjKey);
+      await releasePlanCacheLease(legacyProjResolve);
+
+      // 1d. Corrupt cache row with malformed maa.plans: [{"name":"B1"}] (missing rooms) MUST NOT throw out of
+      //     sanitizePublicPlanOutput; readCacheState evicts it by created_at::text and re-acquires 'lease' on the same key.
+      const corruptMaaSourceName = `corrupt-maa-cache-${randomUUID()}`;
+      const corruptMaaKey = createPlanCacheKey({
+        layout: sampleLayout,
+        operbox: sampleOperbox,
+        sourceType: "maa",
+        sourceName: corruptMaaSourceName,
+        rotation: "abc_12_6_6",
+        fiammettaEnable: false,
+        supportCombinationsEnable: false,
+        solver: dummySolver,
+      });
+      assert.ok(corruptMaaKey);
+      cacheKeys.push(corruptMaaKey);
+      const corruptMaaCachedResult = makePublicPlanResult("corrupt-maa-diag", corruptMaaSourceName) as unknown as Record<string, unknown>;
+      corruptMaaCachedResult.maa = {
+        title: "排班",
+        plans: [{ name: "B1" }],
+      };
+      await pool.query(
+        `INSERT INTO app.plan_cache
+          (key_hmac, solver_executable_sha256, protocol_version, plan_schema_version, public_result, created_at, updated_at, expires_at, hit_count)
+         VALUES ($1, $2, $3, $4, $5::jsonb, now(), now(), now() + interval '1 hour', 0)`,
+        [corruptMaaKey, dummySolver.solver_executable_sha256, dummySolver.protocol_version, dummySolver.plan_schema_version, JSON.stringify(corruptMaaCachedResult)],
+      );
+      const corruptMaaResolve = await resolvePlanCache({
+        layout: sampleLayout,
+        operbox: sampleOperbox,
+        sourceType: "maa",
+        sourceName: corruptMaaSourceName,
+        rotation: "abc_12_6_6",
+        fiammettaEnable: false,
+        supportCombinationsEnable: false,
+        solver: dummySolver,
+      });
+      assert.equal(corruptMaaResolve.kind, "lease");
+      assert.equal(corruptMaaResolve.keyHmac, corruptMaaKey);
+      const evictedAndLeasedRow = await pool.query<{ public_result: unknown; lease_owner: string | null }>(
+        `SELECT public_result, lease_owner FROM app.plan_cache WHERE key_hmac = $1`,
+        [corruptMaaKey],
+      );
+      assert.equal(evictedAndLeasedRow.rows[0]?.public_result, null);
+      assert.equal(evictedAndLeasedRow.rows[0]?.lease_owner, corruptMaaResolve.leaseOwner);
+      await releasePlanCacheLease(corruptMaaResolve);
+
       await pool.query(
         `INSERT INTO "user" (id, name, email, email_verified, created_at, updated_at)
          VALUES ($1, 'Local Test User', 'local-test-r4@example.test', true, now(), now())

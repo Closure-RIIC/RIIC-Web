@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { PoolClient } from "pg";
 import { PublicApiError } from "./api-contract";
 import { feedbackOperators } from "@riic/arknights-domain/feedback-similarity";
 
@@ -14,7 +15,7 @@ import { buildAdminSolverMetricsData } from "@riic/arknights-domain/solver-metri
 import type { AdminFeedbackFacility, AdminFeedbackStatus, AppErrorCode, FeedbackRequest, SavedPlanCalculationContext, SolverObservation } from "@riic/arknights-domain/types";
 import { buildAdminSolverTrendQuery } from "./admin-solver-metrics-trend";
 import { BUSINESS_DATA_TTL_MS, isBusinessDatabaseEnabled, isPlanCacheEnabled } from "./business-config";
-import { getDatabase } from "./db";
+import { getDatabase, getDatabasePool } from "./db";
 import {
   feedback,
   feedbackEvent,
@@ -222,12 +223,46 @@ export async function updatePlanRunArtifactBestEffort(input: {
 
 export type PlanTaskAttemptCleanupSafety = "safe_to_prune" | "active_or_committed" | "committed_run" | "unknown";
 
+class AbortBusinessRecordLookupError extends Error {
+  constructor() {
+    super("Business record lookup aborted.");
+  }
+}
+
+function raceWithAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) {
+    void promise.catch(() => undefined);
+    return Promise.reject(new AbortBusinessRecordLookupError());
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      signal.removeEventListener("abort", onAbort);
+      void promise.catch(() => undefined);
+      reject(new AbortBusinessRecordLookupError());
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
 export async function inspectPlanTaskAttemptForStagedCleanup(input: {
   taskId?: string | null;
   attempt?: number | null;
   diagnosticId?: string | null;
+  signal?: AbortSignal;
 }): Promise<PlanTaskAttemptCleanupSafety> {
-  if (!isBusinessDatabaseEnabled()) return "unknown";
+  const signal = input.signal;
+  if (!isBusinessDatabaseEnabled() || signal?.aborted) return "unknown";
   if (
     typeof input.taskId !== "string"
     || !input.taskId.trim()
@@ -236,63 +271,150 @@ export async function inspectPlanTaskAttemptForStagedCleanup(input: {
   ) {
     return "unknown";
   }
+  let client: PoolClient | null = null;
+  let txStarted = false;
+  let txSettled = false;
+  let abortedDuringTx = false;
   try {
-    return await getDatabase().transaction(async (tx) => {
-      const locked = await tx.execute<{
+    if (signal?.aborted) return "unknown";
+    const connectPromise = getDatabasePool().connect();
+    void connectPromise.then(
+      (connected) => {
+        if (signal?.aborted && !client) {
+          try {
+            connected.release();
+          } catch {
+            // ignore
+          }
+        }
+      },
+      () => undefined,
+    );
+    client = await raceWithAbort(connectPromise, signal);
+    if (signal?.aborted) {
+      abortedDuringTx = true;
+      return "unknown";
+    }
+
+    await raceWithAbort(client.query("BEGIN"), signal);
+    txStarted = true;
+    if (signal?.aborted) {
+      abortedDuringTx = true;
+      return "unknown";
+    }
+
+    const locked = await raceWithAbort(
+      client.query<{
         status: string;
         attempts: number;
         lease_active: boolean;
-      }>(sql`
-        SELECT
-          status,
-          attempts,
-          (lease_expires_at IS NOT NULL AND lease_expires_at > clock_timestamp()) AS lease_active
-        FROM ${planTask}
-        WHERE id = ${input.taskId}
-        FOR UPDATE SKIP LOCKED
-      `);
-      const row = locked.rows[0];
-      if (!row) {
-        const [existsRow] = await tx
-          .select({ id: planTask.id })
-          .from(planTask)
-          .where(eq(planTask.id, input.taskId!))
-          .limit(1);
-        if (existsRow) {
-          // Another transaction holds the task row lock (e.g. finalizing): skip cleanup this round.
-          return "active_or_committed";
-        }
+      }>(
+        `SELECT
+           status,
+           attempts,
+           (lease_expires_at IS NOT NULL AND lease_expires_at > clock_timestamp()) AS lease_active
+         FROM app.plan_task
+         WHERE id = $1
+         FOR UPDATE SKIP LOCKED`,
+        [input.taskId],
+      ),
+      signal,
+    );
+    if (signal?.aborted) {
+      abortedDuringTx = true;
+      return "unknown";
+    }
+    const row = locked.rows[0];
+    if (!row) {
+      if (signal?.aborted) {
+        abortedDuringTx = true;
+        return "unknown";
       }
-      if (typeof input.diagnosticId === "string" && input.diagnosticId.trim()) {
-        const [runRow] = await tx
-          .select({ status: planRun.status })
-          .from(planRun)
-          .where(eq(planRun.diagnosticId, input.diagnosticId))
-          .limit(1);
-        if (runRow) {
-          return "committed_run";
-        }
+      const existsResult = await raceWithAbort(
+        client.query<{ id: string }>(
+          `SELECT id FROM app.plan_task WHERE id = $1 LIMIT 1`,
+          [input.taskId],
+        ),
+        signal,
+      );
+      if (signal?.aborted) {
+        abortedDuringTx = true;
+        return "unknown";
       }
-      if (!row) return "safe_to_prune";
-      if (row.attempts > input.attempt!) return "safe_to_prune";
-      if (row.attempts === input.attempt!) {
-        if (row.status === "done") return "active_or_committed";
-        if (row.status === "running" && row.lease_active) return "active_or_committed";
-        if (
-          row.status === "running"
-          || row.status === "failed"
-          || row.status === "cancelled"
-          || row.status === "pending"
-          || row.status === "buffered"
-        ) {
-          return "safe_to_prune";
-        }
+      if (existsResult.rows[0]) {
+        await client.query("COMMIT").catch(() => undefined);
+        txSettled = true;
+        // Another transaction holds the task row lock (e.g. finalizing): skip cleanup this round.
         return "active_or_committed";
       }
+    }
+    if (typeof input.diagnosticId === "string" && input.diagnosticId.trim()) {
+      if (signal?.aborted) {
+        abortedDuringTx = true;
+        return "unknown";
+      }
+      const runResult = await raceWithAbort(
+        client.query<{ status: string }>(
+          `SELECT status FROM app.plan_run WHERE diagnostic_id = $1 LIMIT 1`,
+          [input.diagnosticId],
+        ),
+        signal,
+      );
+      if (signal?.aborted) {
+        abortedDuringTx = true;
+        return "unknown";
+      }
+      if (runResult.rows[0]) {
+        await client.query("COMMIT").catch(() => undefined);
+        txSettled = true;
+        return "committed_run";
+      }
+    }
+    await raceWithAbort(client.query("COMMIT"), signal);
+    txSettled = true;
+
+    if (!row) return "safe_to_prune";
+    if (row.attempts > input.attempt) return "safe_to_prune";
+    if (row.attempts === input.attempt) {
+      if (row.status === "done") return "active_or_committed";
+      if (row.status === "running" && row.lease_active) return "active_or_committed";
+      if (
+        row.status === "running"
+        || row.status === "failed"
+        || row.status === "cancelled"
+        || row.status === "pending"
+        || row.status === "buffered"
+      ) {
+        return "safe_to_prune";
+      }
       return "active_or_committed";
-    });
-  } catch {
+    }
+    return "active_or_committed";
+  } catch (error) {
+    if (error instanceof AbortBusinessRecordLookupError || signal?.aborted) {
+      abortedDuringTx = true;
+    }
     return "unknown";
+  } finally {
+    if (client) {
+      if (abortedDuringTx) {
+        // Destroy the client immediately so an in-flight/blocked query cannot keep pool.end() waiting.
+        try {
+          client.release(true);
+        } catch {
+          // ignore
+        }
+      } else {
+        if (txStarted && !txSettled) {
+          await client.query("ROLLBACK").catch(() => undefined);
+        }
+        try {
+          client.release();
+        } catch {
+          // ignore
+        }
+      }
+    }
   }
 }
 
@@ -597,28 +719,41 @@ export async function findFeedbackRecord(feedbackId: string) {
   return item ?? null;
 }
 
-export async function findPlanRunRecord(diagnosticId: string) {
-  const [item] = await getDatabase().select({
-    diagnosticId: planRun.diagnosticId,
-    sourceType: planRun.sourceType,
-    status: planRun.status,
-    layoutTemplate: planRun.layoutTemplate,
-    roomCount: planRun.roomCount,
-    operatorCount: planRun.operatorCount,
-    rotation: planRun.rotation,
-    fiammettaEnable: planRun.fiammettaEnable,
-    durationMs: planRun.durationMs,
-    errorCode: planRun.errorCode,
-    solverExecutableSha256: planRun.solverExecutableSha256,
-    protocolVersion: planRun.protocolVersion,
-    planSchemaVersion: planRun.planSchemaVersion,
-    artifactKey: planRun.artifactKey,
-    artifactStatus: planRun.artifactStatus,
-    executionSource: planRun.executionSource,
-    createdAt: planRun.createdAt,
-    expiresAt: planRun.expiresAt,
-  }).from(planRun).where(eq(planRun.diagnosticId, diagnosticId)).limit(1);
-  return item ?? null;
+export async function findPlanRunRecord(diagnosticId: string, options?: { signal?: AbortSignal }) {
+  const signal = options?.signal;
+  if (signal?.aborted) return null;
+  try {
+    const [item] = await raceWithAbort(
+      getDatabase().select({
+        diagnosticId: planRun.diagnosticId,
+        sourceType: planRun.sourceType,
+        status: planRun.status,
+        layoutTemplate: planRun.layoutTemplate,
+        roomCount: planRun.roomCount,
+        operatorCount: planRun.operatorCount,
+        rotation: planRun.rotation,
+        fiammettaEnable: planRun.fiammettaEnable,
+        durationMs: planRun.durationMs,
+        errorCode: planRun.errorCode,
+        solverExecutableSha256: planRun.solverExecutableSha256,
+        protocolVersion: planRun.protocolVersion,
+        planSchemaVersion: planRun.planSchemaVersion,
+        artifactKey: planRun.artifactKey,
+        artifactStatus: planRun.artifactStatus,
+        executionSource: planRun.executionSource,
+        createdAt: planRun.createdAt,
+        expiresAt: planRun.expiresAt,
+      }).from(planRun).where(eq(planRun.diagnosticId, diagnosticId)).limit(1),
+      signal,
+    );
+    if (signal?.aborted) return null;
+    return item ?? null;
+  } catch (error) {
+    if (error instanceof AbortBusinessRecordLookupError || signal?.aborted) {
+      return null;
+    }
+    throw error;
+  }
 }
 
 export async function accountPrivateArtifactReferences(userId: string): Promise<{
