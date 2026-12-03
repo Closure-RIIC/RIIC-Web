@@ -998,7 +998,14 @@ test("sanitizePublicPlanOutput and toPublicPlanData reject corrupt auto_rotation
   for (const badPlans of [
     [],
     [{ name: "B1" }],
+    [{ name: "", rooms: { control: [{ operators: ["阿米娅"] }] } }],
+    [{ rooms: { control: [{ operators: ["阿米娅"] }] } }],
+    [{ name: "B1", rooms: {} }],
     [{ name: "B1", rooms: { control: [{ operators: "阿米娅" }] } }],
+    [{ name: "B1", rooms: { control: [{ operators: [{ skill: 1 }] }] } }],
+    [{ name: "B1", rooms: { control: [{ operators: [{ name: "泡普卡", skill: -1 }] }] } }],
+    [{ name: "B1", rooms: { control: [{ operators: [{ name: "泡普卡", skill: 1.5 }] }] } }],
+    [{ name: "B1", rooms: { control: [{ operators: [{ name: "泡普卡", skill: 256 }] }] } }],
     [{ name: "B1", rooms: { recycle: [{ operators: "阿米娅" }] } }],
     [{ name: "B1", rooms: { training: [{ operatorsA: "阿米娅" }] } }],
   ]) {
@@ -1012,6 +1019,67 @@ test("sanitizePublicPlanOutput and toPublicPlanData reject corrupt auto_rotation
       }),
       null,
     );
+  }
+
+  // auto_16_8 键下存 [24,24] 或 shifts:[] 必须在 sanitizePublicPlanOutput 阶段直接拒收
+  assert.equal(
+    sanitizePublicPlanOutput({
+      diagnosticId: "mismatch-auto-24-24",
+      durationMs: 5,
+      profile: { ...base.profile, rotation_profile: "auto" },
+      maa: { title: base.maa.title, plans: [base.maa.plans[0], base.maa.plans[0]] },
+      rotation: base.rotation,
+    }, { rotationKey: "auto_16_8" }),
+    null,
+  );
+  assert.equal(
+    sanitizePublicPlanOutput({
+      diagnosticId: "empty-shifts-auto-16-8",
+      durationMs: 5,
+      profile: { ...base.profile, rotation_profile: "auto" },
+      maa: { title: base.maa.title, plans: [base.maa.plans[0], base.maa.plans[0]] },
+      rotation: {
+        profile: "auto",
+        rotation_mode: "auto_rotation",
+        auto_rotation: { mode: "auto_rotation", timing: { shift_hours: [16, 8] }, rooms: [] },
+        shifts: [],
+        daily: { trade: 0, manufacture: 0, power: 0 },
+      },
+    }, { rotationKey: "auto_16_8" }),
+    null,
+  );
+
+  // 历史别名 profile.rotation_profile="auto" / rotation.rotation="auto" 无 auto_rotation 首轮即拒收（幂等），
+  // 带有效 auto_rotation 时首轮归一化后二次调用严格相等
+  for (const aliasKind of ["profile_alias", "rotation_alias"] as const) {
+    const legacyBad = {
+      diagnosticId: "legacy-auto-alias",
+      durationMs: 5,
+      profile: { ...base.profile, ...(aliasKind === "profile_alias" ? { rotation_profile: "auto" } : { rotation_profile: "abc_12_6_6" }) },
+      maa: { title: base.maa.title, plans: [base.maa.plans[0], base.maa.plans[0]] },
+      rotation: {
+        ...(aliasKind === "rotation_alias" ? { rotation: "auto" } : {}),
+        shifts: [
+          { index: 0, duration_hours: 16, active_teams: [], resting_team: "", scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 0, weighted_manu: 0, weighted_power: 0 },
+          { index: 1, duration_hours: 8, active_teams: [], resting_team: "", scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 0, weighted_manu: 0, weighted_power: 0 },
+        ],
+        daily: { trade: 0, manufacture: 0, power: 0 },
+      },
+    };
+    assert.equal(sanitizePublicPlanOutput(legacyBad), null);
+
+    const legacyGood = {
+      ...legacyBad,
+      rotation: {
+        ...legacyBad.rotation,
+        auto_rotation: { mode: "auto_rotation", timing: { shift_hours: [16, 8] }, rooms: [] },
+      },
+    };
+    const once = sanitizePublicPlanOutput(legacyGood);
+    assert.ok(once);
+    assert.equal(once.rotation.profile, "auto");
+    assert.equal(once.rotation.rotation_mode, "auto_rotation");
+    assert.deepEqual(sanitizePublicPlanOutput(once), once);
   }
 });
 

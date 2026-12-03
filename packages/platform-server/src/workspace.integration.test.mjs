@@ -29,9 +29,10 @@ const { getDatabase, getDatabasePool } = await import("./db/index.ts");
 const schema = await import("./db/schema.ts");
 const { acceptAccountDataConsent } = await import("./data-consent.ts");
 const { PRIVACY_VERSION, TERMS_VERSION } = await import("@riic/platform/legal-policy");
-const { getWorkspace, putWorkspace } = await import("./workspace.ts");
+const { getWorkspace, listSavedPlans, putWorkspace, updateSavedPlan } = await import("./workspace.ts");
+const workspaceRoute = await import("./http/workspace/route.ts");
 const { workspaceMasterKeys } = await import("./business-config.ts");
-const { planOperboxContentHmac } = await import("./workspace-crypto.ts");
+const { encryptOperboxSnapshot, planOperboxContentHmac } = await import("./workspace-crypto.ts");
 const { publicPlanSha256 } = await import("./plan-result-binding.ts");
 const { sanitizePublicPlanOutput, toPublicPlanData } = await import("./public-plan.ts");
 const { normalizePersistedPlanData } = await import("@riic/arknights-domain/persistence");
@@ -168,7 +169,8 @@ test("first cloud save accepts legacy completed task sanitized on upgrade and fr
         backend_note: "legacy-rotation",
         shifts: [
           { index: 0, duration_hours: 12, active_teams: ["alpha"], resting_team: "beta", scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 0, weighted_manu: 0, weighted_power: 0 },
-          { index: 1, duration_hours: 12, active_teams: ["beta"], resting_team: "alpha", scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 0, weighted_manu: 0, weighted_power: 0 },
+          { index: 1, duration_hours: 6, active_teams: ["beta"], resting_team: "gamma", scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 0, weighted_manu: 0, weighted_power: 0 },
+          { index: 2, duration_hours: 6, active_teams: ["gamma"], resting_team: "alpha", scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 0, weighted_manu: 0, weighted_power: 0 },
         ],
         daily: { trade: 1, manufacture: 2, power: 1 },
       },
@@ -498,6 +500,231 @@ test("first cloud save accepts legacy completed task sanitized on upgrade and fr
     assert.equal(savedFresh.result?.diagnosticId, freshDiagId);
     assert.equal(savedFresh.result?.maa.title.length, 80);
   } finally {
+    await db.delete(schema.user).where(eq(schema.user.id, userId));
+  }
+});
+
+test("workspace GET, saved-plans reads, and revision restore strip legacy backend_note while preserving candidates/min_count and SHA bindings", async () => {
+  const db = getDatabase();
+  const userId = "local-test-user";
+  const prevDeployEnv = process.env.APP_DEPLOYMENT_ENV;
+  const prevNodeEnv = process.env.NODE_ENV;
+  const layout = {
+    template: "243",
+    drone_cap: 235,
+    scenario: {},
+    rooms: [
+      { id: "control", kind: "control_center", level: 5 },
+      { id: "power", kind: "power_plant", level: 3 },
+    ],
+  };
+  const operbox = [{ id: "char_002_amiya", name: "阿米娅", elite: 2, level: 80, own: true, potential: 6, rarity: 5 }];
+  const state = {
+    presetLabel: "243",
+    layout,
+    sourceName: "测试 Box",
+    boxSource: "maa",
+    layoutDirty: false,
+    layoutSource: "local",
+    localLayoutBackup: null,
+    rotationProfile: "auto",
+    fiammettaEnabled: false,
+    activeShift: 0,
+  };
+  const calculationContext = {
+    presetLabel: "243",
+    layout,
+    rotationProfile: "auto",
+    fiammettaEnabled: false,
+  };
+
+  await db.delete(schema.user).where(eq(schema.user.id, userId));
+  await db.insert(schema.user).values({ id: userId, name: "本地测试账号", email: `${userId}@example.test`, emailVerified: true });
+  try {
+    await acceptAccountDataConsent(userId, { termsAccepted: true, privacyAccepted: true, termsVersion: TERMS_VERSION, privacyVersion: PRIVACY_VERSION });
+    const { activeVersion, keys } = workspaceMasterKeys();
+    const activeKey = keys.get(activeVersion);
+    assert.ok(activeKey);
+    const operboxContentHmac = planOperboxContentHmac({ userId, operbox, masterKey: activeKey });
+
+    const snapshotId = randomUUID();
+    const snapshotEnv = encryptOperboxSnapshot({
+      userId,
+      snapshotId,
+      plaintext: JSON.stringify(operbox),
+      activeVersion,
+      masterKey: activeKey,
+    });
+    const now = new Date();
+    const expiresAt = new Date(now.getTime() + 60 * 60 * 1000);
+    await db.insert(schema.operboxSnapshot).values({
+      id: snapshotId,
+      userId,
+      sourceType: "maa",
+      ...snapshotEnv,
+      createdAt: now,
+      expiresAt,
+    });
+
+    const diagId = randomUUID();
+    const savedPlanId = randomUUID();
+    const legacySavedPublicResult = {
+      diagnosticId: diagId,
+      durationMs: 25,
+      profile: {
+        schema_version: 4,
+        rotation_profile: "auto",
+        layout_label: "243",
+        operbox_label: "测试 Box",
+        baseline_label: "产品推荐基准",
+        summary: { owned: 1, tier_up_owned: 1, trade_pool_ready: 1, backend_note: "legacy-summary-secret" },
+        domains: [],
+        rotation: {},
+        baseline_rotation: {},
+        actions: [],
+        flags: [],
+        narration_hints: [],
+      },
+      maa: {
+        title: "可露希尔基建终端 · 243",
+        plans: [
+          { name: "B1", rooms: { control: [{ operators: ["阿米娅"] }] } },
+          { name: "B2", rooms: { control: [{ operators: ["阿米娅"] }] } },
+        ],
+      },
+      rotation: {
+        profile: "auto",
+        rotation_mode: "auto_rotation",
+        auto_rotation: {
+          mode: "auto_rotation",
+          complete: true,
+          maa_execution_complete: true,
+          fiammetta: null,
+          constant_dorm_support: [],
+          rooms: [],
+          timing: { shift_hours: [24, 24] },
+          assignment_plans: [{
+            mode: "peak",
+            activated: [{
+              system_id: "control_pick",
+              priority: 100,
+              tier: "core",
+              slots: [{ kind: "pick_one", candidates: ["迷迭香", "清流"], elite: 2, facility: "control_center", room_id: "control" }],
+            }],
+            control_candidate_requirements: [
+              { candidates: ["令", "夕"], min_count: 1, backend_note: "private-saved-note" },
+            ],
+          }],
+        },
+        shifts: [
+          { index: 0, duration_hours: 24, active_teams: [], resting_team: "", scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 0, weighted_manu: 0, weighted_power: 0 },
+          { index: 1, duration_hours: 24, active_teams: [], resting_team: "", scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 0, weighted_manu: 0, weighted_power: 0 },
+        ],
+        daily: { trade: 0, manufacture: 0, power: 0 },
+      },
+    };
+    await db.insert(schema.savedPlan).values({
+      id: savedPlanId,
+      userId,
+      diagnosticId: diagId,
+      title: "243 · 测试 Box",
+      publicResult: legacySavedPublicResult,
+      calculationContext,
+      operboxContentHmac,
+      operboxHmacKeyVersion: activeVersion,
+      pinned: false,
+      createdAt: now,
+      updatedAt: now,
+      expiresAt,
+    });
+    const rev1Id = randomUUID();
+    await db.insert(schema.workspaceRevision).values({
+      id: rev1Id,
+      userId,
+      revision: 1,
+      state,
+      operboxSnapshotId: snapshotId,
+      savedPlanId,
+      createdAt: now,
+      expiresAt,
+    });
+    await db.insert(schema.userWorkspace).values({
+      userId,
+      currentRevision: 2,
+      state,
+      operboxSnapshotId: snapshotId,
+      currentSavedPlanId: savedPlanId,
+      createdAt: now,
+      updatedAt: now,
+      syncedAt: now,
+    });
+
+    process.env.APP_DEPLOYMENT_ENV = "local";
+    process.env.NODE_ENV = "test";
+    const getRes = await workspaceRoute.GET(new globalThis.Request("http://127.0.0.1:5174/api/workspace", {
+      method: "GET",
+      headers: {
+        host: "127.0.0.1:5174",
+        cookie: "aic_local_test_account=enabled",
+      },
+    }));
+    assert.equal(getRes.status, 200);
+    const getBody = await getRes.json();
+    assert.equal(getBody.success, true);
+    const wsResult = getBody.data.result;
+    assert.ok(wsResult);
+    assert.doesNotMatch(JSON.stringify(wsResult), /backend_note|private-saved-note|legacy-summary-secret/);
+    assert.deepEqual(
+      wsResult.rotation.auto_rotation.assignment_plans[0].control_candidate_requirements,
+      [{ candidates: ["令", "夕"], min_count: 1 }],
+    );
+
+    const listed = await listSavedPlans(userId);
+    assert.equal(listed.plans.length, 1);
+    assert.doesNotMatch(JSON.stringify(listed.plans[0].result), /backend_note|private-saved-note|legacy-summary-secret/);
+    assert.deepEqual(
+      listed.plans[0].result.rotation.auto_rotation?.assignment_plans?.[0]?.control_candidate_requirements,
+      [{ candidates: ["令", "夕"], min_count: 1 }],
+    );
+
+    const pinned = await updateSavedPlan(userId, savedPlanId, { pinned: true });
+    assert.doesNotMatch(JSON.stringify(pinned.result), /backend_note|private-saved-note|legacy-summary-secret/);
+    assert.deepEqual(
+      pinned.result.rotation.auto_rotation?.assignment_plans?.[0]?.control_candidate_requirements,
+      [{ candidates: ["令", "夕"], min_count: 1 }],
+    );
+
+    // 1. 恢复包含旧 saved_plan 的历史版本不破坏 SHA 核对，且返回 DTO 不泄漏 backend_note
+    const restored = await putWorkspace(userId, { baseRevision: 2, restoreRevisionId: rev1Id });
+    assert.equal(restored.revision, 3);
+    assert.doesNotMatch(JSON.stringify(restored.result), /backend_note|private-saved-note|legacy-summary-secret/);
+    assert.deepEqual(
+      restored.result?.rotation.auto_rotation?.assignment_plans?.[0]?.control_candidate_requirements,
+      [{ candidates: ["令", "夕"], min_count: 1 }],
+    );
+
+    // 2. 客户端拿回脱敏后的 wsResult 再次同步 PUT 工作区正常通过；篡改字段仍被 AIC-DATA-8003 拒绝
+    const resynced = await putWorkspace(userId, {
+      baseRevision: 3,
+      state: { ...state, sourceName: "已重同步" },
+      operbox,
+      result: wsResult,
+    });
+    assert.equal(resynced.revision, 4);
+    await assert.rejects(
+      putWorkspace(userId, {
+        baseRevision: 4,
+        state,
+        operbox,
+        result: { ...wsResult, durationMs: 9999 },
+      }),
+      { code: "AIC-DATA-8003" },
+    );
+  } finally {
+    if (prevDeployEnv === undefined) delete process.env.APP_DEPLOYMENT_ENV;
+    else process.env.APP_DEPLOYMENT_ENV = prevDeployEnv;
+    if (prevNodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = prevNodeEnv;
     await db.delete(schema.user).where(eq(schema.user.id, userId));
   }
 });

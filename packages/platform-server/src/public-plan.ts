@@ -53,7 +53,13 @@ import type {
 import { hasValidMaaShape, sanitizeMaaJson } from "@riic/arknights-domain/maa-safety";
 import { DEFAULT_ROTATION_PROFILE, decodeRotationKey, isRotationProfile } from "@riic/arknights-domain/rotation-settings";
 import { isDebugToolsEnabled, PublicApiError } from "./api-contract.ts";
-import { isValidAutoRotationShape, isValidRotationAutoContract, normalizeRotationResult, rotationFallbackProfile } from "@riic/arknights-domain/rotation-result";
+import {
+  isValidAutoRotationShape,
+  isValidRotationAutoContract,
+  isValidRotationTimingOutput,
+  normalizeRotationResult,
+  rotationFallbackProfile,
+} from "@riic/arknights-domain/rotation-result";
 import { parseTrainingAdviceReport } from "@riic/arknights-domain/training-advice-contract";
 import { parseTrainingRoomSchedule } from "@riic/arknights-domain/training-room-contract";
 import { applyDroneAllocationsToMaa, droneProductionForRotation, equivalentGoldForRotation } from "./drone-production.ts";
@@ -238,12 +244,12 @@ function projectPublicMaaOperatorEntry(entry: unknown): string | MaaOperatorSlot
   if (typeof entry === "string") return entry;
   if (!isObjectRecord(entry)) return undefined;
   const name = asString(entry.name);
-  const skill = asFiniteNumber(entry.skill);
-  if (name === undefined && skill === undefined) return undefined;
-  return {
-    ...(name !== undefined ? { name } : {}),
-    ...(skill !== undefined ? { skill } : {}),
-  };
+  if (name === undefined || name.trim().length === 0) return undefined;
+  if (entry.skill === undefined || entry.skill === null) return { name };
+  if (typeof entry.skill !== "number" || !Number.isInteger(entry.skill) || entry.skill < 0 || entry.skill > 255) {
+    return undefined;
+  }
+  return { name, skill: entry.skill };
 }
 
 type PublicMaaRoom = MaaRoom & { autofill_slots?: number[] };
@@ -1075,6 +1081,7 @@ function resolveFallbackRotationForPublic(
   rotationKey: string | undefined,
   rotation: Record<string, unknown>,
   profile: Record<string, unknown>,
+  topLevelMode?: unknown,
 ): { profile: RotationProfile; durations?: number[] } | null {
   if (rotationKey && isRotationProfile(rotationKey)) {
     return { profile: rotationKey };
@@ -1088,7 +1095,7 @@ function resolveFallbackRotationForPublic(
   if (isRotationProfile(rotation.profile)) return { profile: rotation.profile };
   if (isRotationProfile(rotation.rotation)) return { profile: rotation.rotation };
   if (isRotationProfile(profile.rotation_profile)) return { profile: profile.rotation_profile };
-  if (rotation.rotation_mode === "auto_rotation") return { profile: "auto" };
+  if (rotation.rotation_mode === "auto_rotation" || topLevelMode === "auto_rotation") return { profile: "auto" };
   return null;
 }
 
@@ -1119,15 +1126,30 @@ export function sanitizePublicPlanOutput(
       ? value.rotationJson
       : null;
   if (!rawProfile || !rawMaa || !rawRotation) return null;
-  if (!hasValidMaaShape(rawMaa) || !Array.isArray(rawRotation.shifts)) return null;
+  if (!hasValidMaaShape(rawMaa, { requireNonEmptyRooms: true }) || !Array.isArray(rawRotation.shifts)) return null;
 
-  const decodedKey = options.rotationKey ? decodeRotationKey(options.rotationKey) : null;
-  const expectedMode: "auto_rotation" | "timed" | undefined = decodedKey
-    ? (decodedKey === "auto" || (typeof decodedKey !== "string" && decodedKey.topology === "auto") ? "auto_rotation" : "timed")
-    : undefined;
-  if (!isValidRotationAutoContract({ rotation: rawRotation, expectedMode })) return null;
+  const topLevelMode = value.rotation_mode;
+  let expectedMode: "auto_rotation" | "timed" | undefined;
+  if (options.rotationKey !== undefined && options.rotationKey !== "") {
+    const decodedKey = decodeRotationKey(options.rotationKey);
+    if (!decodedKey) return null;
+    if (!isValidRotationTimingOutput({
+      rotation: rawRotation,
+      requested: decodedKey,
+      profile: rawProfile,
+      topLevelMode,
+      allowLegacyProfileAlias: true,
+    })) {
+      return null;
+    }
+    expectedMode = decodedKey === "auto" || (typeof decodedKey !== "string" && decodedKey.topology === "auto")
+      ? "auto_rotation"
+      : "timed";
+  } else if (!isValidRotationAutoContract({ rotation: rawRotation, profile: rawProfile, topLevelMode })) {
+    return null;
+  }
 
-  const resolvedFallback = resolveFallbackRotationForPublic(options.rotationKey, rawRotation, rawProfile);
+  const resolvedFallback = resolveFallbackRotationForPublic(options.rotationKey, rawRotation, rawProfile, topLevelMode);
   if (!resolvedFallback) return null;
 
   let trainingAdvice: PublicPlanData["trainingAdvice"];
@@ -1157,6 +1179,7 @@ export function sanitizePublicPlanOutput(
       fallbackProfile: resolvedFallback.profile,
       fallbackDurations: resolvedFallback.durations,
       expectedMode,
+      topLevelMode,
     });
     const rotation = projectPublicRotation(normalizedRotation);
     const layoutLabel = options.layoutLabel ?? asString(rawProfile.layout_label) ?? "当前布局";
@@ -1201,7 +1224,7 @@ export function toPublicPlanData(
     }
     throw new PublicApiError("AIC-PLAN-3004");
   }
-  if (!hasValidMaaShape(result.maaJson)) {
+  if (!hasValidMaaShape(result.maaJson, { requireNonEmptyRooms: true })) {
     throw new PublicApiError("AIC-PLAN-3004");
   }
 
@@ -1223,7 +1246,11 @@ export function toPublicPlanData(
     }
   }
 
-  const decodedKey = input.rotationKey ? decodeRotationKey(input.rotationKey) : null;
+  const hasRotationKey = input.rotationKey !== undefined && input.rotationKey !== "";
+  const decodedKey = hasRotationKey ? decodeRotationKey(input.rotationKey!) : null;
+  if (hasRotationKey && !decodedKey) {
+    throw new PublicApiError("AIC-PLAN-3004");
+  }
   const fallbackDurations = decodedKey && typeof decodedKey !== "string" ? [...decodedKey.shift_hours] : undefined;
   const requestedProfile = decodedKey === "auto" || (decodedKey && typeof decodedKey !== "string" && decodedKey.topology === "auto")
     ? "auto"
@@ -1247,11 +1274,21 @@ export function toPublicPlanData(
   const expectedMode: "auto_rotation" | "timed" | undefined = decodedKey
     ? (requestedProfile === "auto" ? "auto_rotation" : "timed")
     : undefined;
-  if (!isValidRotationAutoContract({
-    rotation: enrichedRotationSource,
-    topLevelMode: result.rotation_mode,
-    expectedMode,
-  })) {
+  const contractValid = decodedKey
+    ? isValidRotationTimingOutput({
+        rotation: enrichedRotationSource,
+        requested: decodedKey,
+        profile: result.profileJson,
+        topLevelMode: result.rotation_mode,
+        allowLegacyProfileAlias: true,
+      })
+    : isValidRotationAutoContract({
+        rotation: enrichedRotationSource,
+        profile: result.profileJson,
+        topLevelMode: result.rotation_mode,
+        expectedMode,
+      });
+  if (!contractValid) {
     throw new PublicApiError("AIC-PLAN-3004");
   }
 
@@ -1262,6 +1299,7 @@ export function toPublicPlanData(
     fallbackProfile: requestedProfile ?? rotationFallbackProfile(result.profileJson, DEFAULT_ROTATION_PROFILE),
     fallbackDurations,
     expectedMode,
+    topLevelMode: result.rotation_mode,
   });
   if (input.layout && normalizedRotation.daily.production) {
     normalizedRotation.daily.production.equivalent_gold = equivalentGoldForRotation(normalizedRotation);
@@ -1509,12 +1547,12 @@ function projectMoodRatesRecord(value: Record<string, MoodOperatorRateLedger> | 
 function projectContractMaaOperatorEntry(entry: unknown): ContractMaaOperatorEntry | null | undefined {
   if (entry === null) return null;
   if (typeof entry === "string") return entry;
-  if (isObjectRecord(entry) && typeof entry.name === "string") {
-    const skill = asFiniteNumber(entry.skill);
-    return {
-      name: entry.name,
-      ...(skill !== undefined ? { skill } : entry.skill === null ? { skill: null } : {}),
-    };
+  if (isObjectRecord(entry) && typeof entry.name === "string" && entry.name.trim().length > 0) {
+    if (entry.skill === undefined) return { name: entry.name };
+    if (entry.skill === null) return { name: entry.name, skill: null };
+    if (typeof entry.skill === "number" && Number.isInteger(entry.skill) && entry.skill >= 0 && entry.skill <= 255) {
+      return { name: entry.name, skill: entry.skill };
+    }
   }
   return undefined;
 }
@@ -1709,6 +1747,12 @@ function projectManualMaaPlan(maa: ManualEvaluateResponse["maa_plan"]): ManualEv
 
 export function toPublicManualEvaluateData(response: ManualEvaluateResponse): ManualEvaluateResponse {
   if (response.mode !== "schedule" && response.mode !== "efficiency") {
+    throw new PublicApiError("AIC-PLAN-3004");
+  }
+  if (
+    !hasValidMaaShape(response.maa_plan)
+    || (Array.isArray(response.maa_plans_by_cycle) && !response.maa_plans_by_cycle.every((plan) => hasValidMaaShape(plan)))
+  ) {
     throw new PublicApiError("AIC-PLAN-3004");
   }
   return {

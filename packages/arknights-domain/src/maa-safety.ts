@@ -29,27 +29,39 @@ function validCandidates(value: unknown): value is string[] {
 export function isValidMaaOperatorEntry(entry: unknown): boolean {
   if (entry === null || typeof entry === "string") return true;
   if (!isRecord(entry)) return false;
-  const hasName = typeof entry.name === "string";
-  const hasSkill = typeof entry.skill === "number" && Number.isFinite(entry.skill);
-  if (!hasName && !hasSkill) return false;
-  if (entry.name !== undefined && typeof entry.name !== "string") return false;
-  if (
-    entry.skill !== undefined
-    && entry.skill !== null
-    && !(typeof entry.skill === "number" && Number.isFinite(entry.skill))
-  ) {
-    return false;
+  if (typeof entry.name !== "string" || entry.name.trim().length === 0) return false;
+  if (entry.skill !== undefined && entry.skill !== null) {
+    if (
+      typeof entry.skill !== "number"
+      || !Number.isInteger(entry.skill)
+      || entry.skill < 0
+      || entry.skill > 255
+    ) {
+      return false;
+    }
   }
   return true;
 }
 
-export function hasValidMaaShape(value: unknown): value is MaaJson {
+export function hasValidMaaShape(
+  value: unknown,
+  options: { requireNonEmptyRooms?: boolean } = {},
+): value is MaaJson {
   if (!isRecord(value) || !Array.isArray(value.plans) || value.plans.length === 0) return false;
   for (const plan of value.plans) {
-    if (!isRecord(plan) || !isRecord(plan.rooms)) return false;
+    if (
+      !isRecord(plan)
+      || typeof plan.name !== "string"
+      || plan.name.trim().length === 0
+      || !isRecord(plan.rooms)
+    ) {
+      return false;
+    }
+    let hasAnyRoomKind = false;
     for (const roomKind of ALL_MAA_ROOM_KINDS) {
       const rooms = (plan.rooms as Record<string, unknown>)[roomKind];
       if (rooms === undefined) continue;
+      hasAnyRoomKind = true;
       if (!Array.isArray(rooms)) return false;
       if (roomKind === "training") {
         if (!rooms.every((room) =>
@@ -71,6 +83,7 @@ export function hasValidMaaShape(value: unknown): value is MaaJson {
         return false;
       }
     }
+    if (options.requireNonEmptyRooms && !hasAnyRoomKind) return false;
   }
   return true;
 }

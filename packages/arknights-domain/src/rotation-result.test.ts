@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { isValidAutoRotationShape, isValidRotationAutoContract, normalizeRotationResult } from "./rotation-result.ts";
+import {
+  isValidAutoRotationShape,
+  isValidRotationAutoContract,
+  isValidRotationTimingOutput,
+  normalizeRotationResult,
+} from "./rotation-result.ts";
 
 test("plan.compute rotation keeps the worker profile and daily summary while whitelisting shifts", () => {
   const rotation = normalizeRotationResult({
@@ -437,5 +442,62 @@ test("auto_rotation strict contract rejects missing/null metadata, mode conflict
       shifts: [{ index: 0, duration_hours: 24 }, { index: 1, duration_hours: 24 }],
     },
     expectedMode: "timed",
+  }), false);
+
+  // 历史别名 rotation.rotation="auto" / profile.rotation_profile="auto" 缺 auto_rotation 时首轮即拒收
+  assert.equal(isValidRotationAutoContract({
+    rotation: {
+      rotation: "auto",
+      shifts: [{ index: 0, duration_hours: 24 }, { index: 1, duration_hours: 24 }],
+    },
+  }), false);
+  assert.equal(isValidRotationAutoContract({
+    rotation: {
+      shifts: [{ index: 0, duration_hours: 24 }, { index: 1, duration_hours: 24 }],
+    },
+    profile: { rotation_profile: "auto" },
+  }), false);
+  assert.throws(() => normalizeRotationResult({
+    source: {
+      rotation: "auto",
+      shifts: [{ index: 0, duration_hours: 24 }, { index: 1, duration_hours: 24 }],
+    },
+    fallbackProfile: "abc_12_6_6",
+  }));
+
+  // isValidRotationTimingOutput: auto_16_8 拒绝 [24,24] 和 shifts:[]，abc_12_6_6 拒绝缺班
+  assert.equal(isValidRotationTimingOutput({
+    requested: { topology: "auto", shift_hours: [16, 8] },
+    rotation: {
+      profile: "auto",
+      rotation_mode: "auto_rotation",
+      auto_rotation: { mode: "auto_rotation", timing: { shift_hours: [24, 24] }, rooms: [] },
+      shifts: [{ index: 0, duration_hours: 24 }, { index: 1, duration_hours: 24 }],
+    },
+  }), false);
+  assert.equal(isValidRotationTimingOutput({
+    requested: { topology: "auto", shift_hours: [16, 8] },
+    rotation: {
+      profile: "auto",
+      rotation_mode: "auto_rotation",
+      auto_rotation: { mode: "auto_rotation", timing: { shift_hours: [16, 8] }, rooms: [] },
+      shifts: [],
+    },
+  }), false);
+  assert.equal(isValidRotationTimingOutput({
+    requested: { topology: "auto", shift_hours: [16, 8] },
+    rotation: {
+      profile: "auto",
+      rotation_mode: "auto_rotation",
+      auto_rotation: { mode: "auto_rotation", timing: { shift_hours: [16, 8] }, rooms: [] },
+      shifts: [{ index: 0, duration_hours: 16 }, { index: 1, duration_hours: 8 }],
+    },
+  }), true);
+  assert.equal(isValidRotationTimingOutput({
+    requested: "abc_12_6_6",
+    rotation: {
+      profile: "abc_12_6_6",
+      shifts: [],
+    },
   }), false);
 });

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHmac, randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { register } from "node:module";
@@ -130,10 +130,11 @@ function makePublicPlanResult(diagnosticId: string, marker: string): PublicPlanD
     maa: {
       title: `plan-${marker}`,
       description: marker,
-      planTimes: 2,
+      planTimes: 3,
       plans: [
         { name: "shift-1", rooms: { control: [{ operators: ["阿米娅"] }] } },
         { name: "shift-2", rooms: { control: [{ operators: ["阿米娅"] }] } },
+        { name: "shift-3", rooms: { control: [{ operators: ["阿米娅"] }] } },
       ],
     },
     rotation: {
@@ -151,8 +152,18 @@ function makePublicPlanResult(diagnosticId: string, marker: string): PublicPlanD
         },
         {
           index: 1,
-          duration_hours: 12,
+          duration_hours: 6,
           active_teams: ["beta"],
+          resting_team: "gamma",
+          scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] },
+          weighted_trade: 0,
+          weighted_manu: 0,
+          weighted_power: 0,
+        },
+        {
+          index: 2,
+          duration_hours: 6,
+          active_teams: ["gamma"],
           resting_team: "alpha",
           scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] },
           weighted_trade: 0,
@@ -2058,8 +2069,35 @@ test(
       // 1c. Legacy-generation cache row using the exact 80a4de2b unversioned HMAC (no publicProjectionVersion)
       //     with non-empty legacy room_lines (old efficiency shape) MUST NOT hit current v2 cache, and
       //     current resolvePlanCache isolates and populates the new v2 key.
+      const { normalizeSolverOperbox } = await import("@riic/platform-server/plan-solver-input");
       const legacyCacheSourceName = "legacy-proj-cache-80a4de2b-fixture";
+      const canonical80a4de2b = (val: unknown): string => {
+        if (Array.isArray(val)) return `[${val.map(canonical80a4de2b).join(",")}]`;
+        if (val && typeof val === "object") {
+          return `{${Object.entries(val as Record<string, unknown>)
+            .sort(([left], [right]) => left.localeCompare(right))
+            .map(([key, child]) => `${JSON.stringify(key)}:${canonical80a4de2b(child)}`)
+            .join(",")}}`;
+        }
+        return JSON.stringify(val);
+      };
+      const expected80a4de2bLegacyProjKey = createHmac("sha256", Buffer.alloc(32, 22))
+        .update(canonical80a4de2b({
+          layout: sampleLayout,
+          operbox: normalizeSolverOperbox(sampleOperbox),
+          sourceType: "maa",
+          sourceName: legacyCacheSourceName,
+          rotation: "auto",
+          fiammettaEnable: false,
+          supportCombinationsEnable: false,
+          dataFingerprint: dummySolver.data_fingerprint,
+          solverExecutableSha256: dummySolver.solver_executable_sha256,
+          protocolVersion: dummySolver.protocol_version,
+          planSchemaVersion: dummySolver.plan_schema_version,
+        }))
+        .digest("hex");
       const legacyProjKey = "742f579342d2b99b5599e671bfb564cdc9f6985b3dacfdee2ab453bc8010b4c8";
+      assert.equal(legacyProjKey, expected80a4de2bLegacyProjKey);
       const currentProjKey = createPlanCacheKey({
         layout: sampleLayout,
         operbox: sampleOperbox,
@@ -2080,6 +2118,13 @@ test(
           ...makePublicPlanResult("legacy-proj-diag", legacyCacheSourceName).profile,
           rotation_profile: "auto",
         },
+        maa: {
+          title: "排班",
+          plans: [
+            { name: "shift-1", rooms: { control: [{ operators: ["阿米娅"] }] } },
+            { name: "shift-2", rooms: { control: [{ operators: ["阿米娅"] }] } },
+          ],
+        },
         rotation: {
           profile: "auto",
           rotation_mode: "auto_rotation",
@@ -2087,7 +2132,7 @@ test(
             mode: "auto_rotation",
             timing: { shift_hours: [24, 24] },
             rooms: [],
-            assignment_plans: [{ mode: "peak", activated: [{ system_id: "control_pick", priority: 100, tier: "core", slots: [{ kind: "pick_one", elite: 2, facility: "control_center" }] }] }],
+            assignment_plans: [{ mode: "peak", activated: [{ system_id: "control_pick", priority: 100, tier: "core", slots: [{ kind: "pick_one", candidates: ["迷迭香", "清流"], elite: 2, facility: "control_center" }] }] }],
           },
           shifts: [
             {
@@ -2159,6 +2204,37 @@ test(
       const rebuiltAutoResult = {
         ...legacyStaleCachedResult,
         diagnosticId: "rebuilt-proj-diag",
+        rotation: {
+          ...legacyStaleCachedResult.rotation,
+          auto_rotation: {
+            ...legacyStaleCachedResult.rotation.auto_rotation,
+            assignment_plans: [{
+              mode: "peak",
+              activated: [{
+                system_id: "control_pick",
+                priority: 100,
+                tier: "core",
+                slots: [{ kind: "pick_one", candidates: ["令", "迷迭香"], elite: 2, facility: "control_center" }],
+              }],
+            }],
+          },
+          shifts: [
+            {
+              ...legacyStaleCachedResult.rotation.shifts[0]!,
+              scores: {
+                ...legacyStaleCachedResult.rotation.shifts[0]!.scores,
+                manu_prod_sum: 210,
+                room_lines: [
+                  { room_id: "trade_1", final_efficiency: 0, trade_score: 0 },
+                  { room_id: "manu_1", final_efficiency: 2.1, manu_score: 210 },
+                ],
+              },
+              weighted_manu: 2.1,
+            },
+            legacyStaleCachedResult.rotation.shifts[1]!,
+          ],
+          daily: { trade: 0, manufacture: 2.1, power: 0 },
+        },
       } as unknown as PublicPlanData;
       assert.equal(await completePlanCache(legacyProjResolve, rebuiltAutoResult, dummySolver), true);
       const legacyStillUntouched = await pool.query<{ diagnostic_id: string }>(
@@ -2178,13 +2254,23 @@ test(
       });
       assert.equal(rebuiltHit.kind, "hit");
       assert.equal(rebuiltHit.keyHmac, currentProjKey);
+      assert.equal(rebuiltHit.result.rotation.shifts[0]?.scores.room_lines[1]?.final_efficiency, 2.1);
+      assert.deepEqual(
+        ((rebuiltHit.result.rotation.auto_rotation?.assignment_plans?.[0] as Record<string, unknown>)?.activated as Array<Record<string, unknown>>)?.[0]?.slots,
+        [{ kind: "pick_one", candidates: ["令", "迷迭香"], elite: 2, facility: "control_center", room_id: null }],
+      );
 
-      // 1d. Corrupt cache rows with malformed maa.plans (missing rooms, plans:[], wrong operators field in
-      //     control/recycle/training) MUST NOT throw or hit as empty schedules; readCacheState evicts them and
-      //     re-acquires 'lease' on the same key, while valid empty operators: [] still hits.
+      // 1d. Corrupt cache rows with malformed maa.plans (missing rooms, plans:[], empty rooms:{}, missing plan.name,
+      //     bad operator slots, wrong operators field) MUST NOT throw or hit as empty schedules; readCacheState evicts
+      //     them and re-acquires 'lease' on the same key, while valid empty operators: [] still hits.
       for (const badMaa of [
         { title: "排班", plans: [{ name: "B1" }] },
         { title: "排班", plans: [] },
+        { title: "排班", plans: [{ name: "B1", rooms: {} }] },
+        { title: "排班", plans: [{ name: "", rooms: { control: [{ operators: ["阿米娅"] }] } }] },
+        { title: "排班", plans: [{ rooms: { control: [{ operators: ["阿米娅"] }] } }] },
+        { title: "排班", plans: [{ name: "B1", rooms: { trading: [{ operators: [{ skill: 1 }] }] } }] },
+        { title: "排班", plans: [{ name: "B1", rooms: { trading: [{ operators: [{ name: "泡普卡", skill: -1 }] }] } }] },
         { title: "排班", plans: [{ name: "B1", rooms: { control: [{ operators: "阿米娅" }] } }] },
         { title: "排班", plans: [{ name: "B1", rooms: { recycle: [{ operators: "阿米娅" }] } }] },
         { title: "排班", plans: [{ name: "B1", rooms: { training: [{ operatorsA: "阿米娅" }] } }] },
@@ -2325,6 +2411,53 @@ test(
          VALUES ($1, $2, 'established', $3, 'done', $4::jsonb, 1, now(), now(), now() + interval '1 hour')`,
         [localLegacyTaskId, localTestUserId, "f".repeat(64), JSON.stringify(dirtyPublicResult)],
       );
+
+      // 历史 done 任务（无显式 rotation.profile，仅通过 profile.rotation_profile="auto" 或 rotation.rotation="auto" 标识）：
+      // 缺少 auto_rotation 时 getPlanTask 与 GET /api/tasks/[id] 一致拒绝；带合法 auto_rotation 时幂等返回 200。
+      const legacyAutoBadTaskId = randomUUID();
+      const legacyAutoGoodTaskId = randomUUID();
+      createdTaskIds.push(legacyAutoBadTaskId, legacyAutoGoodTaskId);
+      const legacyAutoBadResult = structuredClone(dirtyPublicResult);
+      delete (legacyAutoBadResult.rotation as Record<string, unknown>).profile;
+      (legacyAutoBadResult.profile as Record<string, unknown>).rotation_profile = "auto";
+      (legacyAutoBadResult.rotation as Record<string, unknown>).shifts = [
+        { index: 0, duration_hours: 16, active_teams: [], resting_team: "", scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 0, weighted_manu: 0, weighted_power: 0 },
+        { index: 1, duration_hours: 8, active_teams: [], resting_team: "", scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 0, weighted_manu: 0, weighted_power: 0 },
+      ];
+      const legacyAutoGoodResult = structuredClone(dirtyPublicResult);
+      delete (legacyAutoGoodResult.rotation as Record<string, unknown>).profile;
+      (legacyAutoGoodResult.profile as Record<string, unknown>).rotation_profile = "abc_12_6_6";
+      (legacyAutoGoodResult.rotation as Record<string, unknown>).rotation = "auto";
+      (legacyAutoGoodResult.rotation as Record<string, unknown>).auto_rotation = {
+        mode: "auto_rotation",
+        timing: { shift_hours: [16, 8] },
+        rooms: [],
+      };
+      (legacyAutoGoodResult.rotation as Record<string, unknown>).shifts = [
+        { index: 0, duration_hours: 16, active_teams: [], resting_team: "", scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 0, weighted_manu: 0, weighted_power: 0 },
+        { index: 1, duration_hours: 8, active_teams: [], resting_team: "", scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 0, weighted_manu: 0, weighted_power: 0 },
+      ];
+      await pool.query(
+        `INSERT INTO app.plan_task
+          (id, user_id, account_class, request_ip_hmac, status, result, attempts, created_at, finished_at, expires_at)
+         VALUES
+          ($1, $3, 'established', $4, 'done', $5::jsonb, 1, now(), now(), now() + interval '1 hour'),
+          ($2, $3, 'established', $6, 'done', $7::jsonb, 1, now(), now(), now() + interval '1 hour')`,
+        [
+          legacyAutoBadTaskId,
+          legacyAutoGoodTaskId,
+          localTestUserId,
+          "e".repeat(64),
+          JSON.stringify(legacyAutoBadResult),
+          "d".repeat(64),
+          JSON.stringify(legacyAutoGoodResult),
+        ],
+      );
+      const badLegacyTaskRow = await getPlanTask(legacyAutoBadTaskId);
+      assert.equal(badLegacyTaskRow?.result, null);
+      const goodLegacyTaskRow = await getPlanTask(legacyAutoGoodTaskId);
+      assert.equal(goodLegacyTaskRow?.result?.rotation.profile, "auto");
+      assert.equal(goodLegacyTaskRow?.result?.rotation.rotation_mode, "auto_rotation");
 
       // 2. Cache TTL expires mid-transaction between initial check and reference write -> full rollback with 0 orphaned plan_run.
       const ttlSourceName = `mid-tx-ttl-${randomUUID()}`;
@@ -2557,6 +2690,7 @@ test(
         const layout = ${JSON.stringify(routeLayout)};
         const operbox = ${JSON.stringify(validatedAuthOperbox)};
         const localLegacyTaskId = ${JSON.stringify(localLegacyTaskId)};
+        const legacyAutoGoodTaskId = ${JSON.stringify(legacyAutoGoodTaskId)};
         const authSourceName = ${JSON.stringify(authSourceName)};
 
         const taskGetRes = await tasksIdRoute.GET(
@@ -2571,6 +2705,19 @@ test(
           { params: Promise.resolve({ id: localLegacyTaskId }) },
         );
         const taskGetJson = await taskGetRes.json();
+
+        const legacyAutoGoodGetRes = await tasksIdRoute.GET(
+          new Request("http://127.0.0.1:5174/api/tasks/" + legacyAutoGoodTaskId, {
+            method: "GET",
+            headers: {
+              host: "127.0.0.1:5174",
+              origin: "http://127.0.0.1:5174",
+              cookie: "aic_local_test_account=enabled",
+            },
+          }),
+          { params: Promise.resolve({ id: legacyAutoGoodTaskId }) },
+        );
+        const legacyAutoGoodGetJson = await legacyAutoGoodGetRes.json();
 
         const planSubMinRes = await planRoute.POST(new Request("http://127.0.0.1:5174/api/plan", {
           method: "POST",
@@ -2676,6 +2823,9 @@ test(
           taskGetOk: taskGetJson?.success,
           taskGetHasData: Boolean(taskGetJson?.data?.result),
           taskGetSerialized: JSON.stringify(taskGetJson?.data?.result ?? null),
+          legacyAutoGoodStatus: legacyAutoGoodGetRes.status,
+          legacyAutoGoodProfile: legacyAutoGoodGetJson?.data?.result?.rotation?.profile,
+          legacyAutoGoodMode: legacyAutoGoodGetJson?.data?.result?.rotation?.rotation_mode,
           planSubMinStatus: planSubMinRes.status,
           planSubMinCode: planSubMinJson?.error?.code,
           tasksSubMinStatus: tasksSubMinRes.status,
@@ -2709,6 +2859,9 @@ test(
       assert.equal(probeOutcome.taskGetOk, true);
       assert.equal(probeOutcome.taskGetHasData, true);
       assert.doesNotMatch(String(probeOutcome.taskGetSerialized ?? ""), /nestedInternal|backend_note|access_token|visible/);
+      assert.equal(probeOutcome.legacyAutoGoodStatus, 200);
+      assert.equal(probeOutcome.legacyAutoGoodProfile, "auto");
+      assert.equal(probeOutcome.legacyAutoGoodMode, "auto_rotation");
 
       assert.equal(probeOutcome.planSubMinStatus, 503);
       assert.equal(probeOutcome.planSubMinCode, "AIC-PLAN-3001");

@@ -522,3 +522,95 @@ test("unknown rotation keys never silently fall back to abc_12_6_6 while custom_
     assert.equal(normalizePersistedPlanData(malformedMaaPayload, "abc_12_6_6"), null);
   }
 });
+
+test("session persistence and restoration preserve rotationSelection (auto_16_8) and reject legacy auto aliases missing auto_rotation", () => {
+  const now = Date.parse("2026-07-28T00:00:00.000Z");
+  const auto168Result = structuredClone(resultWithShifts(2)) as unknown as Record<string, unknown>;
+  (auto168Result.profile as Record<string, unknown>).rotation_profile = "auto";
+  auto168Result.rotation = {
+    profile: "auto",
+    rotation_mode: "auto_rotation",
+    auto_rotation: {
+      mode: "auto_rotation",
+      timing: { shift_hours: [16, 8] },
+      rooms: [],
+    },
+    shifts: [
+      { ...((auto168Result.rotation as Record<string, unknown>).shifts as Array<Record<string, unknown>>)[0], duration_hours: 16 },
+      { ...((auto168Result.rotation as Record<string, unknown>).shifts as Array<Record<string, unknown>>)[1], duration_hours: 8 },
+    ],
+    daily: { trade: 1, manufacture: 2, power: 3 },
+  };
+
+  // 1. 完整会话保留 rotationSelection="auto_16_8"，即使 rotationProfile 为 abc_12_6_6 也不丢失 auto_16_8
+  const storage = new MemoryStorage();
+  const saved = persistSession(storage, {
+    presetLabel: "243",
+    layout,
+    operbox,
+    sourceName: "示例",
+    boxSource: "sample",
+    layoutDirty: false,
+    layoutSource: "local",
+    rotationProfile: "abc_12_6_6",
+    rotationSelection: "auto_16_8",
+    result: auto168Result as unknown as PublicPlanData,
+    activeShift: 0,
+  }, now);
+  assert.equal(saved.rotationSelection, "auto_16_8");
+  assert.equal(saved.result?.rotation.profile, "auto");
+  assert.deepEqual(saved.result?.rotation.auto_rotation?.timing.shift_hours, [16, 8]);
+  const restored = loadPersistedSession(storage, now);
+  assert.equal(restored?.rotationSelection, "auto_16_8");
+  assert.equal(restored?.result?.rotation.profile, "auto");
+  assert.deepEqual(restored?.result?.rotation.auto_rotation?.timing.shift_hours, [16, 8]);
+
+  // 2. rotationSelection="auto_16_8" 时，缺少 auto_rotation 的结果（哪怕 rotationProfile="abc_12_6_6"）必须被拒收并丢弃 result
+  const missingAutoStorage = new MemoryStorage();
+  const badTimedInAutoSession = resultWithShifts(2, "main_backup_24_24");
+  missingAutoStorage.setItem(SESSION_KEY_V5, JSON.stringify({
+    version: 5,
+    savedAt: new Date(now).toISOString(),
+    expiresAt: new Date(now + SESSION_TTL_MS).toISOString(),
+    presetLabel: "243",
+    layout,
+    operbox,
+    sourceName: "示例",
+    boxSource: "sample",
+    layoutDirty: false,
+    layoutSource: "local",
+    rotationProfile: "abc_12_6_6",
+    rotationSelection: "auto_16_8",
+    result: badTimedInAutoSession,
+    activeShift: 0,
+  }));
+  const restoredBadAuto = loadPersistedSession(missingAutoStorage, now);
+  assert.equal(restoredBadAuto?.rotationSelection, "auto_16_8");
+  assert.equal(restoredBadAuto?.result, null);
+
+  // 3. 历史别名 rotation.rotation="auto" / profile.rotation_profile="auto" 缺 auto_rotation 时被拒收，有合法 auto_rotation 时幂等归一化
+  for (const aliasKind of ["rotation_alias", "profile_alias"] as const) {
+    const legacyBad = structuredClone(resultWithShifts(2)) as unknown as Record<string, unknown>;
+    delete (legacyBad.rotation as Record<string, unknown>).profile;
+    delete (legacyBad.profile as Record<string, unknown>).rotation_profile;
+    if (aliasKind === "rotation_alias") {
+      (legacyBad.rotation as Record<string, unknown>).rotation = "auto";
+    } else {
+      (legacyBad.profile as Record<string, unknown>).rotation_profile = "auto";
+    }
+    assert.equal(normalizePersistedPlanData(legacyBad, "abc_12_6_6"), null);
+
+    const legacyGood = structuredClone(legacyBad);
+    (legacyGood.rotation as Record<string, unknown>).auto_rotation = {
+      mode: "auto_rotation",
+      timing: { shift_hours: [16, 8] },
+      rooms: [],
+    };
+    ((legacyGood.rotation as Record<string, unknown>).shifts as Array<Record<string, unknown>>)[0]!.duration_hours = 16;
+    ((legacyGood.rotation as Record<string, unknown>).shifts as Array<Record<string, unknown>>)[1]!.duration_hours = 8;
+    const normalizedOnce = normalizePersistedPlanData(legacyGood, "abc_12_6_6");
+    assert.equal(normalizedOnce?.rotation.profile, "auto");
+    assert.equal(normalizedOnce?.rotation.rotation_mode, "auto_rotation");
+    assert.deepEqual(normalizePersistedPlanData(normalizedOnce, "abc_12_6_6"), normalizedOnce);
+  }
+});

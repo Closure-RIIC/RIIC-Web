@@ -125,6 +125,7 @@ function resolveFallbackRotation(
   fallbackProfile: RotationProfile | string,
   rotation: Record<string, unknown>,
   profile: Record<string, unknown>,
+  topLevelMode?: unknown,
 ): { profile: RotationProfile; durations?: number[] } | null {
   if (isRotationProfile(fallbackProfile)) {
     return { profile: fallbackProfile };
@@ -148,7 +149,7 @@ function resolveFallbackRotation(
   if (isRotationProfile(profile.rotation_profile)) {
     return { profile: profile.rotation_profile };
   }
-  if (rotation.rotation_mode === "auto_rotation") {
+  if (rotation.rotation_mode === "auto_rotation" || topLevelMode === "auto_rotation") {
     return { profile: "auto" };
   }
   return null;
@@ -166,14 +167,20 @@ export function normalizePersistedPlanData(
   if (!isObject(profile) || !isObject(maa) || !isObject(rotation)) return null;
   if (!hasValidMaaShape(maa) || !Array.isArray(rotation.shifts)) return null;
 
-  const resolvedFallback = resolveFallbackRotation(fallbackProfile, rotation, profile as unknown as Record<string, unknown>);
+  const topLevelMode = value.rotation_mode;
+  const resolvedFallback = resolveFallbackRotation(
+    fallbackProfile,
+    rotation,
+    profile as unknown as Record<string, unknown>,
+    topLevelMode,
+  );
   if (!resolvedFallback) return null;
   const decodedFallback = typeof fallbackProfile === "string" ? decodeRotationKey(fallbackProfile) : null;
   const expectedMode: "auto_rotation" | "timed" | undefined =
     fallbackProfile === "auto" || (decodedFallback && typeof decodedFallback !== "string" && decodedFallback.topology === "auto")
       ? "auto_rotation"
       : undefined;
-  if (!isValidRotationAutoContract({ rotation, expectedMode })) return null;
+  if (!isValidRotationAutoContract({ rotation, profile, topLevelMode, expectedMode })) return null;
 
   let trainingAdvice: PublicPlanData["trainingAdvice"];
   if (value.trainingAdvice !== undefined) {
@@ -202,6 +209,7 @@ export function normalizePersistedPlanData(
       fallbackProfile: resolvedFallback.profile,
       fallbackDurations: resolvedFallback.durations,
       expectedMode,
+      topLevelMode,
     }),
     ...(trainingRoom ? { trainingRoom } : {}),
     ...(trainingAdvice ? { trainingAdvice } : {}),
@@ -249,7 +257,7 @@ function normalizeSession(value: unknown, now: number): PersistedSessionV5 | nul
   const rotationProfile = normalizeRotationProfile(value.rotationProfile);
   const rotationSelection = normalizeRotationSelection(value.rotationSelection, rotationProfile);
   const customRotation = normalizeStoredCustomRotation(value.customRotation);
-  const result = hasLegacySklandIdentity ? null : normalizePersistedPlanData(value.result, rotationProfile);
+  const result = hasLegacySklandIdentity ? null : normalizePersistedPlanData(value.result, rotationSelection);
   const layoutDirty = Boolean(value.layoutDirty);
   return {
     version: 5,
@@ -341,7 +349,10 @@ export function persistSession(
 ): PersistedSessionV5 {
   const hasLegacySklandIdentity =
     input.boxSource === "skland" && input.sourceName?.startsWith("skland:");
-  const result = hasLegacySklandIdentity ? null : normalizePersistedPlanData(input.result, input.rotationProfile);
+  const fallbackRotation = input.rotationSelection && decodeRotationKey(input.rotationSelection)
+    ? input.rotationSelection
+    : input.rotationProfile;
+  const result = hasLegacySklandIdentity ? null : normalizePersistedPlanData(input.result, fallbackRotation);
   const value: PersistedSessionV5 = {
     ...input,
     localLayoutBackup: input.localLayoutBackup ? structuredClone(input.localLayoutBackup) : null,

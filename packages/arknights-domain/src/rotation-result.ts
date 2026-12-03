@@ -1,7 +1,13 @@
 import type { ContractAutoRotationMetadata, ContractRotationMode } from "@riic/contracts/solver-http";
 import { normalizeServeRoomEfficiency } from "./efficiency.ts";
 import { stripInternalFields } from "./internal-field-safety.ts";
-import { isRotationProfile, rotationOption } from "./rotation-settings.ts";
+import {
+  ROTATION_TOPOLOGY_SHIFTS,
+  isRotationProfile,
+  rotationDurations,
+  rotationOption,
+  rotationShiftCount,
+} from "./rotation-settings.ts";
 import type {
   BaseBlueprint,
   RoomEfficiency,
@@ -9,6 +15,7 @@ import type {
   RotationProfile,
   RotationRoomLine,
   RotationShift,
+  RotationTiming,
   UserProfile,
 } from "./types.ts";
 
@@ -86,12 +93,31 @@ export function isValidAutoRotationShape(value: unknown): boolean {
   return true;
 }
 
+export function resolveRawRotationProfile(
+  rotation: Record<string, unknown>,
+  profile?: unknown,
+): RotationProfile | undefined {
+  if (isRotationProfile(rotation.profile)) return rotation.profile;
+  if (isRotationProfile(rotation.rotation)) return rotation.rotation;
+  if (isObject(profile) && isRotationProfile(profile.rotation_profile)) return profile.rotation_profile;
+  return undefined;
+}
+
+function shiftHoursMatch(actual: unknown, expected: readonly number[]): boolean {
+  if (!Array.isArray(actual) || actual.length !== expected.length) return false;
+  return expected.every((hour, index) => {
+    const candidate = actual[index];
+    return typeof candidate === "number" && Number.isFinite(candidate) && Math.abs(candidate - hour) <= 1e-6;
+  });
+}
+
 export function isValidRotationAutoContract(input: {
   rotation: Record<string, unknown>;
+  profile?: unknown;
   topLevelMode?: unknown;
   expectedMode?: "auto_rotation" | "timed";
 }): boolean {
-  const { rotation, topLevelMode, expectedMode } = input;
+  const { rotation, profile, topLevelMode, expectedMode } = input;
   if (
     topLevelMode !== undefined
     && topLevelMode !== null
@@ -114,6 +140,7 @@ export function isValidRotationAutoContract(input: {
     : null;
   if (topMode !== null && fieldMode !== null && topMode !== fieldMode) return false;
   const effectiveMode = fieldMode ?? topMode;
+  const resolvedProfile = resolveRawRotationProfile(rotation, profile);
   const hasAutoMeta = rotation.auto_rotation !== undefined && rotation.auto_rotation !== null;
   if (hasAutoMeta && !isValidAutoRotationShape(rotation.auto_rotation)) {
     return false;
@@ -136,12 +163,71 @@ export function isValidRotationAutoContract(input: {
   }
   if (expectedMode === "timed") {
     if (effectiveMode === "auto_rotation") return false;
-    if (rotation.profile === "auto") return false;
+    if (resolvedProfile === "auto") return false;
     return !hasAutoMeta;
   }
-  if (effectiveMode === "auto_rotation" || rotation.profile === "auto" || hasAutoMeta) {
+  if (effectiveMode === "auto_rotation" || resolvedProfile === "auto" || hasAutoMeta) {
     if (effectiveMode === "timed") return false;
     return hasAutoMeta;
+  }
+  return true;
+}
+
+export function isValidRotationTimingOutput(input: {
+  rotation: Record<string, unknown>;
+  requested: RotationTiming;
+  profile?: unknown;
+  topLevelMode?: unknown;
+  allowLegacyProfileAlias?: boolean;
+}): boolean {
+  const { rotation, requested, profile, topLevelMode, allowLegacyProfileAlias = false } = input;
+  const autoRequested = requested === "auto" || (typeof requested === "object" && requested.topology === "auto");
+  const custom = typeof requested === "string" ? null : requested;
+  const count = custom
+    ? (custom.topology === "auto" ? custom.shift_hours.length : ROTATION_TOPOLOGY_SHIFTS[custom.topology])
+    : rotationShiftCount(requested as RotationProfile);
+  const expectedProfile = custom || autoRequested ? null : (requested as RotationProfile);
+  const namedDurations = custom ? null : rotationDurations(requested as RotationProfile);
+  const expectedShiftHours = custom
+    ? custom.shift_hours
+    : namedDurations && namedDurations.length > 0
+      ? namedDurations
+      : null;
+
+  const modeValid = isValidRotationAutoContract({
+    rotation,
+    profile,
+    topLevelMode,
+    expectedMode: autoRequested ? "auto_rotation" : "timed",
+  });
+  if (!modeValid) return false;
+  if (expectedProfile !== null) {
+    if (allowLegacyProfileAlias) {
+      const resolved = resolveRawRotationProfile(rotation, profile);
+      if (resolved !== undefined && resolved !== expectedProfile) return false;
+    } else if (rotation.profile !== expectedProfile) {
+      return false;
+    }
+  }
+  if (!Array.isArray(rotation.shifts) || rotation.shifts.length !== count || !rotation.shifts.every(isObject)) {
+    return false;
+  }
+  const shiftDurations = rotation.shifts.map((shift) => shift.duration_hours);
+  if (!shiftDurations.every((hour) => typeof hour === "number" && Number.isFinite(hour) && hour > 0)) {
+    return false;
+  }
+  if (expectedShiftHours) {
+    if (rotation.auto_rotation !== undefined && rotation.auto_rotation !== null) {
+      const autoTiming = isObject(rotation.auto_rotation) && isObject(rotation.auto_rotation.timing)
+        ? rotation.auto_rotation.timing.shift_hours
+        : undefined;
+      if (!shiftHoursMatch(autoTiming, expectedShiftHours)) {
+        return false;
+      }
+    }
+    if (!shiftHoursMatch(shiftDurations, expectedShiftHours)) {
+      return false;
+    }
   }
   return true;
 }
@@ -433,6 +519,7 @@ export function normalizeRotationResult({
   fallbackProfile,
   fallbackDurations: explicitFallbackDurations,
   expectedMode,
+  topLevelMode,
 }: {
   source: unknown;
   shifts?: unknown[];
@@ -441,9 +528,10 @@ export function normalizeRotationResult({
   fallbackProfile: RotationProfile;
   fallbackDurations?: number[];
   expectedMode?: "auto_rotation" | "timed";
+  topLevelMode?: unknown;
 }): RotationJson {
   const rotation = isObject(source) ? source : {};
-  if (!isValidRotationAutoContract({ rotation, expectedMode })) {
+  if (!isValidRotationAutoContract({ rotation, profile, topLevelMode, expectedMode })) {
     throw new Error("Invalid rotation mode or auto_rotation contract.");
   }
   const daily = isObject(rotation.daily) ? rotation.daily : {};
@@ -462,14 +550,8 @@ export function normalizeRotationResult({
       }
     }
   }
-  const rotationMode = normalizedRotationMode(rotation.rotation_mode, autoRotation);
-  const rawProfile = isRotationProfile(rotation.profile)
-    ? rotation.profile
-    : isRotationProfile(rotation.rotation)
-      ? rotation.rotation
-      : isObject(profile) && isRotationProfile(profile.rotation_profile)
-        ? profile.rotation_profile
-        : fallbackProfile;
+  const rotationMode = normalizedRotationMode(rotation.rotation_mode ?? topLevelMode, autoRotation);
+  const rawProfile = resolveRawRotationProfile(rotation, profile) ?? fallbackProfile;
   // auto_rotation 模式下绝不对外暴露或折叠成定时 main_backup_24_24 或 generic_main_backup。
   const rotationProfile: RotationProfile = rotationMode === "auto_rotation"
     ? "auto"

@@ -7,8 +7,8 @@ import type {
   MoodSimulateResponse,
 } from "@riic/contracts/solver-http";
 import { isValidMaaOperatorEntry } from "@riic/arknights-domain/maa-safety";
-import { ROTATION_TOPOLOGY_SHIFTS, rotationDurations, rotationShiftCount } from "@riic/arknights-domain/rotation-settings";
-import { isValidRotationAutoContract } from "@riic/arknights-domain/rotation-result";
+import { ROTATION_TOPOLOGY_SHIFTS, rotationShiftCount } from "@riic/arknights-domain/rotation-settings";
+import { isValidRotationTimingOutput } from "@riic/arknights-domain/rotation-result";
 import type { RotationProfile, RotationTiming } from "@riic/arknights-domain/types";
 
 const FACILITY_KINDS = new Set<ContractFacilityKind>([
@@ -77,66 +77,27 @@ const isValidStringArrayRecord = (value: unknown): boolean =>
 const isValidNumberRecord = (value: unknown): boolean =>
   record(value) && Object.values(value).every(finiteNumber);
 
-function isAutoRequested(requested: RotationTiming): boolean {
-  return requested === "auto" || (typeof requested === "object" && requested.topology === "auto");
-}
-
-function shiftHoursMatch(actual: unknown, expected: readonly number[]): boolean {
-  if (!Array.isArray(actual) || actual.length !== expected.length) return false;
-  return expected.every((hour, index) => {
-    const candidate = actual[index];
-    return typeof candidate === "number" && Number.isFinite(candidate) && Math.abs(candidate - hour) <= 1e-6;
-  });
-}
-
 /** Reject partial successful responses before accepting an engine as the winner. */
 export function assertCompleteSolverOutput(payload: {
   profile: Record<string,unknown>; rotation: Record<string,unknown>; maa: Record<string,unknown>; rotation_mode?: unknown;
 }, requested: RotationTiming): void {
   // 自定义时长与自动轮换各自按契约语义校验，不将 auto 误判为定时 main_backup_24_24。
-  const autoRequested = isAutoRequested(requested);
   const custom = typeof requested === "string" ? null : requested;
   const count = custom
     ? (custom.topology === "auto" ? custom.shift_hours.length : ROTATION_TOPOLOGY_SHIFTS[custom.topology])
     : rotationShiftCount(requested as RotationProfile);
-  const expectedProfile = custom || autoRequested ? null : (requested as RotationProfile);
-  const namedDurations = custom ? null : rotationDurations(requested as RotationProfile);
-  const expectedShiftHours = custom
-    ? custom.shift_hours
-    : namedDurations && namedDurations.length > 0
-      ? namedDurations
-      : null;
   const {maa,rotation}=payload;
   if (payload.profile.schema_version!==4 || !Array.isArray(payload.profile.domains) || payload.profile.domains.length===0
     || !record(payload.profile.summary) || typeof payload.profile.summary.owned!=="number" || payload.profile.summary.owned<=0) {
     throw new Error("Solver returned an incomplete account profile.");
   }
-  const modeValid = isValidRotationAutoContract({
+  if (!isValidRotationTimingOutput({
     rotation,
+    requested,
+    profile: payload.profile,
     topLevelMode: payload.rotation_mode,
-    expectedMode: autoRequested ? "auto_rotation" : "timed",
-  });
-  if (!modeValid
-    || (expectedProfile !== null && rotation.profile !== expectedProfile)
-    || !Array.isArray(rotation.shifts) || rotation.shifts.length!==count || !rotation.shifts.every(record)) {
+  })) {
     throw new Error("Solver returned an incomplete or mismatched rotation.");
-  }
-  const shiftDurations = rotation.shifts.map((shift) => shift.duration_hours);
-  if (!shiftDurations.every(positiveNumber)) {
-    throw new Error("Solver returned an incomplete or mismatched rotation.");
-  }
-  if (expectedShiftHours) {
-    if (rotation.auto_rotation !== undefined && rotation.auto_rotation !== null) {
-      const autoTiming = record(rotation.auto_rotation) && record(rotation.auto_rotation.timing)
-        ? rotation.auto_rotation.timing.shift_hours
-        : undefined;
-      if (!shiftHoursMatch(autoTiming, expectedShiftHours)) {
-        throw new Error("Solver returned an incomplete or mismatched rotation.");
-      }
-    }
-    if (!shiftHoursMatch(shiftDurations, expectedShiftHours)) {
-      throw new Error("Solver returned an incomplete or mismatched rotation.");
-    }
   }
   if (typeof maa.title!=="string" || !maa.title.trim() || typeof maa.description!=="string"
     || (typeof maa.planTimes!=="string" && typeof maa.planTimes!=="number")

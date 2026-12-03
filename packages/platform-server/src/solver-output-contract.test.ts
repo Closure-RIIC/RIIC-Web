@@ -689,6 +689,11 @@ test("assertValidManualEvaluateResponse, assertValidMoodSimulateResponse, and as
     { control: [{ operators: "阿米娅" }] },
     { recycle: [{ operators: "阿米娅" }] },
     { control: [{ operators: [123] }] },
+    { control: [{ operators: [{ skill: 1 }] }] },
+    { control: [{ operators: [{ name: "  ", skill: 1 }] }] },
+    { control: [{ operators: [{ name: "泡普卡", skill: -1 }] }] },
+    { control: [{ operators: [{ name: "泡普卡", skill: 1.5 }] }] },
+    { control: [{ operators: [{ name: "泡普卡", skill: 256 }] }] },
     { training: [{ operatorsA: "阿米娅" }] },
     { training: [{ operators: "阿米娅" }] },
   ]) {
@@ -717,6 +722,27 @@ test("assertValidManualEvaluateResponse, assertValidMoodSimulateResponse, and as
           "main_backup_24_24",
         ),
       /invalid MAA rooms/,
+    );
+  }
+
+  for (const badSlot of [
+    { skill: 1 },
+    { name: "" },
+    { name: "泡普卡", skill: -1 },
+    { name: "泡普卡", skill: 1.5 },
+    { name: "泡普卡", skill: 256 },
+  ]) {
+    assert.throws(
+      () =>
+        assertValidManualEvaluateResponse({
+          ...validManualBase,
+          rooms_by_shift: [[{ ...validManualBase.rooms_by_shift[0]![0]!, facility: "trade_post" }]],
+          maa_plan: {
+            title: "manual",
+            plans: [{ name: "B1", rooms: { trading: [{ operators: [badSlot] }] } }],
+          },
+        }),
+      /maa_plan is incomplete/,
     );
   }
 });

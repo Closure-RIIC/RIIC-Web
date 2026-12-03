@@ -219,6 +219,20 @@ async function storeSavedPlan(
     const normalized = calculationContext
       ? normalizePersistedPlanData(result, calculationContext.rotationProfile)
       : null;
+    const storedReprojected = calculationContext
+      ? sanitizePublicPlanOutput(ownedPlan.publicResult, { rotationKey: calculationContext.rotationProfile })
+      : null;
+    const storedReprojectedPersisted = storedReprojected && calculationContext
+      ? normalizePersistedPlanData(storedReprojected, calculationContext.rotationProfile)
+      : null;
+    const resultMatchesStored = Boolean(
+      storedResult
+      && normalized
+      && (
+        publicPlanSha256(normalized) === publicPlanSha256(storedResult)
+        || (storedReprojectedPersisted && publicPlanSha256(normalized) === publicPlanSha256(storedReprojectedPersisted))
+      ),
+    );
     const activeBinding = activeOperboxBinding(
       userId,
       operbox,
@@ -227,9 +241,7 @@ async function storeSavedPlan(
     );
     if (
       !calculationContext
-      || !storedResult
-      || !normalized
-      || publicPlanSha256(normalized) !== publicPlanSha256(storedResult)
+      || !resultMatchesStored
       || !activeBinding
     ) {
       return invalidSavedPlanBinding("排班结果与已保存的计算记录不一致，请重新求解后再同步。");
@@ -538,7 +550,9 @@ async function putValidatedWorkspace(userId: string, value: ValidatedWorkspace &
       revision,
       state: value.state,
       operbox: value.operbox,
-      result: value.result,
+      result: value.result
+        ? sanitizePublicPlanOutput(value.result, { rotationKey: value.state.rotationProfile })
+        : null,
       updatedAt: now.toISOString(),
       syncedAt: now.toISOString(),
       revisions: revisions.map((item) => ({ ...item, createdAt: item.createdAt.toISOString(), expiresAt: item.expiresAt.toISOString() })),
@@ -619,7 +633,9 @@ export async function getWorkspace(userId: string): Promise<CloudWorkspaceData> 
     result: attachment
       && workspaceMatchesSavedPlanContext(state, attachment.calculationContext, operbox)
       && attachmentBinding
-      ? attachment.result
+      ? sanitizePublicPlanOutput(attachment.result, {
+        rotationKey: attachment.calculationContext.rotationProfile,
+      })
       : null,
     updatedAt: current.updatedAt.toISOString(),
     syncedAt: syncedAt.toISOString(),
@@ -661,10 +677,9 @@ export async function putWorkspace(userId: string, body: unknown): Promise<Cloud
 
 function toSavedPlanData(row: typeof savedPlan.$inferSelect, boxMatchesWorkspace: boolean): SavedPlanData | null {
   const calculationContext = validateSavedPlanCalculationContext(row.calculationContext);
-  const result = normalizePersistedPlanData(
-    row.publicResult,
-    calculationContext?.rotationProfile ?? "abc_12_6_6",
-  );
+  const result = sanitizePublicPlanOutput(row.publicResult, {
+    rotationKey: calculationContext?.rotationProfile,
+  });
   if (!result) return null;
   return {
     id: row.id,

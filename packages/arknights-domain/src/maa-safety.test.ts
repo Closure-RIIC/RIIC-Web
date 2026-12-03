@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { hasValidMaaShape, prepareMaaForExport, sanitizeMaaJson } from "./maa-safety.ts";
+import { hasValidMaaShape, isValidMaaOperatorEntry, prepareMaaForExport, sanitizeMaaJson } from "./maa-safety.ts";
 import type { MaaJson } from "./types.ts";
 
 test("MAA export fixes every action to pre without changing source data", () => {
@@ -162,4 +162,49 @@ test("hasValidMaaShape rejects empty plans and malformed operators while preserv
   } as unknown as MaaJson;
   assert.equal(hasValidMaaShape(legacyTraining), true);
   assert.equal("training" in sanitizeMaaJson(legacyTraining).plans[0]!.rooms, false);
+
+  // 契约对齐：拒绝无名/空名详细槽位、越界或非整数 skill、缺名班次，以及 requireNonEmptyRooms 下的空 rooms:{}
+  for (const badEntry of [
+    { skill: 1 },
+    { name: "" },
+    { name: "   " },
+    { name: "泡普卡", skill: -1 },
+    { name: "泡普卡", skill: 1.5 },
+    { name: "泡普卡", skill: 256 },
+    { name: "泡普卡", skill: Number.NaN },
+  ]) {
+    assert.equal(isValidMaaOperatorEntry(badEntry), false);
+    assert.equal(hasValidMaaShape({
+      title: "排班",
+      plans: [{ name: "B1", rooms: { trading: [{ operators: [badEntry] }] } }],
+    }), false);
+  }
+  for (const goodEntry of [
+    "阿米娅",
+    null,
+    { name: "泡普卡" },
+    { name: "泡普卡", skill: null },
+    { name: "泡普卡", skill: 0 },
+    { name: "泡普卡", skill: 255 },
+  ]) {
+    assert.equal(isValidMaaOperatorEntry(goodEntry), true);
+  }
+  for (const badPlanName of [undefined, "", "   ", 123]) {
+    assert.equal(hasValidMaaShape({
+      title: "排班",
+      plans: [{ ...(badPlanName !== undefined ? { name: badPlanName } : {}), rooms: { control: [{ operators: ["阿米娅"] }] } }],
+    }), false);
+  }
+  assert.equal(hasValidMaaShape({
+    title: "排班",
+    plans: [{ name: "B1", rooms: {} }],
+  }, { requireNonEmptyRooms: true }), false);
+  assert.equal(hasValidMaaShape({
+    title: "排班",
+    plans: [{ name: "B1", rooms: { unknown_room: [] } }],
+  }, { requireNonEmptyRooms: true }), false);
+  assert.equal(hasValidMaaShape({
+    title: "排班",
+    plans: [{ name: "B1", rooms: { control: [{ operators: [] }] } }],
+  }, { requireNonEmptyRooms: true }), true);
 });
