@@ -1,15 +1,13 @@
 import assert from "node:assert/strict";
 import { Buffer } from "node:buffer";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdtemp, mkdir, readFile, rm, stat, unlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import process from "node:process";
-import { URL } from "node:url";
 
-import { build } from "esbuild";
 import sharp from "sharp";
 
 import {
@@ -25,7 +23,6 @@ import {
   supplementalSkillTags,
 } from "./arkntools-assets-lib.mjs";
 import { detectManagedChanges, hasManagedContentChange } from "./arkntools-sync-changes.mjs";
-import { GITLAB_TOOLBOX } from "./arkntools-upstream.mjs";
 
 const SOURCE_SHA = "0123456789abcdef0123456789abcdef01234567";
 const PORTRAITS_SHA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -110,56 +107,6 @@ test("missing primary portraits use pinned toolbox assets, while corrupt primary
   await assert.rejects(checkGeneratedAssets(options.outputRoot), /备用头像来源包含未知干员/);
   await writeFile(primary, "corrupt PNG");
   await assert.rejects(generateAssets(options), /PNG|image format/);
-});
-
-test("records the selected toolbox for generated data and fallback portraits", async (t) => {
-  const root = await makeTemp(t);
-  const source = path.join(root, "source");
-  await createSource(source);
-  await unlink(path.join(source, "portraits/avatar/char_001_alpha.png"));
-  await mkdir(path.join(source, "assets/img/avatar"), { recursive: true });
-  await png(path.join(source, "assets/img/avatar/001_alpha.png"), 180, 180, { r: 30, g: 50, b: 70, alpha: 1 });
-  const outputRoot = path.join(root, "output");
-  const options = { sourceRoot: source, sourceSha: SOURCE_SHA, sourceRepository: GITLAB_TOOLBOX, portraitsRoot: path.join(source, "portraits"), portraitsSha: PORTRAITS_SHA, outputRoot };
-  const { manifest } = await generateAssets(options);
-  assert.equal(manifest.source.repository, GITLAB_TOOLBOX);
-  assert.equal(manifest.portraitsFallback.repository, GITLAB_TOOLBOX);
-  await checkGeneratedAssets(outputRoot);
-  const manifestPath = path.join(outputRoot, "packages/arknights-domain/src/generated/arkntools/source.json");
-  manifest.portraitsFallback.repository = ARKNTOOLS_REPOSITORY;
-  await writeFile(manifestPath, JSON.stringify(manifest));
-  await assert.rejects(checkGeneratedAssets(outputRoot), /备用头像来源清单无效/);
-  await assert.rejects(generateAssets({ ...options, sourceRepository: "https://example.test/repo" }), /来源仓库无效/);
-});
-
-test("CLI verifies the checkout revision and origin before writing", async (t) => {
-  const root = await makeTemp(t);
-  const source = path.join(root, "source");
-  const output = path.join(root, "output");
-  await createSource(source);
-  await mkdir(output);
-  const git = (...args) => execFileSync("git", args, { cwd: source, encoding: "utf8", stdio: "pipe" }).trim();
-  git("init", "--quiet");
-  git("add", ".");
-  git("-c", "user.name=Resource test", "-c", "user.email=resource@example.test", "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "fixture");
-  const sha = git("rev-parse", "HEAD");
-  git("remote", "add", "origin", GITLAB_TOOLBOX);
-  const buildingData = path.join(root, "building.json");
-  await writeFile(buildingData, "null");
-  const cli = path.join(import.meta.dirname, "sync-arkntools-assets.mjs");
-  const run = (revision, repository = GITLAB_TOOLBOX) => spawnSync(process.execPath, [cli, "--source", source, "--source-sha", revision, "--source-repository", repository, "--portraits-source", path.join(source, "portraits"), "--portraits-source-sha", PORTRAITS_SHA, "--building-data", buildingData], { cwd: output, encoding: "utf8" });
-  for (const [revision, repository, message] of [["b".repeat(40), GITLAB_TOOLBOX, /HEAD 与来源 commit/], [sha, ARKNTOOLS_REPOSITORY, /origin 与来源仓库/], [sha, "https://example.test/repo", /来源仓库无效/]]) {
-    const result = run(revision, repository);
-    assert.notEqual(result.status, 0);
-    assert.match(result.stderr, message);
-    await assert.rejects(readFile(path.join(output, "packages/arknights-domain/src/generated/arkntools/source.json")), { code: "ENOENT" });
-  }
-  for (const origin of [GITLAB_TOOLBOX, `${GITLAB_TOOLBOX}.git`]) {
-    git("remote", "set-url", "origin", origin);
-    const result = run(sha);
-    assert.equal(result.status, 0, result.stderr);
-    assert.equal((await checkGeneratedAssets(output)).source.repository, GITLAB_TOOLBOX);
-  }
 });
 
 async function makeTemp(t) {
@@ -288,146 +235,9 @@ async function createSource(root, operatorIds = ["001_alpha", "002_beta"]) {
   ]);
 }
 
-test("new upstream operator reaches frontend consumers and remains pending for mood coverage", async (t) => {
-  const root = await makeTemp(t);
-  const source = path.join(root, "source");
-  const outputRoot = path.join(root, "output");
-  await createSource(source);
-  const options = { sourceRoot: source, sourceSha: SOURCE_SHA, portraitsRoot: path.join(source, "portraits"), portraitsSha: PORTRAITS_SHA, outputRoot };
-  await generateAssets(options);
-
-  const updateJson = async (relative, update) => {
-    const file = path.join(source, relative);
-    const value = JSON.parse(await readFile(file, "utf8"));
-    update(value);
-    await writeFile(file, JSON.stringify(value));
-  };
-  await updateJson("assets/data/character.json", (data) => { data["999_synthetic"] = { star: 6, profession: 1, position: 10 }; });
-  await updateJson("assets/locales/cn/character.json", (data) => { data["999_synthetic"] = "合成新干员"; });
-  // The new identity and effect are synthetic; the unlock comes from Amiya's Violin Solo.
-  const liveCatalog = JSON.parse(await readFile(new URL("../packages/arknights-domain/src/generated/arkntools/operator-catalog.json", import.meta.url), "utf8"));
-  const { elite, level } = liveCatalog.find(op => op.id === "char_002_amiya").buildingSkills.find(ref => ref.id === "dorm_rec_all_010");
-  const groupText = "进驻宿舍时，该宿舍内所有干员的心情每小时恢复<@cc.vup>+0.15</>（同种效果取最高）";
-  const specialText = "进驻时，产生无法识别的心情效果。";
-  const gamePath = path.join(source, "building_data.json");
-  await writeFile(gamePath, JSON.stringify({
-    chars:{char_999_synthetic:{buffChar:[{buffData:[
-      {buffId:"dorm_new[000]",cond:{phase:"PHASE_0",level:1}},
-      {buffId:"synthetic_mood[001]",cond:{phase:`PHASE_${elite}`,level}},
-    ]}]}},
-    buffs:{"dorm_new[000]":{description:groupText,roomType:"DORMITORY"},"synthetic_mood[001]":{description:specialText,roomType:"DORMITORY"}},
-  }));
-  await updateJson("assets/data/building.json", (data) => {
-    data.char["999_synthetic"] = [{ id: "synthetic_mood_001", unlock: `${elite}_${level}` },{id:"dorm_new_000",unlock:"0_1"}];
-    data.buff.data.dorm_new_000 = {icon:"icon_shared",desc:"desc_group"};
-    data.buff.info.desc_group = {building:"DORMITORY",num:{},is:{}};
-    data.buff.data.synthetic_mood_001 = { icon: "icon_synthetic", desc: "desc_synthetic" };
-    data.buff.info.desc_synthetic = { building: "DORMITORY", num: {}, is: {} };
-  });
-  await updateJson("assets/locales/cn/building.json", (data) => {
-    data.buff.name.synthetic_mood_001 = "合成未知技能";
-    data.buff.description.desc_synthetic = specialText;
-    data.buff.name.dorm_new_000 = "合成宿舍恢复";
-    data.buff.description.desc_group = groupText;
-  });
-  await png(path.join(source, "portraits/avatar/char_999_synthetic.png"), 180, 180, { r: 90, g: 120, b: 150, alpha: 1 });
-  await png(path.join(source, "assets/img/building_skill/icon_synthetic.png"), 36, 36, { r: 70, g: 80, b: 90, alpha: 1 });
-  await generateAssets({...options, buildingDataPath:gamePath});
-  await checkGeneratedAssets(outputRoot);
-
-  // Bundle the real consumer modules while redirecting only their generated JSON imports
-  // to this test's output. No application catalog or persistent file is changed.
-  const projectRoot = path.resolve(import.meta.dirname, "..");
-  const generatedRoot = path.join(outputRoot, "packages/arknights-domain/src/generated/arkntools");
-  const result = await build({
-    stdin: {
-      contents: 'export * from "./apps/arknights/src/operatorPortraits.ts"; export * from "./apps/arknights/src/schedule-poster-operators.ts";',
-      resolveDir: projectRoot,
-      sourcefile: "fixture-entry.ts",
-    },
-    bundle: true, platform: "node", format: "esm", write: false,
-    plugins: [{ name: "generated-fixture", setup(plugin) {
-      plugin.onResolve({ filter: /^@riic\/arknights-domain\/generated\/arkntools\// }, (args) => ({ path: path.join(generatedRoot, path.basename(args.path)) }));
-    } }],
-  });
-  const consumer = await import(`data:text/javascript;base64,${Buffer.from(result.outputFiles[0].contents).toString("base64")}`);
-  const selected = consumer.OPERATOR_CATALOG.find(({ id }) => id === "char_999_synthetic");
-  assert.equal(selected?.name, "合成新干员");
-  const portrait = await contentPortraitPath(outputRoot, "999_synthetic");
-  assert.equal(selected.portrait, portrait);
-  const presentation = consumer.operatorPresentationFor({ name: selected.name, id: selected.id, skill: 1 });
-  assert.equal(presentation.portrait, portrait);
-  assert.equal(presentation.buildingSkill?.name, "合成未知技能");
-  assert.equal(presentation.buildingSkill?.id, "synthetic_mood_001");
-  assert.deepEqual([presentation.buildingSkill.elite, presentation.buildingSkill.level], [elite, level]);
-  assert.equal(consumer.operatorBuildingSkillList(selected.name)[0].name, "合成未知技能");
-  assert.equal(consumer.defaultPosterOperator(selected.name)?.id, selected.id);
-  assert.equal(consumer.operatorPresentationFor({ name: selected.name }).portrait, portrait);
-
-  // Execute the actual worker in a private module scope, with its manifest
-  // resolved to the same generated fixture used by the frontend consumers.
-  const workerBundle = await build({
-    entryPoints: [path.join(projectRoot, "apps/arknights/src/mood-simulation/worker.ts")],
-    bundle: true, platform: "node", format: "esm", write: false,
-    banner: { js: "const messages = []; const self = { postMessage: message => messages.push(message) };" },
-    footer: { js: "export { self, messages };" },
-    plugins: [{ name: "worker-generated-fixture", setup(plugin) {
-      plugin.onResolve({ filter: /^@riic\/arknights-domain\/generated\/arkntools\// }, (args) => ({ path: path.join(generatedRoot, path.basename(args.path)) }));
-    } }],
-  });
-  const worker = await import(`data:text/javascript;base64,${Buffer.from(workerBundle.outputFiles[0].contents).toString("base64")}`);
-  const input = {
-    layout: { rooms: [{ id: "factory", kind: "factory", level: 3 },{id:"dorm",kind:"dormitory",level:1}], scenario: {} },
-    operbox: [{ id: selected.id, name: selected.name, own: true, rarity: 6, elite, level, potential: 1 }],
-    draft: { shifts: [{ durationHours: 24, fiammettaTarget: null, droneTargetRoomId: null, rooms: { factory: { operators: [] } } }] },
-    settings: { version: 1, cycles: 1, idleEnabled: false, fiammetta: {}, idle: {} },
-    fiammettaEnabled: false,
-  };
-  const send = (id) => {
-    worker.self.onmessage({ data: { id, type: "simulate", input: globalThis.structuredClone(input) } });
-    const response = worker.messages.shift();
-    assert.equal(response?.id, id);
-    assert.equal(worker.messages.length, 0);
-    return response;
-  };
-  const poolOnly = send(1);
-  assert.equal(poolOnly.type, "result", poolOnly.message);
-  assert.ok(poolOnly.result.names.includes(selected.name));
-  input.draft.shifts[0].rooms.factory.operators = [selected.name];
-  input.draft.shifts[0].durationHours = 12;
-  input.draft.shifts.push({...input.draft.shifts[0],rooms:{dorm:{operators:[selected.name]}}});
-  Object.assign(input.operbox[0], { elite: 1, level: 80 });
-  const locked = send(2);
-  assert.equal(locked.type, "result", locked.message);
-  assert.deepEqual(locked.result.segments[0].rooms.factory, [selected.name]);
-  worker.self.onmessage({data:{id:20,type:"detail",name:selected.name,time:13}});
-  const detail = worker.messages.shift();
-  assert.equal(detail.type,"detail");
-  assert.equal(detail.rate.recover,2.15); // level-1 dorm base (2) plus the newly compiled clause
-  assert.ok(detail.rate.items.some(i => i.skill === "dorm_new_000#1" && i.value === 0.15 && i.applied));
-  Object.assign(input.operbox[0], { elite: 2, level: 1 });
-  const unlocked = send(3);
-  assert.equal(unlocked.type, "error");
-  assert.deepEqual(unlocked.pendingMoodSkills, [{ name: selected.name, skillId: "synthetic_mood_001", skillName: "合成未知技能" }]);
-
-  const coverage = JSON.parse(await readFile(path.join(generatedRoot, "mood-coverage.json"), "utf8"));
-  assert.deepEqual(Object.keys(coverage).sort(), ["generated", "names", "pending", "sourceSlots"]);
-  assert.ok(Array.isArray(coverage.names));
-  assert.ok(coverage.names.includes(selected.name));
-  assert.ok(Array.isArray(coverage.pending));
-  assert.deepEqual(coverage.generated.map(({skillId,slot,kind,value})=>[skillId,slot,kind,value]),
-    [["dorm_new_000",1,"dorm_group","0.15"],["synthetic_mood_001",1,"pending",null]]);
-  const pending = coverage.pending.filter((item) => item.operatorId === selected.id && item.skillId === "synthetic_mood_001");
-  assert.equal(pending.length, 1);
-  assert.deepEqual(Object.keys(pending[0]).sort(), ["elite", "level", "name", "operatorId", "reason", "skillId", "skillName"].sort());
-  assert.deepEqual({ ...pending[0], reason: undefined }, { operatorId: selected.id, name: selected.name, skillId: "synthetic_mood_001", skillName: "合成未知技能", elite, level, reason: undefined });
-  assert.ok(typeof pending[0].reason === "string" && pending[0].reason.trim());
-});
-
 test("strips game markup and parses unlock requirements", () => {
   assert.equal(stripGameMarkup("进驻<$cc.test><@cc.kw>制造站</></> &amp; 生效"), "进驻制造站 & 生效");
-  assert.deepEqual(parseUnlock("2_1"), { elite: 2, level: 1 });
-  assert.deepEqual(parseUnlock("0_30"), { elite: 0, level: 30 });
+  assert.deepEqual(parseUnlock("2_30"), { elite: 2, level: 30 });
   assert.throws(() => parseUnlock("3_1"), /非法精英阶段/);
   assert.throws(() => parseUnlock("bad"), /无法解析/);
 });
@@ -737,41 +547,6 @@ test("translation provenance skips commit-only updates but preserves translation
     mutate(altered);
     assert.equal(changed(altered), true);
   }
-});
-
-test("recruitment publication ignores only source revisions and detects pool and tag changes", async (t) => {
-  const file = "apps/arknights/src/generated/recruitment-data.json";
-  const snapshot = { source: { repository: ARKNTOOLS_REPOSITORY, commit: SOURCE_SHA }, server: "cn", tags: [{ id: 5, zh: "辅助干员", en: "Supporter" }], operators: [{ id: "char_001_alpha", tags: [5] }] };
-  const next = globalThis.structuredClone(snapshot);
-  next.source.commit = PORTRAITS_SHA;
-  const changed = (value) => hasManagedContentChange(file, JSON.stringify(snapshot), JSON.stringify(value));
-  assert.equal(changed(next), false);
-  for (const mutate of [
-    (data) => { data.operators.push({ id: "char_002_beta", tags: [5] }); },
-    (data) => { data.operators[0].tags = [5, 9]; },
-    (data) => { data.tags[0].en = "New translation"; },
-    (data) => { data.server = "us"; },
-    (data) => { data.source.repository = "https://example.test/changed-source"; },
-  ]) {
-    const value = globalThis.structuredClone(next);
-    mutate(value);
-    assert.equal(changed(value), true);
-  }
-
-  const root = await makeTemp(t);
-  await mkdir(path.dirname(path.join(root, file)), { recursive: true });
-  await writeFile(path.join(root, file), JSON.stringify(snapshot));
-  const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: "pipe" });
-  git("init", "--quiet");
-  git("add", ".");
-  git("-c", "user.name=Resource test", "-c", "user.email=resource@example.test", "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "baseline");
-  await writeFile(path.join(root, file), JSON.stringify(next));
-  assert.deepEqual((await detectManagedChanges(root)).provenanceOnlyFiles, [file]);
-  assert.equal((await detectManagedChanges(root)).changed, false);
-  next.operators.push({ id: "char_002_beta", tags: [5] });
-  await writeFile(path.join(root, file), JSON.stringify(next));
-  assert.deepEqual((await detectManagedChanges(root)).contentFiles, [file]);
-  assert.equal((await detectManagedChanges(root)).changed, true);
 });
 
 test("publication detects staged, untracked and deleted managed files without modifying the index", async (t) => {

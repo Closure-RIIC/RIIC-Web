@@ -1,10 +1,8 @@
 import { expect, test, type Page } from "@playwright/test";
 import { mockApis } from "./production-readiness.fixture";
 
-async function prepare(page: Page, incompleteFirst = false) {
+async function prepare(page: Page) {
   await mockApis(page);
-  await page.route("**/api/account/data-consent", route => route.fulfill({ json: { success: true, data: { current: false, cloudSyncEnabled: false } } }));
-  await page.route("**/api/billing", route => route.fulfill({ json: { data: { wallet: { totalPoints: 1234 } } } }));
   await page.route("**/api/auth/get-session", (route) => route.fulfill({ json: {
     user: { id: "history-user", name: "博士", email: "history@example.test" },
     session: { expiresAt: "2099-01-01T00:00:00Z" },
@@ -14,10 +12,7 @@ async function prepare(page: Page, incompleteFirst = false) {
     if (route.request().method() === "GET") return route.fulfill({ json: { success: true, data: { enabled: true, provider: "deepseek", model: "test" } } });
     requests.push(route.request().postDataJSON());
     const index = requests.length;
-    const chunks = incompleteFirst && index === 1 ? [
-      { type: "start", messageId: "empty-answer" }, { type: "start-step" }, { type: "finish-step" },
-      { type: "message-metadata", messageMetadata: { answerStatus: "incomplete" } },
-    ] : [
+    const chunks = [
       { type: "start", messageId: `answer-${index}` }, { type: "start-step" },
       { type: "text-start", id: `text-${index}` }, { type: "text-delta", id: `text-${index}`, delta: `已回答第 ${index} 次提问。` },
       { type: "text-end", id: `text-${index}` }, { type: "finish-step" }, { type: "finish", finishReason: "stop" },
@@ -39,69 +34,6 @@ async function storedHistory(page: Page, owner = "history-user") {
     };
   }), owner);
 }
-
-for (const incomplete of [false, true]) {
-  test(`segmented ${incomplete ? "incomplete" : "complete"} answer survives reopening`, async ({ page }) => {
-    await prepare(page);
-    await page.addInitScript(() => {
-      const originalFetch = window.fetch.bind(window);
-      const target = window as typeof window & { emitHistoryStream?: (parts: unknown[], done: boolean) => void };
-      window.fetch = async (input, init) => {
-        if (!String(input).includes("/api/agent/chat") || init?.method !== "POST") return originalFetch(input, init);
-        const encoder = new TextEncoder();
-        const body = new ReadableStream<Uint8Array>({ start(controller) {
-          target.emitHistoryStream = (parts, done) => {
-            for (const part of parts) controller.enqueue(encoder.encode(`data: ${JSON.stringify(part)}\n\n`));
-            if (done) { controller.enqueue(encoder.encode("data: [DONE]\n\n")); controller.close(); }
-          };
-        } });
-        return new Response(body, { headers: { "Content-Type": "text/event-stream", "x-vercel-ai-ui-message-stream": "v1" } });
-      };
-    });
-    await page.goto("/agent");
-    const input = page.getByRole("textbox", { name: "发给可露希尔的消息" });
-    const title = incomplete ? "分段失败" : "分段完成";
-    const notice = page.getByText("回答未完成。", { exact: true });
-    await input.fill(title);
-    await input.press("Enter");
-    await expect.poll(() => page.evaluate(() => typeof (window as typeof window & { emitHistoryStream?: unknown }).emitHistoryStream)).toBe("function");
-    const emit = (parts: unknown[], done = false) => page.evaluate(({ parts, done }) => {
-      (window as typeof window & { emitHistoryStream: (parts: unknown[], done: boolean) => void }).emitHistoryStream(parts, done);
-    }, { parts, done });
-    await emit([{ type: "start", messageId: "segmented-answer" }, { type: "start-step" }, { type: "text-start", id: "text" }, { type: "text-delta", id: "text", delta: "第一段正文。" }]);
-    await expect(page.getByText("第一段正文。", { exact: true })).toBeVisible();
-    await expect(notice).toHaveCount(0);
-    await emit([{ type: "text-delta", id: "text", delta: "第二段正文。" }]);
-    await expect(page.getByText("第一段正文。第二段正文。", { exact: true })).toBeVisible();
-    await emit([{ type: "text-end", id: "text" }, { type: "finish-step" }, ...(incomplete
-      ? [{ type: "message-metadata", messageMetadata: { answerStatus: "incomplete" } }]
-      : [{ type: "finish", finishReason: "stop" }])], true);
-    await expect(notice).toHaveCount(incomplete ? 1 : 0);
-    await expect.poll(async () => (await storedHistory(page)).conversations[0]?.messages.length).toBe(2);
-    await page.reload();
-    await page.locator("[data-agent-history]").getByRole("link", { name: title, exact: true }).click();
-    await expect(page.getByText("第一段正文。第二段正文。", { exact: true })).toBeVisible();
-    await expect(notice).toHaveCount(incomplete ? 1 : 0);
-  });
-}
-
-test("an incomplete answer without text remains visible after reopening and is not sent as context", async ({ page }) => {
-  const requests = await prepare(page, true);
-  await page.goto("/agent");
-  const input = page.getByRole("textbox", { name: "发给可露希尔的消息" });
-  const notice = page.getByText("回答未完成。", { exact: true });
-  await input.fill("空回复回归");
-  await input.press("Enter");
-  await expect(notice).toBeVisible();
-  await expect.poll(async () => (await storedHistory(page)).conversations[0]?.messages.length).toBe(2);
-  await page.reload();
-  await page.locator("[data-agent-history]").getByRole("link", { name: "空回复回归", exact: true }).click();
-  await expect(notice).toBeVisible();
-  await input.fill("新的问题");
-  await input.press("Enter");
-  await expect(page.getByText("已回答第 2 次提问。", { exact: true })).toBeVisible();
-  expect(requests[1].messages.map(message => message.role)).toEqual(["user", "user"]);
-});
 
 for (const width of [1440, 375]) {
   test(`Agent starts fresh after reload, resumes history and keeps five chats at ${width}px`, async ({ page }) => {
@@ -213,10 +145,7 @@ test("Agent histories are isolated by account and storage errors stay visible", 
   await expect(page.locator("[data-agent-history]").getByRole("link")).toHaveCount(0);
   expect((await storedHistory(page)).conversations).toHaveLength(1);
   await page.addInitScript(() => { Object.defineProperty(window, "indexedDB", { get() { throw new DOMException("Blocked", "SecurityError"); } }); });
-  await Promise.all([
-    page.waitForResponse(response => response.url().endsWith("/api/agent/chat") && response.request().method() === "GET"),
-    page.reload(),
-  ]);
-  await expect(input).toBeVisible();
+  await page.reload();
   await expect(page.getByRole("alert").filter({ hasText: "浏览器暂时无法保存对话历史" })).toBeVisible();
+  await expect(input).toBeVisible();
 });

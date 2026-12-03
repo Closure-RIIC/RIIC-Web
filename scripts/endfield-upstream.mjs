@@ -1,4 +1,3 @@
-import assert from "node:assert/strict";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { Buffer } from "node:buffer";
@@ -7,39 +6,30 @@ import path from "node:path";
 import { parseLosslessJson } from "./i18n/lossless-json.mjs";
 
 // Select a reviewed snapshot explicitly. Never mix versions after a failed request.
-const dataSources = {
+export const dataSources = {
+  github: {
+    repository: "https://github.com/rmxlinux/EndfieldData",
+    revision: "8b955ea78c6f04b6e5164b75f63f46b503c5f6f2",
+    tableCfgUrl: "https://raw.githubusercontent.com/rmxlinux/EndfieldData/8b955ea78c6f04b6e5164b75f63f46b503c5f6f2/TableCfg",
+    cacheKey: "8b955ea78c6f04b6e5164b75f63f46b503c5f6f2",
+  },
   akedata: {
     repository: "https://github.com/nagiyume/akedatabase",
-    revision: "1.7.2@12153128-4",
+    revision: "1.6.4@11529267-11",
     manifest: "https://data.akedata.wiki/manifest.json",
-    tableCfgUrl: "https://data.akedata.wiki/public/1.7.2/12153128-4/TableCfg",
-    cacheKey: "akedata/1.7.2-12153128-4",
+    tableCfgUrl: "https://data.akedata.wiki/public/1.6.4/11529267-11/TableCfg",
+    cacheKey: "akedata/1.6.4-11529267-11",
   },
 };
-export const endfieldRepository = "rmxlinux/EndfieldData";
-export const endfieldTables = ["CharacterTable", "CharGrowthTable", "WeaponBasicTable", "ItemTable", "SpaceshipCharSkillTable", "SpaceshipSkillTable", "I18nTextTable_CN", "I18nTextTable_EN", "I18nTextTable_TC"];
-const githubRepository = `https://github.com/${endfieldRepository}`;
+export const dataSource = dataSources.akedata;
 const root = fileURLToPath(new URL("../", import.meta.url));
 
-export function githubEndfieldSource(revision) {
-  assert.match(revision, /^[0-9a-f]{40}$/, "Endfield source must be an immutable Git commit");
-  return { repository: githubRepository, revision, cacheKey: revision,
-    tableCfgUrl: `https://raw.githubusercontent.com/${endfieldRepository}/${revision}/TableCfg` };
-}
-
-export function pinnedEndfieldSource(pin) {
-  if (pin?.repository === githubRepository) return githubEndfieldSource(pin.revision);
-  assert.equal(pin?.repository, dataSources.akedata.repository, "Unknown Endfield data source");
-  assert.equal(pin.revision, dataSources.akedata.revision, "Unreviewed AKEData snapshot");
-  return dataSources.akedata;
-}
-
-export async function loadEndfieldTables(names, { offline = false, source, pin } = {}) {
-  const previous = pin ?? JSON.parse(await readFile(path.join(root, "packages/endfield-data/sources.json"), "utf8")).data;
-  source ??= pinnedEndfieldSource(previous);
+export async function loadEndfieldTables(names, { offline = false, source = dataSource } = {}) {
   const cache = path.join(root, ".tmp/endfield-upstream", source.cacheKey);
   await mkdir(cache, { recursive: true });
-  const expected = previous.repository === source.repository && previous.revision === source.revision ? previous.inputs : {};
+  const previous = JSON.parse(await readFile(path.join(root, "packages/endfield-data/sources.json"), "utf8"));
+  const expected = previous.data.repository === source.repository && previous.data.revision === source.revision
+    ? previous.data.inputs : {};
   const tableData = {}, inputs = {};
   const queue = [...names];
   await Promise.all(Array.from({ length: 3 }, async () => {

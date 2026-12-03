@@ -7740,29 +7740,6 @@
     ]
   },
   {
-    "id": "char_4152_morphs",
-    "name": "莫菲丝",
-    "order": 438,
-    "rarity": 6,
-    "profession": 6,
-    "position": 10,
-    "portrait": "/images/operator-portraits/4152_morphs.webp?v=sha256-890d9a5963fbbeda76950945f76f7360eb661ae20624a6854455ff4235bc56e8",
-    "buildingSkills": [
-      {
-        "index": 1,
-        "id": "trade_ord_spd&limit&bd_001",
-        "elite": 0,
-        "level": 1
-      },
-      {
-        "index": 2,
-        "id": "trade_ord_spd&limit&bd_002",
-        "elite": 2,
-        "level": 1
-      }
-    ]
-  },
-  {
     "id": "char_4155_talr",
     "name": "裁度",
     "order": 349,
@@ -9266,58 +9243,6 @@
       {
         "index": 2,
         "id": "meet_spd_023",
-        "elite": 2,
-        "level": 1
-      }
-    ]
-  },
-  {
-    "id": "char_4240_roland",
-    "name": "罗兰",
-    "order": 439,
-    "rarity": 5,
-    "profession": 2,
-    "position": 10,
-    "portrait": "/images/operator-portraits/4240_roland.webp?v=sha256-356357cf6601010d360da95d3ba16ef297274a4cab4031f964468a2afc344054",
-    "buildingSkills": [
-      {
-        "index": 1,
-        "id": "dorm_rec_all_015",
-        "elite": 0,
-        "level": 1
-      },
-      {
-        "index": 2,
-        "id": "dorm_rec_all_031",
-        "elite": 2,
-        "level": 1
-      },
-      {
-        "index": 3,
-        "id": "meet_spd_notOwned_005",
-        "elite": 2,
-        "level": 1
-      }
-    ]
-  },
-  {
-    "id": "char_4241_renatu",
-    "name": "初旬",
-    "order": 440,
-    "rarity": 5,
-    "profession": 4,
-    "position": 10,
-    "portrait": "/images/operator-portraits/4241_renatu.webp?v=sha256-e50483606ef1089bf85e28dda90eccd9a17140e59a9e8adf920b0c1608e4eb43",
-    "buildingSkills": [
-      {
-        "index": 1,
-        "id": "hire_spd_cost_240",
-        "elite": 0,
-        "level": 1
-      },
-      {
-        "index": 2,
-        "id": "hire_spd_cost_250",
         "elite": 2,
         "level": 1
       }

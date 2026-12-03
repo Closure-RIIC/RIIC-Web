@@ -116,8 +116,6 @@ test("managed operator updates select resource publication with build and deploy
     ["apps/arknights/src/generated/mastery-data.json", "apps/arknights/public/images/building-skills/bskill_recycle_spd&cost1.png", "docs/data.md"],
     ["apps/arknights/public/images/products/gold.webp"],
     ["packages/arknights-domain/src/generated/gacha-up.json"],
-    ["apps/arknights/src/generated/recruitment-data.json"],
-    ["packages/arknights-domain/src/generated/arkntools/operator-catalog.json", "packages/arknights-domain/src/generated/arkntools/mood-coverage.json"],
     ["packages/arknights-domain/src/generated/gacha-up.json", "packages/arknights-domain/src/generated/arkntools/operator-catalog.json"],
     [".\\packages\\arknights-domain\\src\\generated\\arkntools\\operator-rarities.json"],
   ]) {
@@ -149,7 +147,6 @@ test("data mixed with UI, logic, dependencies, generator changes or unrecognized
 });
 
 test("manual data mode rejects non-data and empty diffs before emitting gate outputs", async (context) => {
-  assert.equal(classifyChanges(["packages/arknights-domain/src/generated/arkntools/mood-coverage.json", "apps/arknights/src/mood-simulation/coverage-baseline.json"]).scope, "full");
   const root = await mkdtemp(join(tmpdir(), "arkinfra-data-scope-"));
   context.after(() => rm(root, { recursive: true, force: true }));
   const input = join(root, "paths.zlist");

@@ -3,12 +3,6 @@ import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { posterDataOnly, readPosterFile, type SchedulePosterDocument } from "../schedule-poster-document.ts";
 
-const SITE_POSTER_ENTRY_LIMIT = 300_000;
-
-export function assertPosterStorageCapacity(entryCount: number): void {
-  if (entryCount >= SITE_POSTER_ENTRY_LIMIT) throw new Error("本地作业库已满，请使用文件分享。");
-}
-
 // Nitro releases run from .output. Keep shared snapshots outside a replaceable
 // release directory; without an explicit path, preserve the local prototype.
 const directory = () => {
@@ -28,7 +22,7 @@ const directory = () => {
 export async function savePosterSnapshot(doc: SchedulePosterDocument): Promise<string> {
   const content = JSON.stringify(posterDataOnly(doc));
   await mkdir(directory(), { recursive: true });
-  assertPosterStorageCapacity((await readdir(directory())).length);
+  if ((await readdir(directory())).length >= 1000) throw new Error("本地作业库已满，请使用文件分享。");
   const code = randomBytes(6).toString("hex");
   await writeFile(path.join(directory(), `${code}.json`), content, { flag: "wx", mode: 0o600 });
   return code;

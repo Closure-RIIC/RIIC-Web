@@ -5,9 +5,7 @@ import { streamText, stepCountIs, tool } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
 import { z } from "zod";
 import type { LanguageModelV4StreamPart } from "@ai-sdk/provider";
-import { createContinuableAgentAnswerBoundary, withAgentAnswerBoundary } from "./answer-boundary.ts";
-import { compileFilterPolicy, createFilteredTextBuffer } from "./filter-policy.ts";
-import { createGatewayAnswerStream } from "./gateway-answer-stream.ts";
+import { withAgentAnswerBoundary } from "./answer-boundary.ts";
 import { prepareAgentHistory } from "./message-history.ts";
 import { parseResourcePolicy } from "./resource-policy.ts";
 registerHooks({ resolve(specifier, context, next) { return specifier === "server-only" ? { shortCircuit: true, url: "data:text/javascript,export{}" } : next(specifier, context); } });
@@ -22,18 +20,6 @@ async function collect<T>(stream: ReadableStream<T>) {
   const parts: T[] = []; const reader = stream.getReader();
   while (true) { const { done, value } = await reader.read(); if (done) return parts; parts.push(value); }
 }
-
-test("inline thinking stays out of streamed answers even when tags are split", async () => {
-  for (const [input, expected] of [
-    ["<think>隐藏内容</think>正文。<THINK>更多隐藏内容</THINK>结束。", "正文。结束。"],
-    ["正文。<think>未完的思考", "正文。"],
-    ["正文字面比较 1 < 2。", "正文字面比较 1 < 2。"],
-  ]) {
-    const model = new MockLanguageModelV4({ doStream: async () => ({ stream: stream([...text(input), finish()]) }) });
-    const parts = await collect((await withAgentAnswerBoundary(model).doStream({ prompt: [] })).stream);
-    assert.equal(parts.filter(part => part.type === "text-delta").map(part => part.delta).join(""), expected);
-  }
-});
 
 test("the SDK delivers each text delta before the provider ends the answer", { timeout: 5_000 }, async t => {
   let source!: ReadableStreamDefaultController<LanguageModelV4StreamPart>;
@@ -172,15 +158,13 @@ test("starting a tool closes streamed text and discards an unresolved protocol p
   assert.equal(parts.some(part => part.type === "error"), false);
 });
 
-test("delivery failures prevent text from being sent", async () => {
+test("delivery failures prevent text from being sent and answer length stays bounded", async () => {
   const model = new MockLanguageModelV4({ doStream: async () => ({ stream: stream(text("正文")) }) });
   const result = await withAgentAnswerBoundary(model, async () => { throw new Error("delivery failed"); }).doStream({ prompt: [] });
   const parts: LanguageModelV4StreamPart[] = [];
   await assert.rejects(async () => { for await (const part of result.stream) parts.push(part); }, /delivery failed/);
   assert.equal(parts.some(part => part.type === "text-delta"), false);
-});
 
-test("the legacy wrapper retains the original answer limit", async () => {
   const long = new MockLanguageModelV4({ doStream: async () => ({ stream: stream([
     { type: "text-start", id: "text" }, { type: "text-delta", id: "text", delta: "a".repeat(64_000) },
     { type: "text-delta", id: "text", delta: "overflow" }, { type: "text-end", id: "text" }, finish(),
@@ -188,81 +172,6 @@ test("the legacy wrapper retains the original answer limit", async () => {
   const bounded = await collect((await withAgentAnswerBoundary(long).doStream({ prompt: [] })).stream);
   assert.equal(bounded.filter(part => part.type === "text-delta").map(part => part.delta).join("").length, 64_000);
   assert.equal(bounded.filter(part => part.type === "error").length, 1);
-});
-
-test("a 65,520-unit gateway answer survives both filters and uses one call, even as one delta", async () => {
-  const answer = "XYZ\u{1F388}".repeat(13_104);
-  assert.equal(answer.length, 65_520);
-  const filter = compileFilterPolicy({ rules: [{ id: "split", text: "secret", kind: "word", enabled: true }], allow: [] });
-  for (const size of [1_021, answer.length]) {
-    const calls: (number | undefined)[] = [];
-    const outcomes: string[] = [];
-    const upstream = createFilteredTextBuffer(filter, () => assert.fail("unexpected provider hit"));
-    const model = new MockLanguageModelV4({ doStream: async params => {
-      calls.push(params.maxOutputTokens);
-      const deltas: LanguageModelV4StreamPart[] = [];
-      for (let i = 0; i < answer.length; i += size) deltas.push({ type: "text-delta", id: "text", delta: answer.slice(i, i + size) });
-      const chunks = stream([{ type: "text-start", id: "text" }, ...deltas, { type: "text-end", id: "text" }, finish()]);
-      // Apply the same buffer as gateway-runtime, without invoking accounting or a real gateway.
-      return { stream: chunks.pipeThrough(new TransformStream<LanguageModelV4StreamPart, LanguageModelV4StreamPart>({
-        transform(part, output) {
-          if (part.type === "text-delta" || part.type === "text-end") {
-            const delta = part.type === "text-delta" ? upstream.push(part.delta) : upstream.push("", true);
-            if (delta) output.enqueue({ type: "text-delta", id: part.id, delta });
-            if (part.type === "text-delta") return;
-          }
-          output.enqueue(part);
-        },
-      })) };
-    } });
-    const parts = await collect(createGatewayAnswerStream({
-      model, signal: new AbortController().signal, system: "Answer normally.",
-      messages: [{ role: "user", content: "test" }], tools: {}, replyModel: () => ({}),
-      finalize: async state => { outcomes.push(state); },
-      outputFilter: { policy: filter, record: async () => assert.fail("unexpected UI hit") },
-    }));
-    assert.deepEqual(calls, [20_480]);
-    assert.deepEqual(outcomes, ["completed"]);
-    assert.equal(parts.filter(part => part.type === "text-delta").map(part => part.delta).join(""), answer);
-    assert.equal(parts.filter(part => part.type === "finish").length, 1);
-    assert.ok(!parts.some(part => part.type === "error"));
-  }
-});
-
-test("oversized unresolved gateway protocol tails are rejected rather than flushed or continued", async () => {
-  const model = new MockLanguageModelV4({ doStream: async () => ({ stream: stream([
-    { type: "text-start", id: "text" }, { type: "text-delta", id: "text", delta: 'Safe. "type"' },
-    { type: "text-delta", id: "text", delta: " ".repeat(2_048) },
-    { type: "text-delta", id: "text", delta: " ".repeat(2_048) },
-    { type: "text-delta", id: "text", delta: ': "tool-hidden"' }, finish("length"),
-  ]) }) });
-  const boundary = createContinuableAgentAnswerBoundary(model);
-  const parts = await collect((await boundary.model.doStream({ prompt: [] })).stream);
-  assert.equal(parts.filter(part => part.type === "text-delta").map(part => part.delta).join(""), "Safe. ");
-  assert.match(String(parts.find(part => part.type === "error")?.error), /protocol tail limit/);
-  assert.equal(parts.find(part => part.type === "finish")?.finishReason.unified, "error");
-  assert.equal(boundary.continueFromTail(), "");
-});
-
-test("fault limits cancel a gateway source flooding hidden text or empty parts", { timeout: 10_000 }, async () => {
-  for (const flood of ["x".repeat(65_536), ""]) {
-    let markCancelled!: () => void;
-    const cancelled = new Promise<void>(resolve => { markCancelled = resolve; });
-    let pulled = 0;
-    const model = new MockLanguageModelV4({ doStream: async () => ({ stream: new ReadableStream<LanguageModelV4StreamPart>({
-      pull(output) {
-        if (pulled++ === 0) output.enqueue({ type: "text-start", id: "text" });
-        else output.enqueue({ type: "text-delta", id: "text", delta: pulled === 2 ? "Safe. <think>" : flood });
-      },
-      cancel() { markCancelled(); },
-    }) }) });
-    const boundary = createContinuableAgentAnswerBoundary(model);
-    const parts = await collect((await boundary.model.doStream({ prompt: [] })).stream);
-    await cancelled;
-    assert.equal(parts.filter(part => part.type === "text-delta").map(part => part.delta).join(""), "Safe. ");
-    assert.deepEqual(parts.filter(part => part.type === "error").map(part => String(part.error)), ["Error: Agent answer exceeds stream limit"]);
-    assert.ok(pulled <= (flood ? 20 : 131_074), `pulled ${pulled} parts`);
-  }
 });
 
 test("normal code and JSON remain intact; contaminated saved answers and untrusted roles do not re-enter history", async () => {

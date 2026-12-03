@@ -6,8 +6,7 @@ import { and, eq, lt } from "drizzle-orm";
 import { toPublicPlanData } from "@riic/platform-server/public-plan";
 import { getDatabase } from "@riic/platform-server/db";
 import { agentPlanArtifact } from "@riic/platform-server/db/schema";
-import type { BaseBlueprint, MaaRoom } from "@riic/arknights-domain/types";
-import { createAgentDailyProduction, type AgentDailyProduction } from "../../agent-plan-production.ts";
+import type { MaaRoom } from "@riic/arknights-domain/types";
 
 export interface AgentPlanShiftRoom {
   room: string;
@@ -26,9 +25,7 @@ export interface AgentPlanProjection {
   layoutLabel: string;
   operboxLabel: string;
   summary: Record<string, unknown>;
-  dailyProduction: AgentDailyProduction | Record<string, unknown>;
-  /** Efficiencies are diagnostic values, not daily product amounts. */
-  efficiencies?: Record<string, unknown>;
+  dailyProduction: Record<string, unknown>;
   plans: AgentPlanShift[];
   trainingAdvice: {
     context: Record<string, unknown>;
@@ -53,10 +50,9 @@ export interface AgentPlanArtifactRecord {
   session: AgentPlanSession | null;
   meta: AgentPlanMeta;
   createdAt: Date;
-  conversationId: string | null;
 }
 
-/** 与前端 PersistedSessionV6 等价的注入载荷。 */
+/** 与前端 PersistedSessionV5 等价的注入载荷。 */
 export interface AgentPlanSession {
   presetLabel: string;
   layout: unknown;
@@ -79,16 +75,10 @@ interface StoredArtifactV2 extends StoredArtifactV1 {
   session: AgentPlanSession;
 }
 
-interface StoredArtifactV3 extends StoredArtifactV1 {
-  version: 3;
-  session: AgentPlanSession;
-  conversationId: string;
-}
-
 const ARTIFACT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
-/** 求解器输出 → 使用计算器展示口径的排班与日均产出投影。 */
-export function projectPlanResult(publicResult: ReturnType<typeof toPublicPlanData>, layout: BaseBlueprint): AgentPlanProjection {
+/** 求解器输出 → 供模型/结果页消费的精简投影（数值仍来自求解器，未改写）。 */
+export function projectPlanResult(publicResult: ReturnType<typeof toPublicPlanData>): AgentPlanProjection {
   const { profile, maa, trainingAdvice, durationMs, diagnosticId } = publicResult;
   const plans: AgentPlanShift[] = maa.plans.map((plan, planIndex) => ({
     shift: planIndex + 1,
@@ -108,8 +98,7 @@ export function projectPlanResult(publicResult: ReturnType<typeof toPublicPlanDa
     layoutLabel: profile.layout_label,
     operboxLabel: profile.operbox_label,
     summary: profile.summary as unknown as Record<string, unknown>,
-    dailyProduction: createAgentDailyProduction({ layout, maa, rotation: publicResult.rotation }),
-    efficiencies: profile.rotation as unknown as Record<string, unknown>,
+    dailyProduction: profile.rotation as unknown as Record<string, unknown>,
     plans,
     trainingAdvice: trainingAdvice
       ? {
@@ -125,8 +114,7 @@ export async function saveAgentPlanArtifact(
   userId: string,
   plan: AgentPlanProjection,
   meta: AgentPlanMeta,
-  session: AgentPlanSession,
-  conversationId?: string,
+  session: AgentPlanSession
 ): Promise<string> {
   const db = getDatabase();
   const id = randomUUID();
@@ -134,7 +122,7 @@ export async function saveAgentPlanArtifact(
   await db.insert(agentPlanArtifact).values({
     id,
     userId,
-    plan: conversationId ? { version: 3, projection: plan, session, meta, conversationId } satisfies StoredArtifactV3 : { version: 2, projection: plan, session, meta } satisfies StoredArtifactV2,
+    plan: { version: 2, projection: plan, session, meta } satisfies StoredArtifactV2,
     meta,
     createdAt: now,
     expiresAt: new Date(now.getTime() + ARTIFACT_TTL_MS),
@@ -161,12 +149,10 @@ export async function getAgentPlanArtifact(id: string, userId: string): Promise<
   const stored = row.plan as unknown;
   let projection: AgentPlanProjection;
   let session: AgentPlanSession | null = null;
-  let conversationId: string | null = null;
   if (stored && typeof stored === "object" && "projection" in stored) {
-    const typed = stored as StoredArtifactV2 | StoredArtifactV3;
+    const typed = stored as StoredArtifactV2;
     projection = typed.projection;
     session = typed.session ?? null;
-    if (typed.version === 3) conversationId = typed.conversationId;
   } else {
     projection = stored as AgentPlanProjection;
   }
@@ -176,6 +162,5 @@ export async function getAgentPlanArtifact(id: string, userId: string): Promise<
     session,
     meta: row.meta as AgentPlanMeta,
     createdAt: row.createdAt,
-    conversationId,
   };
 }

@@ -54,9 +54,6 @@ test("resource publication skips test gates while requiring its build and exact 
 
 test("PR path filters cannot strand required checks, and main runs never share a cancellation group", async () => {
   const pr = await read(".github/workflows/workspace-packages.yml");
-  assert.match(pr, /classifyAppChanges\(repo\.diff\(base, head\)/);
-  assert.match(pr, /matrix\.suite == 'logic' && needs\.changes\.outputs\.check_arknights == 'true'/);
-  assert.match(pr, /npm test && node --test --experimental-strip-types --experimental-test-module-mocks apps\/arknights\/src\/server\/agent\/gateway-answer-stream\.test\.ts/);
   const release = await read(".github/workflows/frontend-quality.yml");
   const automation = await read(".github/workflows/pr-automation-request.yml");
   assert.match(automation, /group: pr-automation-request-\$\{\{ github\.event\.pull_request\.number \}\}\s+cancel-in-progress: true/);
