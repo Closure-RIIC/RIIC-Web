@@ -577,6 +577,11 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
   const sklandMutationEpochRef = useRef(0);
   const sklandRoleSwitchInFlightEpochRef = useRef<number | null>(null);
   const [sklandSnapshotStale, setSklandSnapshotStale] = useState(false);
+  const sklandSnapshotStaleRef = useRef(false);
+  const updateSklandSnapshotStale = useCallback((next: boolean) => {
+    sklandSnapshotStaleRef.current = next;
+    setSklandSnapshotStale(next);
+  }, []);
   const reopenPosterSetupOnMountRef = useRef(false);
   const prevAppPageRef = useRef<AppPage>(page);
   const sklandFullRestore = useRef<{
@@ -934,11 +939,11 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
     setActiveShift,
   } : null);
 
-  function beginSklandStateChange(): number {
+  const beginSklandStateChange = useCallback((): number => {
     sklandFullRestore.current = null;
     sklandFullRestorePending.current = false;
     return sklandRestoreGuard.current.begin();
-  }
+  }, []);
 
   useEffect(() => {
     if (page === "calculator") hasRenderedCalculator.current = true;
@@ -1225,7 +1230,7 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, [hasRestoredSession, websiteAuthReloadKey, websiteSessionPending, websiteUserId]);
+  }, [beginSklandStateChange, hasRestoredSession, websiteAuthReloadKey, websiteSessionPending, websiteUserId]);
 
   useEffect(() => {
     if (websiteSessionPending || !websiteSession || !websiteAuthDialogOpen || websiteAuthResetToken !== undefined) return;
@@ -1286,7 +1291,8 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
     if (!websiteUserId) {
       sklandRestoreGuard.current.acceptFull(generation);
       sklandRoleSwitchInFlightEpochRef.current = null;
-      setSklandSnapshotStale(false);
+      updateSklandSnapshotStale(false);
+      setSklandBusy(false);
       setSklandAccounts([]);
       setSklandActiveAccountId(null);
       setSklandBindingSummary(emptySklandBindingSummary());
@@ -1338,6 +1344,7 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
         setSklandBindingSummary(bindingSummary);
         setSklandStatusSnapshot(session.statusSnapshot ?? null);
         if (session.authenticated && session.scheduleSnapshot) {
+          updateSklandSnapshotStale(false);
           setSklandScheduleSnapshot(session.scheduleSnapshot);
           if (!isPosterSklandWriteBlocked() && !restore.fromPosterSync) {
             if (currentBoxSourceRef.current === "skland" || !currentOperboxRef.current?.length) {
@@ -1377,7 +1384,7 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, [hasRestoredSession, isPosterSklandWriteBlocked, page, setBoxSource, setLayout, setOperbox, setupOpen, websiteAuthReloadKey, websiteSessionPending, websiteUserId]);
+  }, [hasRestoredSession, isPosterSklandWriteBlocked, page, setBoxSource, setLayout, setOperbox, setupOpen, updateSklandSnapshotStale, websiteAuthReloadKey, websiteSessionPending, websiteUserId]);
 
   useEffect(() => {
     if (
@@ -1410,6 +1417,12 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
       });
     return () => {
       cancelled = true;
+      if (statusLoadingAccount.current) {
+        statusLoadingAccount.current = null;
+        if (sklandRoleSwitchInFlightEpochRef.current === null) {
+          setSklandBusy(false);
+        }
+      }
     };
   }, [activeSklandAccount, page, sklandError, sklandSessionLoading, sklandStatusReloadKey, sklandStatusSnapshot]);
 
@@ -1436,6 +1449,7 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
     applyLayoutWhenClean = true,
     options?: { fromPosterSync?: boolean },
   ) {
+    updateSklandSnapshotStale(false);
     setSklandScheduleSnapshot(snapshot);
     if (posterSklandSyncRef.current || options?.fromPosterSync) {
       posterSklandSessionOnlyRef.current = true;
@@ -1480,6 +1494,8 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
       applySklandSnapshot(session.scheduleSnapshot, applyLayoutWhenClean, { fromPosterSync });
       return;
     }
+    sklandRoleSwitchInFlightEpochRef.current = null;
+    updateSklandSnapshotStale(false);
     setSklandScheduleSnapshot(null);
     if (fromPosterSync) return;
     if (boxSource === "skland") {
@@ -1641,7 +1657,7 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
     const posterSyncEpoch = posterSklandSyncRef.current?.syncEpoch ?? null;
     const mutationEpoch = ++sklandMutationEpochRef.current;
     sklandRoleSwitchInFlightEpochRef.current = mutationEpoch;
-    setSklandSnapshotStale(true);
+    updateSklandSnapshotStale(true);
     const generation = beginSklandStateChange();
     setSklandBusy(true);
     setSklandError(null);
@@ -1659,7 +1675,7 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
       if (!session.authenticated || !session.scheduleSnapshot) throw new Error(intl("App.couldNotSwitchCharacter"));
       if (sklandRoleSwitchInFlightEpochRef.current === mutationEpoch) {
         sklandRoleSwitchInFlightEpochRef.current = null;
-        setSklandSnapshotStale(false);
+        updateSklandSnapshotStale(false);
       }
       sklandRestoreGuard.current.acceptFull(generation);
       applySklandSession(session, false, { fromPosterSync: initiatedFromPosterSync });
@@ -1680,25 +1696,30 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
         ) return;
         if (sklandRoleSwitchInFlightEpochRef.current === mutationEpoch) {
           sklandRoleSwitchInFlightEpochRef.current = null;
-          setSklandSnapshotStale(false);
+          updateSklandSnapshotStale(false);
         }
         setSklandAccounts(current.accounts);
         setSklandActiveAccountId(current.activeAccountId);
+        setSklandBindingSummary(bindingSummaryFromSession(current));
         setSklandStatusSnapshot(current.statusSnapshot ?? null);
         if (current.authenticated && current.scheduleSnapshot) {
           applySklandSnapshot(current.scheduleSnapshot, false, { fromPosterSync: initiatedFromPosterSync });
+        } else {
+          setSklandScheduleSnapshot(null);
         }
       } catch {
         if (sklandRoleSwitchInFlightEpochRef.current === mutationEpoch) {
           sklandRoleSwitchInFlightEpochRef.current = null;
-          setSklandSnapshotStale(false);
+          if (initiatedFromPosterSync) {
+            setSklandScheduleSnapshot(null);
+            updateSklandSnapshotStale(false);
+          }
         }
-        // 保留上一份成功快照，等待用户再次操作。
+        // 非副本场景保留状态中心视图，但保持 sklandSnapshotStale 阻止未确认快照写入 Box。
       }
     } finally {
       if (sklandRoleSwitchInFlightEpochRef.current === mutationEpoch) {
         sklandRoleSwitchInFlightEpochRef.current = null;
-        setSklandSnapshotStale(false);
       }
       if (
         sklandRestoreGuard.current.isCurrent(generation)
@@ -2637,10 +2658,15 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
     personalMaaAbortRef.current?.abort();
     personalMaaAbortRef.current = null;
     reopenPosterSetupOnMountRef.current = false;
+    if (sklandRoleSwitchInFlightEpochRef.current !== null || sklandSnapshotStaleRef.current) {
+      beginSklandStateChange();
+      setSklandScheduleSnapshot(null);
+    }
     posterSklandSyncEpochRef.current += 1;
     sklandMutationEpochRef.current += 1;
     sklandRoleSwitchInFlightEpochRef.current = null;
-    setSklandSnapshotStale(false);
+    updateSklandSnapshotStale(false);
+    setSklandBusy(false);
     posterSklandPendingNavigationRef.current = null;
     setPosterSklandLeaving(false);
     if (pendingPosterResumeRef.current && pendingPosterResumeRef.current.targetKey !== nextTargetKey) {
@@ -2648,7 +2674,7 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
     }
     setInputError(null);
     setSetupOpen(false);
-  }, [setSetupOpen]);
+  }, [beginSklandStateChange, setSetupOpen, updateSklandSnapshotStale]);
 
   const handlePosterTargetCleared = useCallback(() => {
     reopenPosterSetupOnMountRef.current = false;
@@ -2657,10 +2683,14 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
   }, []);
 
   const handleExitPosterWorkingCopy = useCallback(() => {
-    if (posterSklandSyncRef.current || sklandRoleSwitchInFlightEpochRef.current !== null) {
+    if (posterSklandSyncRef.current || sklandRoleSwitchInFlightEpochRef.current !== null || sklandSnapshotStaleRef.current) {
+      if (sklandRoleSwitchInFlightEpochRef.current !== null || sklandSnapshotStaleRef.current) {
+        beginSklandStateChange();
+        setSklandScheduleSnapshot(null);
+      }
       sklandMutationEpochRef.current += 1;
       sklandRoleSwitchInFlightEpochRef.current = null;
-      setSklandSnapshotStale(false);
+      updateSklandSnapshotStale(false);
       setSklandBusy(false);
     }
     posterSklandSyncEpochRef.current += 1;
@@ -2670,7 +2700,7 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
     pendingPosterResumeRef.current = null;
     posterSklandSyncRef.current = null;
     setPosterSklandSyncActive(false);
-  }, []);
+  }, [beginSklandStateChange, updateSklandSnapshotStale]);
 
   useEffect(() => {
     const prevPage = prevAppPageRef.current;
@@ -2680,10 +2710,14 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
       posterSklandPendingNavigationRef.current = null;
       setPosterSklandLeaving(false);
       if (posterSklandSyncRef.current && (page !== "manual" || leavingToCalculator)) {
+        if (sklandRoleSwitchInFlightEpochRef.current !== null || sklandSnapshotStaleRef.current) {
+          beginSklandStateChange();
+          setSklandScheduleSnapshot(null);
+        }
         posterSklandSyncEpochRef.current += 1;
         sklandMutationEpochRef.current += 1;
         sklandRoleSwitchInFlightEpochRef.current = null;
-        setSklandSnapshotStale(false);
+        updateSklandSnapshotStale(false);
         setSklandBusy(false);
       }
       posterSklandSyncRef.current = null;
@@ -2696,10 +2730,14 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
       posterSklandPendingNavigationRef.current = null;
       setPosterSklandLeaving(false);
       if (posterSklandSyncRef.current || posterWorkingCopyActiveRef.current) {
+        if (sklandRoleSwitchInFlightEpochRef.current !== null || sklandSnapshotStaleRef.current) {
+          beginSklandStateChange();
+          setSklandScheduleSnapshot(null);
+        }
         posterSklandSyncEpochRef.current += 1;
         sklandMutationEpochRef.current += 1;
         sklandRoleSwitchInFlightEpochRef.current = null;
-        setSklandSnapshotStale(false);
+        updateSklandSnapshotStale(false);
         setSklandBusy(false);
       }
       posterSklandSyncRef.current = null;
@@ -2710,7 +2748,7 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
     if (page !== "manual" && setupMode === "manual") {
       setSetupOpen(false);
     }
-  }, [page, setSetupOpen, setupMode]);
+  }, [beginSklandStateChange, page, setSetupOpen, setupMode, updateSklandSnapshotStale]);
 
   useEffect(() => {
     if (!reopenPosterSetupOnMountRef.current) return;
@@ -2827,7 +2865,8 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
       posterSklandSyncEpochRef.current += 1;
       sklandMutationEpochRef.current += 1;
       sklandRoleSwitchInFlightEpochRef.current = null;
-      setSklandSnapshotStale(false);
+      updateSklandSnapshotStale(false);
+      setSklandBusy(false);
       posterSklandPendingNavigationRef.current = null;
       setPosterSklandLeaving(false);
       pendingPosterResumeRef.current = null;
@@ -2948,8 +2987,10 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
   function handleSklandAuthenticated(session: SklandSessionData, options?: { fromPosterSync?: boolean }) {
     const fromPosterSync = Boolean(posterSklandSyncRef.current || options?.fromPosterSync);
     const generation = beginSklandStateChange();
+    sklandMutationEpochRef.current += 1;
     sklandRoleSwitchInFlightEpochRef.current = null;
-    setSklandSnapshotStale(false);
+    updateSklandSnapshotStale(false);
+    setSklandBusy(false);
     sklandRestoreGuard.current.acceptFull(generation);
     setSklandError(null);
     applySklandSession(session, true, { fromPosterSync });
@@ -2964,7 +3005,7 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
   async function handleDeleteAllSklandData() {
     const generation = beginSklandStateChange();
     sklandRoleSwitchInFlightEpochRef.current = null;
-    setSklandSnapshotStale(false);
+    updateSklandSnapshotStale(false);
     setSklandBusy(true);
     setSklandError(null);
     try {
@@ -3061,7 +3102,8 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
       posterSklandSyncEpochRef.current += 1;
       sklandMutationEpochRef.current += 1;
       sklandRoleSwitchInFlightEpochRef.current = null;
-      setSklandSnapshotStale(false);
+      updateSklandSnapshotStale(false);
+      setSklandBusy(false);
       posterSklandPendingNavigationRef.current = null;
       setPosterSklandLeaving(false);
       pendingPosterResumeRef.current = null;
@@ -3417,12 +3459,24 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
         applyLayoutDisabled: posterSklandSyncActive || posterSklandLeaving,
         onApplyLayout: handleApplySklandLayout,
         onContinueSetup: () => {
+          if (posterSklandPendingNavigationRef.current) return;
           const posterSync = posterSklandSyncRef.current;
           if (posterSync) {
             posterSklandPendingNavigationRef.current = "setup";
             setPosterSklandLeaving(true);
             reopenPosterSetupOnMountRef.current = true;
-            void Promise.resolve(router.push(posterSync.returnHref)).catch(() => {
+            let navResult: unknown;
+            try {
+              navResult = router.push(posterSync.returnHref);
+            } catch {
+              if (posterSklandPendingNavigationRef.current === "setup") {
+                posterSklandPendingNavigationRef.current = null;
+                setPosterSklandLeaving(false);
+                reopenPosterSetupOnMountRef.current = false;
+              }
+              return;
+            }
+            void Promise.resolve(navResult).catch(() => {
               if (posterSklandPendingNavigationRef.current === "setup") {
                 posterSklandPendingNavigationRef.current = null;
                 setPosterSklandLeaving(false);
@@ -3434,17 +3488,22 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
           setSetupOpen(true);
         },
         onOpenCalculator: () => {
+          if (posterSklandPendingNavigationRef.current) return;
           if (posterSklandSyncRef.current) {
-            posterSklandSyncEpochRef.current += 1;
-            sklandMutationEpochRef.current += 1;
-            sklandRoleSwitchInFlightEpochRef.current = null;
-            setSklandSnapshotStale(false);
-            setSklandBusy(false);
-            beginSklandStateChange();
             posterSklandPendingNavigationRef.current = "calculator";
             setPosterSklandLeaving(true);
             reopenPosterSetupOnMountRef.current = false;
-            void Promise.resolve(navigateToPage("calculator")).catch(() => {
+            let navResult: unknown;
+            try {
+              navResult = navigateToPage("calculator");
+            } catch {
+              if (posterSklandPendingNavigationRef.current === "calculator") {
+                posterSklandPendingNavigationRef.current = null;
+                setPosterSklandLeaving(false);
+              }
+              return;
+            }
+            void Promise.resolve(navResult).catch(() => {
               if (posterSklandPendingNavigationRef.current === "calculator") {
                 posterSklandPendingNavigationRef.current = null;
                 setPosterSklandLeaving(false);

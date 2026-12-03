@@ -200,22 +200,21 @@ export function ManualScheduleRoute() {
       scheduleMode: resumed.scheduleMode,
       fiammettaEnabled: resumed.fiammettaEnabled,
     };
-    const nextDocumentOperators = [...operators];
+    const nextDocumentOperatorByName = new Map(operators.map((entry) => [entry.name, structuredClone(entry)]));
     const resumedOperatorByName = new Map(resumed.document.operators.map((entry) => [entry.name, entry]));
-    const seenNames = new Set(operators.map((entry) => entry.name));
     const extraDocumentNames = [
       ...draftReferencedNames,
       ...resumed.document.presentation.dormHangerOperators.filter((name): name is string => Boolean(name)),
       ...(resumed.fiammettaEnabled ? ["菲亚梅塔"] : []),
     ];
     for (const name of extraDocumentNames) {
-      if (seenNames.has(name)) continue;
+      if (nextDocumentOperatorByName.get(name)?.own) continue;
       const existing = resumedOperatorByName.get(name);
-      if (existing) {
-        nextDocumentOperators.push(structuredClone(existing));
-        seenNames.add(name);
+      if (existing?.own) {
+        nextDocumentOperatorByName.set(name, structuredClone(existing));
       }
     }
+    const nextDocumentOperators = [...nextDocumentOperatorByName.values()];
     const durations = [...resumed.shiftDurations];
     const startTime = resumed.shiftStartTime || DEFAULT_MANUAL_SHIFT_START_TIME;
     const nextDocument: SchedulePosterDocument = {
