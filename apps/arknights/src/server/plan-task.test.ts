@@ -11,6 +11,7 @@ import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
+import { hashPassword } from "better-auth/crypto";
 
 import type { BaseBlueprint, OperBoxEntry, PublicPlanData } from "@riic/arknights-domain/types";
 
@@ -1859,13 +1860,18 @@ test(
     const { createPlanCacheKey } = await import("@riic/platform-server/plan-cache");
 
     const pool = getDatabasePool();
-    const [legacyUserId, ttlUserId, recoverUserId] = await seedTestUsers(3, "r4-guards");
-    const localTestUserId = "local-test-user";
+    const [legacyUserId, ttlUserId, recoverUserId, legacyRouteUserId] = await seedTestUsers(4, "r4-guards");
+    const routeUserPassword = "Plan-Task-Route-Probe-2026!";
+    await pool.query(
+      `INSERT INTO account (id, account_id, provider_id, user_id, password)
+       VALUES ($1, $2, 'credential', $2, $3)`,
+      [randomUUID(), legacyRouteUserId, await hashPassword(routeUserPassword)],
+    );
     const lockClient = await pool.connect();
     const cacheKeys: string[] = [];
     const diagnosticIds: string[] = [];
     const createdTaskIds: string[] = [];
-    const createdUserIds = [legacyUserId, ttlUserId, recoverUserId];
+    const createdUserIds = [legacyUserId, ttlUserId, recoverUserId, legacyRouteUserId];
     let solveHits = 0;
     const solverServer = createServer((req, res) => {
       const url = req.url ?? "/";
@@ -2336,6 +2342,7 @@ test(
         plans: [
           { name: "B1", rooms: { control: [{ operators: [] }], recycle: [{ operators: [] }], training: [{ operatorsA: [], operatorsB: [] }] } },
           { name: "B2", rooms: { control: [{ operators: [] }] } },
+          { name: "B3", rooms: { control: [{ operators: [] }] } },
         ],
       };
       await pool.query(
@@ -2355,6 +2362,72 @@ test(
         solver: dummySolver,
       });
       assert.equal(validEmptyOpsHit.kind, "hit");
+
+      // 1d-2. 3 班 abc_12_6_6 配 2 班 MAA（缺第 3 班）与仅含旧私有 training.operators（脱敏后变 rooms:{}）均拒写、驱逐并重获同 HMAC 租约
+      const mismatchTwoPlanPayload = makePublicPlanResult("mismatch-2-plan-diag", "mismatch-2-plan") as unknown as Record<string, unknown>;
+      mismatchTwoPlanPayload.maa = {
+        title: "排班",
+        plans: [
+          { name: "B1", rooms: { control: [{ operators: ["阿米娅"] }] } },
+          { name: "B2", rooms: { control: [{ operators: ["阿米娅"] }] } },
+        ],
+      };
+      const trainingOnlyCollapsePayload = makePublicPlanResult("training-only-diag", "training-only") as unknown as Record<string, unknown>;
+      trainingOnlyCollapsePayload.maa = {
+        title: "排班",
+        plans: [
+          { name: "B1", rooms: { training: [{ operators: ["阿米娅"] }] } },
+          { name: "B2", rooms: { control: [{ operators: ["阿米娅"] }] } },
+          { name: "B3", rooms: { control: [{ operators: ["阿米娅"] }] } },
+        ],
+      };
+      for (const badCachePayload of [mismatchTwoPlanPayload, trainingOnlyCollapsePayload]) {
+        const badSourceName = `bad-cache-r9-${randomUUID()}`;
+        const badCacheInput = {
+          layout: sampleLayout,
+          operbox: sampleOperbox,
+          sourceType: "maa" as const,
+          sourceName: badSourceName,
+          rotation: "abc_12_6_6",
+          fiammettaEnable: false,
+          supportCombinationsEnable: false,
+          solver: dummySolver,
+        };
+        const badKey = createPlanCacheKey(badCacheInput);
+        assert.ok(badKey);
+        cacheKeys.push(badKey);
+
+        const writeLease = await resolvePlanCache(badCacheInput);
+        assert.equal(writeLease.kind, "lease");
+        assert.equal(await completePlanCache(writeLease, badCachePayload as unknown as PublicPlanData, dummySolver), false);
+        assert.equal((await pool.query(`SELECT key_hmac FROM app.plan_cache WHERE key_hmac = $1`, [badKey])).rowCount, 0);
+
+        await pool.query(
+          `INSERT INTO app.plan_cache
+            (key_hmac, solver_executable_sha256, protocol_version, plan_schema_version, public_result, created_at, updated_at, expires_at, hit_count)
+           VALUES ($1, $2, $3, $4, $5::jsonb, now(), now(), now() + interval '1 hour', 0)`,
+          [badKey, dummySolver.solver_executable_sha256, dummySolver.protocol_version, dummySolver.plan_schema_version, JSON.stringify(badCachePayload)],
+        );
+        assert.equal((await lookupPlanCache(badCacheInput)).kind, "bypass");
+        assert.equal((await pool.query(`SELECT key_hmac FROM app.plan_cache WHERE key_hmac = $1`, [badKey])).rowCount, 0);
+
+        await pool.query(
+          `INSERT INTO app.plan_cache
+            (key_hmac, solver_executable_sha256, protocol_version, plan_schema_version, public_result, created_at, updated_at, expires_at, hit_count)
+           VALUES ($1, $2, $3, $4, $5::jsonb, now(), now(), now() + interval '1 hour', 0)`,
+          [badKey, dummySolver.solver_executable_sha256, dummySolver.protocol_version, dummySolver.plan_schema_version, JSON.stringify(badCachePayload)],
+        );
+        const reacquiredLease = await resolvePlanCache(badCacheInput);
+        assert.equal(reacquiredLease.kind, "lease");
+        assert.equal(reacquiredLease.keyHmac, badKey);
+        const leasedRow = await pool.query<{ public_result: unknown; lease_owner: string | null }>(
+          `SELECT public_result, lease_owner FROM app.plan_cache WHERE key_hmac = $1`,
+          [badKey],
+        );
+        assert.equal(leasedRow.rows[0]?.public_result, null);
+        assert.equal(leasedRow.rows[0]?.lease_owner, reacquiredLease.leaseOwner);
+        await releasePlanCacheLease(reacquiredLease);
+      }
 
       // 1e. UTF-16 surrogate pair at char 80 boundary ("A".repeat(68) + "𠮷") MUST NOT produce lone surrogate
       //     when finalizing public result into PG JSONB app.plan_task.result.
@@ -2397,29 +2470,25 @@ test(
       assert.equal(rawSurrogateDbRow.rows[0]?.title, `可露希尔基建终端 · ${"A".repeat(68)}`);
       assert.equal(rawSurrogateDbRow.rows[0]?.layout_label, surrogateLayoutLabel);
 
-      await pool.query(
-        `INSERT INTO "user" (id, name, email, email_verified, created_at, updated_at)
-         VALUES ($1, 'Local Test User', 'local-test-r4@example.test', true, now(), now())
-         ON CONFLICT (id) DO NOTHING`,
-        [localTestUserId],
-      );
       const localLegacyTaskId = randomUUID();
       createdTaskIds.push(localLegacyTaskId);
       await pool.query(
         `INSERT INTO app.plan_task
           (id, user_id, account_class, request_ip_hmac, status, result, attempts, created_at, finished_at, expires_at)
          VALUES ($1, $2, 'established', $3, 'done', $4::jsonb, 1, now(), now(), now() + interval '1 hour')`,
-        [localLegacyTaskId, localTestUserId, "f".repeat(64), JSON.stringify(dirtyPublicResult)],
+        [localLegacyTaskId, legacyRouteUserId, "f".repeat(64), JSON.stringify(dirtyPublicResult)],
       );
 
       // 历史 done 任务（无显式 rotation.profile，仅通过 profile.rotation_profile="auto" 或 rotation.rotation="auto" 标识）：
-      // 缺少 auto_rotation 时 getPlanTask 与 GET /api/tasks/[id] 一致拒绝；带合法 auto_rotation 时幂等返回 200。
+      // 缺少 auto_rotation 或 shifts:[] 时 getPlanTask 与 GET /api/tasks/[id] 一致拒绝；带合法 auto_rotation 与 2 班时幂等返回 200。
       const legacyAutoBadTaskId = randomUUID();
+      const legacyAutoEmptyShiftsTaskId = randomUUID();
       const legacyAutoGoodTaskId = randomUUID();
-      createdTaskIds.push(legacyAutoBadTaskId, legacyAutoGoodTaskId);
+      createdTaskIds.push(legacyAutoBadTaskId, legacyAutoEmptyShiftsTaskId, legacyAutoGoodTaskId);
       const legacyAutoBadResult = structuredClone(dirtyPublicResult);
       delete (legacyAutoBadResult.rotation as Record<string, unknown>).profile;
       (legacyAutoBadResult.profile as Record<string, unknown>).rotation_profile = "auto";
+      (legacyAutoBadResult.maa as Record<string, unknown>).plans = (legacyAutoBadResult.maa as { plans: unknown[] }).plans.slice(0, 2);
       (legacyAutoBadResult.rotation as Record<string, unknown>).shifts = [
         { index: 0, duration_hours: 16, active_teams: [], resting_team: "", scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 0, weighted_manu: 0, weighted_power: 0 },
         { index: 1, duration_hours: 8, active_teams: [], resting_team: "", scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 0, weighted_manu: 0, weighted_power: 0 },
@@ -2427,6 +2496,7 @@ test(
       const legacyAutoGoodResult = structuredClone(dirtyPublicResult);
       delete (legacyAutoGoodResult.rotation as Record<string, unknown>).profile;
       (legacyAutoGoodResult.profile as Record<string, unknown>).rotation_profile = "abc_12_6_6";
+      (legacyAutoGoodResult.maa as Record<string, unknown>).plans = (legacyAutoGoodResult.maa as { plans: unknown[] }).plans.slice(0, 2);
       (legacyAutoGoodResult.rotation as Record<string, unknown>).rotation = "auto";
       (legacyAutoGoodResult.rotation as Record<string, unknown>).auto_rotation = {
         mode: "auto_rotation",
@@ -2437,24 +2507,32 @@ test(
         { index: 0, duration_hours: 16, active_teams: [], resting_team: "", scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 0, weighted_manu: 0, weighted_power: 0 },
         { index: 1, duration_hours: 8, active_teams: [], resting_team: "", scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 0, weighted_manu: 0, weighted_power: 0 },
       ];
+      const legacyAutoEmptyShiftsResult = structuredClone(legacyAutoGoodResult);
+      (legacyAutoEmptyShiftsResult.rotation as Record<string, unknown>).shifts = [];
       await pool.query(
         `INSERT INTO app.plan_task
           (id, user_id, account_class, request_ip_hmac, status, result, attempts, created_at, finished_at, expires_at)
          VALUES
-          ($1, $3, 'established', $4, 'done', $5::jsonb, 1, now(), now(), now() + interval '1 hour'),
-          ($2, $3, 'established', $6, 'done', $7::jsonb, 1, now(), now(), now() + interval '1 hour')`,
+          ($1, $4, 'established', $5, 'done', $6::jsonb, 1, now(), now(), now() + interval '1 hour'),
+          ($2, $4, 'established', $7, 'done', $8::jsonb, 1, now(), now(), now() + interval '1 hour'),
+          ($3, $4, 'established', $9, 'done', $10::jsonb, 1, now(), now(), now() + interval '1 hour')`,
         [
           legacyAutoBadTaskId,
+          legacyAutoEmptyShiftsTaskId,
           legacyAutoGoodTaskId,
-          localTestUserId,
+          legacyRouteUserId,
           "e".repeat(64),
           JSON.stringify(legacyAutoBadResult),
+          "c".repeat(64),
+          JSON.stringify(legacyAutoEmptyShiftsResult),
           "d".repeat(64),
           JSON.stringify(legacyAutoGoodResult),
         ],
       );
       const badLegacyTaskRow = await getPlanTask(legacyAutoBadTaskId);
       assert.equal(badLegacyTaskRow?.result, null);
+      const emptyAutoShiftsTaskRow = await getPlanTask(legacyAutoEmptyShiftsTaskId);
+      assert.equal(emptyAutoShiftsTaskRow?.result, null);
       const goodLegacyTaskRow = await getPlanTask(legacyAutoGoodTaskId);
       assert.equal(goodLegacyTaskRow?.result?.rotation.profile, "auto");
       assert.equal(goodLegacyTaskRow?.result?.rotation.rotation_mode, "auto_rotation");
@@ -2681,17 +2759,37 @@ test(
       const tasksRoutePath = path.resolve(import.meta.dirname, "../app/api/tasks/route.ts");
       const tasksIdRoutePath = path.resolve(import.meta.dirname, "../app/api/tasks/[id]/route.ts");
       const dbIndexPath = path.resolve(import.meta.dirname, "../../../../packages/platform-server/src/db/index.ts");
+      const authPath = path.resolve(import.meta.dirname, "../../../../packages/platform-server/src/auth/index.ts");
       const probeOutcome = await runPlanRouteProbe(
         `
         import * as planRoute from ${JSON.stringify(planRoutePath)};
         import * as tasksRoute from ${JSON.stringify(tasksRoutePath)};
         import * as tasksIdRoute from ${JSON.stringify(tasksIdRoutePath)};
         import { getDatabasePool } from ${JSON.stringify(dbIndexPath)};
+        import { getAuth } from ${JSON.stringify(authPath)};
         const layout = ${JSON.stringify(routeLayout)};
         const operbox = ${JSON.stringify(validatedAuthOperbox)};
         const localLegacyTaskId = ${JSON.stringify(localLegacyTaskId)};
+        const legacyAutoEmptyShiftsTaskId = ${JSON.stringify(legacyAutoEmptyShiftsTaskId)};
         const legacyAutoGoodTaskId = ${JSON.stringify(legacyAutoGoodTaskId)};
         const authSourceName = ${JSON.stringify(authSourceName)};
+        const loginRes = await getAuth().handler(new Request("http://127.0.0.1:5174/api/auth/sign-in/email", {
+          method: "POST",
+          headers: {
+            host: "127.0.0.1:5174",
+            origin: "http://127.0.0.1:5174",
+            "content-type": "application/json",
+            "x-real-ip": "203.0.113.88",
+          },
+          body: JSON.stringify({
+            email: ${JSON.stringify(`${legacyRouteUserId}@example.test`)},
+            password: ${JSON.stringify(routeUserPassword)},
+          }),
+        }));
+        if (loginRes.status !== 200) {
+          throw new Error("probe sign-in failed: " + loginRes.status + " " + await loginRes.text());
+        }
+        const sessionCookie = loginRes.headers.getSetCookie().map((value) => value.split(";", 1)[0]).join("; ");
 
         const taskGetRes = await tasksIdRoute.GET(
           new Request("http://127.0.0.1:5174/api/tasks/" + localLegacyTaskId, {
@@ -2699,12 +2797,25 @@ test(
             headers: {
               host: "127.0.0.1:5174",
               origin: "http://127.0.0.1:5174",
-              cookie: "aic_local_test_account=enabled",
+              cookie: sessionCookie,
             },
           }),
           { params: Promise.resolve({ id: localLegacyTaskId }) },
         );
         const taskGetJson = await taskGetRes.json();
+
+        const legacyAutoEmptyGetRes = await tasksIdRoute.GET(
+          new Request("http://127.0.0.1:5174/api/tasks/" + legacyAutoEmptyShiftsTaskId, {
+            method: "GET",
+            headers: {
+              host: "127.0.0.1:5174",
+              origin: "http://127.0.0.1:5174",
+              cookie: sessionCookie,
+            },
+          }),
+          { params: Promise.resolve({ id: legacyAutoEmptyShiftsTaskId }) },
+        );
+        const legacyAutoEmptyGetJson = await legacyAutoEmptyGetRes.json();
 
         const legacyAutoGoodGetRes = await tasksIdRoute.GET(
           new Request("http://127.0.0.1:5174/api/tasks/" + legacyAutoGoodTaskId, {
@@ -2712,7 +2823,7 @@ test(
             headers: {
               host: "127.0.0.1:5174",
               origin: "http://127.0.0.1:5174",
-              cookie: "aic_local_test_account=enabled",
+              cookie: sessionCookie,
             },
           }),
           { params: Promise.resolve({ id: legacyAutoGoodTaskId }) },
@@ -2800,7 +2911,7 @@ test(
               host: "127.0.0.1:5174",
               origin: "http://127.0.0.1:5174",
               "content-type": "application/json",
-              cookie: "aic_local_test_account=enabled",
+              cookie: sessionCookie,
             },
             body: JSON.stringify({
               layout,
@@ -2823,6 +2934,8 @@ test(
           taskGetOk: taskGetJson?.success,
           taskGetHasData: Boolean(taskGetJson?.data?.result),
           taskGetSerialized: JSON.stringify(taskGetJson?.data?.result ?? null),
+          legacyAutoEmptyStatus: legacyAutoEmptyGetRes.status,
+          legacyAutoEmptyCode: legacyAutoEmptyGetJson?.error?.code,
           legacyAutoGoodStatus: legacyAutoGoodGetRes.status,
           legacyAutoGoodProfile: legacyAutoGoodGetJson?.data?.result?.rotation?.profile,
           legacyAutoGoodMode: legacyAutoGoodGetJson?.data?.result?.rotation?.rotation_mode,
@@ -2849,6 +2962,8 @@ test(
           INFRA_CLI_EXPECTED_SHA256: undefined,
           APP_DEPLOYMENT_ENV: "local",
           LOCAL_TEST_AUTO_SIGN_IN: "0",
+          BETTER_AUTH_URL: "http://127.0.0.1:5174",
+          BETTER_AUTH_SECRET: "plan-task-probe-secret-not-for-production-only",
         },
       );
       if (typeof probeOutcome.authTasksFallbackTaskId === "string" && probeOutcome.authTasksFallbackTaskId.length > 0) {
@@ -2859,6 +2974,8 @@ test(
       assert.equal(probeOutcome.taskGetOk, true);
       assert.equal(probeOutcome.taskGetHasData, true);
       assert.doesNotMatch(String(probeOutcome.taskGetSerialized ?? ""), /nestedInternal|backend_note|access_token|visible/);
+      assert.equal(probeOutcome.legacyAutoEmptyStatus, 500);
+      assert.equal(probeOutcome.legacyAutoEmptyCode, "AIC-SYS-5000");
       assert.equal(probeOutcome.legacyAutoGoodStatus, 200);
       assert.equal(probeOutcome.legacyAutoGoodProfile, "auto");
       assert.equal(probeOutcome.legacyAutoGoodMode, "auto_rotation");

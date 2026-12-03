@@ -145,16 +145,20 @@ export function isValidRotationAutoContract(input: {
   if (hasAutoMeta && !isValidAutoRotationShape(rotation.auto_rotation)) {
     return false;
   }
-  if (hasAutoMeta && Array.isArray(rotation.shifts) && rotation.shifts.length === 2) {
+  if (hasAutoMeta) {
+    if (!Array.isArray(rotation.shifts) || rotation.shifts.length !== 2) {
+      return false;
+    }
     const shiftHours = rotation.shifts.map((shift) => (isObject(shift) ? shift.duration_hours : undefined));
-    if (isPositiveFiniteShiftHours(shiftHours)) {
-      const metaHours = (rotation.auto_rotation as { timing: { shift_hours: [number, number] } }).timing.shift_hours;
-      if (
-        Math.abs(shiftHours[0] - metaHours[0]) > 1e-6
-        || Math.abs(shiftHours[1] - metaHours[1]) > 1e-6
-      ) {
-        return false;
-      }
+    if (!isPositiveFiniteShiftHours(shiftHours)) {
+      return false;
+    }
+    const metaHours = (rotation.auto_rotation as { timing: { shift_hours: [number, number] } }).timing.shift_hours;
+    if (
+      Math.abs(shiftHours[0] - metaHours[0]) > 1e-6
+      || Math.abs(shiftHours[1] - metaHours[1]) > 1e-6
+    ) {
+      return false;
     }
   }
   if (expectedMode === "auto_rotation") {
@@ -531,7 +535,10 @@ export function normalizeRotationResult({
   topLevelMode?: unknown;
 }): RotationJson {
   const rotation = isObject(source) ? source : {};
-  if (!isValidRotationAutoContract({ rotation, profile, topLevelMode, expectedMode })) {
+  const contractRotation = shifts !== undefined && rotation.shifts === undefined
+    ? { ...rotation, shifts }
+    : rotation;
+  if (!isValidRotationAutoContract({ rotation: contractRotation, profile, topLevelMode, expectedMode })) {
     throw new Error("Invalid rotation mode or auto_rotation contract.");
   }
   const daily = isObject(rotation.daily) ? rotation.daily : {};

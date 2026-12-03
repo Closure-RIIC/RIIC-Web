@@ -163,6 +163,20 @@ test("hasValidMaaShape rejects empty plans and malformed operators while preserv
   assert.equal(hasValidMaaShape(legacyTraining), true);
   assert.equal("training" in sanitizeMaaJson(legacyTraining).plans[0]!.rooms, false);
 
+  const trainingOnly = {
+    title: "排班",
+    plans: [{
+      name: "B1",
+      rooms: {
+        training: [{ operators: ["不应进入 MAA"] }],
+      },
+    }],
+  } as unknown as MaaJson;
+  assert.equal(hasValidMaaShape(trainingOnly, { requireNonEmptyRooms: true }), true);
+  const sanitizedTrainingOnly = sanitizeMaaJson(trainingOnly);
+  assert.deepEqual(sanitizedTrainingOnly.plans[0]!.rooms, {});
+  assert.equal(hasValidMaaShape(sanitizedTrainingOnly, { requireNonEmptyRooms: true }), false);
+
   // 契约对齐：拒绝无名/空名详细槽位、越界或非整数 skill、缺名班次，以及 requireNonEmptyRooms 下的空 rooms:{}
   for (const badEntry of [
     { skill: 1 },

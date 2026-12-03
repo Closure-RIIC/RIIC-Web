@@ -8,6 +8,7 @@ import { publicPlanSha256 } from "./plan-result-binding.ts";
 import {
   safeDisplayName,
   sanitizePublicPlanOutput,
+  sanitizeStoredSavedPlanOutput,
   toPublicManualEvaluateData,
   toPublicMoodSimulateData,
   toPublicPlanData,
@@ -389,6 +390,14 @@ test("toPublicPlanData syncs profile.rotation_profile for auto_rotation and reda
     const result = internalResult();
     result.command = "http://100.64.0.9:8080/v1/solve --cli /home/secret/infra-cli C:\\private\\run\\line.jsonl";
     (result.profileJson as unknown as Record<string, unknown>).rotation_profile = "generic_main_backup";
+    result.maaJson!.plans = [
+      result.maaJson!.plans[0]!,
+      { ...structuredClone(result.maaJson!.plans[0]!), name: "班次 2" },
+    ];
+    result.trainingRoomJson = {
+      schema_version: 1,
+      shifts: [{ trainee: "能天使", trainer: "德克萨斯" }, { trainee: null, trainer: null }],
+    };
     result.rotationJson = {
       profile: "auto",
       rotation_mode: "auto_rotation",
@@ -396,9 +405,12 @@ test("toPublicPlanData syncs profile.rotation_profile for auto_rotation and reda
       daily_is_estimate: true,
       maa_execution_complete: true,
       warnings: ["estimate"],
-      shifts: [],
+      shifts: [
+        { index: 0, duration_hours: 16, active_teams: [], resting_team: "", scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 0, weighted_manu: 0, weighted_power: 0 },
+        { index: 1, duration_hours: 8, active_teams: [], resting_team: "", scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 0, weighted_manu: 0, weighted_power: 0 },
+      ],
       daily: { trade: 2, manufacture: 4, power: 2 },
-    };
+    } as never;
 
     const data = toPublicPlanData(
       result,
@@ -538,6 +550,14 @@ test("ordinary MAA preserves valid autofill_slots and buildingType while strippi
 
 test("auto rotation projects rooms[].main/backup, assignment_plans, and fiammetta via strict whitelist and preserves warnings", () => {
   const result = internalResult();
+  result.maaJson!.plans = [
+    result.maaJson!.plans[0]!,
+    { ...structuredClone(result.maaJson!.plans[0]!), name: "班次 2" },
+  ];
+  result.trainingRoomJson = {
+    schema_version: 1,
+    shifts: [{ trainee: "能天使", trainer: "德克萨斯" }, { trainee: null, trainer: null }],
+  };
   result.rotationJson = {
     profile: "auto",
     rotation_mode: "auto_rotation",
@@ -911,6 +931,14 @@ test("80-char layoutLabel, space-at-80 truncation, and missing-title fallback pr
 
 test("sanitizePublicPlanOutput and toPublicPlanData reject corrupt auto_rotation fields and malformed maa.plans without throwing", () => {
   const validAutoInput = internalResult();
+  validAutoInput.maaJson!.plans = [
+    validAutoInput.maaJson!.plans[0]!,
+    { ...structuredClone(validAutoInput.maaJson!.plans[0]!), name: "班次 2" },
+  ];
+  validAutoInput.trainingRoomJson = {
+    schema_version: 1,
+    shifts: [{ trainee: "能天使", trainer: "德克萨斯" }, { trainee: null, trainer: null }],
+  };
   (validAutoInput.profileJson as unknown as Record<string, unknown>).rotation_profile = "auto";
   validAutoInput.rotationJson = {
     profile: "auto",
@@ -1081,6 +1109,68 @@ test("sanitizePublicPlanOutput and toPublicPlanData reject corrupt auto_rotation
     assert.equal(once.rotation.rotation_mode, "auto_rotation");
     assert.deepEqual(sanitizePublicPlanOutput(once), once);
   }
+
+  // R9 回归：
+  // 1) maa.plans.length !== rotation.shifts.length（例如 3 班 abc_12_6_6 配 2 班 MAA）必须在 sanitizePublicPlanOutput 与 toPublicPlanData 拒收
+  const abcThreeShifts = [
+    { index: 0, duration_hours: 12, active_teams: [], resting_team: "", scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 0, weighted_manu: 0, weighted_power: 0 },
+    { index: 1, duration_hours: 6, active_teams: [], resting_team: "", scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 0, weighted_manu: 0, weighted_power: 0 },
+    { index: 2, duration_hours: 6, active_teams: [], resting_team: "", scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 0, weighted_manu: 0, weighted_power: 0 },
+  ];
+  assert.equal(
+    sanitizePublicPlanOutput({
+      diagnosticId: "mismatch-plan-shift-count",
+      durationMs: 5,
+      profile: { ...base.profile, rotation_profile: "abc_12_6_6" },
+      maa: { title: base.maa.title, plans: [base.maa.plans[0], base.maa.plans[0]] },
+      rotation: { profile: "abc_12_6_6", shifts: abcThreeShifts, daily: { trade: 0, manufacture: 0, power: 0 } },
+    }, { rotationKey: "abc_12_6_6" }),
+    null,
+  );
+  const mismatchRaw = internalResult();
+  mismatchRaw.trainingRoomJson = undefined;
+  mismatchRaw.maaJson!.plans = [mismatchRaw.maaJson!.plans[0]!, { ...structuredClone(mismatchRaw.maaJson!.plans[0]!), name: "班次 2" }];
+  (mismatchRaw.rotationJson as unknown as Record<string, unknown>).shifts = abcThreeShifts;
+  assert.throws(
+    () => toPublicPlanData(mismatchRaw, { layoutLabel: "243", sourceName: "示例", rotationKey: "abc_12_6_6" }, "req-mismatch-count"),
+    (error: unknown) => error instanceof PublicApiError && error.code === "AIC-PLAN-3004",
+  );
+
+  // 2) 仅含旧私有 training.operators 的班次在脱敏后变成 rooms:{}：首轮即返回 null / 抛 AIC-PLAN-3004（幂等，不还原私有数据）
+  assert.equal(
+    sanitizePublicPlanOutput({
+      diagnosticId: "training-only-becomes-empty",
+      durationMs: 5,
+      profile: { ...base.profile, rotation_profile: "auto" },
+      maa: {
+        title: base.maa.title,
+        plans: [
+          { name: "B1", rooms: { training: [{ operators: ["阿米娅"] }] } },
+          { name: "B2", rooms: { control: [{ operators: ["阿米娅"] }] } },
+        ],
+      },
+      rotation: base.rotation,
+    }, { rotationKey: "auto" }),
+    null,
+  );
+  const trainingOnlyRaw = internalResult();
+  trainingOnlyRaw.maaJson!.plans = [{ name: "B1", rooms: { training: [{ operators: ["阿米娅"] }] } }];
+  assert.throws(
+    () => toPublicPlanData(trainingOnlyRaw, { layoutLabel: "243", sourceName: "示例" }, "req-training-only"),
+    (error: unknown) => error instanceof PublicApiError && error.code === "AIC-PLAN-3004",
+  );
+
+  // 3) 历史云存档白名单 sanitizeStoredSavedPlanOutput 允许合法 rooms:{} 并剥离 backend_note/nestedInternal
+  const storedEmptyRooms = sanitizeStoredSavedPlanOutput({
+    diagnosticId: "stored-empty-rooms",
+    durationMs: 5,
+    profile: { ...base.profile, summary: { ...base.profile.summary, backend_note: "secret-note" } },
+    maa: { title: base.maa.title, plans: [{ name: "B1", rooms: {} }, { name: "B2", rooms: {} }] },
+    rotation: base.rotation,
+  }, { rotationKey: "auto" });
+  assert.ok(storedEmptyRooms);
+  assert.deepEqual(storedEmptyRooms.maa.plans[0]?.rooms, {});
+  assert.doesNotMatch(JSON.stringify(storedEmptyRooms), /backend_note|secret-note/);
 });
 
 test("safeDisplayName, toPublicPlanData, and sanitizePublicPlanOutput never split UTF-16 surrogate pairs at the 80-code-unit boundary", () => {

@@ -20,7 +20,7 @@ import {
   normalizeRotationProfile,
   type CustomRotation,
 } from "./rotation-settings.ts";
-import { isValidRotationAutoContract, normalizeRotationResult } from "./rotation-result.ts";
+import { isValidRotationAutoContract, isValidRotationTimingOutput, normalizeRotationResult } from "./rotation-result.ts";
 
 export const SESSION_KEY_V4 = "arknights-infra-calc-session-v4";
 export const SESSION_KEY_V5 = "arknights-infra-calc-session-v5";
@@ -158,6 +158,7 @@ function resolveFallbackRotation(
 export function normalizePersistedPlanData(
   value: unknown,
   fallbackProfile: RotationProfile | string,
+  options: { requestedRotation?: string } = {},
 ): PublicPlanData | null {
   if (!isObject(value)) return null;
 
@@ -168,18 +169,38 @@ export function normalizePersistedPlanData(
   if (!hasValidMaaShape(maa) || !Array.isArray(rotation.shifts)) return null;
 
   const topLevelMode = value.rotation_mode;
+  const effectiveFallbackKey = options.requestedRotation ?? fallbackProfile;
+  const requestedTiming = options.requestedRotation !== undefined
+    ? decodeRotationKey(options.requestedRotation)
+    : null;
+  if (options.requestedRotation !== undefined) {
+    if (!requestedTiming) return null;
+    if (!isValidRotationTimingOutput({
+      rotation,
+      requested: requestedTiming,
+      profile,
+      topLevelMode,
+      allowLegacyProfileAlias: true,
+    })) {
+      return null;
+    }
+    if (maa.plans.length !== rotation.shifts.length) return null;
+  }
+
   const resolvedFallback = resolveFallbackRotation(
-    fallbackProfile,
+    effectiveFallbackKey,
     rotation,
     profile as unknown as Record<string, unknown>,
     topLevelMode,
   );
   if (!resolvedFallback) return null;
-  const decodedFallback = typeof fallbackProfile === "string" ? decodeRotationKey(fallbackProfile) : null;
+  const decodedFallback = typeof effectiveFallbackKey === "string" ? decodeRotationKey(effectiveFallbackKey) : null;
   const expectedMode: "auto_rotation" | "timed" | undefined =
-    fallbackProfile === "auto" || (decodedFallback && typeof decodedFallback !== "string" && decodedFallback.topology === "auto")
+    effectiveFallbackKey === "auto" || (decodedFallback && typeof decodedFallback !== "string" && decodedFallback.topology === "auto")
       ? "auto_rotation"
-      : undefined;
+      : requestedTiming
+        ? "timed"
+        : undefined;
   if (!isValidRotationAutoContract({ rotation, profile, topLevelMode, expectedMode })) return null;
 
   let trainingAdvice: PublicPlanData["trainingAdvice"];
@@ -255,9 +276,17 @@ function normalizeSession(value: unknown, now: number): PersistedSessionV5 | nul
         : null;
   const hasLegacySklandIdentity = boxSource === "skland" && rawSourceName?.startsWith("skland:");
   const rotationProfile = normalizeRotationProfile(value.rotationProfile);
+  const hasExplicitSelection =
+    typeof value.rotationSelection === "string" && decodeRotationKey(value.rotationSelection) !== null;
   const rotationSelection = normalizeRotationSelection(value.rotationSelection, rotationProfile);
   const customRotation = normalizeStoredCustomRotation(value.customRotation);
-  const result = hasLegacySklandIdentity ? null : normalizePersistedPlanData(value.result, rotationSelection);
+  const result = hasLegacySklandIdentity
+    ? null
+    : normalizePersistedPlanData(
+      value.result,
+      rotationSelection,
+      hasExplicitSelection ? { requestedRotation: rotationSelection } : {},
+    );
   const layoutDirty = Boolean(value.layoutDirty);
   return {
     version: 5,
@@ -349,10 +378,16 @@ export function persistSession(
 ): PersistedSessionV5 {
   const hasLegacySklandIdentity =
     input.boxSource === "skland" && input.sourceName?.startsWith("skland:");
-  const fallbackRotation = input.rotationSelection && decodeRotationKey(input.rotationSelection)
-    ? input.rotationSelection
-    : input.rotationProfile;
-  const result = hasLegacySklandIdentity ? null : normalizePersistedPlanData(input.result, fallbackRotation);
+  const hasExplicitSelection =
+    typeof input.rotationSelection === "string" && decodeRotationKey(input.rotationSelection) !== null;
+  const fallbackRotation = hasExplicitSelection ? input.rotationSelection! : input.rotationProfile;
+  const result = hasLegacySklandIdentity
+    ? null
+    : normalizePersistedPlanData(
+      input.result,
+      fallbackRotation,
+      hasExplicitSelection ? { requestedRotation: fallbackRotation } : {},
+    );
   const value: PersistedSessionV5 = {
     ...input,
     localLayoutBackup: input.localLayoutBackup ? structuredClone(input.localLayoutBackup) : null,

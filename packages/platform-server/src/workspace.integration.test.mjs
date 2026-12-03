@@ -5,6 +5,7 @@ import { registerHooks } from "node:module";
 import { URL } from "node:url";
 import process from "node:process";
 import test from "node:test";
+import { hashPassword } from "better-auth/crypto";
 import { eq } from "drizzle-orm";
 
 const databaseUrl = process.env.AUTH_INTEGRATION_DATABASE_URL?.trim();
@@ -18,6 +19,8 @@ process.env.WORKSPACE_ACTIVE_KEY_VERSION = process.env.WORKSPACE_ACTIVE_KEY_VERS
 process.env.WORKSPACE_MASTER_KEYS = process.env.WORKSPACE_MASTER_KEYS || JSON.stringify({
   v1: `base64:${Buffer.alloc(32, 17).toString("base64")}`,
 });
+process.env.BETTER_AUTH_URL = process.env.BETTER_AUTH_URL || "http://127.0.0.1:5174";
+process.env.BETTER_AUTH_SECRET = process.env.BETTER_AUTH_SECRET || "workspace-integration-secret-not-for-production-only";
 const serverOnlyHook = registerHooks({
   resolve(specifier, context, nextResolve) {
     return specifier === "server-only" || specifier === "@tanstack/react-start/server-only"
@@ -27,6 +30,7 @@ const serverOnlyHook = registerHooks({
 });
 const { getDatabase, getDatabasePool } = await import("./db/index.ts");
 const schema = await import("./db/schema.ts");
+const { getAuth } = await import("./auth/index.ts");
 const { acceptAccountDataConsent } = await import("./data-consent.ts");
 const { PRIVACY_VERSION, TERMS_VERSION } = await import("@riic/platform/legal-policy");
 const { getWorkspace, listSavedPlans, putWorkspace, updateSavedPlan } = await import("./workspace.ts");
@@ -161,6 +165,7 @@ test("first cloud save accepts legacy completed task sanitized on upgrade and fr
         plans: [
           { name: "B1", rooms: { control: [{ operators: ["阿米娅"], backend_note: "legacy-room" }] } },
           { name: "B2", rooms: { control: [{ operators: ["阿米娅"] }] } },
+          { name: "B3", rooms: { control: [{ operators: ["阿米娅"] }] } },
         ],
         nestedInternal: { solver: { legacy: true } },
       },
@@ -241,7 +246,7 @@ test("first cloud save accepts legacy completed task sanitized on upgrade and fr
       durationMs: 14,
       runId: splitTitleDiagId,
       profileJson: legacyResult.profile,
-      maaJson: { title: "ignored", plans: [{ name: "B1", rooms: { control: [{ operators: ["阿米娅"] }] } }] },
+      maaJson: { title: "ignored", plans: legacyResult.maa.plans },
       rotationJson: legacyResult.rotation,
     }, { layoutLabel: longLayoutTemplate, sourceName: "测试 Box", layout, rotationKey: "abc_12_6_6" }, splitTitleDiagId);
     const splitLongTitleVersion = {
@@ -312,7 +317,7 @@ test("first cloud save accepts legacy completed task sanitized on upgrade and fr
       durationMs: 16,
       runId: spaceDiagId,
       profileJson: { ...legacyResult.profile, layout_label: spaceBoundaryTemplate },
-      maaJson: { title: "ignored", plans: [{ name: "B1", rooms: { control: [{ operators: ["阿米娅"] }] } }] },
+      maaJson: { title: "ignored", plans: legacyResult.maa.plans },
       rotationJson: legacyResult.rotation,
     }, { layoutLabel: spaceBoundaryTemplate, sourceName: "测试 Box", layout: spaceLayout, rotationKey: "abc_12_6_6" }, spaceDiagId);
     const spaceLongRaw = {
@@ -388,7 +393,7 @@ test("first cloud save accepts legacy completed task sanitized on upgrade and fr
       durationMs: 17,
       runId: labelSpaceDiagId,
       profileJson: { ...legacyResult.profile, layout_label: labelSpaceTemplate },
-      maaJson: { title: "ignored", plans: [{ name: "B1", rooms: { control: [{ operators: ["阿米娅"] }] } }] },
+      maaJson: { title: "ignored", plans: legacyResult.maa.plans },
       rotationJson: legacyResult.rotation,
     }, { layoutLabel: labelSpaceTemplate, sourceName: "测试 Box", layout: labelSpaceLayout, rotationKey: "abc_12_6_6" }, labelSpaceDiagId);
     const labelSpaceLegacyRaw = {
@@ -471,7 +476,7 @@ test("first cloud save accepts legacy completed task sanitized on upgrade and fr
       durationMs: 20,
       runId: freshDiagId,
       profileJson: legacyResult.profile,
-      maaJson: { title: "ignored", plans: [{ name: "B1", rooms: { control: [{ operators: ["阿米娅"] }] } }] },
+      maaJson: { title: "ignored", plans: legacyResult.maa.plans },
       rotationJson: legacyResult.rotation,
     }, { layoutLabel: longLayoutTemplate, sourceName: "测试 Box", layout, rotationKey: "abc_12_6_6" }, freshDiagId);
     const freshFinal = sanitizePublicPlanOutput(freshRaw);
@@ -506,9 +511,8 @@ test("first cloud save accepts legacy completed task sanitized on upgrade and fr
 
 test("workspace GET, saved-plans reads, and revision restore strip legacy backend_note while preserving candidates/min_count and SHA bindings", async () => {
   const db = getDatabase();
-  const userId = "local-test-user";
-  const prevDeployEnv = process.env.APP_DEPLOYMENT_ENV;
-  const prevNodeEnv = process.env.NODE_ENV;
+  const userId = `ws-legacy-read-${randomUUID()}`;
+  const password = "Workspace-Integration-2026!";
   const layout = {
     template: "243",
     drone_cap: 235,
@@ -538,9 +542,28 @@ test("workspace GET, saved-plans reads, and revision restore strip legacy backen
     fiammettaEnabled: false,
   };
 
-  await db.delete(schema.user).where(eq(schema.user.id, userId));
-  await db.insert(schema.user).values({ id: userId, name: "本地测试账号", email: `${userId}@example.test`, emailVerified: true });
+  const passwordHash = await hashPassword(password);
+  await db.insert(schema.user).values({ id: userId, name: "Workspace Legacy Read", email: `${userId}@example.test`, emailVerified: true });
+  await db.insert(schema.account).values({
+    id: randomUUID(),
+    accountId: userId,
+    providerId: "credential",
+    userId,
+    password: passwordHash,
+  });
   try {
+    const loginRes = await getAuth().handler(new globalThis.Request("http://127.0.0.1:5174/api/auth/sign-in/email", {
+      method: "POST",
+      headers: {
+        origin: "http://127.0.0.1:5174",
+        "content-type": "application/json",
+        "x-real-ip": "203.0.113.71",
+      },
+      body: JSON.stringify({ email: `${userId}@example.test`, password }),
+    }));
+    assert.equal(loginRes.status, 200, await loginRes.clone().text());
+    const sessionCookie = loginRes.headers.getSetCookie().map((value) => value.split(";", 1)[0]).join("; ");
+
     await acceptAccountDataConsent(userId, { termsAccepted: true, privacyAccepted: true, termsVersion: TERMS_VERSION, privacyVersion: PRIVACY_VERSION });
     const { activeVersion, keys } = workspaceMasterKeys();
     const activeKey = keys.get(activeVersion);
@@ -659,13 +682,11 @@ test("workspace GET, saved-plans reads, and revision restore strip legacy backen
       syncedAt: now,
     });
 
-    process.env.APP_DEPLOYMENT_ENV = "local";
-    process.env.NODE_ENV = "test";
     const getRes = await workspaceRoute.GET(new globalThis.Request("http://127.0.0.1:5174/api/workspace", {
       method: "GET",
       headers: {
         host: "127.0.0.1:5174",
-        cookie: "aic_local_test_account=enabled",
+        cookie: sessionCookie,
       },
     }));
     assert.equal(getRes.status, 200);
@@ -721,10 +742,352 @@ test("workspace GET, saved-plans reads, and revision restore strip legacy backen
       { code: "AIC-DATA-8003" },
     );
   } finally {
-    if (prevDeployEnv === undefined) delete process.env.APP_DEPLOYMENT_ENV;
-    else process.env.APP_DEPLOYMENT_ENV = prevDeployEnv;
-    if (prevNodeEnv === undefined) delete process.env.NODE_ENV;
-    else process.env.NODE_ENV = prevNodeEnv;
     await db.delete(schema.user).where(eq(schema.user.id, userId));
+  }
+});
+
+test("legacy cloud saves with rooms:{} or missing duration_hours + backend_note stay consistent across GET/list/PUT and preserve currentSavedPlanId", async () => {
+  const db = getDatabase();
+  const layout = {
+    template: "243",
+    drone_cap: 235,
+    scenario: {},
+    rooms: [
+      { id: "control", kind: "control_center", level: 5 },
+      { id: "power", kind: "power_plant", level: 3 },
+    ],
+  };
+  const operbox = [{ id: "char_002_amiya", name: "阿米娅", elite: 2, level: 80, own: true, potential: 6, rarity: 5 }];
+  const { activeVersion, keys } = workspaceMasterKeys();
+  const activeKey = keys.get(activeVersion);
+  assert.ok(activeKey);
+  const now = new Date();
+  const expiresAt = new Date(now.getTime() + 60 * 60 * 1000);
+
+  // A. 合法 rooms:{} 历史云存档经 GET -> list -> PUT 完整保留，currentSavedPlanId 不丢失
+  const emptyRoomsUserId = `ws-empty-rooms-${randomUUID()}`;
+  await db.insert(schema.user).values({ id: emptyRoomsUserId, name: "Empty Rooms Legacy", email: `${emptyRoomsUserId}@example.test`, emailVerified: true });
+  try {
+    await acceptAccountDataConsent(emptyRoomsUserId, { termsAccepted: true, privacyAccepted: true, termsVersion: TERMS_VERSION, privacyVersion: PRIVACY_VERSION });
+    const operboxContentHmac = planOperboxContentHmac({ userId: emptyRoomsUserId, operbox, masterKey: activeKey });
+    const snapshotId = randomUUID();
+    await db.insert(schema.operboxSnapshot).values({
+      id: snapshotId,
+      userId: emptyRoomsUserId,
+      sourceType: "maa",
+      ...encryptOperboxSnapshot({ userId: emptyRoomsUserId, snapshotId, plaintext: JSON.stringify(operbox), activeVersion, masterKey: activeKey }),
+      createdAt: now,
+      expiresAt,
+    });
+    const state = {
+      presetLabel: "243",
+      layout,
+      sourceName: "旧存档",
+      boxSource: "maa",
+      layoutDirty: false,
+      layoutSource: "local",
+      localLayoutBackup: null,
+      rotationProfile: "abc_12_6_6",
+      fiammettaEnabled: false,
+      activeShift: 0,
+    };
+    const calculationContext = {
+      presetLabel: "243",
+      layout,
+      rotationProfile: "abc_12_6_6",
+      fiammettaEnabled: false,
+    };
+    const emptyRoomsSavedId = randomUUID();
+    const emptyRoomsDiagId = randomUUID();
+    const emptyRoomsResult = {
+      diagnosticId: emptyRoomsDiagId,
+      durationMs: 19,
+      profile: {
+        schema_version: 4,
+        rotation_profile: "abc_12_6_6",
+        layout_label: "243",
+        operbox_label: "旧存档",
+        baseline_label: "产品推荐基准",
+        summary: { owned: 1, tier_up_owned: 1, trade_pool_ready: 1, backend_note: "strip-empty-rooms-note" },
+        domains: [],
+        rotation: {},
+        baseline_rotation: {},
+        actions: [],
+        flags: [],
+        narration_hints: [],
+      },
+      maa: {
+        title: "可露希尔基建终端 · 243",
+        plans: [
+          { name: "班次 1", rooms: {} },
+          { name: "班次 2", rooms: {} },
+          { name: "班次 3", rooms: {} },
+        ],
+      },
+      rotation: {
+        profile: "abc_12_6_6",
+        shifts: [
+          { index: 0, duration_hours: 12, active_teams: [], resting_team: "", scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 0, weighted_manu: 0, weighted_power: 0 },
+          { index: 1, duration_hours: 6, active_teams: [], resting_team: "", scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 0, weighted_manu: 0, weighted_power: 0 },
+          { index: 2, duration_hours: 6, active_teams: [], resting_team: "", scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 0, weighted_manu: 0, weighted_power: 0 },
+        ],
+        daily: { trade: 0, manufacture: 0, power: 0 },
+      },
+    };
+    await db.insert(schema.savedPlan).values({
+      id: emptyRoomsSavedId,
+      userId: emptyRoomsUserId,
+      diagnosticId: emptyRoomsDiagId,
+      title: "243 · 旧存档",
+      publicResult: emptyRoomsResult,
+      calculationContext,
+      operboxContentHmac,
+      operboxHmacKeyVersion: activeVersion,
+      pinned: false,
+      createdAt: now,
+      updatedAt: now,
+      expiresAt,
+    });
+    await db.insert(schema.userWorkspace).values({
+      userId: emptyRoomsUserId,
+      currentRevision: 1,
+      state,
+      operboxSnapshotId: snapshotId,
+      currentSavedPlanId: emptyRoomsSavedId,
+      createdAt: now,
+      updatedAt: now,
+      syncedAt: now,
+    });
+
+    const ws = await getWorkspace(emptyRoomsUserId);
+    assert.ok(ws.result);
+    assert.deepEqual(ws.result.maa.plans[0]?.rooms, {});
+    assert.doesNotMatch(JSON.stringify(ws.result), /backend_note|strip-empty-rooms-note/);
+
+    const listed = await listSavedPlans(emptyRoomsUserId);
+    assert.equal(listed.plans.length, 1);
+    assert.deepEqual(listed.plans[0].result, ws.result);
+
+    const putBack = await putWorkspace(emptyRoomsUserId, {
+      baseRevision: 1,
+      state: { ...state, sourceName: "已同步空房" },
+      operbox,
+      result: ws.result,
+    });
+    assert.equal(putBack.revision, 2);
+    assert.deepEqual(putBack.result, ws.result);
+    const [wsRow] = await db.select({ currentSavedPlanId: schema.userWorkspace.currentSavedPlanId })
+      .from(schema.userWorkspace)
+      .where(eq(schema.userWorkspace.userId, emptyRoomsUserId));
+    assert.equal(wsRow?.currentSavedPlanId, emptyRoomsSavedId);
+  } finally {
+    await db.delete(schema.user).where(eq(schema.user.id, emptyRoomsUserId));
+  }
+
+  // B. 缺 duration_hours + 含 backend_note（并带 auto_rotation.assignment_plans candidates/min_count 或标准预设）
+  //    GET 与 list 返回完全一致的投影 DTO，且客户端原样 PUT 后不剥掉 currentSavedPlanId；篡改仍拒收
+  const missingDurationUserId = `ws-missing-duration-${randomUUID()}`;
+  await db.insert(schema.user).values({ id: missingDurationUserId, name: "Missing Duration Legacy", email: `${missingDurationUserId}@example.test`, emailVerified: true });
+  try {
+    await acceptAccountDataConsent(missingDurationUserId, { termsAccepted: true, privacyAccepted: true, termsVersion: TERMS_VERSION, privacyVersion: PRIVACY_VERSION });
+    const operboxContentHmac = planOperboxContentHmac({ userId: missingDurationUserId, operbox, masterKey: activeKey });
+    const snapshotId = randomUUID();
+    await db.insert(schema.operboxSnapshot).values({
+      id: snapshotId,
+      userId: missingDurationUserId,
+      sourceType: "maa",
+      ...encryptOperboxSnapshot({ userId: missingDurationUserId, snapshotId, plaintext: JSON.stringify(operbox), activeVersion, masterKey: activeKey }),
+      createdAt: now,
+      expiresAt,
+    });
+    const state = {
+      presetLabel: "243",
+      layout,
+      sourceName: "缺时长旧档",
+      boxSource: "maa",
+      layoutDirty: false,
+      layoutSource: "local",
+      localLayoutBackup: null,
+      rotationProfile: "abc_12_6_6",
+      fiammettaEnabled: false,
+      activeShift: 0,
+    };
+    const calculationContext = {
+      presetLabel: "243",
+      layout,
+      rotationProfile: "abc_12_6_6",
+      fiammettaEnabled: false,
+    };
+    const missingDurSavedId = randomUUID();
+    const missingDurDiagId = randomUUID();
+    const missingDurResult = {
+      diagnosticId: missingDurDiagId,
+      durationMs: 30,
+      profile: {
+        schema_version: 4,
+        rotation_profile: "abc_12_6_6",
+        layout_label: "243",
+        operbox_label: "缺时长旧档",
+        baseline_label: "产品推荐基准",
+        summary: { owned: 1, tier_up_owned: 1, trade_pool_ready: 1, backend_note: "secret-summary-note" },
+        domains: [],
+        rotation: {},
+        baseline_rotation: {},
+        actions: [],
+        flags: [],
+        narration_hints: [],
+      },
+      maa: {
+        title: "可露希尔基建终端 · 243",
+        plans: [
+          { name: "B1", rooms: { control: [{ operators: ["阿米娅"], candidates: ["阿米娅", "杜林"] }] } },
+          { name: "B2", rooms: { control: [{ operators: ["阿米娅"] }] } },
+          { name: "B3", rooms: { control: [{ operators: ["阿米娅"] }] } },
+        ],
+      },
+      rotation: {
+        profile: "abc_12_6_6",
+        shifts: [
+          // 故意省略第 1 班 duration_hours，验证 GET / list / PUT 统一先补齐预设时长 [12,6,6] 再脱敏
+          { index: 0, active_teams: ["alpha"], resting_team: "beta", scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 0, weighted_manu: 0, weighted_power: 0 },
+          { index: 1, duration_hours: 6, active_teams: ["beta"], resting_team: "gamma", scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 0, weighted_manu: 0, weighted_power: 0 },
+          { index: 2, duration_hours: 6, active_teams: ["gamma"], resting_team: "alpha", scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 0, weighted_manu: 0, weighted_power: 0 },
+        ],
+        daily: { trade: 0, manufacture: 0, power: 0 },
+      },
+    };
+    await db.insert(schema.savedPlan).values({
+      id: missingDurSavedId,
+      userId: missingDurationUserId,
+      diagnosticId: missingDurDiagId,
+      title: "243 · 缺时长旧档",
+      publicResult: missingDurResult,
+      calculationContext,
+      operboxContentHmac,
+      operboxHmacKeyVersion: activeVersion,
+      pinned: false,
+      createdAt: now,
+      updatedAt: now,
+      expiresAt,
+    });
+    await db.insert(schema.userWorkspace).values({
+      userId: missingDurationUserId,
+      currentRevision: 1,
+      state,
+      operboxSnapshotId: snapshotId,
+      currentSavedPlanId: missingDurSavedId,
+      createdAt: now,
+      updatedAt: now,
+      syncedAt: now,
+    });
+
+    const ws = await getWorkspace(missingDurationUserId);
+    assert.ok(ws.result);
+    assert.equal(ws.result.rotation.shifts[0]?.duration_hours, 12);
+    assert.deepEqual(ws.result.maa.plans[0]?.rooms.control?.[0]?.candidates, ["阿米娅", "杜林"]);
+    assert.doesNotMatch(JSON.stringify(ws.result), /backend_note|secret-summary-note/);
+
+    const listed = await listSavedPlans(missingDurationUserId);
+    assert.equal(listed.plans.length, 1);
+    assert.deepEqual(listed.plans[0].result, ws.result);
+
+    const putBack = await putWorkspace(missingDurationUserId, {
+      baseRevision: 1,
+      state: { ...state, sourceName: "缺时长已同步" },
+      operbox,
+      result: ws.result,
+    });
+    assert.equal(putBack.revision, 2);
+    assert.deepEqual(putBack.result, ws.result);
+    const [wsRow] = await db.select({ currentSavedPlanId: schema.userWorkspace.currentSavedPlanId })
+      .from(schema.userWorkspace)
+      .where(eq(schema.userWorkspace.userId, missingDurationUserId));
+    assert.equal(wsRow?.currentSavedPlanId, missingDurSavedId);
+
+    await assert.rejects(
+      putWorkspace(missingDurationUserId, {
+        baseRevision: 2,
+        state,
+        operbox,
+        result: { ...ws.result, durationMs: 9999 },
+      }),
+      { code: "AIC-DATA-8003" },
+    );
+  } finally {
+    await db.delete(schema.user).where(eq(schema.user.id, missingDurationUserId));
+  }
+
+  // C. 投影受限的匹配旧附件不得伪装为 result: null 诱发客户端覆写解除 currentSavedPlanId
+  const restrictedUserId = `ws-restricted-attach-${randomUUID()}`;
+  await db.insert(schema.user).values({ id: restrictedUserId, name: "Restricted Attachment", email: `${restrictedUserId}@example.test`, emailVerified: true });
+  try {
+    await acceptAccountDataConsent(restrictedUserId, { termsAccepted: true, privacyAccepted: true, termsVersion: TERMS_VERSION, privacyVersion: PRIVACY_VERSION });
+    const operboxContentHmac = planOperboxContentHmac({ userId: restrictedUserId, operbox, masterKey: activeKey });
+    const snapshotId = randomUUID();
+    await db.insert(schema.operboxSnapshot).values({
+      id: snapshotId,
+      userId: restrictedUserId,
+      sourceType: "maa",
+      ...encryptOperboxSnapshot({ userId: restrictedUserId, snapshotId, plaintext: JSON.stringify(operbox), activeVersion, masterKey: activeKey }),
+      createdAt: now,
+      expiresAt,
+    });
+    const state = {
+      presetLabel: "243",
+      layout,
+      sourceName: "受限旧档",
+      boxSource: "maa",
+      layoutDirty: false,
+      layoutSource: "local",
+      localLayoutBackup: null,
+      rotationProfile: "abc_12_6_6",
+      fiammettaEnabled: false,
+      activeShift: 0,
+    };
+    const calculationContext = {
+      presetLabel: "243",
+      layout,
+      rotationProfile: "abc_12_6_6",
+      fiammettaEnabled: false,
+    };
+    const restrictedSavedId = randomUUID();
+    await db.insert(schema.savedPlan).values({
+      id: restrictedSavedId,
+      userId: restrictedUserId,
+      diagnosticId: randomUUID(),
+      title: "243 · 受限旧档",
+      publicResult: { diagnosticId: "restricted", maa: { title: "x", plans: [] }, rotation: { profile: "abc_12_6_6", shifts: [] } },
+      calculationContext,
+      operboxContentHmac,
+      operboxHmacKeyVersion: activeVersion,
+      pinned: false,
+      createdAt: now,
+      updatedAt: now,
+      expiresAt,
+    });
+    await db.insert(schema.userWorkspace).values({
+      userId: restrictedUserId,
+      currentRevision: 1,
+      state,
+      operboxSnapshotId: snapshotId,
+      currentSavedPlanId: restrictedSavedId,
+      createdAt: now,
+      updatedAt: now,
+      syncedAt: now,
+    });
+
+    await assert.rejects(getWorkspace(restrictedUserId), { code: "AIC-SYS-5000" });
+    await putWorkspace(restrictedUserId, {
+      baseRevision: 1,
+      state: { ...state, sourceName: "仅改名" },
+      operbox,
+      result: null,
+    });
+    const [wsRow] = await db.select({ currentSavedPlanId: schema.userWorkspace.currentSavedPlanId })
+      .from(schema.userWorkspace)
+      .where(eq(schema.userWorkspace.userId, restrictedUserId));
+    assert.equal(wsRow?.currentSavedPlanId, restrictedSavedId);
+  } finally {
+    await db.delete(schema.user).where(eq(schema.user.id, restrictedUserId));
   }
 });

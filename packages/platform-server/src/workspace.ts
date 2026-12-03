@@ -52,7 +52,18 @@ import {
   type ValidatedWorkspace,
 } from "./workspace-payload";
 import { publicPlanSha256 } from "./plan-result-binding";
-import { sanitizePublicPlanOutput } from "./public-plan";
+import { sanitizePublicPlanOutput, sanitizeStoredSavedPlanOutput } from "./public-plan";
+
+function projectStoredSavedPlanResult(
+  rawResult: unknown,
+  rotationProfile: string,
+): PublicPlanData | null {
+  const persisted = normalizePersistedPlanData(rawResult, rotationProfile);
+  if (!persisted) return null;
+  return sanitizeStoredSavedPlanOutput(persisted, {
+    rotationKey: rotationProfile,
+  });
+}
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -220,7 +231,7 @@ async function storeSavedPlan(
       ? normalizePersistedPlanData(result, calculationContext.rotationProfile)
       : null;
     const storedReprojected = calculationContext
-      ? sanitizePublicPlanOutput(ownedPlan.publicResult, { rotationKey: calculationContext.rotationProfile })
+      ? projectStoredSavedPlanResult(ownedPlan.publicResult, calculationContext.rotationProfile)
       : null;
     const storedReprojectedPersisted = storedReprojected && calculationContext
       ? normalizePersistedPlanData(storedReprojected, calculationContext.rotationProfile)
@@ -440,15 +451,16 @@ async function pruneUserHistory(userId: string, now: Date): Promise<void> {
 async function savedPlanAttachment(
   userId: string,
   id: string | null,
+  db: WorkspaceWriter = getDatabase(),
 ): Promise<{
   id: string;
-  result: PublicPlanData;
-  calculationContext: SavedPlanCalculationContext;
+  result: PublicPlanData | null;
+  calculationContext: SavedPlanCalculationContext | null;
   operboxContentHmac: string | null;
   operboxHmacKeyVersion: string | null;
 } | null> {
   if (!id) return null;
-  const [row] = await getDatabase().select({
+  const [row] = await db.select({
     id: savedPlan.id,
     result: savedPlan.publicResult,
     calculationContext: savedPlan.calculationContext,
@@ -457,17 +469,18 @@ async function savedPlanAttachment(
   }).from(savedPlan).where(and(
     eq(savedPlan.id, id), eq(savedPlan.userId, userId),
   )).limit(1);
-  const calculationContext = validateSavedPlanCalculationContext(row?.calculationContext);
+  if (!row) return null;
+  const calculationContext = validateSavedPlanCalculationContext(row.calculationContext);
   const result = calculationContext
-    ? normalizePersistedPlanData(row?.result, calculationContext.rotationProfile)
+    ? projectStoredSavedPlanResult(row.result, calculationContext.rotationProfile)
     : null;
-  return result && calculationContext ? {
+  return {
     id: row.id,
     result,
     calculationContext,
     operboxContentHmac: row.operboxContentHmac,
     operboxHmacKeyVersion: row.operboxHmacKeyVersion,
-  } : null;
+  };
 }
 
 async function putValidatedWorkspace(userId: string, value: ValidatedWorkspace & { baseRevision: number }): Promise<CloudWorkspaceData> {
@@ -493,7 +506,25 @@ async function putValidatedWorkspace(userId: string, value: ValidatedWorkspace &
     }
     const [current] = await tx.select().from(userWorkspace).where(eq(userWorkspace.userId, userId)).limit(1);
     assertWorkspaceRevision(value.baseRevision, current?.currentRevision ?? 0);
-    const savedPlanId = await storeSavedPlan(userId, value.state, value.operbox, value.result, now, tx);
+    let savedPlanId = await storeSavedPlan(userId, value.state, value.operbox, value.result, now, tx);
+    if (savedPlanId === null && current?.currentSavedPlanId) {
+      const existingAttachment = await savedPlanAttachment(userId, current.currentSavedPlanId, tx);
+      const existingMatchesContext = Boolean(
+        existingAttachment
+        && existingAttachment.calculationContext
+        && workspaceMatchesSavedPlanContext(value.state, existingAttachment.calculationContext, value.operbox),
+      );
+      const existingBinding = existingAttachment ? activeOperboxBinding(
+        userId,
+        value.operbox,
+        existingAttachment.operboxContentHmac,
+        existingAttachment.operboxHmacKeyVersion,
+      ) : null;
+      if (existingAttachment && existingMatchesContext && existingBinding && !existingAttachment.result) {
+        // 投影受限但仍匹配工作区的旧附件不得被 null result 解除绑定。
+        savedPlanId = existingAttachment.id;
+      }
+    }
     const snapshotId = await storeSnapshot(userId, value.operbox, now, tx);
     const revision = (current?.currentRevision ?? 0) + 1;
     if (current) {
@@ -551,7 +582,7 @@ async function putValidatedWorkspace(userId: string, value: ValidatedWorkspace &
       state: value.state,
       operbox: value.operbox,
       result: value.result
-        ? sanitizePublicPlanOutput(value.result, { rotationKey: value.state.rotationProfile })
+        ? projectStoredSavedPlanResult(value.result, value.state.rotationProfile)
         : null,
       updatedAt: now.toISOString(),
       syncedAt: now.toISOString(),
@@ -610,12 +641,20 @@ export async function getWorkspace(userId: string): Promise<CloudWorkspaceData> 
   const state = validateWorkspaceState(current.state);
   const operbox = state.boxSource === "maa" ? await decryptSnapshot(userId, current.operboxSnapshotId) : null;
   const attachment = await savedPlanAttachment(userId, current.currentSavedPlanId);
+  const attachmentMatchesContext = Boolean(
+    attachment
+    && attachment.calculationContext
+    && workspaceMatchesSavedPlanContext(state, attachment.calculationContext, operbox),
+  );
   const attachmentBinding = attachment ? activeOperboxBinding(
     userId,
     operbox,
     attachment.operboxContentHmac,
     attachment.operboxHmacKeyVersion,
   ) : null;
+  if (attachment && attachmentMatchesContext && attachmentBinding && !attachment.result) {
+    throw new PublicApiError("AIC-SYS-5000");
+  }
   if (attachment && attachmentBinding && (
     attachmentBinding.contentHmac !== attachment.operboxContentHmac
     || attachmentBinding.keyVersion !== attachment.operboxHmacKeyVersion
@@ -630,13 +669,7 @@ export async function getWorkspace(userId: string): Promise<CloudWorkspaceData> 
     revision: current.currentRevision,
     state,
     operbox,
-    result: attachment
-      && workspaceMatchesSavedPlanContext(state, attachment.calculationContext, operbox)
-      && attachmentBinding
-      ? sanitizePublicPlanOutput(attachment.result, {
-        rotationKey: attachment.calculationContext.rotationProfile,
-      })
-      : null,
+    result: attachmentMatchesContext && attachmentBinding ? attachment!.result : null,
     updatedAt: current.updatedAt.toISOString(),
     syncedAt: syncedAt.toISOString(),
     revisions: revisions.map((item) => ({ ...item, createdAt: item.createdAt.toISOString(), expiresAt: item.expiresAt.toISOString() })),
@@ -655,21 +688,25 @@ export async function putWorkspace(userId: string, body: unknown): Promise<Cloud
     const state = validateWorkspaceState(revision.state);
     const operbox = state.boxSource === "maa" ? await decryptSnapshot(userId, revision.operboxSnapshotId) : null;
     const attachment = await savedPlanAttachment(userId, revision.savedPlanId);
+    const attachmentMatchesContext = Boolean(
+      attachment
+      && attachment.calculationContext
+      && workspaceMatchesSavedPlanContext(state, attachment.calculationContext, operbox),
+    );
     const attachmentBinding = attachment ? activeOperboxBinding(
       userId,
       operbox,
       attachment.operboxContentHmac,
       attachment.operboxHmacKeyVersion,
     ) : null;
+    if (attachment && attachmentMatchesContext && attachmentBinding && !attachment.result) {
+      throw new PublicApiError("AIC-SYS-5000");
+    }
     return putValidatedWorkspace(userId, {
       baseRevision: request.baseRevision,
       state,
       operbox,
-      result: attachment
-        && workspaceMatchesSavedPlanContext(state, attachment.calculationContext, operbox)
-        && attachmentBinding
-        ? attachment.result
-        : null,
+      result: attachmentMatchesContext && attachmentBinding ? attachment!.result : null,
     });
   }
   return putValidatedWorkspace(userId, request);
@@ -677,10 +714,10 @@ export async function putWorkspace(userId: string, body: unknown): Promise<Cloud
 
 function toSavedPlanData(row: typeof savedPlan.$inferSelect, boxMatchesWorkspace: boolean): SavedPlanData | null {
   const calculationContext = validateSavedPlanCalculationContext(row.calculationContext);
-  const result = sanitizePublicPlanOutput(row.publicResult, {
-    rotationKey: calculationContext?.rotationProfile,
-  });
-  if (!result) return null;
+  const result = calculationContext
+    ? projectStoredSavedPlanResult(row.publicResult, calculationContext.rotationProfile)
+    : null;
+  if (!result || !calculationContext) return null;
   return {
     id: row.id,
     diagnosticId: row.diagnosticId,

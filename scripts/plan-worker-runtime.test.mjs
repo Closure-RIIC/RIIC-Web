@@ -315,9 +315,21 @@ test("an unsuccessful solver response preserves its public error and queues the 
     },
     maaJson: {
       title: "fixture",
-      plans: [{ name: "班次 1", rooms: { control: [{ operators: ["阿米娅"] }] } }],
+      plans: [
+        { name: "班次 1", rooms: { control: [{ operators: ["阿米娅"] }] } },
+        { name: "班次 2", rooms: { control: [{ operators: ["阿米娅"] }] } },
+        { name: "班次 3", rooms: { control: [{ operators: ["阿米娅"] }] } },
+      ],
     },
-    rotationJson: { profile: "abc_12_6_6", shifts: [], daily: {} },
+    rotationJson: {
+      profile: "abc_12_6_6",
+      shifts: [
+        { index: 0, duration_hours: 12, active_teams: ["alpha"], resting_team: "beta", scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 0, weighted_manu: 0, weighted_power: 0 },
+        { index: 1, duration_hours: 6, active_teams: ["beta"], resting_team: "gamma", scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 0, weighted_manu: 0, weighted_power: 0 },
+        { index: 2, duration_hours: 6, active_teams: ["gamma"], resting_team: "alpha", scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 0, weighted_manu: 0, weighted_power: 0 },
+      ],
+      daily: {},
+    },
   };
   assert.doesNotThrow(() => toPublicPlanData(
     { ...unsuccessfulResult, success: true },
@@ -1068,7 +1080,11 @@ test("executePlanTask rejects sub-minute rotation keys (<1 min rounded) and sani
     },
     maa: {
       title: "排班",
-      plans: [{ name: "B1", rooms: { control: [{ operators: ["阿米娅"], backend_note: "leak-room" }] } }],
+      plans: [
+        { name: "B1", rooms: { control: [{ operators: ["阿米娅"], backend_note: "leak-room" }] } },
+        { name: "B2", rooms: { control: [{ operators: ["阿米娅"] }] } },
+        { name: "B3", rooms: { control: [{ operators: ["阿米娅"] }] } },
+      ],
       nestedInternal: { solver: { secret: true } },
     },
     rotation: {
@@ -1204,7 +1220,11 @@ test("executePlanTask hashes the exact final DTO for an 80-char layoutTemplate",
       },
       maaJson: {
         title: "ignored",
-        plans: [{ name: "B1", rooms: { control: [{ operators: ["阿米娅"] }] } }],
+        plans: [
+          { name: "B1", rooms: { control: [{ operators: ["阿米娅"] }] } },
+          { name: "B2", rooms: { control: [{ operators: ["阿米娅"] }] } },
+          { name: "B3", rooms: { control: [{ operators: ["阿米娅"] }] } },
+        ],
       },
       rotationJson: {
         profile: "abc_12_6_6",

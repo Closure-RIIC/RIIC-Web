@@ -588,6 +588,39 @@ test("session persistence and restoration preserve rotationSelection (auto_16_8)
   assert.equal(restoredBadAuto?.rotationSelection, "auto_16_8");
   assert.equal(restoredBadAuto?.result, null);
 
+  // 2b. rotationSelection="auto_16_8" 时，内部一致但时长为 [24, 24] 的 auto 结果必须因不匹配选择而被丢弃
+  const mismatchAutoStorage = new MemoryStorage();
+  const auto2424Result = structuredClone(auto168Result);
+  ((auto2424Result.rotation as Record<string, unknown>).auto_rotation as Record<string, unknown>).timing = {
+    shift_hours: [24, 24],
+  };
+  ((auto2424Result.rotation as Record<string, unknown>).shifts as Array<Record<string, unknown>>)[0]!.duration_hours = 24;
+  ((auto2424Result.rotation as Record<string, unknown>).shifts as Array<Record<string, unknown>>)[1]!.duration_hours = 24;
+  mismatchAutoStorage.setItem(SESSION_KEY_V5, JSON.stringify({
+    version: 5,
+    savedAt: new Date(now).toISOString(),
+    expiresAt: new Date(now + SESSION_TTL_MS).toISOString(),
+    presetLabel: "243",
+    layout,
+    operbox,
+    sourceName: "示例",
+    boxSource: "sample",
+    layoutDirty: false,
+    layoutSource: "local",
+    rotationProfile: "abc_12_6_6",
+    rotationSelection: "auto_16_8",
+    result: auto2424Result,
+    activeShift: 0,
+  }));
+  const restoredMismatchAuto = loadPersistedSession(mismatchAutoStorage, now);
+  assert.equal(restoredMismatchAuto?.rotationSelection, "auto_16_8");
+  assert.equal(restoredMismatchAuto?.result, null);
+
+  // 2c. 无请求键时，auto 模式携带合法 auto_rotation 但 shifts: [] 仍因内部不一致被拒收
+  const emptyAutoShifts = structuredClone(auto168Result);
+  (emptyAutoShifts.rotation as Record<string, unknown>).shifts = [];
+  assert.equal(normalizePersistedPlanData(emptyAutoShifts, "abc_12_6_6"), null);
+
   // 3. 历史别名 rotation.rotation="auto" / profile.rotation_profile="auto" 缺 auto_rotation 时被拒收，有合法 auto_rotation 时幂等归一化
   for (const aliasKind of ["rotation_alias", "profile_alias"] as const) {
     const legacyBad = structuredClone(resultWithShifts(2)) as unknown as Record<string, unknown>;

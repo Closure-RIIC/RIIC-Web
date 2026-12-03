@@ -1099,7 +1099,7 @@ function resolveFallbackRotationForPublic(
   return null;
 }
 
-export function sanitizePublicPlanOutput(
+function projectSanitizedPublicPlanOutput(
   value: unknown,
   options: {
     layoutLabel?: string;
@@ -1107,7 +1107,10 @@ export function sanitizePublicPlanOutput(
     rotationKey?: string;
     diagnosticId?: string;
     durationMs?: number;
-  } = {},
+    requireNonEmptyRooms: boolean;
+    requireMatchingPlanShiftCount: boolean;
+    requireStrictTiming: boolean;
+  },
 ): PublicPlanData | null {
   if (!isObjectRecord(value)) return null;
   const rawProfile = isObjectRecord(value.profile)
@@ -1126,25 +1129,34 @@ export function sanitizePublicPlanOutput(
       ? value.rotationJson
       : null;
   if (!rawProfile || !rawMaa || !rawRotation) return null;
-  if (!hasValidMaaShape(rawMaa, { requireNonEmptyRooms: true }) || !Array.isArray(rawRotation.shifts)) return null;
+  if (!hasValidMaaShape(rawMaa, { requireNonEmptyRooms: options.requireNonEmptyRooms }) || !Array.isArray(rawRotation.shifts)) {
+    return null;
+  }
+  if (options.requireMatchingPlanShiftCount && rawMaa.plans.length !== rawRotation.shifts.length) {
+    return null;
+  }
 
   const topLevelMode = value.rotation_mode;
   let expectedMode: "auto_rotation" | "timed" | undefined;
   if (options.rotationKey !== undefined && options.rotationKey !== "") {
     const decodedKey = decodeRotationKey(options.rotationKey);
     if (!decodedKey) return null;
-    if (!isValidRotationTimingOutput({
-      rotation: rawRotation,
-      requested: decodedKey,
-      profile: rawProfile,
-      topLevelMode,
-      allowLegacyProfileAlias: true,
-    })) {
-      return null;
-    }
     expectedMode = decodedKey === "auto" || (typeof decodedKey !== "string" && decodedKey.topology === "auto")
       ? "auto_rotation"
       : "timed";
+    if (options.requireStrictTiming) {
+      if (!isValidRotationTimingOutput({
+        rotation: rawRotation,
+        requested: decodedKey,
+        profile: rawProfile,
+        topLevelMode,
+        allowLegacyProfileAlias: true,
+      })) {
+        return null;
+      }
+    } else if (!isValidRotationAutoContract({ rotation: rawRotation, profile: rawProfile, topLevelMode, expectedMode })) {
+      return null;
+    }
   } else if (!isValidRotationAutoContract({ rotation: rawRotation, profile: rawProfile, topLevelMode })) {
     return null;
   }
@@ -1184,10 +1196,17 @@ export function sanitizePublicPlanOutput(
     const rotation = projectPublicRotation(normalizedRotation);
     const layoutLabel = options.layoutLabel ?? asString(rawProfile.layout_label) ?? "当前布局";
     const sourceName = options.sourceName ?? asString(rawProfile.operbox_label) ?? "已导入的干员数据";
+    const projectedMaa = sanitizeMaa(rawMaa as unknown as MaaJson, options.layoutLabel, layoutLabel);
+    if (!hasValidMaaShape(projectedMaa, { requireNonEmptyRooms: options.requireNonEmptyRooms })) {
+      return null;
+    }
+    if (options.requireMatchingPlanShiftCount && projectedMaa.plans.length !== rotation.shifts.length) {
+      return null;
+    }
 
     return {
       profile: sanitizeProfile(rawProfile as unknown as UserProfile, layoutLabel, sourceName, rotation.profile),
-      maa: sanitizeMaa(rawMaa as unknown as MaaJson, options.layoutLabel, layoutLabel),
+      maa: projectedMaa,
       ...(trainingRoom ? { trainingRoom } : {}),
       ...(trainingAdvice ? { trainingAdvice } : {}),
       rotation,
@@ -1202,6 +1221,43 @@ export function sanitizePublicPlanOutput(
   } catch {
     return null;
   }
+}
+
+export function sanitizePublicPlanOutput(
+  value: unknown,
+  options: {
+    layoutLabel?: string;
+    sourceName?: string;
+    rotationKey?: string;
+    diagnosticId?: string;
+    durationMs?: number;
+  } = {},
+): PublicPlanData | null {
+  return projectSanitizedPublicPlanOutput(value, {
+    ...options,
+    requireNonEmptyRooms: true,
+    requireMatchingPlanShiftCount: true,
+    requireStrictTiming: true,
+  });
+}
+
+/** 历史云存档专用公开 DTO 脱敏：允许兼容合法空房间 `rooms: {}`，仍严格执行字段白名单与自动轮换契约校验。 */
+export function sanitizeStoredSavedPlanOutput(
+  value: unknown,
+  options: {
+    layoutLabel?: string;
+    sourceName?: string;
+    rotationKey?: string;
+    diagnosticId?: string;
+    durationMs?: number;
+  } = {},
+): PublicPlanData | null {
+  return projectSanitizedPublicPlanOutput(value, {
+    ...options,
+    requireNonEmptyRooms: false,
+    requireMatchingPlanShiftCount: false,
+    requireStrictTiming: false,
+  });
 }
 
 export function toPublicPlanData(
@@ -1258,6 +1314,9 @@ export function toPublicPlanData(
       ? decodedKey
       : undefined;
   const rawRotationSource = result.rotationJson as unknown as Record<string, unknown>;
+  if (!Array.isArray(rawRotationSource.shifts) || result.maaJson.plans.length !== rawRotationSource.shifts.length) {
+    throw new PublicApiError("AIC-PLAN-3004");
+  }
   const enrichedRotationSource: Record<string, unknown> = {
     ...rawRotationSource,
     ...(rawRotationSource.rotation_mode === undefined && result.rotation_mode !== undefined
@@ -1313,9 +1372,13 @@ export function toPublicPlanData(
   const maaWithDrones = input.layout
     ? applyDroneAllocationsToMaa({ layout: input.layout, maa: result.maaJson, rotation })
     : result.maaJson;
+  const projectedMaa = sanitizeMaa(maaWithDrones, input.layoutLabel);
+  if (!hasValidMaaShape(projectedMaa, { requireNonEmptyRooms: true }) || projectedMaa.plans.length !== rotation.shifts.length) {
+    throw new PublicApiError("AIC-PLAN-3004");
+  }
   const data: PublicPlanData = {
     profile: sanitizeProfile(result.profileJson, input.layoutLabel, input.sourceName, rotation.profile),
-    maa: sanitizeMaa(maaWithDrones, input.layoutLabel),
+    maa: projectedMaa,
     ...(trainingRoom ? { trainingRoom } : {}),
     ...(trainingAdvice ? { trainingAdvice } : {}),
     rotation,

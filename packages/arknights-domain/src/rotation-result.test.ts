@@ -273,43 +273,55 @@ test("normalizeRotationResult preserves HTTP manufacture/power/zero room efficie
           ],
         }],
       },
-      shifts: [{
-        index: 0,
-        duration_hours: 24,
-        efficiencies: {
-          trade_efficiency: 0,
-          manufacture_efficiency: 1.8,
-          power_efficiency: 1.35,
-          room_lines: [
-            {
-              room_id: "trade_empty",
-              trade_efficiency: 0,
-              manufacture_efficiency: 0,
-              power_efficiency: 0,
-              total_efficiency: 0,
-              order_multiplier: 1,
-            },
-            {
-              room_id: "manu_1",
-              trade_efficiency: 0,
-              manufacture_efficiency: 1.8,
-              manufacture_skill_efficiency: 0.72,
-              power_efficiency: 0,
-              total_efficiency: 1.8,
-              order_multiplier: 1,
-            },
-            {
-              room_id: "power_1",
-              trade_efficiency: 0,
-              manufacture_efficiency: 0,
-              power_efficiency: 1.35,
-              power_skill_efficiency: 0.3,
-              total_efficiency: 1.35,
-              order_multiplier: 1,
-            },
-          ],
+      shifts: [
+        {
+          index: 0,
+          duration_hours: 24,
+          efficiencies: {
+            trade_efficiency: 0,
+            manufacture_efficiency: 1.8,
+            power_efficiency: 1.35,
+            room_lines: [
+              {
+                room_id: "trade_empty",
+                trade_efficiency: 0,
+                manufacture_efficiency: 0,
+                power_efficiency: 0,
+                total_efficiency: 0,
+                order_multiplier: 1,
+              },
+              {
+                room_id: "manu_1",
+                trade_efficiency: 0,
+                manufacture_efficiency: 1.8,
+                manufacture_skill_efficiency: 0.72,
+                power_efficiency: 0,
+                total_efficiency: 1.8,
+                order_multiplier: 1,
+              },
+              {
+                room_id: "power_1",
+                trade_efficiency: 0,
+                manufacture_efficiency: 0,
+                power_efficiency: 1.35,
+                power_skill_efficiency: 0.3,
+                total_efficiency: 1.35,
+                order_multiplier: 1,
+              },
+            ],
+          },
         },
-      }],
+        {
+          index: 1,
+          duration_hours: 24,
+          efficiencies: {
+            trade_efficiency: 0,
+            manufacture_efficiency: 0,
+            power_efficiency: 0,
+            room_lines: [],
+          },
+        },
+      ],
       daily: { trade: 0, manufacture: 1.8, power: 1.35 },
     },
     layout: {
@@ -347,20 +359,32 @@ test("normalizeRotationResult preserves HTTP manufacture/power/zero room efficie
       profile: "auto",
       rotation_mode: "auto_rotation",
       auto_rotation: { mode: "auto_rotation", timing: { shift_hours: [24, 24] }, rooms: [] },
-      shifts: [{
-        index: 0,
-        duration_hours: 24,
-        efficiencies: {
-          trade_efficiency: 0,
-          manufacture_efficiency: 0,
-          power_efficiency: 0,
-          room_lines: [
-            { room_id: "trade_empty", operator_count: 0, order_multiplier: 1 },
-            { room_id: "manu_empty", operator_count: 0, order_multiplier: 1 },
-            { room_id: "power_empty", operator_count: 0, order_multiplier: 1 },
-          ],
+      shifts: [
+        {
+          index: 0,
+          duration_hours: 24,
+          efficiencies: {
+            trade_efficiency: 0,
+            manufacture_efficiency: 0,
+            power_efficiency: 0,
+            room_lines: [
+              { room_id: "trade_empty", operator_count: 0, order_multiplier: 1 },
+              { room_id: "manu_empty", operator_count: 0, order_multiplier: 1 },
+              { room_id: "power_empty", operator_count: 0, order_multiplier: 1 },
+            ],
+          },
         },
-      }],
+        {
+          index: 1,
+          duration_hours: 24,
+          efficiencies: {
+            trade_efficiency: 0,
+            manufacture_efficiency: 0,
+            power_efficiency: 0,
+            room_lines: [],
+          },
+        },
+      ],
       daily: { trade: 0, manufacture: 0, power: 0 },
     },
     layout: {
@@ -498,6 +522,40 @@ test("auto_rotation strict contract rejects missing/null metadata, mode conflict
     rotation: {
       profile: "abc_12_6_6",
       shifts: [],
+    },
+  }), false);
+
+  // 无请求键时，auto_rotation 必须内部一致：shifts:[]、缺班、非正数时长或与 shift_hours 不符均拒收
+  assert.equal(isValidRotationAutoContract({
+    rotation: {
+      profile: "auto",
+      rotation_mode: "auto_rotation",
+      auto_rotation: { mode: "auto_rotation", timing: { shift_hours: [16, 8] }, rooms: [] },
+      shifts: [],
+    },
+  }), false);
+  assert.equal(isValidRotationAutoContract({
+    rotation: {
+      profile: "auto",
+      rotation_mode: "auto_rotation",
+      auto_rotation: { mode: "auto_rotation", timing: { shift_hours: [16, 8] }, rooms: [] },
+      shifts: [{ index: 0, duration_hours: 16 }],
+    },
+  }), false);
+  assert.equal(isValidRotationAutoContract({
+    rotation: {
+      profile: "auto",
+      rotation_mode: "auto_rotation",
+      auto_rotation: { mode: "auto_rotation", timing: { shift_hours: [16, 8] }, rooms: [] },
+      shifts: [{ index: 0 }, { index: 1, duration_hours: 8 }],
+    },
+  }), false);
+  assert.equal(isValidRotationAutoContract({
+    rotation: {
+      profile: "auto",
+      rotation_mode: "auto_rotation",
+      auto_rotation: { mode: "auto_rotation", timing: { shift_hours: [16, 8] }, rooms: [] },
+      shifts: [{ index: 0, duration_hours: 24 }, { index: 1, duration_hours: 24 }],
     },
   }), false);
 });
