@@ -1716,6 +1716,17 @@ function importedRecycleOperatorsByShift(
   return result;
 }
 
+export function assignmentMatchesOriginalGroupSelection(
+  assignment: ManualRoomAssignment | undefined,
+): boolean {
+  const source = assignment?.maaSource;
+  return Boolean(
+    source?.useGroups === true
+    && Array.isArray(source.operators)
+    && sameAssignedSlots(source.primary, assignment?.operators ?? []),
+  );
+}
+
 function maaRoom(
   room: EditableRoom,
   assignment: ManualRoomAssignment | undefined,
@@ -1785,7 +1796,7 @@ function maaRoom(
   let keepSelection = Boolean(
     source?.operators && (
       source.useGroups
-        ? sameAssignedSlots(source.primary, rawSlots)
+        ? assignmentMatchesOriginalGroupSelection(assignment)
         : sameAssignedSlots(source.operators.map(maaOperatorSlotName), rawSlots)
     ),
   );

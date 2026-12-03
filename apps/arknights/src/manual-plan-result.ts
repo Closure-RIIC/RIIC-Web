@@ -43,6 +43,7 @@ export type ManualPlanResult = {
   layout: BaseBlueprint;
   maa: MaaJson;
   maaPlansByCycle?: MaaJson[];
+  exportCycle?: number;
   maaLossyNotes: string[];
   effectiveDormLocks: string[];
   droneAccounting: ManualDroneAccounting;
@@ -156,6 +157,10 @@ export function canCommitManualEvaluation(
   );
 }
 
+function normalizeExportCycle(cycle: number | null | undefined): number | undefined {
+  return typeof cycle === "number" && Number.isInteger(cycle) && cycle >= 0 ? cycle : undefined;
+}
+
 export function resolveManualMaaExport(input: {
   result: ManualPlanResult | null;
   resultOutdated: boolean;
@@ -164,14 +169,24 @@ export function resolveManualMaaExport(input: {
   strictMaaOperatorOrder: boolean;
   allowReplacementOperatorSort: boolean;
   layout?: BaseBlueprint;
+  exportCycle?: number | null;
 }): MaaJson {
-  const layout = input.layout ?? (input.result && !input.resultOutdated ? input.result.layout : undefined);
+  const isFreshResult = Boolean(input.result && !input.resultOutdated);
+  const layout = input.layout ?? (isFreshResult ? input.result!.layout : undefined);
+  const explicitCycle = normalizeExportCycle(input.exportCycle);
+  const resolvedCycle = explicitCycle ?? (isFreshResult ? normalizeExportCycle(input.result!.exportCycle) : undefined) ?? 0;
+  const sourceMaa = isFreshResult
+    ? (explicitCycle !== undefined
+        ? (input.result!.maaPlansByCycle?.[explicitCycle] ?? input.result!.maa)
+        : input.result!.maa)
+    : input.currentMaa;
   return downloadManualMaa(
     input.maaDraft,
-    input.result && !input.resultOutdated ? input.result.maa : input.currentMaa,
+    sourceMaa,
     input.strictMaaOperatorOrder,
     input.allowReplacementOperatorSort,
     layout,
+    resolvedCycle,
   );
 }
 
@@ -536,6 +551,7 @@ export function mapManualEvaluateResponseToResult(input: {
   layout: BaseBlueprint;
   response: ManualEvaluateResponse;
   evaluationKey?: string;
+  exportCycle?: number | null;
 }): ManualPlanResult {
   const layout = structuredClone(input.layout);
   const { response } = input;
@@ -589,6 +605,7 @@ export function mapManualEvaluateResponseToResult(input: {
     },
   };
 
+  const normalizedExportCycle = normalizeExportCycle(input.exportCycle);
   return {
     kind: "manual",
     revision: 1,
@@ -596,6 +613,7 @@ export function mapManualEvaluateResponseToResult(input: {
     layout,
     maa,
     ...(maaPlansByCycle?.length ? { maaPlansByCycle } : {}),
+    ...(normalizedExportCycle !== undefined ? { exportCycle: normalizedExportCycle } : {}),
     maaLossyNotes: [...(response.maa_lossy_notes ?? [])],
     effectiveDormLocks: [...(response.effective_dorm_locks ?? [])],
     droneAccounting: structuredClone(response.drone_accounting),
@@ -625,6 +643,7 @@ export async function evaluateManualScheduleFromBackend(input: {
     layout: input.layout,
     response,
     evaluationKey: input.evaluationKey,
+    exportCycle: input.exportCycle,
   });
 }
 
