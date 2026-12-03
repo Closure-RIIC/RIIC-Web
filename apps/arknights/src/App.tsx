@@ -116,6 +116,7 @@ import {
   canCommitManualEvaluation,
   createManualEvaluationGuard,
   invalidateManualEvaluation,
+  syncManualEvaluationContext,
   type ManualPlanResult,
 } from "./manual-plan-result";
 import {
@@ -395,6 +396,17 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
   const manualProductChangeToken = useRef(0);
   const [manualPosterBox, setManualPosterBox] = useState<OperBoxEntry[] | null>(null);
   const [manualPosterLayout, setManualPosterLayout] = useState<BaseBlueprint | null>(null);
+  const [manualPosterDraftSnapshot, setManualPosterDraftSnapshot] = useState<ManualScheduleDraft | null>(null);
+  const [manualPosterShiftDurations, setManualPosterShiftDurations] = useState<number[] | null>(null);
+  const [manualPosterShiftStartTime, setManualPosterShiftStartTime] = useState<string | null>(null);
+  const [manualPosterScheduleMode, setManualPosterScheduleMode] = useState<ManualScheduleMode | null>(null);
+  const [manualPosterFiammettaEnabled, setManualPosterFiammettaEnabled] = useState<boolean | null>(null);
+  const handlePosterWorkingBoxChange = useCallback((nextBox: OperBoxEntry[] | null) => {
+    setManualPosterBox(nextBox);
+    if (nextBox === null) {
+      setManualProductChangeRequest(null);
+    }
+  }, []);
   const [manualPlanResult, setManualPlanResult] = useState<ManualPlanResult | null>(null);
   const [manualAgentPageContext, setManualAgentPageContext] = useState<AgentPageContext | null>(null);
   const [accountHealthAgentPageContext, setAccountHealthAgentPageContext] = useState<AgentPageContext | null>(null);
@@ -642,7 +654,10 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
     return custom && validateCustomRotation(custom) ? null : timing;
   })();
   const effectiveManualFiammettaEnabled = Boolean(
-    manualFiammettaEnabled && (manualPosterBox ?? operbox)?.some((operator) => operator.own && operator.name === "菲亚梅塔")
+    manualFiammettaEnabled && operbox?.some((operator) => operator.own && operator.name === "菲亚梅塔")
+  );
+  const effectiveManualPosterFiammettaEnabled = Boolean(
+    manualPosterFiammettaEnabled && manualPosterBox?.some((operator) => operator.own && operator.name === "菲亚梅塔")
   );
   const setupConfigurationKey = useMemo(() => JSON.stringify({
     layout,
@@ -650,6 +665,25 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
     customRotation,
     fiammettaEnabled,
   }), [customRotation, fiammettaEnabled, layout, rotationKey]);
+  const isManualPosterSetup = setupMode === "manual" && Boolean(manualPosterBox);
+  const manualPosterConfigurationKey = useMemo(() => (
+    isManualPosterSetup
+      ? JSON.stringify({
+          layout: manualPosterLayout,
+          manualScheduleMode: manualPosterScheduleMode ?? "sequential",
+          manualShiftStartTime: manualPosterShiftStartTime ?? DEFAULT_MANUAL_SHIFT_START_TIME,
+          manualShiftDurations: manualPosterShiftDurations ?? DEFAULT_MANUAL_SHIFT_DURATIONS,
+          fiammettaEnabled: effectiveManualPosterFiammettaEnabled,
+        })
+      : null
+  ), [
+    effectiveManualPosterFiammettaEnabled,
+    isManualPosterSetup,
+    manualPosterLayout,
+    manualPosterScheduleMode,
+    manualPosterShiftDurations,
+    manualPosterShiftStartTime,
+  ]);
   const [closestComparison, setClosestComparison] = useState<ShiftComparison | null>(null);
   useEffect(() => {
     const maa = scheduleResult?.maa;
@@ -1301,6 +1335,39 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
     clearPlanResult();
   }
 
+  async function handleManualPosterBoxFile(file: File, signal?: AbortSignal): Promise<void> {
+    try {
+      const { readOperboxFile } = await import("@riic/arknights-domain/operbox");
+      const entries = await readOperboxFile(file);
+      signal?.throwIfAborted();
+      setManualPosterBox(entries);
+      setInputError(null);
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      setInputErrorCode("AIC-BOX-1101");
+      throw new Error(localize_App.text(locale, "additional1", { choice1: (!(locale === "en")) && (error instanceof Error) ? "yes" : "no", value2: (!(locale === "en") && (error instanceof Error)) ? String(error.message) : "" }), { cause: error });
+    }
+  }
+
+  async function handleManualPosterMaaPaste(): Promise<boolean> {
+    setInputError(null);
+    try {
+      const { readOperboxText } = await import("@riic/arknights-domain/operbox");
+      const entries = await readOperboxText(maaPaste);
+      setManualPosterBox(entries);
+      return true;
+    } catch (error) {
+      setInputError(localize_App.text(locale, "additional2", { choice1: (!(locale === "en")) && (error instanceof Error) ? "yes" : "no", value2: (!(locale === "en") && (error instanceof Error)) ? String(error.message) : "" }));
+      setInputErrorCode("AIC-BOX-1101");
+      return false;
+    }
+  }
+
+  function handleManualPosterBox(entries: OperBoxEntry[]) {
+    setInputError(null);
+    setManualPosterBox(normalizeOperboxEntries(entries));
+  }
+
   async function handleSklandRole(accountId: string, uid: string) {
     const generation = beginSklandStateChange();
     setSklandBusy(true);
@@ -1557,11 +1624,9 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
   }
 
   const personalEvalDepsKey = useMemo(() => canonicalJsonStringify([layout, operbox]), [layout, operbox]);
-  const prevPersonalEvalDepsKeyRef = useRef(personalEvalDepsKey);
   useEffect(() => {
-    if (prevPersonalEvalDepsKeyRef.current !== personalEvalDepsKey) {
-      prevPersonalEvalDepsKeyRef.current = personalEvalDepsKey;
-      invalidateManualEvaluation(personalManualEvalGuardRef.current);
+    if (syncManualEvaluationContext(personalManualEvalGuardRef.current, personalEvalDepsKey)) {
+      setManualEvaluationPending(false);
     }
   }, [personalEvalDepsKey]);
 
@@ -2322,6 +2387,12 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
     if (sklandScheduleSnapshot) applySklandSnapshot(sklandScheduleSnapshot);
   }
 
+  function useSklandSnapshotForManualPoster() {
+    if (!sklandScheduleSnapshot) return;
+    setInputError(null);
+    setManualPosterBox(normalizeOperboxEntries(sklandScheduleSnapshot.operbox));
+  }
+
   function handleSklandAuthenticated(session: SklandSessionData) {
     const generation = beginSklandStateChange();
     sklandRestoreGuard.current.acceptFull(generation);
@@ -2629,8 +2700,18 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
       onRequireWebsiteAccount: () => requestWebsiteAccount("account"),
       sourceName: manualPosterBox ? intl("Common.copiedTraining") : accountCanUseCurrentBox ? fileName : null,
       posterWorkingLayout: manualPosterLayout,
-      onPosterWorkingBoxChange: setManualPosterBox,
+      onPosterWorkingBoxChange: handlePosterWorkingBoxChange,
       onPosterWorkingLayoutChange: setManualPosterLayout,
+      posterWorkingDraft: manualPosterDraftSnapshot,
+      onPosterWorkingDraftChange: setManualPosterDraftSnapshot,
+      posterWorkingShiftDurations: manualPosterShiftDurations,
+      onPosterWorkingShiftDurationsChange: setManualPosterShiftDurations,
+      posterWorkingShiftStartTime: manualPosterShiftStartTime,
+      onPosterWorkingShiftStartTimeChange: setManualPosterShiftStartTime,
+      posterWorkingScheduleMode: manualPosterScheduleMode,
+      onPosterWorkingScheduleModeChange: setManualPosterScheduleMode,
+      posterWorkingFiammettaEnabled: manualPosterFiammettaEnabled,
+      onPosterWorkingFiammettaEnabledChange: setManualPosterFiammettaEnabled,
       shiftDurations: manualShiftDurations,
       shiftStartTime: manualShiftStartTime,
       scheduleMode: manualScheduleMode,
@@ -2940,59 +3021,59 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
           sklandConfigured,
           sklandDisabledReason,
           onOpenSkland: openSklandFromSetup,
-          onUseSklandSnapshot: useSklandSnapshotFromSetup,
+          onUseSklandSnapshot: isManualPosterSetup ? useSklandSnapshotForManualPoster : useSklandSnapshotFromSetup,
         } : {})}
         open={setupOpen}
         mode={setupMode}
         onOpenChange={handleSetupOpenChange}
-        operbox={setupMode === "manual" && manualPosterBox ? manualPosterBox : operbox}
-        boxSource={setupMode === "manual" && manualPosterBox ? "sample" : boxSource}
-        fileName={setupMode === "manual" && manualPosterBox ? intl("Common.copiedTraining") : fileName}
+        operbox={isManualPosterSetup ? manualPosterBox : operbox}
+        boxSource={isManualPosterSetup ? "sample" : boxSource}
+        fileName={isManualPosterSetup ? intl("Common.copiedTraining") : fileName}
         inputMode={inputMode}
         onInputModeChange={setInputMode}
         maaPaste={maaPaste}
         onMaaPasteChange={setMaaPaste}
         inputError={inputError}
         resultClearWarningDismissed={resultClearWarningDismissed}
-        onMaaFile={handleFile}
-        onMaaPaste={handleMaaPaste}
-        workingCopy={setupMode === "manual" && Boolean(manualPosterBox)}
-        onManualBox={setupMode === "manual" && manualPosterBox ? setManualPosterBox : handleManualBox}
+        onMaaFile={isManualPosterSetup ? handleManualPosterBoxFile : handleFile}
+        onMaaPaste={isManualPosterSetup ? handleManualPosterMaaPaste : handleMaaPaste}
+        workingCopy={isManualPosterSetup}
+        onManualBox={isManualPosterSetup ? handleManualPosterBox : handleManualBox}
         onRequireWebsiteAccount={requireWebsiteAccountFromSetup}
         presets={PRESETS}
-        preset={setupMode === "manual" && manualPosterLayout ? resolvePreset(PRESETS.find((candidate) => candidate.label === manualPosterLayout.template)) : preset}
-        layout={setupMode === "manual" && manualPosterLayout ? manualPosterLayout : layout}
-        configurationKey={setupMode === "manual" ? `${setupConfigurationKey}:${manualScheduleMode}:${manualShiftStartTime}:${manualShiftDurations.join(",")}:${manualFiammettaEnabled}` : setupConfigurationKey}
-        manualDraft={setupMode === "manual" && !manualPosterBox ? manualDraftSnapshot : null}
-        onManualProductChange={setupMode === "manual" && !manualPosterBox ? handleManualSetupProductChange : undefined}
+        preset={isManualPosterSetup && manualPosterLayout ? resolvePreset(PRESETS.find((candidate) => candidate.label === manualPosterLayout.template)) : preset}
+        layout={isManualPosterSetup && manualPosterLayout ? manualPosterLayout : layout}
+        configurationKey={setupMode === "manual" ? (manualPosterConfigurationKey ?? `${setupConfigurationKey}:${manualScheduleMode}:${manualShiftStartTime}:${manualShiftDurations.join(",")}:${manualFiammettaEnabled}`) : setupConfigurationKey}
+        manualDraft={setupMode === "manual" ? (isManualPosterSetup ? manualPosterDraftSnapshot : manualDraftSnapshot) : null}
+        onManualProductChange={setupMode === "manual" ? handleManualSetupProductChange : undefined}
         rotationProfile={setupMode === "manual" ? DEFAULT_ROTATION_PROFILE : rotationKey}
         onRotationProfileChange={handleRotationKeyChange}
         customRotation={customRotation}
         onCustomRotationChange={handleCustomRotationChange}
         supportCombinationsEnabled={supportCombinationsEnabled}
         onSupportCombinationsEnabledChange={setSupportCombinationsEnabled}
-        manualShiftDurations={manualShiftDurations}
-        onManualShiftDurationsChange={setupMode === "manual" && manualPosterBox ? undefined : setManualShiftDurations}
-        manualShiftStartTime={manualShiftStartTime}
-        onManualShiftStartTimeChange={setupMode === "manual" && manualPosterBox ? undefined : setManualShiftStartTime}
-        manualScheduleMode={manualScheduleMode}
-        onManualScheduleModeChange={setupMode === "manual" && manualPosterBox ? undefined : setManualScheduleMode}
-        fiammettaEnabled={setupMode === "manual" ? effectiveManualFiammettaEnabled : effectiveFiammettaEnabled}
-        onFiammettaEnabledChange={setupMode === "manual" ? (manualPosterBox ? () => {} : setManualFiammettaEnabled) : handleFiammettaEnabledChange}
-        onPresetSelect={setupMode === "manual" && manualPosterBox ? (nextPreset) => setManualPosterLayout(buildBlueprint(nextPreset)) : handlePresetSelect}
-        onLayoutFile={setupMode === "manual" && manualPosterBox ? handleManualPosterLayoutFile : handleLayoutFile}
+        manualShiftDurations={isManualPosterSetup ? (manualPosterShiftDurations ?? [...DEFAULT_MANUAL_SHIFT_DURATIONS]) : manualShiftDurations}
+        onManualShiftDurationsChange={isManualPosterSetup ? setManualPosterShiftDurations : setManualShiftDurations}
+        manualShiftStartTime={isManualPosterSetup ? (manualPosterShiftStartTime ?? DEFAULT_MANUAL_SHIFT_START_TIME) : manualShiftStartTime}
+        onManualShiftStartTimeChange={isManualPosterSetup ? setManualPosterShiftStartTime : setManualShiftStartTime}
+        manualScheduleMode={isManualPosterSetup ? (manualPosterScheduleMode ?? "sequential") : manualScheduleMode}
+        onManualScheduleModeChange={isManualPosterSetup ? setManualPosterScheduleMode : setManualScheduleMode}
+        fiammettaEnabled={isManualPosterSetup ? effectiveManualPosterFiammettaEnabled : setupMode === "manual" ? effectiveManualFiammettaEnabled : effectiveFiammettaEnabled}
+        onFiammettaEnabledChange={isManualPosterSetup ? setManualPosterFiammettaEnabled : setupMode === "manual" ? setManualFiammettaEnabled : handleFiammettaEnabledChange}
+        onPresetSelect={isManualPosterSetup ? (nextPreset) => setManualPosterLayout(buildBlueprint(nextPreset)) : handlePresetSelect}
+        onLayoutFile={isManualPosterSetup ? handleManualPosterLayoutFile : handleLayoutFile}
         onDownloadLayout={() => {
-          const targetLayout = setupMode === "manual" && manualPosterLayout ? manualPosterLayout : layout;
+          const targetLayout = isManualPosterSetup && manualPosterLayout ? manualPosterLayout : layout;
           void import("./download").then(({ downloadJson }) => downloadJson(`layout-${targetLayout.template}.json`, targetLayout));
         }}
         onRestoreResultClearWarning={restoreResultClearWarning}
         storageNotice={storageNotice}
-        onClearLocalData={setupMode === "manual" && manualPosterBox ? () => {} : handleClearLocalData}
-        onFactoryRecipeChange={setupMode === "manual" && manualPosterBox ? (roomId, recipe) => setManualPosterLayout((current) => current ? updateFactoryRecipe(current, roomId, recipe) : current) : handleFactoryRecipeChange}
-        onTradeOrderChange={setupMode === "manual" && manualPosterBox ? (roomId, order) => setManualPosterLayout((current) => current ? updateTradeOrder(current, roomId, order) : current) : handleTradeOrderChange}
-        onRoomLevelChange={setupMode === "manual" && manualPosterBox ? (roomId, level) => setManualPosterLayout((current) => current ? updateRoomLevel(current, roomId, level) : current) : handleRoomLevelChange}
+        onClearLocalData={isManualPosterSetup ? () => {} : handleClearLocalData}
+        onFactoryRecipeChange={isManualPosterSetup ? (roomId, recipe) => setManualPosterLayout((current) => current ? updateFactoryRecipe(current, roomId, recipe) : current) : handleFactoryRecipeChange}
+        onTradeOrderChange={isManualPosterSetup ? (roomId, order) => setManualPosterLayout((current) => current ? updateTradeOrder(current, roomId, order) : current) : handleTradeOrderChange}
+        onRoomLevelChange={isManualPosterSetup ? (roomId, level) => setManualPosterLayout((current) => current ? updateRoomLevel(current, roomId, level) : current) : handleRoomLevelChange}
         recyclingRoomLevel={userSettings.recyclingRoomLevel}
-        powerBudget={setupMode === "manual" && manualPosterLayout ? computePowerBudget(manualPosterLayout) : powerBudget}
+        powerBudget={isManualPosterSetup && manualPosterLayout ? computePowerBudget(manualPosterLayout) : powerBudget}
         onFinish={closeSetup}
         onSkip={closeSetup}
       /></Suspense> : null}

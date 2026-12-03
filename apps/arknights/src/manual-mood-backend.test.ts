@@ -1156,7 +1156,7 @@ test("ManualScheduleRoute & ManualSchedulePage isolate poster copies from person
     const sessionStorageMock = makeStorage(ssStore);
     (globalThis as Record<string, unknown>).localStorage = localStorageMock;
     (globalThis as Record<string, unknown>).window = {
-      location: { search: "", href: "/manual" },
+      location: { search: "", href: "http://localhost/manual" },
       localStorage: localStorageMock,
       sessionStorage: sessionStorageMock,
       addEventListener: () => {},
@@ -1350,7 +1350,8 @@ test("ManualScheduleRoute & ManualSchedulePage isolate poster copies from person
       personalRenderer.unmount();
     });
 
-    // authPending=true / authenticated=undefined disables both calculate buttons and blocks POST submission.
+    // authPending=true / authenticated=undefined disables both calculate buttons and blocks POST submission,
+    // including the PosterWorkbench recalculate button.
     let authPendingEvalCount = 0;
     let authPendingRenderer!: ReturnType<typeof create>;
     await act(async () => {
@@ -1365,6 +1366,7 @@ test("ManualScheduleRoute & ManualSchedulePage isolate poster copies from person
               ...(makeWorkbenchValue({
                 authenticated: undefined,
                 authPending: true,
+                initialPosterDocument: posterDocB,
                 onEvaluate: async () => { authPendingEvalCount += 1; },
                 onPaperEvaluate: async () => { authPendingEvalCount += 1; },
               }).manual as Record<string, unknown>),
@@ -1381,18 +1383,792 @@ test("ManualScheduleRoute & ManualSchedulePage isolate poster copies from person
     for (const btn of scheduleBtns) {
       assert.equal(btn.props.disabled, true);
     }
+    const posterWorkbenchNodes = authPendingRenderer.root.findAll((node) =>
+      typeof node.props.onCalculate === "function" && node.props.pending !== undefined,
+    );
+    assert.ok(posterWorkbenchNodes.length >= 1);
+    assert.equal(posterWorkbenchNodes[0]!.props.pending, true);
     await act(async () => {
       scheduleBtns[0]!.props.onClick();
       scheduleBtns[1]!.props.onClick();
+      await posterWorkbenchNodes[0]!.props.onCalculate("native");
       await Promise.resolve();
     });
     assert.equal(authPendingEvalCount, 0);
     await act(async () => {
       authPendingRenderer.unmount();
     });
+
+    // High #2: ?code= unmount aborts in-flight fetch and blocks late onPosterWorkingBoxChange / onPosterWorkingLayoutChange writes.
+    const originalFetch = globalThis.fetch;
+    const prevSearch = (globalThis.window as { location: { search: string } }).location.search;
+    (globalThis.window as { location: { search: string } }).location.search = "?code=abcdef123456";
+    const workingBoxCalls: Array<unknown> = [];
+    const workingLayoutCalls: Array<unknown> = [];
+    let capturedAbortSignal: AbortSignal | undefined;
+    let resolveLateCodeFetch!: (value: Response) => void;
+    globalThis.fetch = ((_url: unknown, init?: RequestInit) => {
+      capturedAbortSignal = init?.signal ?? undefined;
+      return new Promise<Response>((resolve) => {
+        resolveLateCodeFetch = resolve;
+      });
+    }) as typeof fetch;
+    try {
+      let codeRouteRenderer!: ReturnType<typeof create>;
+      await act(async () => {
+        codeRouteRenderer = create(
+          React.createElement(
+            IntlProvider,
+            {
+              locale: "zh-CN",
+              messages,
+              timeZone: "Asia/Shanghai",
+              children: React.createElement(
+                WorkbenchContext.Provider,
+                {
+                  value: makeWorkbenchValue({
+                    onPosterWorkingBoxChange: (next: unknown) => { workingBoxCalls.push(next); },
+                    onPosterWorkingLayoutChange: (next: unknown) => { workingLayoutCalls.push(next); },
+                  }) as never,
+                },
+                React.createElement(ManualScheduleRoute),
+              ),
+            },
+          ),
+        );
+        await new Promise((r) => setTimeout(r, 20));
+      });
+      assert.ok(capturedAbortSignal);
+      assert.equal(capturedAbortSignal.aborted, false);
+
+      // Unmount before ?code= request resolves.
+      await act(async () => {
+        codeRouteRenderer.unmount();
+      });
+      assert.equal(capturedAbortSignal.aborted, true);
+      const boxCallsAtUnmount = workingBoxCalls.length;
+      const layoutCallsAtUnmount = workingLayoutCalls.length;
+      assert.equal(workingBoxCalls.at(-1), null);
+      assert.equal(workingLayoutCalls.at(-1), null);
+
+      // Even if a late response resolves ignoring AbortSignal, route must NOT write box/layout back!
+      await act(async () => {
+        resolveLateCodeFetch({
+          ok: true,
+          json: async () => ({ document: posterDocB }),
+        } as Response);
+        await new Promise((r) => setTimeout(r, 30));
+      });
+      assert.equal(workingBoxCalls.length, boxCallsAtUnmount);
+      assert.equal(workingLayoutCalls.length, layoutCallsAtUnmount);
+    } finally {
+      globalThis.fetch = originalFetch;
+      (globalThis.window as { location: { search: string } }).location.search = prevSearch;
+    }
+
+    // High #3: Changing only an operator's elite/level in poster operbox rejects in-flight evaluation from writing posterResult.
+    ssStore.set(`${POSTER_HANDOFF_KEY}.manual`, JSON.stringify(posterDocB));
+    pendingResolvers.length = 0;
+    evalCallCount = 0;
+    let eliteRouteRenderer!: ReturnType<typeof create>;
+    const posterOperboxInitial: OperBoxEntry[] = operbox.map((entry) => ({ ...entry }));
+    const posterOperboxDowngraded: OperBoxEntry[] = operbox.map((entry) => (
+      entry.name === "巫恋" ? { ...entry, elite: 1, level: 50 } : { ...entry }
+    ));
+    await act(async () => {
+      eliteRouteRenderer = create(
+        React.createElement(
+          IntlProvider,
+          {
+            locale: "zh-CN",
+            messages,
+            timeZone: "Asia/Shanghai",
+            children: React.createElement(
+              WorkbenchContext.Provider,
+              { value: makeWorkbenchValue({ operbox: posterOperboxInitial }) as never },
+              React.createElement(ManualScheduleRoute),
+            ),
+          },
+        ),
+      );
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    await act(async () => {
+      const calcBtn = eliteRouteRenderer.root.findAllByType("button").find((btn) => btn.children.some((c) => String(c).includes("根据排班计算")));
+      assert.ok(calcBtn);
+      calcBtn.props.onClick();
+      await Promise.resolve();
+    });
+    assert.equal(evalCallCount, 1);
+
+    // Update only operator elite/level (same poster, same draft names/rooms/shifts).
+    await act(async () => {
+      eliteRouteRenderer.update(
+        React.createElement(
+          IntlProvider,
+          {
+            locale: "zh-CN",
+            messages,
+            timeZone: "Asia/Shanghai",
+            children: React.createElement(
+              WorkbenchContext.Provider,
+              { value: makeWorkbenchValue({ operbox: posterOperboxDowngraded }) as never },
+              React.createElement(ManualScheduleRoute),
+            ),
+          },
+        ),
+      );
+      await Promise.resolve();
+    });
+    // Resolve stale in-flight evaluation; route must reject writing to posterResult!
+    await act(async () => {
+      pendingResolvers[0]!(lateResultB);
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    const summaryAfterStale = eliteRouteRenderer.root.find((node) => node.props["data-manual-summary-mode"] !== undefined);
+    assert.equal(summaryAfterStale.props["data-manual-summary-mode"], "none");
+
+    // A fresh evaluation after the elite/level change must NOT stay stuck pending and must commit cleanly.
+    await act(async () => {
+      const calcBtn = eliteRouteRenderer.root.findAllByType("button").find((btn) => btn.children.some((c) => String(c).includes("根据排班计算")));
+      assert.ok(calcBtn);
+      assert.equal(calcBtn.props.disabled, false);
+      calcBtn.props.onClick();
+      await Promise.resolve();
+    });
+    assert.equal(evalCallCount, 2);
+    const freshResult = await assembleNativeManualPlanResult({
+      draft: posterDraftB,
+      layout: posterLayoutB,
+      operbox: posterOperboxDowngraded,
+      evaluationKey: buildManualEvaluationKey({ layout: posterLayoutB, draft: posterDraftB, operbox: posterOperboxDowngraded, mode: "native" }),
+      evaluator: async () => makeBackendResponse("schedule"),
+    });
+    await act(async () => {
+      pendingResolvers[1]!(freshResult);
+      await Promise.resolve();
+    });
+    const summaryAfterFresh = eliteRouteRenderer.root.find((node) => node.props["data-manual-summary-mode"] !== undefined);
+    assert.equal(summaryAfterFresh.props["data-manual-summary-mode"], "schedule");
+    await act(async () => {
+      eliteRouteRenderer.unmount();
+    });
   } finally {
     globalThis.window = originalWindow;
     globalThis.localStorage = originalLocalStorage;
+    await rm(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("WorkbenchApp + SetupDialog isolate manual-poster working copy from personal operbox, layout, shifts, and persistSession", async () => {
+  const messages = await loadMessages("zh-CN");
+  const root = fileURLToPath(new URL("../", import.meta.url));
+  const tempDir = await mkdtemp(path.join(root, ".manual-app-setup-test-"));
+  const originalWindow = globalThis.window;
+  const originalLocalStorage = globalThis.localStorage;
+  const originalDocument = globalThis.document;
+  (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+
+  try {
+    const entry = path.join(tempDir, "bundle.mjs");
+    await build({
+      stdin: {
+        contents: `
+          export { default as WorkbenchApp } from ${JSON.stringify(path.join(root, "src/App.tsx"))};
+          export { ManualScheduleRoute } from ${JSON.stringify(path.join(root, "src/components/workbench/ManualScheduleRoute.tsx"))};
+          export { SetupDialog } from ${JSON.stringify(path.join(root, "src/setup-dialog.tsx"))};
+          export { ManualSchedulePage } from ${JSON.stringify(path.join(root, "src/components/pages/ManualSchedulePage.tsx"))};
+        `,
+        resolveDir: root,
+        loader: "ts",
+      },
+      outfile: entry,
+      bundle: true,
+      platform: "node",
+      format: "esm",
+      packages: "external",
+      jsx: "automatic",
+      define: {
+        "process.env.APP_CLIENT_SKLAND_ENABLED": '"1"',
+        "process.env.APP_CLIENT_ACCOUNT_CLOUD_SYNC_ENABLED": '"0"',
+      },
+      loader: {
+        ".css": "empty",
+      },
+      plugins: [
+        {
+          name: "app-setup-isolation-test-stubs",
+          setup(builder) {
+            builder.onResolve({ filter: /^react$/, namespace: "stub" }, (args) => ({ path: args.path, external: true }));
+            builder.onResolve({ filter: /^@riic\/arknights-domain\/(.*)$/ }, (args) => {
+              const sub = args.path.slice("@riic/arknights-domain/".length);
+              if (sub === "i18n/localize") {
+                return { path: args.path, external: true };
+              }
+              if (sub.startsWith("messages/")) {
+                return { path: path.join(root, "../../packages/arknights-domain", sub) };
+              }
+              return {
+                path: path.join(root, "../../packages/arknights-domain/src", sub.endsWith(".json") ? sub : `${sub}.ts`),
+              };
+            });
+            builder.onResolve({ filter: /^@\/(.*)$/ }, (args) => {
+              const sub = args.path.slice(2);
+              const realPaths: Record<string, string> = {
+                "manual-schedule": "src/manual-schedule.ts",
+                "manual-schedule-config": "src/manual-schedule-config.ts",
+                "manual-plan-result": "src/manual-plan-result.ts",
+                "manual-evaluation-cache": "src/manual-evaluation-cache.ts",
+                "mood-view-store": "src/mood-view-store.ts",
+                "workbench-context": "src/workbench-context.tsx",
+                "workbench-routes": "src/workbench-routes.ts",
+                "schedule-poster-document": "src/schedule-poster-document.ts",
+                "schedule-poster-operators": "src/schedule-poster-operators.ts",
+                "schedule-poster-storage": "src/schedule-poster-storage.ts",
+                "maa-import-export": "src/maa-import-export.ts",
+                "mower-plan": "src/mower-plan.ts",
+                "recycling-room": "src/recycling-room.ts",
+                "schedule": "src/schedule.ts",
+                "schedule-presentation": "src/schedule-presentation.ts",
+                "agent-page-context": "src/agent-page-context.ts",
+                "agent-page-context-shared": "src/agent-page-context-shared.ts",
+                "agent-artifact-bridge": "src/agent-artifact-bridge.ts",
+                "building-rooms": "src/building-rooms.ts",
+                "automatic-dorm-defaults": "src/automatic-dorm-defaults.ts",
+                "onboarding": "src/onboarding.ts",
+                "user-settings": "src/user-settings.ts",
+                "upgrade-simulation": "src/upgrade-simulation.ts",
+                "motion": "src/motion.ts",
+                "skland-restore-guard": "src/skland-restore-guard.ts",
+                "lib/utils": "src/lib/utils.ts",
+                "setup-dialog": "src/setup-dialog.tsx",
+                "i18n/helpers/App.ts": "src/i18n/helpers/App.ts",
+                "i18n/helpers/setup_dialog.ts": "src/i18n/helpers/setup_dialog.ts",
+                "mood-simulation/presentation": "src/mood-simulation/presentation.ts",
+                "mood-simulation/settings": "src/mood-simulation/settings.ts",
+                "mood-simulation/types": "src/mood-simulation/types.ts",
+                "components/FiammettaSettings": "src/components/FiammettaSettings.tsx",
+                "components/SupportCombinationsSettings": "src/components/SupportCombinationsSettings.tsx",
+                "components/setup/ManualShiftTimeline": "src/components/setup/ManualShiftTimeline.tsx",
+                "components/setup/SetupActionButton": "src/components/setup/SetupActionButton.tsx",
+                "components/setup/SetupStepper": "src/components/setup/SetupStepper.tsx",
+                "components/workbench/ManualScheduleRoute": "src/components/workbench/ManualScheduleRoute.tsx",
+                "components/pages/ManualSchedulePage": "src/components/pages/ManualSchedulePage.tsx",
+                "components/manual-mood/MoodSimulationPanel": "src/components/manual-mood/MoodSimulationPanel.tsx",
+              };
+              if (sub in realPaths) {
+                return { path: path.join(root, realPaths[sub]!) };
+              }
+              return { path: args.path, namespace: "stub" };
+            });
+            builder.onResolve({ filter: /^(\.\/(?:setup-dialog|automatic-dorm-defaults|onboarding|user-settings|upgrade-simulation|motion|skland-restore-guard|agent-artifact-bridge|agent-page-context-shared|manual-schedule|manual-schedule-config|manual-plan-result|manual-evaluation-cache|schedule|components))$/ }, (args) => {
+              if (args.path === "./components") return { path: "@/components", namespace: "stub" };
+              return undefined;
+            });
+            builder.onResolve({ filter: /^(\.\/api|\.\/download|\.\/i18n\/messages|@tanstack\/react-router|account-cloud-workspace-bridge|lucide-react|recharts|motion\/react)$/ }, (args) => ({
+              path: args.path,
+              namespace: "stub",
+            }));
+            builder.onLoad({ filter: /.*/, namespace: "stub" }, (args) => {
+              if (args.path === "@/i18n/features-client") {
+                return { contents: `import { lazy } from "react"; export const lazyWithMessages = (loader) => lazy(loader);` };
+              }
+              if (args.path === "@/i18n/game-data-client") {
+                return { contents: `export const useGameCatalog = () => ({ operators: {}, buildingSkills: {}, rooms: {} });` };
+              }
+              if (args.path === "@/i18n/game-data") {
+                return { contents: `export const localizedOperatorName = (n) => n; export const localizedRoomTitle = (t) => t; export const localizedBuildingSkill = (_i,_l,f) => f;` };
+              }
+              if (args.path === "@/i18n/translate") {
+                return { contents: `export const messageRecord = () => [];` };
+              }
+              if (args.path === "@/operatorPortraits") {
+                return { contents: `export const BUILDING_SKILL_CATALOG = {}; export const OPERATOR_CATALOG = []; export const operatorPortraitFor = () => null; export const operatorPresentationFor = () => ({ portrait: null, operator: null });` };
+              }
+              if (args.path === "@/navigation") {
+                return { contents: `export const useRenderedPathname = () => "/manual"; export const useRouter = () => ({ push() {}, replace() {} }); export const useSearchParams = () => new URLSearchParams();` };
+              }
+              if (args.path === "@tanstack/react-router") {
+                return { contents: `import { createElement } from "react"; export const Link = ({ children, ...props }) => createElement("a", props, children ?? null);` };
+              }
+              if (args.path === "@/website-session") {
+                return { contents: `export const useWebsiteSession = () => ({ data: { user: { id: "u1" } }, isPending: false, refetch: async () => ({ user: { id: "u1" } }) });` };
+              }
+              if (args.path === "account-cloud-workspace-bridge") {
+                return { contents: `export const useAccountCloudWorkspace = () => ({ cloudWorkspaceData: null, cloudSyncStatus: "idle", syncElement: null, refreshCloudData: () => {} });` };
+              }
+              if (args.path === "@/components/workbench/FeatureAccessProvider") {
+                return { contents: `export const useFeatureAccess = () => ({ agent: false });` };
+              }
+              if (args.path === "@/hooks/use-plan-task") {
+                return { contents: `export const usePlanTask = () => ({ taskId: null, status: "idle", queuePosition: null, etaSeconds: null, pollStopped: false, error: null, resumeDisabled: false, resumeCountdown: 0, result: null, begin() {}, complete() {}, cancel: async () => false, resume() {} });` };
+              }
+              if (args.path === "@/hooks/use-agent-history") {
+                return { contents: `export const useAgentHistory = () => ({ store: { startNew() {} } });` };
+              }
+              if (args.path === "@/components/agent/AgentRuntimeProvider") {
+                return { contents: `export const useAgentRuntime = () => ({ flush() {} });` };
+              }
+              if (args.path === "@/lib/telemetry-dispatch") {
+                return { contents: `export const trackTelemetry = () => {};` };
+              }
+              if (args.path === "@/training-planner-store") {
+                return { contents: `export const setTrainingPlannerHandoff = () => false;` };
+              }
+              if (args.path === "motion/react") {
+                return {
+                  contents: `
+                    import { createElement } from "react";
+                    export const motion = new Proxy({}, {
+                      get(_t, tag) {
+                        return ({ children, initial, animate, transition, ...props }) => createElement(String(tag), props, children ?? null);
+                      },
+                    });
+                    export const useReducedMotion = () => true;
+                  `,
+                };
+              }
+              if (args.path === "@/hooks/use-mobile") {
+                return { contents: `export const useIsMobile = () => false;` };
+              }
+              if (args.path === "./download" || args.path === "@/download") {
+                return { contents: `export const downloadJson = () => {}; export const copyText = () => {};` };
+              }
+              if (args.path === "./api" || args.path === "@/api") {
+                return {
+                  contents: `
+                    export class ApiClientError extends Error { constructor(opts) { super(opts?.message || "err"); this.code = opts?.code || "ERR"; this.retryable = Boolean(opts?.retryable); } }
+                    export const computePlan = async () => { throw new Error("unused"); };
+                    export const deleteAllSklandAccountData = async () => {};
+                    export const deleteSklandAccount = async () => ({ configured: true, accounts: [], activeAccountId: null, bindingCount: 0, authenticated: false });
+                    export const getHealth = async () => ({ plannerReady: true, skland: { available: true }, taskQueue: { enabled: false } });
+                    export const getSampleOperbox = async () => ({ operbox: [], sourceName: "sample" });
+                    export const getSklandAccounts = async () => globalThis.__TEST_SKLAND_SESSION__;
+                    export const refreshSklandStatus = async () => globalThis.__TEST_SKLAND_SESSION__;
+                    export const submitPlanTask = async () => { throw new Error("unused"); };
+                    export const saveFeedback = async () => { throw new Error("unused"); };
+                    export const selectSklandRole = async () => globalThis.__TEST_SKLAND_SESSION__;
+                    export const toDisplayError = (e, fallback) => ({ code: "ERR", message: e instanceof Error ? e.message : fallback, retryable: false });
+                    export const evaluateManualSchedule = async () => { throw new Error("unused"); };
+                    export const simulateMood = async () => { throw new Error("unused"); };
+                  `,
+                };
+              }
+              if (args.path === "@/components/FileUploadDialog") {
+                return {
+                  contents: `
+                    import { createElement } from "react";
+                    export const FileUploadDialog = ({ trigger, title, onFiles }) => createElement(
+                      "div",
+                      { "data-file-upload-title": title, onTriggerUpload: (file) => onFiles([file], new AbortController().signal) },
+                      trigger ?? null,
+                    );
+                  `,
+                };
+              }
+              if (args.path === "@/components/setup/ManualOperboxPicker") {
+                return {
+                  contents: `
+                    import { createElement } from "react";
+                    export const ManualOperboxPicker = ({ onApply }) => createElement(
+                      "button",
+                      { type: "button", "data-apply-manual-box": "true", onClick: () => onApply([{ id: "manual_1", name: "风笛", own: true, elite: 2, level: 90, potential: 1, rarity: 6 }]) },
+                      "ApplyManualBox",
+                    );
+                  `,
+                };
+              }
+              if (args.path === "./components" || args.path === "@/components") {
+                return {
+                  contents: `
+                    import { createElement } from "react";
+                    export const LayoutEditor = ({ layout, onFactoryRecipeChange, onTradeOrderChange, onRoomLevelChange }) => createElement("div", {
+                      "data-layout-editor": "true",
+                      "data-layout-template": layout?.template,
+                      layout,
+                      onFactoryRecipeChange,
+                      onTradeOrderChange,
+                      onRoomLevelChange,
+                    });
+                    export const PresetSelector = ({ selected, presets, onSelect }) => createElement("div", {
+                      "data-preset-selector": selected?.label,
+                      presets,
+                      onSelect,
+                    });
+                    export const OperatorSlot = () => null;
+                    export const ScheduleBoard = ({ toolbarNoticeSlot }) => createElement("div", { "data-schedule-board": "true" }, toolbarNoticeSlot ?? null);
+                    export const ShiftTabs = () => null;
+                  `,
+                };
+              }
+              return {
+                contents: `
+                  import { createElement } from "react";
+                  const passthrough = ({ children, ...props }) => createElement("div", props, typeof children === "function" ? null : (children ?? null));
+                  export default passthrough;
+                  export const AppMotionProvider = passthrough;
+                  export const TooltipProvider = passthrough;
+                  export const SidebarProvider = passthrough;
+                  export const SidebarInset = passthrough;
+                  export const AppSidebar = () => null;
+                  export const AppTopBar = () => null;
+                  export const WorkbenchDock = passthrough;
+                  export const DotDistortionBackground = () => null;
+                  export const PrimaryPageTransition = passthrough;
+                  export const OnboardingChecklist = () => null;
+                  export const FilingLinks = () => null;
+                  export const LiveActivity = () => null;
+                  export const SklandAccountControl = () => null;
+                  export const SetupDialogSkeleton = () => null;
+                  export const WebsiteAccountDialogLoading = () => null;
+                  export const ReleaseAnnouncement = () => null;
+                  export const WebsiteAccountDialog = () => null;
+                  export const IssueNoteModal = () => null;
+                  export const ProductChangeConfirmModal = () => null;
+                  export const ManualDraftReplaceDialog = () => null;
+                  export const SklandTrainingSyncBridge = () => null;
+                  export const AgentFloatingWidget = () => null;
+                  export const RotationSettings = () => null;
+                  export const WizardSteps = ({ steps, onValueChange }) => createElement("div", { "data-wizard-steps": "true" }, steps.map((s) => createElement("button", { key: s.id, type: "button", "data-wizard-step": s.id, onClick: () => onValueChange(s.id) }, s.label)));
+                  export const Button = ({ children, ...props }) => createElement("button", props, children ?? null);
+                  export const Input = (props) => createElement("input", props);
+                  export const Label = ({ children, ...props }) => createElement("label", props, children ?? null);
+                  export const Textarea = (props) => createElement("textarea", props);
+                  export const Alert = passthrough;
+                  export const AlertDescription = passthrough;
+                  export const Switch = (props) => createElement("input", { type: "checkbox", ...props });
+                  export const Skeleton = () => null;
+                  export const SkeletonSuspense = ({ children }) => createElement("div", null, children ?? null);
+                  export const ScrollArea = passthrough;
+                  export const Dialog = ({ open, children }) => open ? createElement("div", { "data-dialog-open": "true" }, children ?? null) : null;
+                  export const DialogBody = passthrough;
+                  export const DialogContent = passthrough;
+                  export const DialogDescription = passthrough;
+                  export const DialogFooter = passthrough;
+                  export const DialogHeader = passthrough;
+                  export const DialogTitle = passthrough;
+                  export const Accordion = passthrough;
+                  export const AccordionItem = passthrough;
+                  export const AccordionPanel = passthrough;
+                  export const AccordionTrigger = passthrough;
+                  export const Combobox = passthrough;
+                  export const ComboboxContent = passthrough;
+                  export const ComboboxInput = (props) => createElement("input", props);
+                  export const ComboboxItem = passthrough;
+                  export const ComboboxList = passthrough;
+                  export const Tabs = passthrough;
+                  export const TabsContent = passthrough;
+                  export const TabsList = passthrough;
+                  export const TabsTrigger = ({ children, ...props }) => createElement("button", props, children ?? null);
+                  export const FileUploadDialog = ({ trigger }) => trigger ?? null;
+                  export const FiammettaTargetChip = () => null;
+                  export const DroneTargetPicker = () => null;
+                  export const ManualProductionSummary = ({ result }) => createElement("div", { "data-manual-summary-mode": result?.mode ?? "none" });
+                  export const PlanSupportSummary = () => null;
+                  export const ManualScheduleRoomActions = () => null;
+                  export const OperatorRarityFilter = () => null;
+                  export const OperatorSearch = () => null;
+                  export const Pagination = () => null;
+                  export const SkillFilterRow = passthrough;
+                  export const SkillRoomTagBar = () => null;
+                  export const SkillTagBar = () => null;
+                  export const MaaImportDialog = () => null;
+                  export const ChartContainer = passthrough;
+                  export const ChartLegend = () => null;
+                  export const ChartLegendContent = () => null;
+                  export const ChartTooltip = () => null;
+                  export const ChartTooltipContent = () => null;
+                  export const CartesianGrid = () => null;
+                  export const Line = () => null;
+                  export const LineChart = passthrough;
+                  export const ReferenceArea = () => null;
+                  export const ReferenceLine = () => null;
+                  export const XAxis = () => null;
+                  export const YAxis = () => null;
+                  export const usePlanActivity = () => ({});
+                  export const Check = () => null;
+                  export const ChevronLeft = () => null;
+                  export const ChevronRight = () => null;
+                  export const Database = () => null;
+                  export const ExternalLink = () => null;
+                  export const FileJson = () => null;
+                  export const ListChecks = () => null;
+                  export const Play = () => null;
+                  export const Pause = () => null;
+                  export const RotateCcw = () => null;
+                  export const ArrowLeft = () => null;
+                  export const Download = () => null;
+                  export const Ellipsis = () => null;
+                  export const Lock = () => null;
+                  export const LockOpen = () => null;
+                  export const ScanLine = () => null;
+                  export const Search = () => null;
+                  export const Settings2 = () => null;
+                  export const Sparkles = () => null;
+                  export const Trash2 = () => null;
+                  export const Upload = () => null;
+                  export const X = () => null;
+                `,
+              };
+            });
+          },
+        },
+      ],
+    });
+
+    const { WorkbenchApp, ManualScheduleRoute, SetupDialog, ManualSchedulePage } = await import(pathToFileURL(entry).href);
+
+    const lsStore = new Map<string, string>();
+    const ssStore = new Map<string, string>();
+    const makeStorage = (map: Map<string, string>) => ({
+      getItem: (key: string) => map.get(key) ?? null,
+      setItem: (key: string, value: string) => { map.set(key, String(value)); },
+      removeItem: (key: string) => { map.delete(key); },
+      clear: () => { map.clear(); },
+    });
+    const localStorageMock = makeStorage(lsStore);
+    const sessionStorageMock = makeStorage(ssStore);
+    (globalThis as Record<string, unknown>).localStorage = localStorageMock;
+    (globalThis as Record<string, unknown>).document = {
+      activeElement: null,
+      querySelector: () => null,
+    };
+    const trackedTimers = new Set<ReturnType<typeof setTimeout>>();
+    (globalThis as Record<string, unknown>).window = {
+      location: { search: "", href: "http://localhost/manual" },
+      localStorage: localStorageMock,
+      sessionStorage: sessionStorageMock,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => true,
+      setTimeout: (fn: (...args: unknown[]) => void, ms?: number, ...args: unknown[]) => {
+        const handle = globalThis.setTimeout(() => {
+          trackedTimers.delete(handle);
+          fn(...args);
+        }, ms);
+        trackedTimers.add(handle);
+        return handle;
+      },
+      clearTimeout: (handle: ReturnType<typeof setTimeout>) => {
+        trackedTimers.delete(handle);
+        globalThis.clearTimeout(handle);
+      },
+      requestAnimationFrame: (cb: FrameRequestCallback) => { cb(0); return 1; },
+      matchMedia: () => ({ matches: false }),
+    };
+
+    const personalLayout: BaseBlueprint = {
+      ...layout,
+      template: "243",
+      rooms: [
+        ...layout.rooms,
+        { id: "trade_2", kind: "trade_post", level: 3, product: { trade: { order: "gold" } } },
+      ],
+    };
+    const personalBox: OperBoxEntry[] = [
+      { id: "char_personal", name: "但书", own: true, elite: 2, level: 80, potential: 1, rarity: 5 },
+    ];
+    lsStore.set("arknights-infra-calculator:v1", JSON.stringify({
+      presetLabel: "243",
+      layout: personalLayout,
+      operbox: personalBox,
+      sourceName: "PersonalMaa.json",
+      boxSource: "maa",
+      layoutDirty: false,
+      layoutSource: "local",
+      localLayoutBackup: null,
+      rotationProfile: "abc_12_6_6",
+      fiammettaEnabled: false,
+      result: null,
+      activeShift: 0,
+    }));
+
+    let personalDraft = reconcileManualScheduleDraft(createManualScheduleDraft([8, 8, 8]), personalLayout, personalBox);
+    personalDraft = assignManualOperator({ draft: personalDraft, layout: personalLayout, shiftIndex: 0, roomId: "trade_2", slotIndex: 0, operator: "但书" }).draft;
+    persistManualScheduleDraft(localStorageMock, personalDraft);
+    const personalDraftRawBefore = lsStore.get(MANUAL_SCHEDULE_STORAGE_KEY)!;
+
+    const sklandSuggestionLayout: BaseBlueprint = {
+      ...personalLayout,
+      template: "252",
+    };
+    (globalThis as Record<string, unknown>).__TEST_SKLAND_SESSION__ = {
+      configured: true,
+      authenticated: true,
+      accounts: [{ accountId: "sk1", selectedUid: "1001", credentialExpiresAt: 9999999999 }],
+      activeAccountId: "sk1",
+      bindingCount: 1,
+      scheduleSnapshot: {
+        sourceName: "SklandSnapshot",
+        operbox: [
+          { id: "char_sk", name: "能天使", own: true, elite: 2, level: 90, potential: 1, rarity: 6 },
+        ],
+        roles: [{ nickname: "Doctor", isDefault: true }],
+        warnings: [],
+        infrastructure: {
+          storeTs: 1700000000,
+          layoutLabel: "252",
+          layoutSuggestion: sklandSuggestionLayout,
+        },
+      },
+    };
+
+    const posterLayout153: BaseBlueprint = {
+      ...layout,
+      template: "153",
+      rooms: layout.rooms.filter((r) => r.id !== "trade_2"),
+    };
+    const posterBoxInitial: OperBoxEntry[] = [
+      { id: "char_wulian", name: "巫恋", own: true, elite: 2, level: 80, potential: 1, rarity: 5 },
+      { id: "char_fia", name: "菲亚梅塔", own: true, elite: 2, level: 90, potential: 1, rarity: 6 },
+    ];
+    let posterDraft = reconcileManualScheduleDraft(createManualScheduleDraft([12, 12]), posterLayout153, posterBoxInitial);
+    posterDraft = assignManualOperator({ draft: posterDraft, layout: posterLayout153, shiftIndex: 0, roomId: "trade_1", slotIndex: 0, operator: "巫恋" }).draft;
+    const posterDoc = createPosterDocument(posterLayout153, posterDraft, posterBoxInitial);
+    ssStore.set(`${POSTER_HANDOFF_KEY}.manual`, JSON.stringify(posterDoc));
+
+    let appRenderer: ReturnType<typeof create> | undefined;
+    try {
+      await act(async () => {
+        appRenderer = create(
+          React.createElement(
+            IntlProvider,
+            {
+              locale: "zh-CN",
+              messages,
+              timeZone: "Asia/Shanghai",
+              children: React.createElement(
+                WorkbenchApp,
+                null,
+                React.createElement(ManualScheduleRoute),
+              ),
+            },
+          ),
+        );
+        await new Promise((r) => setTimeout(r, 40));
+      });
+
+      const sessionAfterMount = JSON.parse(lsStore.get("arknights-infra-calculator:v1")!);
+      assert.deepEqual(sessionAfterMount.operbox.map((e: OperBoxEntry) => e.name), ["但书"]);
+      assert.equal(sessionAfterMount.layout.template, "243");
+
+      // Open SetupDialog via ManualSchedulePage's onOpenSetup.
+      const manualPage = appRenderer!.root.findByType(ManualSchedulePage);
+      await act(async () => {
+        manualPage.props.onOpenSetup();
+        await new Promise((r) => setTimeout(r, 40));
+      });
+
+      const setupDialog = appRenderer!.root.findByType(SetupDialog);
+      assert.equal(setupDialog.props.open, true);
+      assert.equal(setupDialog.props.workingCopy, true);
+      // Medium check: SetupDialog must display poster's 2 shifts, NOT personal 3 shifts!
+      assert.deepEqual(setupDialog.props.manualShiftDurations, [12, 12]);
+      assert.ok(setupDialog.props.manualDraft);
+      assert.equal(setupDialog.props.manualDraft.shifts.length, 2);
+      assert.ok(setupDialog.props.onManualProductChange);
+      assert.ok(setupDialog.props.onManualShiftDurationsChange);
+      assert.ok(setupDialog.props.onFiammettaEnabledChange);
+
+      // 1. MAA File import in poster SetupDialog writes ONLY manualPosterBox, NEVER personal operbox/persistSession!
+      const maaFileBoxJson = JSON.stringify([
+        { id: "char_sa", name: "银灰", own: true, elite: 2, level: 90, potential: 1, rarity: 6 },
+      ]);
+      await act(async () => {
+        await setupDialog.props.onMaaFile(new File([maaFileBoxJson], "poster-maa.json", { type: "application/json" }));
+        await new Promise((r) => setTimeout(r, 20));
+      });
+      assert.deepEqual(
+        appRenderer!.root.findByType(SetupDialog).props.operbox.map((e: OperBoxEntry) => e.name),
+        ["银灰"],
+      );
+      const sessionAfterMaaFile = JSON.parse(lsStore.get("arknights-infra-calculator:v1")!);
+      assert.deepEqual(sessionAfterMaaFile.operbox.map((e: OperBoxEntry) => e.name), ["但书"]);
+      assert.equal(sessionAfterMaaFile.boxSource, "maa");
+      assert.equal(sessionAfterMaaFile.sourceName, "PersonalMaa.json");
+
+      // 2. MAA Paste in poster SetupDialog writes ONLY manualPosterBox, NEVER personal operbox/persistSession!
+      const maaPasteBoxJson = JSON.stringify([
+        { id: "char_gravel", name: "砾", own: true, elite: 2, level: 60, potential: 6, rarity: 4 },
+      ]);
+      await act(async () => {
+        setupDialog.props.onMaaPasteChange(maaPasteBoxJson);
+        await Promise.resolve();
+      });
+      await act(async () => {
+        const ok = await appRenderer!.root.findByType(SetupDialog).props.onMaaPaste();
+        assert.equal(ok, true);
+        await new Promise((r) => setTimeout(r, 20));
+      });
+      assert.deepEqual(
+        appRenderer!.root.findByType(SetupDialog).props.operbox.map((e: OperBoxEntry) => e.name),
+        ["砾"],
+      );
+      const sessionAfterPaste = JSON.parse(lsStore.get("arknights-infra-calculator:v1")!);
+      assert.deepEqual(sessionAfterPaste.operbox.map((e: OperBoxEntry) => e.name), ["但书"]);
+
+      // 3. Skland snapshot in poster SetupDialog writes ONLY manualPosterBox, NEVER personal operbox or personal layout!
+      await act(async () => {
+        appRenderer!.root.findByType(SetupDialog).props.onUseSklandSnapshot();
+        await new Promise((r) => setTimeout(r, 20));
+      });
+      assert.deepEqual(
+        appRenderer!.root.findByType(SetupDialog).props.operbox.map((e: OperBoxEntry) => e.name),
+        ["能天使"],
+      );
+      const sessionAfterSkland = JSON.parse(lsStore.get("arknights-infra-calculator:v1")!);
+      assert.deepEqual(sessionAfterSkland.operbox.map((e: OperBoxEntry) => e.name), ["但书"]);
+      assert.equal(sessionAfterSkland.layout.template, "243");
+      assert.equal(sessionAfterSkland.layoutSource, "local");
+      assert.equal(sessionAfterSkland.boxSource, "maa");
+
+      // 3b. Manual box selection in poster SetupDialog writes ONLY manualPosterBox, NEVER personal operbox/persistSession!
+      await act(async () => {
+        appRenderer!.root.findByType(SetupDialog).props.onManualBox([
+          { id: "char_bagpipe", name: "风笛", own: true, elite: 2, level: 90, potential: 1, rarity: 6 },
+        ]);
+        await new Promise((r) => setTimeout(r, 20));
+      });
+      assert.deepEqual(
+        appRenderer!.root.findByType(SetupDialog).props.operbox.map((e: OperBoxEntry) => e.name),
+        ["风笛"],
+      );
+      const sessionAfterManualBox = JSON.parse(lsStore.get("arknights-infra-calculator:v1")!);
+      assert.deepEqual(sessionAfterManualBox.operbox.map((e: OperBoxEntry) => e.name), ["但书"]);
+      assert.equal(sessionAfterManualBox.boxSource, "maa");
+      assert.equal(sessionAfterManualBox.sourceName, "PersonalMaa.json");
+
+      // 4. Manual product & fiammetta & shift count changes in poster SetupDialog update poster draft only, NOT personal layout/draft!
+      await act(async () => {
+        const currentSetup = appRenderer!.root.findByType(SetupDialog);
+        currentSetup.props.onManualProductChange(1, "manu_1", { factory: { recipe: "battle_record" } });
+        currentSetup.props.onFiammettaEnabledChange(true);
+        await new Promise((r) => setTimeout(r, 30));
+      });
+      const updatedSetup = appRenderer!.root.findByType(SetupDialog);
+      assert.deepEqual(updatedSetup.props.manualDraft.shifts[1].rooms.manu_1.product, { factory: { recipe: "battle_record" } });
+      assert.equal(updatedSetup.props.manualDraft.fiammettaEnabled, true);
+      const sessionAfterDraftEdits = JSON.parse(lsStore.get("arknights-infra-calculator:v1")!);
+      assert.equal(sessionAfterDraftEdits.layout.template, "243");
+      assert.deepEqual(
+        sessionAfterDraftEdits.layout.rooms.find((r: { id: string }) => r.id === "manu_1")?.product,
+        { factory: { recipe: "gold" } },
+      );
+      assert.equal(lsStore.get(MANUAL_SCHEDULE_STORAGE_KEY), personalDraftRawBefore);
+    } finally {
+      for (const handle of trackedTimers) globalThis.clearTimeout(handle);
+      trackedTimers.clear();
+      if (appRenderer) {
+        await act(async () => {
+          appRenderer!.unmount();
+        });
+      }
+    }
+  } finally {
+    delete (globalThis as Record<string, unknown>).__TEST_SKLAND_SESSION__;
+    globalThis.window = originalWindow;
+    globalThis.localStorage = originalLocalStorage;
+    globalThis.document = originalDocument;
     await rm(tempDir, { recursive: true, force: true });
   }
 });

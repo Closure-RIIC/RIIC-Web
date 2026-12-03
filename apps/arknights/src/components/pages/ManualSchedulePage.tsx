@@ -132,6 +132,16 @@ export interface ManualSchedulePageProps {
   onPosterWorkingBoxChange?: (operators: OperBoxEntry[] | null) => void;
   posterWorkingLayout?: BaseBlueprint | null;
   onPosterWorkingLayoutChange?: (layout: BaseBlueprint | null) => void;
+  posterWorkingDraft?: ManualScheduleDraft | null;
+  onPosterWorkingDraftChange?: (draft: ManualScheduleDraft | null) => void;
+  posterWorkingShiftDurations?: number[] | null;
+  onPosterWorkingShiftDurationsChange?: (durations: number[] | null) => void;
+  posterWorkingShiftStartTime?: string | null;
+  onPosterWorkingShiftStartTimeChange?: (startTime: string | null) => void;
+  posterWorkingScheduleMode?: ManualScheduleMode | null;
+  onPosterWorkingScheduleModeChange?: (mode: ManualScheduleMode | null) => void;
+  posterWorkingFiammettaEnabled?: boolean | null;
+  onPosterWorkingFiammettaEnabledChange?: (enabled: boolean | null) => void;
   layout: BaseBlueprint;
   operbox: OperBoxEntry[] | null;
   /** R4.2 个人 Box 继承预留接入口（合流树负责最终连线）。 */
@@ -1432,7 +1442,7 @@ export function ManualSchedulePage({
           posterContent={posterVisited ? posterSettings && posterDocument
             ? <Suspense fallback={<Skeleton className="h-64 w-full" />}><PosterWorkbench document={posterDocument}
               onChange={updatePoster} onImport={importPoster} onSelect={selectPosterSlot}
-              result={result} pending={evaluationPending} onCalculate={calculateSchedule} /></Suspense>
+              result={result} pending={evaluationPending || calculationAuthPending} onCalculate={calculateSchedule} /></Suspense>
             : posterLoadError ? <div role="alert" className="space-y-2"><p>{posterLoadError}</p><Button onClick={() => { void ensurePosterReady(); }}>{uiText.text(en, "retry")}</Button></div>
               : <Skeleton className="h-64 w-full" /> : null}
           settingsOpen={moodSettingsOpen} onSettingsOpenChange={setMoodSettingsOpen}

@@ -869,3 +869,41 @@ test("dormLocks cycle-prefixed entries respect single-cycle UI visibility and pr
   const addedCycle1 = toggleDormOperatorLock(draft, layout, 0, "阿米娅", 1);
   assert.deepEqual(addedCycle1.dormLocks, ["1:0:阿米娅"]);
 });
+
+test("mixed dormLocks with unprefixed shift/global lock preserve other cycles when toggling an explicit cycle off", () => {
+  const expandedBox: OperBoxEntry[] = ["阿米娅"].map((name, index) => ({
+    id: String(index), name, own: true, elite: 2, level: 80, potential: 1, rarity: 6,
+  }));
+  let draft = reconcileManualScheduleDraft(createManualScheduleDraft([12, 12]), layout, expandedBox);
+  draft = assignManualOperator({ draft, layout, shiftIndex: 0, roomId: "dorm_1", slotIndex: 0, operator: "阿米娅" }).draft;
+  draft = assignManualOperator({ draft, layout, shiftIndex: 1, roomId: "dorm_1", slotIndex: 0, operator: "阿米娅" }).draft;
+
+  // 1. Mixed ["0:阿米娅", "1:0:阿米娅"] with explicit cycle=1 unlock must preserve cycle 0 as "0:0:阿米娅".
+  const mixed = { ...draft, dormLocks: ["0:阿米娅", "1:0:阿米娅"] };
+  const unlockedExplicitCycle1 = toggleDormOperatorLock(mixed, layout, 0, "阿米娅", 1);
+  assert.deepEqual(unlockedExplicitCycle1.dormLocks, ["0:0:阿米娅"]);
+  assert.equal(isDormOperatorLocked(unlockedExplicitCycle1, 0, "阿米娅", 0), true);
+  assert.equal(isDormOperatorLocked(unlockedExplicitCycle1, 0, "阿米娅", 1), false);
+  assert.deepEqual(expandDormLocksForCycles(unlockedExplicitCycle1.dormLocks, 2, 2), ["0:0:阿米娅"]);
+
+  // 2. Explicit cycles=3 splits unprefixed "0:阿米娅" into [0..2] \ {1}.
+  const shiftLockOnly = { ...draft, dormLocks: ["0:阿米娅"] };
+  const unlockedWithCycles = toggleDormOperatorLock(shiftLockOnly, layout, 0, "阿米娅", 1, 3);
+  assert.deepEqual(unlockedWithCycles.dormLocks, ["0:0:阿米娅", "2:0:阿米娅"]);
+  assert.equal(isDormOperatorLocked(unlockedWithCycles, 0, "阿米娅", 0), true);
+  assert.equal(isDormOperatorLocked(unlockedWithCycles, 0, "阿米娅", 1), false);
+  assert.equal(isDormOperatorLocked(unlockedWithCycles, 0, "阿米娅", 2), true);
+
+  // 3. Global unprefixed lock "阿米娅" with explicit cycle=1 & cycles=2 keeps other shift lock + cycle 0 of target shift.
+  const globalLock = { ...draft, dormLocks: ["阿米娅"] };
+  const unlockedGlobalCycle1 = toggleDormOperatorLock(globalLock, layout, 0, "阿米娅", 1, 2);
+  assert.deepEqual(unlockedGlobalCycle1.dormLocks, ["1:阿米娅", "0:0:阿米娅"]);
+  assert.equal(isDormOperatorLocked(unlockedGlobalCycle1, 0, "阿米娅", 0), true);
+  assert.equal(isDormOperatorLocked(unlockedGlobalCycle1, 0, "阿米娅", 1), false);
+  assert.equal(isDormOperatorLocked(unlockedGlobalCycle1, 1, "阿米娅", 0), true);
+  assert.equal(isDormOperatorLocked(unlockedGlobalCycle1, 1, "阿米娅", 1), true);
+
+  // 4. Default UI (no explicit cycle) on mixed ["0:阿米娅", "1:0:阿米娅"] still removes "0:阿米娅" and keeps "1:0:阿米娅".
+  const unlockedDefault = toggleDormOperatorLock(mixed, layout, 0, "阿米娅");
+  assert.deepEqual(unlockedDefault.dormLocks, ["1:0:阿米娅"]);
+});

@@ -232,6 +232,7 @@ export function toggleDormOperatorLock(
   shiftIndex: number,
   operator: string,
   cycle?: number,
+  cycles?: number,
 ): ManualScheduleDraft {
   const shift = draft.shifts[shiftIndex];
   if (!shift || !operator || !dormOperatorsInShift(shift, layout).has(operator)) return draft;
@@ -246,6 +247,19 @@ export function toggleDormOperatorLock(
   });
   let nextLocks: string[];
   if (hasMatchingLock) {
+    const knownCycles = new Set<number>([0]);
+    if (cycle !== undefined) {
+      for (const item of current) {
+        const parsedItem = parseDormLock(item);
+        if (parsedItem?.cycle !== null && parsedItem?.cycle !== undefined) {
+          knownCycles.add(parsedItem.cycle);
+        }
+      }
+    }
+    const cycleList = typeof cycles === "number" && Number.isInteger(cycles) && cycles > 0
+      ? Array.from({ length: cycles }, (_, idx) => idx)
+      : [...knownCycles].sort((a, b) => a - b);
+
     nextLocks = [];
     for (const raw of current) {
       const parsed = parseDormLock(raw);
@@ -254,12 +268,25 @@ export function toggleDormOperatorLock(
         nextLocks.push(raw);
         continue;
       }
-      if (parsed.shiftIndex === shiftIndex) continue;
+      if (parsed.shiftIndex === shiftIndex) {
+        if (cycle !== undefined && parsed.cycle === null) {
+          // 显式按周期解锁无周期前缀锁时，保留其余已知周期的显式锁，避免误失锁。
+          for (const c of cycleList) {
+            if (c !== cycle) nextLocks.push(`${c}:${shiftIndex}:${operator}`);
+          }
+        }
+        continue;
+      }
       if (parsed.shiftIndex === null) {
         // 全局锁拆成其余班次的显式锁，避免误解锁其他班次。
         for (let idx = 0; idx < draft.shifts.length; idx++) {
           if (idx !== shiftIndex && dormOperatorsInShift(draft.shifts[idx]!, layout).has(operator)) {
             nextLocks.push(formatDormLock(idx, operator));
+          }
+        }
+        if (cycle !== undefined && parsed.cycle === null) {
+          for (const c of cycleList) {
+            if (c !== cycle) nextLocks.push(`${c}:${shiftIndex}:${operator}`);
           }
         }
         continue;

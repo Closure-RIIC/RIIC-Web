@@ -745,7 +745,7 @@ export function SetupDialog({
                   </Alert>
                 ) : null}
 
-                <details className="setup-quiet-details">
+                {!workingCopy ? <details className="setup-quiet-details">
                   <summary className="min-h-11 cursor-pointer py-3 text-sm font-medium">{intl("setup_dialog.dataManagement")}</summary>
                   <div className="flex flex-wrap items-center justify-between gap-3 py-3">
                     <span className="text-xs text-muted-foreground">{intl.rich("setup_dialog.rich2", { element1: (chunks) => (<span className="font-number">{chunks}</span>) })}</span>
@@ -753,7 +753,7 @@ export function SetupDialog({
                       <Trash2 />{intl("setup_dialog.clearLocalData")}
                     </SetupActionButton>
                   </div>
-                </details>
+                </details> : null}
               </motion.div>
             </ScrollArea>
           </TabsContent>

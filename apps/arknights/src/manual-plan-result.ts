@@ -81,12 +81,14 @@ export interface ManualEvaluationGuardState {
   latestSeq: number;
   version: number;
   contextRevision: number;
+  contextKey?: string | null;
 }
 
 export interface ManualEvaluationRequestToken {
   seq: number;
   version: number;
   contextRevision: number;
+  contextKey?: string | null;
 }
 
 export function createManualEvaluationGuard(): ManualEvaluationGuardState {
@@ -103,18 +105,36 @@ export function beginManualEvaluation(guard: ManualEvaluationGuardState): Manual
     seq: guard.latestSeq,
     version: guard.version,
     contextRevision: guard.contextRevision,
+    ...(guard.contextKey !== undefined ? { contextKey: guard.contextKey } : {}),
   };
 }
 
 export function invalidateManualEvaluation(
   guard: ManualEvaluationGuardState,
-  options?: { bumpContextRevision?: boolean },
+  options?: { bumpContextRevision?: boolean; resetContextKey?: boolean },
 ): void {
   guard.version += 1;
   if (options?.bumpContextRevision) {
     guard.contextRevision += 1;
     guard.latestSeq += 1;
   }
+  if (options?.resetContextKey) {
+    guard.contextKey = undefined;
+  }
+}
+
+export function syncManualEvaluationContext(
+  guard: ManualEvaluationGuardState,
+  contextKey: string | null,
+): boolean {
+  if (guard.contextKey === undefined) {
+    guard.contextKey = contextKey;
+    return false;
+  }
+  if (guard.contextKey === contextKey) return false;
+  guard.contextKey = contextKey;
+  invalidateManualEvaluation(guard, { bumpContextRevision: true });
+  return true;
 }
 
 export function canCommitManualEvaluation(
@@ -125,6 +145,7 @@ export function canCommitManualEvaluation(
     token.seq === guard.latestSeq
     && token.version === guard.version
     && token.contextRevision === guard.contextRevision
+    && (token.contextKey === undefined || guard.contextKey === undefined || token.contextKey === guard.contextKey)
   );
 }
 
