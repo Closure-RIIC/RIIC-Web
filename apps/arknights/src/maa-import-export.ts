@@ -233,6 +233,8 @@ function changedFields<T extends object>(original: T | undefined, before: T | un
   return result;
 }
 
+type OmittedFacilityAction = "preserve" | "delete" | "empty";
+
 function editedPlan(
   original: MaaPlan,
   before: MaaPlan,
@@ -244,11 +246,12 @@ function editedPlan(
     beforeRoom: MaaRoom | undefined,
     afterRoom: MaaRoom,
   ) => boolean,
-  shouldPreserveOmittedFacility?: (
+  resolveOmittedFacilityAction?: (
     kind: keyof MaaPlan["rooms"],
     beforeRooms: MaaPlan["rooms"][keyof MaaPlan["rooms"]],
     originalRooms: MaaPlan["rooms"][keyof MaaPlan["rooms"]],
-  ) => boolean,
+    afterRooms: MaaPlan["rooms"][keyof MaaPlan["rooms"]],
+  ) => OmittedFacilityAction | undefined,
 ): MaaPlan {
   const result = structuredClone(original);
   if (!same(before.groups, after.groups)) result.groups = after.groups;
@@ -256,15 +259,21 @@ function editedPlan(
     const originals = original.rooms[kind];
     const previous = before.rooms[kind];
     const next = after.rooms[kind]!;
-    if (same(previous, next)) continue;
-    if (
-      originals
-      && next.length === 0
-      && originals.length > 0
-      && shouldPreserveOmittedFacility?.(kind, previous, originals)
-    ) {
+    const emptyAction = next.length === 0
+      ? resolveOmittedFacilityAction?.(kind, previous, originals, next)
+      : undefined;
+    if (emptyAction === "preserve") {
       continue;
     }
+    if (emptyAction === "delete") {
+      delete result.rooms[kind];
+      continue;
+    }
+    if (emptyAction === "empty") {
+      Object.assign(result.rooms, { [kind]: [] });
+      continue;
+    }
+    if (same(previous, next)) continue;
     // Preserve [] and missing keys unless a change actually reaches that facility.
     const rooms = (originals ?? []).slice(0, next.length).map(room => structuredClone(room));
     next.forEach((room, i) => {
@@ -301,10 +310,23 @@ function editedPlan(
   }
   for (const kind of Object.keys(before.rooms) as (keyof MaaPlan["rooms"])[]) {
     if (!(kind in after.rooms)) {
-      if (shouldPreserveOmittedFacility?.(kind, before.rooms[kind], original.rooms[kind])) {
+      const action = resolveOmittedFacilityAction?.(kind, before.rooms[kind], original.rooms[kind], undefined);
+      if (action === "preserve") {
+        continue;
+      }
+      if (action === "empty") {
+        Object.assign(result.rooms, { [kind]: [] });
         continue;
       }
       delete result.rooms[kind];
+    }
+  }
+  if (!("recycle" in after.rooms) && !("recycle" in before.rooms)) {
+    const action = resolveOmittedFacilityAction?.("recycle", undefined, original.rooms.recycle, undefined);
+    if (action === "empty") {
+      Object.assign(result.rooms, { recycle: [] });
+    } else if (action === "delete") {
+      delete result.rooms.recycle;
     }
   }
   if (!same(before.Fiammetta, after.Fiammetta)) {
@@ -377,17 +399,21 @@ function explicitShiftDormLockedOperators(
   draft: ManualScheduleDraft,
   shiftIndex: number,
   exportCycle = 0,
-): Set<string> {
-  const result = new Set<string>();
+): { perShift: Set<string>; global: Set<string> } {
+  const perShift = new Set<string>();
+  const global = new Set<string>();
   for (const raw of draft.dormLocks ?? []) {
     if (typeof raw !== "string") continue;
     const parsed = parseDormLock(raw);
     if (!parsed) continue;
-    if (parsed.shiftIndex === shiftIndex && (parsed.cycle === null || parsed.cycle === exportCycle)) {
-      result.add(parsed.operator);
+    if (parsed.cycle !== null && parsed.cycle !== exportCycle) continue;
+    if (parsed.shiftIndex === shiftIndex) {
+      perShift.add(parsed.operator);
+    } else if (parsed.shiftIndex === null) {
+      global.add(parsed.operator);
     }
   }
-  return result;
+  return { perShift, global };
 }
 
 type WithoutLayoutDormResolution = {
@@ -521,13 +547,18 @@ function lockedDormOperatorsForShift(
     return { lockedByDormIndex, allDormLocked, unmatchedDormLocked: new Set<string>() };
   }
   const shift = draft.shifts[shiftIndex];
-  const explicitShiftLocked = explicitShiftDormLockedOperators(draft, shiftIndex, exportCycle);
+  const { perShift, global } = explicitShiftDormLockedOperators(draft, shiftIndex, exportCycle);
   const dormRooms = layout?.rooms.filter((room) => room.kind === "dormitory") ?? [];
   if (dormRooms.length > 0 && shift) {
     const ownersByOperator = new Map<string, Set<number>>();
+    let allDormRoomsExplicit = true;
     dormRooms.forEach((room, idx) => {
       lockedByDormIndex[idx] = new Set<string>();
-      for (const op of shift.rooms[room.id]?.operators ?? []) {
+      const entry = shift.rooms[room.id];
+      if (!entry || isImplicitRoomPlaceholder(entry)) {
+        allDormRoomsExplicit = false;
+      }
+      for (const op of entry?.operators ?? []) {
         if (typeof op !== "string") continue;
         const trimmed = op.trim();
         if (!trimmed || !isDormOperatorLocked(draft, shiftIndex, trimmed, exportCycle)) continue;
@@ -537,7 +568,10 @@ function lockedDormOperatorsForShift(
         ownersByOperator.set(trimmed, owners);
       }
     });
-    for (const name of explicitShiftLocked) {
+    for (const name of perShift) {
+      allDormLocked.add(name);
+    }
+    for (const name of global) {
       allDormLocked.add(name);
     }
     const unmatchedDormLocked = new Set<string>();
@@ -546,7 +580,11 @@ function lockedDormOperatorsForShift(
       if (owners && owners.size === 1) {
         const [onlyIdx] = [...owners];
         lockedByDormIndex[onlyIdx!]!.add(name);
-      } else {
+      } else if (
+        perShift.has(name)
+        || (owners && owners.size > 1)
+        || !allDormRoomsExplicit
+      ) {
         unmatchedDormLocked.add(name);
       }
     }
@@ -587,7 +625,10 @@ function lockedDormOperatorsForShift(
       }
     }
   }
-  for (const name of explicitShiftLocked) {
+  for (const name of perShift) {
+    allDormLocked.add(name);
+  }
+  for (const name of global) {
     allDormLocked.add(name);
   }
 
@@ -617,12 +658,18 @@ function isEmptyConcreteProjection(room: MaaRoom | undefined): boolean {
   return true;
 }
 
-function filteredSourceCandidates(
-  assignment: ManualRoomAssignment | undefined,
-  allDormLocked: ReadonlySet<string>,
-  lockedInThisRoom: ReadonlySet<string>,
-): string[] {
-  return (assignment?.maaSource?.candidates ?? [])
+function resolveRoomCandidates(input: {
+  roomCandidates: MaaRoom["candidates"] | undefined;
+  locatedAssignment: ManualRoomAssignment | undefined;
+  preserveFreshBackendCandidates: boolean;
+  allDormLocked: ReadonlySet<string>;
+  lockedInThisRoom: ReadonlySet<string>;
+}): string[] {
+  const { roomCandidates, locatedAssignment, preserveFreshBackendCandidates, allDormLocked, lockedInThisRoom } = input;
+  const rawCandidates = preserveFreshBackendCandidates
+    ? (roomCandidates ?? [])
+    : (locatedAssignment?.maaSource?.candidates ?? []);
+  return rawCandidates
     .map((name) => (typeof name === "string" ? name.trim() : ""))
     .filter((trimmed) => trimmed.length > 0 && (!allDormLocked.has(trimmed) || lockedInThisRoom.has(trimmed)));
 }
@@ -630,15 +677,31 @@ function filteredSourceCandidates(
 function shouldActivateSkippedRoomFromDraft(input: {
   locatedAssignment: ManualRoomAssignment | undefined;
   locatedOperators: MaaRoom["operators"] | undefined;
+  roomCandidates: MaaRoom["candidates"] | undefined;
+  preserveFreshBackendCandidates: boolean;
   isLockedDorm: boolean;
   allDormLocked: ReadonlySet<string>;
   lockedInThisRoom: ReadonlySet<string>;
 }): boolean {
-  const { locatedAssignment, locatedOperators, isLockedDorm, allDormLocked, lockedInThisRoom } = input;
+  const {
+    locatedAssignment,
+    locatedOperators,
+    roomCandidates,
+    preserveFreshBackendCandidates,
+    isLockedDorm,
+    allDormLocked,
+    lockedInThisRoom,
+  } = input;
   if (isLockedDorm) return true;
   if (!locatedAssignment || locatedAssignment.maaSource?.skip === true) return false;
   if ((locatedOperators ?? []).some(isOccupiedMaaOperator)) return true;
-  return filteredSourceCandidates(locatedAssignment, allDormLocked, lockedInThisRoom).length > 0;
+  return resolveRoomCandidates({
+    roomCandidates,
+    locatedAssignment,
+    preserveFreshBackendCandidates,
+    allDormLocked,
+    lockedInThisRoom,
+  }).length > 0;
 }
 
 function syncStaleRoomCandidatesFromSource(
@@ -1005,7 +1068,7 @@ function locateAssignmentForPlanRoom(input: {
     const resolved = withoutLayoutResolution?.verifiedByIdx.get(roomIndex)?.assignment;
     if (resolved) return resolved;
   }
-  return findShiftAssignmentWithoutLayout(
+  const found = findShiftAssignmentWithoutLayout(
     draft,
     shift,
     kind,
@@ -1015,6 +1078,7 @@ function locateAssignmentForPlanRoom(input: {
     lockedInThisRoom,
     extraPlans,
   );
+  return found && !isImplicitRoomPlaceholder(found) ? found : undefined;
 }
 
 function sameDraftAndRoomOperators(
@@ -1339,13 +1403,20 @@ function enforceDormLocksOnPlan(input: {
     locatedAssignment: ManualRoomAssignment | undefined,
     projected: ReturnType<typeof projectManualRoomOperatorsAndSlots>,
     lockedInThisDorm: ReadonlySet<string>,
+    existingRoomCandidates: MaaRoom["candidates"] | undefined,
   ): MaaRoom => {
     const verifiedCapacity = capacitiesByKind.dormitory?.[dormIndex];
     const locatedOperators = projected.operators;
     const occupiedCount = projected.occupiedCount;
     const draftOccupiedCount = locatedAssignment ? occupiedCount : undefined;
     const concreteDorm = currentPlan.rooms.dormitory?.[dormIndex];
-    const filteredCandidates = filteredSourceCandidates(locatedAssignment, allDormLocked, lockedInThisDorm);
+    const filteredCandidates = resolveRoomCandidates({
+      roomCandidates: existingRoomCandidates ?? concreteDorm?.candidates,
+      locatedAssignment,
+      preserveFreshBackendCandidates,
+      allDormLocked,
+      lockedInThisRoom: lockedInThisDorm,
+    });
     const hasCandidates = filteredCandidates.length > 0;
     const isFullWithLock = lockedInThisDorm.size > 0 && occupiedCount >= (verifiedCapacity ?? 5);
     const reconstructedAutofill = isFullWithLock || hasCandidates
@@ -1424,7 +1495,13 @@ function enforceDormLocksOnPlan(input: {
         );
       }
       const mergedDorms = merged.rooms.dormitory ?? (merged.rooms.dormitory = []);
-      mergedDorms[dormIndex] = buildReconstructedDorm(dormIndex, locatedAssignment, projected, lockedInThisDorm);
+      mergedDorms[dormIndex] = buildReconstructedDorm(
+        dormIndex,
+        locatedAssignment,
+        projected,
+        lockedInThisDorm,
+        existingRoom?.candidates,
+      );
       continue;
     }
 
@@ -1437,17 +1514,30 @@ function enforceDormLocksOnPlan(input: {
         { shiftIndex, kind: "dormitory", roomIndex: dormIndex, operators: foreignInLocated },
       );
     }
+    const existingCandidates = existingRoom?.candidates ?? currentPlan.rooms.dormitory?.[dormIndex]?.candidates;
     if (
       projected
       && locatedOperators
       && (
         locatedOperators.some(isOccupiedMaaOperator)
         || (locatedAssignment?.autofill !== false && projected.autofillSlots.length > 0)
-        || filteredSourceCandidates(locatedAssignment, allDormLocked, lockedInThisDorm).length > 0
+        || resolveRoomCandidates({
+          roomCandidates: existingCandidates,
+          locatedAssignment,
+          preserveFreshBackendCandidates,
+          allDormLocked,
+          lockedInThisRoom: lockedInThisDorm,
+        }).length > 0
       )
     ) {
       const mergedDorms = merged.rooms.dormitory ?? (merged.rooms.dormitory = []);
-      mergedDorms[dormIndex] = buildReconstructedDorm(dormIndex, locatedAssignment, projected, lockedInThisDorm);
+      mergedDorms[dormIndex] = buildReconstructedDorm(
+        dormIndex,
+        locatedAssignment,
+        projected,
+        lockedInThisDorm,
+        existingRoom?.candidates,
+      );
       continue;
     }
     if (!canLocate && shift) {
@@ -1488,20 +1578,18 @@ function enforceDormLocksOnPlan(input: {
           .map((name) => name.trim())
           .filter((name) => name.length > 0 && allDormLocked.has(name));
         const layoutRoom = trainingLayoutRooms[roomIndex];
-        const locatedAssignment = shift && layoutRoom
-          ? shift.rooms[layoutRoom.id]
-          : shift
-            ? findShiftAssignmentWithoutLayout(
-                draft,
-                shift,
-                "training",
-                roomIndex,
-                undefined,
-                currentPlan,
-                new Set(),
-                extraPlans,
-              )
-            : undefined;
+        const locatedAssignment = locateAssignmentForPlanRoom({
+          draft,
+          shift,
+          kind: "training",
+          roomIndex,
+          layoutRoom,
+          groupOperators: undefined,
+          currentPlan,
+          lockedInThisRoom: new Set<string>(),
+          extraPlans,
+          withoutLayoutResolution,
+        });
         if (foreignA.length === 0 && foreignB.length === 0) {
           if (locatedAssignment) {
             const draftConflict = (locatedAssignment.operators ?? [])
@@ -1683,6 +1771,8 @@ function enforceDormLocksOnPlan(input: {
               const shouldActivate = shouldActivateSkippedRoomFromDraft({
                 locatedAssignment,
                 locatedOperators: concreteOperatorsFromAssignment(kind, locatedAssignment, capacity),
+                roomCandidates: room.candidates,
+                preserveFreshBackendCandidates,
                 isLockedDorm,
                 allDormLocked,
                 lockedInThisRoom: lockedInThisRoom,
@@ -1797,6 +1887,8 @@ function enforceDormLocksOnPlan(input: {
           locatedOperators: locatedAssignment
             ? concreteOperatorsFromAssignment(kind, locatedAssignment, capacity)
             : undefined,
+          roomCandidates: room.candidates,
+          preserveFreshBackendCandidates,
           isLockedDorm,
           allDormLocked,
           lockedInThisRoom: lockedInThisRoom,
@@ -1834,7 +1926,7 @@ function enforceDormLocksOnPlan(input: {
   if (shift) {
     for (let idx = 0; idx < trainingLayoutRooms.length; idx += 1) {
       const assignment = shift.rooms[trainingLayoutRooms[idx]!.id];
-      if (!assignment) continue;
+      if (!assignment || isImplicitRoomPlaceholder(assignment)) continue;
       const draftConflict = (assignment.operators ?? [])
         .map((name) => (typeof name === "string" ? name.trim() : ""))
         .filter((name) => name.length > 0 && allDormLocked.has(name));
@@ -2007,9 +2099,7 @@ export function downloadManualMaa(
             withoutLayoutResolution,
           }),
           (kind, beforeRooms, originalRooms) => {
-            if (kind !== "recycle") return false;
-            if (effectiveLayout && !roomsByGroup.recycle?.length) return false;
-            if (shift?.emptyRecycle) return false;
+            if (kind !== "recycle") return undefined;
             const beforeRoom = Array.isArray(beforeRooms) ? (beforeRooms[0] as MaaRoom | undefined) : undefined;
             const originalRoom = Array.isArray(originalRooms) ? (originalRooms[0] as MaaRoom | undefined) : undefined;
             const layoutRoom = roomsByGroup.recycle?.[0];
@@ -2042,12 +2132,26 @@ export function downloadManualMaa(
                   withoutLayoutResolution,
                 }))
               : undefined;
-            if (locatedRecycle && !isImplicitRoomPlaceholder(locatedRecycle)) {
-              const isExplicitlyCleared = !locatedRecycle.maaSource
-                && !locatedRecycle.operators.some(isOccupiedMaaOperator);
-              return !isExplicitlyCleared;
+            const hasActiveRecycleDraft = Boolean(
+              locatedRecycle
+              && !isImplicitRoomPlaceholder(locatedRecycle)
+              && (
+                locatedRecycle.maaSource
+                || locatedRecycle.operators.some(isOccupiedMaaOperator)
+                || locatedRecycle.autofill === true
+                || locatedRecycle.autofillSlots?.length
+              ),
+            );
+            if (shift?.emptyRecycle && !hasActiveRecycleDraft) {
+              return "empty";
             }
-            return !hasDraftRoomEntry({
+            if (effectiveLayout && !roomsByGroup.recycle?.length) {
+              return "delete";
+            }
+            if (locatedRecycle && !isImplicitRoomPlaceholder(locatedRecycle)) {
+              return hasActiveRecycleDraft ? "preserve" : "delete";
+            }
+            const hasEntry = hasDraftRoomEntry({
               draft,
               shift,
               kind: "recycle",
@@ -2059,6 +2163,7 @@ export function downloadManualMaa(
               extraPlans: mergeExtraPlans,
               withoutLayoutResolution,
             });
+            return hasEntry ? "delete" : "preserve";
           },
         )
       : structuredClone(plan);
@@ -2163,6 +2268,8 @@ export function downloadManualMaa(
             const shouldActivate = shouldActivateSkippedRoomFromDraft({
               locatedAssignment,
               locatedOperators: locatedOps,
+              roomCandidates: room.candidates,
+              preserveFreshBackendCandidates,
               isLockedDorm,
               allDormLocked,
               lockedInThisRoom: lockedInThisDorm,

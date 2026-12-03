@@ -231,7 +231,11 @@ export function withPrunedDormLocks(
   layout?: BaseBlueprint,
   options?: PruneDormLocksOptions,
 ): ManualScheduleDraft {
-  const nextLocks = pruneDormLocks(draft.dormLocks, draft.shifts, layout, options);
+  const nextOptions: PruneDormLocksOptions = {
+    preserveMissingDormShifts: options?.preserveMissingDormShifts ?? true,
+    ...(options?.sourceShifts !== undefined ? { sourceShifts: options.sourceShifts } : {}),
+  };
+  const nextLocks = pruneDormLocks(draft.dormLocks, draft.shifts, layout, nextOptions);
   const currentLocks = draft.dormLocks ?? [];
   if (JSON.stringify(nextLocks ?? []) === JSON.stringify(currentLocks)) return draft;
   const next = { ...draft };
@@ -360,7 +364,10 @@ export function toggleDormOperatorLock(
   } else {
     nextLocks = [...current, key];
   }
-  const pruned = pruneDormLocks(nextLocks, draft.shifts, layout);
+  const pruned = pruneDormLocks(nextLocks, draft.shifts, layout, {
+    preserveMissingDormShifts: true,
+    sourceShifts: draft.shifts,
+  });
   const next = structuredClone(draft);
   if (pruned?.length) next.dormLocks = pruned;
   else delete next.dormLocks;
@@ -1490,7 +1497,13 @@ export function assignManualOperator(input: {
     delete assignment.autofillSlots;
   }
   nextShift.rooms[roomId] = assignment;
-  return { draft: withPrunedDormLocks(next, layout), conflict };
+  return {
+    draft: withPrunedDormLocks(next, layout, {
+      preserveMissingDormShifts: true,
+      sourceShifts: input.draft.shifts,
+    }),
+    conflict,
+  };
 }
 
 export function swapManualOperators(
@@ -1613,6 +1626,7 @@ export function clearManualRoom(
   if (!room || !draft.shifts[shiftIndex]) return draft;
   const next = structuredClone(draft);
   if (room.kind === "training_room") delete next.shifts[shiftIndex]!.maaTraining;
+  if (room.kind === "recycle") delete next.shifts[shiftIndex]!.emptyRecycle;
   const previousProduct = next.shifts[shiftIndex]!.rooms[roomId]?.product;
   next.shifts[shiftIndex]!.rooms[roomId] = {
     operators: Array.from({ length: manualRoomCapacity(room) }, () => null),
@@ -1621,7 +1635,10 @@ export function clearManualRoom(
       ? { product: previousProduct ? structuredClone(previousProduct) : roomProduct(room) }
       : {}),
   };
-  return withPrunedDormLocks(next, layout);
+  return withPrunedDormLocks(next, layout, {
+    preserveMissingDormShifts: true,
+    sourceShifts: draft.shifts,
+  });
 }
 
 export function clearManualShift(
@@ -1646,7 +1663,10 @@ export function clearManualShift(
         : {}),
     } satisfies ManualRoomAssignment];
   }));
-  return withPrunedDormLocks(next, layout);
+  return withPrunedDormLocks(next, layout, {
+    preserveMissingDormShifts: true,
+    sourceShifts: draft.shifts,
+  });
 }
 
 /** Fill current shift dormitories with previous-shift workers who are off this shift. */
@@ -1683,7 +1703,10 @@ export function restPreviousShiftOperators(
       autofill: false,
     };
   }
-  return withPrunedDormLocks(next, layout);
+  return withPrunedDormLocks(next, layout, {
+    preserveMissingDormShifts: true,
+    sourceShifts: draft.shifts,
+  });
 }
 
 function maaProduct(room: BlueprintRoom, productOverride?: BlueprintRoom["product"]): string | undefined {
