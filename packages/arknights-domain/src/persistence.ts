@@ -649,7 +649,6 @@ export function persistSession(
     || (
       explicitReplacementProvenance === undefined
       && effectiveInputProvenance === "legacy_unknown"
-      && effectiveInputInferred === undefined
       && !hasInheritedSpreadProvenanceOnly
     );
 
@@ -658,6 +657,11 @@ export function persistSession(
       hasNonNullInputResult
       && hasExplicitSelection
       && isExplicitLegacyUnknownDeclaration
+    )
+    || (
+      result
+      && isExplicitLegacyUnknownDeclaration
+      && resolvedResultProvenance !== "legacy_unknown"
     )
     || (
       result
@@ -715,7 +719,11 @@ export function persistSession(
   if (result && resolvedResultProvenance !== undefined) {
     const persistedProvenance = shiftDurationProvenance ?? "original";
     resultProvenance.set(result, persistedProvenance);
-    if (input.result) {
+    const hasExplicitProvenanceOverride =
+      explicitReplacementProvenance !== undefined
+      || effectiveInputInferred !== undefined
+      || (effectiveInputProvenance !== undefined && !hasInheritedSpreadProvenanceOnly);
+    if (input.result && (!hasExplicitSelection || hasExplicitProvenanceOverride)) {
       resultProvenance.set(input.result, persistedProvenance);
     }
   }
