@@ -33,11 +33,12 @@ test("Endfield reads require current role AND server membership; QR owners are i
   let inventoryWait: Promise<void> = Promise.resolve();
   let failDetails = false;
   let omitLevel = false;
+  let bindingOverride: unknown = null;
   const client = {
     storage: { getItem: async () => "fixture" },
     $fetch: async () => { inventoryReads++; await inventoryWait; throw new Error("inventory temporarily unavailable"); },
     collections: { player: {
-    getBinding: async () => ({ list: [{ appCode: "endfield", bindingList: [{ uid: "uid", roles: [{ roleId: "role", serverId: "server" }] }] }] }),
+    getBinding: async () => bindingOverride ?? ({ list: [{ appCode: "endfield", bindingList: [{ uid: "uid", roles: [{ roleId: "role", serverId: "server" }] }] }] }),
     getEndfieldDetails: async (selected: { roleId: string; serverId: string }) => {
       reads++; assert.deepEqual(selected, { roleId: "role", serverId: "server" });
       if (failDetails) throw new Error("detail read failed");
@@ -56,6 +57,19 @@ test("Endfield reads require current role AND server membership; QR owners are i
   });
   assert.equal(reads, 0);
   assert.equal(inventoryReads, 0, "Unowned roles must never trigger inventory reads");
+  // Structurally corrupted binding payloads must throw EndfieldDataError (422), NOT EndfieldRoleUnavailableError (404).
+  for (const corrupted of [
+    { list: [{ appCode: "endfield", bindingList: [{ uid: "uid", roles: null }] }] },
+    { list: [{ appCode: "endfield", bindingList: [{ uid: "uid", roles: [{ roleId: "role" }] }] }] },
+  ]) {
+    bindingOverride = corrupted;
+    await assert.rejects(readEndfieldSnapshot(client, { roleId: "role", serverId: "server" }), error => {
+      assert.ok(error instanceof EndfieldDataError, "Corrupted binding must throw EndfieldDataError");
+      assert.equal(error instanceof EndfieldRoleUnavailableError, false, "Corrupted binding must not be misclassified as confirmed unbinding");
+      return true;
+    });
+  }
+  bindingOverride = null;
   const snapshot = await readEndfieldSnapshot(client, { roleId: "role", serverId: "server" });
   assert.equal(snapshot.role.roleId, "role");
   assert.equal(snapshot.inventory.status, "unavailable", "Inventory failure must not block the character dashboard");

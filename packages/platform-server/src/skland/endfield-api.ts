@@ -13,6 +13,14 @@ import { hasSklandCredentialChanged, mergeSklandCredential, sealOwnedSklandAccou
 import { endfieldCookieName, readEndfieldAccounts, upsertEndfieldAccount } from "./endfield-accounts";
 export { ENDFIELD_SKLAND_COOKIE } from "./endfield-accounts";
 
+class EndfieldRoleNotFoundApiError extends PublicApiError {
+  override readonly status = 404;
+
+  constructor(message: string, cause: unknown) {
+    super("AIC-BOX-1101", { message, cause });
+  }
+}
+
 function parseForceFlag(body: Record<string, unknown> | null): boolean {
   if (body?.force !== undefined && typeof body.force !== "boolean") throw new PublicApiError("AIC-REQ-1001");
   return body?.force === true;
@@ -157,13 +165,11 @@ async function handle(request: Request, action: string) {
     }
     return response;
   } catch (error) {
-    if (error instanceof EndfieldRoleUnavailableError) {
-      return Response.json(
-        { success: false, requestId, error: { code: "AIC-BOX-1101", message: error.message, retryable: false } },
-        { status: 404 },
-      );
-    }
-    const safe = error instanceof EndfieldDataError || error instanceof SklandAccountLimitError ? new PublicApiError("AIC-BOX-1101", { message: error.message }) : error;
+    const safe = error instanceof EndfieldRoleUnavailableError
+      ? new EndfieldRoleNotFoundApiError(error.message, error)
+      : error instanceof EndfieldDataError || error instanceof SklandAccountLimitError
+        ? new PublicApiError("AIC-BOX-1101", { message: error.message, cause: error })
+        : error;
     return sklandErrorResponse(safe, requestId, route, startedAt, request);
   }
 }

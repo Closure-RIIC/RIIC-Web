@@ -27,8 +27,11 @@ export interface EndfieldSnapshot {
 
 export class EndfieldDataError extends Error {}
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value && typeof value === "object" && !Array.isArray(value));
+}
 function object(value: unknown): Record<string, unknown> {
-  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
+  return isPlainObject(value) ? value : {};
 }
 function text(value: unknown, max = 128): string {
   return typeof value === "string" && value.length <= max ? value.trim() : "";
@@ -48,24 +51,32 @@ export function endfieldRolesFromBinding(input: unknown): EndfieldRole[] {
   const result: EndfieldRole[] = [];
   const seen = new Set<string>();
   for (const gameValue of list) {
-    const game = object(gameValue);
-    if (game.appCode !== "endfield" || !Array.isArray(game.bindingList)) continue;
-    for (const item of game.bindingList) {
-      const binding = object(item);
-      const uid = text(binding.uid);
-      if (!uid || binding.isDelete || !Array.isArray(binding.roles)) continue;
-      for (const roleValue of binding.roles) {
-        const role = object(roleValue);
-        const roleId = text(role.roleId);
-        const serverId = text(role.serverId);
+    if (!isPlainObject(gameValue) || typeof gameValue.appCode !== "string" || !gameValue.appCode) {
+      throw new EndfieldDataError("森空岛角色列表格式无效。");
+    }
+    if (gameValue.appCode !== "endfield") continue;
+    if (!Array.isArray(gameValue.bindingList)) {
+      throw new EndfieldDataError("森空岛终末地绑定列表格式无效。");
+    }
+    for (const item of gameValue.bindingList) {
+      if (!isPlainObject(item)) throw new EndfieldDataError("森空岛终末地绑定数据格式无效。");
+      if (item.isDelete === true) continue;
+      const uid = text(item.uid);
+      if (!uid || !Array.isArray(item.roles)) throw new EndfieldDataError("森空岛终末地绑定数据不完整。");
+      for (const roleValue of item.roles) {
+        if (!isPlainObject(roleValue)) throw new EndfieldDataError("森空岛终末地角色数据格式无效。");
+        if (roleValue.isBanned === true) continue;
+        const roleId = text(roleValue.roleId);
+        const serverId = text(roleValue.serverId);
+        if (!roleId || !serverId) throw new EndfieldDataError("森空岛终末地角色标识不完整。");
         const key = `${serverId}:${roleId}`;
-        if (!roleId || !serverId || role.isBanned || seen.has(key)) continue;
+        if (seen.has(key)) continue;
         seen.add(key);
         result.push({
           uid, roleId, serverId,
-          nickname: text(role.nickname) || text(binding.nickName) || roleId,
-          serverName: text(role.serverName) || serverId,
-          isDefault: role.isDefault === true,
+          nickname: text(roleValue.nickname) || text(item.nickName) || roleId,
+          serverName: text(roleValue.serverName) || serverId,
+          isDefault: roleValue.isDefault === true,
         });
       }
     }

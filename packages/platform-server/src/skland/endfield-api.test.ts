@@ -4,7 +4,7 @@ import test from "node:test";
 import { PRIVACY_VERSION, TERMS_VERSION } from "@riic/platform/legal-policy";
 import { EndfieldDataError } from "@riic/endfield-skland/model";
 import { createSklandStoredAccount, sealOwnedSklandAccount, unsealOwnedSklandAccount, websiteUserOwnerTag, type SklandSessionPayload } from "./session.ts";
-import { PublicApiError, __resetRequestGuardsForTests } from "../api-contract.ts";
+import { PublicApiError, failureResponse, __resetRequestGuardsForTests } from "../api-contract.ts";
 register("../../../../scripts/ts-path-loader.mjs", import.meta.url);
 
 test("Endfield API authenticates, enforces consent/ownership, encrypts cookies and preserves Arknights selection", async context => {
@@ -44,10 +44,8 @@ test("Endfield API authenticates, enforces consent/ownership, encrypts cookies a
   await context.mock.module(new URL("./http.ts", import.meta.url), { namedExports: {
     assertSklandAvailable: () => {},
     readSklandAccountStore: async (owner: string) => { assert.equal(owner, currentOwner); return { accounts: [sharedAccount], activeAccountId: sharedAccount.accountId }; },
-    sklandErrorResponse: (error: unknown) => Response.json(
-      { success: false, error: { code: error instanceof PublicApiError ? error.code : undefined, message: error instanceof Error ? error.message : "Error" } },
-      { status: error instanceof PublicApiError ? error.status : 500 },
-    ),
+    sklandErrorResponse: (error: unknown, requestId: string, route: string, startedAt: number, req?: Request) =>
+      failureResponse(error, requestId, route, startedAt, "AIC-SYS-5000", req),
   } });
   await context.mock.module(new URL("./endfield-adapter.ts", import.meta.url), { namedExports: {
     EndfieldRoleUnavailableError: MockEndfieldRoleUnavailableError,
@@ -138,17 +136,46 @@ test("Endfield API authenticates, enforces consent/ownership, encrypts cookies a
   assert.equal(calls.filter(item => item[0] === "sync").length, syncCallsBeforeInvalid, "invalid force values must not invoke endfieldSync");
   assert.equal(calls.filter(item => item[0] === "roles").length, rolesCallsBeforeInvalid, "invalid force values must not invoke endfieldRoles");
 
-  // Distinguish confirmed unbound role (404 AIC-BOX-1101) from valid-role malformed details (422 AIC-BOX-1101).
-  syncErrorOverride = new MockEndfieldRoleUnavailableError("该角色不属于当前森空岛账号，请重新选择。");
-  const unboundRoleResp = await handleEndfieldSkland(request({ accountId: directId, roleId: "endfield-role", serverId: "endfield-server", force: true }), "sync");
-  assert.equal(unboundRoleResp.status, 404, "Unbound role must return HTTP 404 to distinguish from detail parse failure");
-  assert.equal((await unboundRoleResp.json()).error.code, "AIC-BOX-1101");
-  assert.match(unboundRoleResp.headers.get("cache-control")!, /no-store/);
-  syncErrorOverride = new EndfieldDataError("缺少干员等级");
-  const malformedDetailResp = await handleEndfieldSkland(request({ accountId: directId, roleId: "endfield-role", serverId: "endfield-server", force: true }), "sync");
-  assert.equal(malformedDetailResp.status, 422, "Malformed details on a valid role must return HTTP 422");
-  assert.equal((await malformedDetailResp.json()).error.code, "AIC-BOX-1101");
-  syncErrorOverride = null;
+  // Distinguish confirmed unbound role (404 AIC-BOX-1101) from valid-role malformed details (422 AIC-BOX-1101),
+  // both routed through the shared failureResponse contract (X-Request-Id === error.requestId and structured diagnostics).
+  const diagnosticLogs: string[] = [];
+  const origConsoleError = console.error;
+  console.error = (...args: unknown[]) => { diagnosticLogs.push(args.map(String).join(" ")); };
+  try {
+    syncErrorOverride = new MockEndfieldRoleUnavailableError("该角色不属于当前森空岛账号，请重新选择。");
+    const unboundRoleResp = await handleEndfieldSkland(request({ accountId: directId, roleId: "endfield-role", serverId: "endfield-server", force: true }), "sync");
+    assert.equal(unboundRoleResp.status, 404, "Unbound role must return HTTP 404 to distinguish from detail parse failure");
+    const unboundRequestId = unboundRoleResp.headers.get("x-request-id");
+    assert.ok(unboundRequestId && unboundRequestId.length > 0, "404 response must include X-Request-Id header");
+    assert.match(unboundRoleResp.headers.get("cache-control")!, /no-store/);
+    const unboundBody = await unboundRoleResp.json();
+    assert.equal(unboundBody.success, false);
+    assert.equal("requestId" in unboundBody, false, "failureResponse places requestId under error.requestId");
+    assert.equal(unboundBody.error.code, "AIC-BOX-1101");
+    assert.equal(unboundBody.error.requestId, unboundRequestId, "404 error.requestId must match X-Request-Id");
+    assert.equal(unboundBody.error.retryable, false);
+    const unboundDiag = JSON.parse(diagnosticLogs.at(-1)!);
+    assert.equal(unboundDiag.status, 404);
+    assert.equal(unboundDiag.category, "not_found");
+    assert.equal(unboundDiag.code, "AIC-BOX-1101");
+    assert.equal(unboundDiag.requestId, unboundRequestId);
+
+    syncErrorOverride = new EndfieldDataError("缺少干员等级");
+    const malformedDetailResp = await handleEndfieldSkland(request({ accountId: directId, roleId: "endfield-role", serverId: "endfield-server", force: true }), "sync");
+    assert.equal(malformedDetailResp.status, 422, "Malformed details on a valid role must return HTTP 422");
+    const malformedRequestId = malformedDetailResp.headers.get("x-request-id");
+    assert.ok(malformedRequestId && malformedRequestId.length > 0);
+    const malformedBody = await malformedDetailResp.json();
+    assert.equal(malformedBody.error.code, "AIC-BOX-1101");
+    assert.equal(malformedBody.error.requestId, malformedRequestId);
+    const malformedDiag = JSON.parse(diagnosticLogs.at(-1)!);
+    assert.equal(malformedDiag.status, 422);
+    assert.equal(malformedDiag.category, "validation");
+    assert.equal(malformedDiag.requestId, malformedRequestId);
+    syncErrorOverride = null;
+  } finally {
+    console.error = origConsoleError;
+  }
 
   // Concurrent Arknights role switch finishes while Endfield sync with unchanged credentials is genuinely in flight:
   // wait until endfieldSync is entered, simulate Arknights writing ark-B into the browser cookie jar,

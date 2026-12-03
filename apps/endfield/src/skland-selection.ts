@@ -31,6 +31,21 @@ export function classifyDirectSyncError(error: SklandErrorLike | null | undefine
   return "preserve";
 }
 
+/**
+ * Decide how an error during account/role recovery (`roles` or subsequent `sync`)
+ * should transition visible UI state:
+ * - "clear-session": website session expired (401 AIC-AUTH-2008) -> clear all private state
+ * - "clear-account": Skland account credential confirmed invalid (401 AIC-AUTH-2001 / bare 401)
+ *   -> clear that account's snapshot, roles, active role and matching saved selection
+ * - "preserve": 403 origin/transport, 429, 5xx, 422, or network errors -> keep visible view
+ */
+export function classifyRecoveryError(error: SklandErrorLike | null | undefined): "clear-session" | "clear-account" | "preserve" {
+  if (!error || error.status !== 401) return "preserve";
+  if (error.code === "AIC-AUTH-2008") return "clear-session";
+  if (!error.code || error.code === "AIC-AUTH-2001") return "clear-account";
+  return "preserve";
+}
+
 export function createSavedSelection(input: { ownerKey: string; accountId: string; role?: string }): SavedSklandSelection | null {
   if (!input.ownerKey || !input.accountId) return null;
   return {

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   classifyDirectSyncError,
+  classifyRecoveryError,
   createSavedSelection,
   removeDisconnectedAccount,
   resolveInstalledRole,
@@ -203,4 +204,23 @@ test("direct manual sync errors distinguish expired website session, confirmed u
   const bRemoved = resolveInstalledRole({ roles: [roles[0]], preferredRole: "s1:r2", activeSelected: "s1:r2", preserveCurrent: true });
   assert.equal(bRemoved.selected, "s1:r1");
   assert.equal(bRemoved.clearExisting, true);
+  // Confirmed replacement role immediately produces an updated selection without waiting for sync to finish.
+  assert.deepEqual(
+    createSavedSelection({ ownerKey: "owner-1", accountId: "acct-a", role: bRemoved.selected }),
+    { ownerKey: "owner-1", accountId: "acct-a", role: "s1:r1" },
+  );
+});
+
+test("recovery chain errors clear website session on AIC-AUTH-2008, clear only the account on AIC-AUTH-2001/bare 401, and preserve view on non-identity failures", () => {
+  assert.equal(classifyRecoveryError({ status: 401, code: "AIC-AUTH-2008" }), "clear-session");
+  assert.equal(classifyRecoveryError({ status: 401, code: "AIC-AUTH-2001" }), "clear-account");
+  assert.equal(classifyRecoveryError({ status: 401 }), "clear-account");
+  assert.equal(classifyRecoveryError({ status: 403, code: "AIC-AUTH-2002" }), "preserve");
+  assert.equal(classifyRecoveryError({ status: 403, code: "AIC-AUTH-2009" }), "preserve");
+  assert.equal(classifyRecoveryError({ status: 404, code: "AIC-BOX-1101" }), "preserve");
+  assert.equal(classifyRecoveryError({ status: 422, code: "AIC-BOX-1101" }), "preserve");
+  assert.equal(classifyRecoveryError({ status: 429, code: "AIC-RATE-6001" }), "preserve");
+  assert.equal(classifyRecoveryError({ status: 500, code: "AIC-SYS-5000" }), "preserve");
+  assert.equal(classifyRecoveryError({ status: 0 }), "preserve");
+  assert.equal(classifyRecoveryError(null), "preserve");
 });
