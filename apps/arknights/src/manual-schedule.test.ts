@@ -2,7 +2,7 @@ import "./i18n/test-setup.ts";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { downloadManualMaa, readMaaImport, rememberMaaImport, roomCapacitiesByKind, sanitizePlanAutofillSlots } from "./maa-import-export.ts";
+import { downloadManualMaa, MaaExportError, readMaaImport, rememberMaaImport, roomCapacitiesByKind, sanitizePlanAutofillSlots } from "./maa-import-export.ts";
 import {
   buildManualEvaluateRequest,
   mapContractMaaToMaaJson,
@@ -2964,4 +2964,231 @@ test("R17 #1: reversed dorm order [dorm_2, dorm_1] never maps locked dorm_1 onto
     () => downloadManualMaa(afDraft, afCurrentMaa),
     /槽位自动补位冲突.*补全排班布局/,
   );
+});
+
+test("R19 #1: cross-facility identical group signature never leaks custom_trade operator into dormitory on partial no-layout draft", () => {
+  const customTradeLayout: BaseBlueprint = {
+    ...structuredClone(layout),
+    template: "243",
+    rooms: [
+      { id: "control", kind: "control_center", level: 5 },
+      { id: "custom_trade", kind: "trade_post", level: 3 },
+      { id: "dorm_1", kind: "dormitory", level: 5 },
+    ],
+  };
+
+  const sharedGroupSource = parseMaaScheduleText(JSON.stringify({
+    plans: [
+      {
+        name: "班次 1",
+        duration: 720,
+        groups: [{ name: "G1", operators: ["甲"] }],
+        rooms: {
+          trading: [
+            { operators: ["G1"], use_operator_groups: true, autofill: false },
+          ],
+          dormitory: [
+            { operators: ["G1"], use_operator_groups: true, autofill: true, autofill_slots: [0] },
+          ],
+        },
+      },
+      { name: "班次 2", duration: 720, rooms: {} },
+    ],
+  }));
+  const indexes: number[] = [];
+  const normalized = normalizeMaaScheduleForManualImport(sharedGroupSource, indexes);
+  const draft = reconcileManualScheduleDraft(
+    createManualScheduleDraftFromCalculator({
+      layout: customTradeLayout,
+      maa: normalized,
+      fallbackDurations: [],
+      fiammettaEnabled: false,
+      preferMaaTiming: true,
+      preserveExternalOperators: true,
+    }),
+    customTradeLayout,
+    [],
+    true,
+  );
+  const staleCurrentMaa = manualScheduleToMaa(draft, customTradeLayout, false);
+  // Simulate a stale projection before autofill_slots conflict downgrade (dormitory[0] still uses G1).
+  staleCurrentMaa.plans[0]!.rooms.dormitory = [
+    { operators: ["G1"], use_operator_groups: true, autofill: true, autofill_slots: [0] },
+  ];
+  draft.maaImport = rememberMaaImport(sharedGroupSource, staleCurrentMaa, indexes);
+
+  // Strip kind/roomIndex from custom_trade (current operator "丁", preserving maaSource.operators=["G1"]),
+  // and omit dorm_1 from the partial draft so dormitory[0] cannot locate its concrete operators.
+  const partialDraft = structuredClone(draft);
+  const tradeEntry = structuredClone(partialDraft.shifts[0]!.rooms.custom_trade!);
+  tradeEntry.operators = ["丁"];
+  if (tradeEntry.maaSource) {
+    delete tradeEntry.maaSource.kind;
+    delete tradeEntry.maaSource.roomIndex;
+  }
+  partialDraft.shifts[0]!.rooms = { custom_trade: tradeEntry };
+
+  assert.throws(
+    () => downloadManualMaa(partialDraft, structuredClone(staleCurrentMaa)),
+    (error: unknown) => (
+      error instanceof MaaExportError
+      && error.code === "MAA_GROUP_AUTOFILL_CONFLICT"
+      && error.details.kind === "dormitory"
+      && error.details.roomIndex === 0
+    ),
+  );
+
+  // Even when currentMaa already downgraded trading[0] to concrete ["丁"] while source still had trading[0]=G1,
+  // custom_trade without kind must still NOT match dormitory[0].
+  const downgradedTradeCurrent = structuredClone(staleCurrentMaa);
+  downgradedTradeCurrent.plans[0]!.rooms.trading = [{ operators: ["丁"], sort: true, skip: false, autofill: false }];
+  assert.throws(
+    () => downloadManualMaa(partialDraft, downgradedTradeCurrent),
+    (error: unknown) => error instanceof MaaExportError && error.code === "MAA_GROUP_AUTOFILL_CONFLICT",
+  );
+
+  // When dorm_1 IS present (confirmed dormitory kind via roomId) alongside custom_trade, dorm_1 still resolves cleanly.
+  const bothRoomsDraft = structuredClone(partialDraft);
+  const dormEntry = structuredClone(draft.shifts[0]!.rooms.dorm_1!);
+  dormEntry.operators = ["丙"];
+  if (dormEntry.maaSource) {
+    delete dormEntry.maaSource.kind;
+    delete dormEntry.maaSource.roomIndex;
+  }
+  bothRoomsDraft.shifts[0]!.rooms = { custom_trade: tradeEntry, dorm_1: dormEntry };
+  const bothResolved = downloadManualMaa(bothRoomsDraft, structuredClone(staleCurrentMaa));
+  assert.equal("use_operator_groups" in (bothResolved.plans[0]?.rooms.dormitory?.[0] ?? {}), false);
+  assert.deepEqual(bothResolved.plans[0]?.rooms.dormitory?.[0]?.operators, ["丙"]);
+
+  // Legacy unknown-ID entry (custom_dorm without kind/roomIndex) still matches when G1 is unique across the entire plan.
+  const uniqueDormSource = parseMaaScheduleText(JSON.stringify({
+    plans: [
+      {
+        name: "班次 1",
+        duration: 720,
+        groups: [{ name: "G1", operators: ["甲"] }],
+        rooms: {
+          dormitory: [
+            { operators: ["G1"], use_operator_groups: true, autofill: true, autofill_slots: [0] },
+          ],
+        },
+      },
+      { name: "班次 2", duration: 720, rooms: {} },
+    ],
+  }));
+  const uIndexes: number[] = [];
+  const uNorm = normalizeMaaScheduleForManualImport(uniqueDormSource, uIndexes);
+  const uniqueDormLayout: BaseBlueprint = {
+    ...structuredClone(layout),
+    template: "243",
+    rooms: [
+      { id: "control", kind: "control_center", level: 5 },
+      { id: "custom_dorm", kind: "dormitory", level: 5 },
+    ],
+  };
+  const uniqueDraft = reconcileManualScheduleDraft(
+    createManualScheduleDraftFromCalculator({
+      layout: uniqueDormLayout,
+      maa: uNorm,
+      fallbackDurations: [],
+      fiammettaEnabled: false,
+      preferMaaTiming: true,
+      preserveExternalOperators: true,
+    }),
+    uniqueDormLayout,
+    [],
+    true,
+  );
+  const uniqueCurrent = manualScheduleToMaa(uniqueDraft, uniqueDormLayout, false);
+  uniqueDraft.maaImport = rememberMaaImport(uniqueDormSource, uniqueCurrent, uIndexes);
+  const staleUniqueCurrent = structuredClone(uniqueCurrent);
+  staleUniqueCurrent.plans[0]!.rooms.dormitory = [
+    { operators: ["G1"], use_operator_groups: true, autofill: true, autofill_slots: [0] },
+  ];
+  const legacyUniqueDraft = structuredClone(uniqueDraft);
+  const customDormEntry = legacyUniqueDraft.shifts[0]!.rooms.custom_dorm!;
+  customDormEntry.operators = ["戊"];
+  if (customDormEntry.maaSource) {
+    delete customDormEntry.maaSource.kind;
+    delete customDormEntry.maaSource.roomIndex;
+  }
+  const uniqueResolved = downloadManualMaa(legacyUniqueDraft, staleUniqueCurrent);
+  assert.equal("use_operator_groups" in (uniqueResolved.plans[0]?.rooms.dormitory?.[0] ?? {}), false);
+  assert.deepEqual(uniqueResolved.plans[0]?.rooms.dormitory?.[0]?.operators, ["戊"]);
+});
+
+test("R19 #2: all-concrete projection blocks unmatched dorm locks or fixes them when uniquely locatable", () => {
+  const reversedDormLayout: BaseBlueprint = {
+    ...structuredClone(layout),
+    rooms: [
+      ...layout.rooms.filter((room) => room.kind !== "dormitory"),
+      { id: "dorm_2", kind: "dormitory", level: 5 },
+      { id: "dorm_1", kind: "dormitory", level: 5 },
+    ],
+  };
+  const concreteSource = parseMaaScheduleText(JSON.stringify({
+    plans: [
+      {
+        name: "班次 1",
+        duration: 720,
+        rooms: {
+          dormitory: [
+            { operators: ["甲"], autofill: false },
+            { operators: ["丁"], autofill: false },
+          ],
+        },
+      },
+      { name: "班次 2", duration: 720, rooms: {} },
+    ],
+  }));
+  const indexes: number[] = [];
+  const normalized = normalizeMaaScheduleForManualImport(concreteSource, indexes);
+  const draft = reconcileManualScheduleDraft(
+    createManualScheduleDraftFromCalculator({
+      layout: reversedDormLayout,
+      maa: normalized,
+      fallbackDurations: [],
+      fiammettaEnabled: false,
+      preferMaaTiming: true,
+      preserveExternalOperators: true,
+    }),
+    reversedDormLayout,
+    [],
+    true,
+  );
+  const concreteCurrentMaa = manualScheduleToMaa(draft, reversedDormLayout, false);
+  draft.maaImport = rememberMaaImport(concreteSource, concreteCurrentMaa, indexes);
+
+  // Partial draft keeps only dorm_1=["乙"] (no maaSource) with shift lock 0:乙, while stale detached projection
+  // has all-concrete dormitories ["甲"] and ["丁"] (no use_operator_groups). Must block export rather than dropping 乙.
+  const partialDraft = structuredClone(draft);
+  partialDraft.shifts[0]!.rooms = { dorm_1: { operators: ["乙"] } };
+  partialDraft.dormLocks = ["0:乙"];
+
+  assert.throws(
+    () => downloadManualMaa(partialDraft, structuredClone(concreteCurrentMaa)),
+    (error: unknown) => (
+      error instanceof MaaExportError
+      && error.code === "MAA_UNMATCHED_DORM_LOCK"
+      && error.details.shiftIndex === 0
+      && error.details.operators?.includes("乙") === true
+    ),
+  );
+
+  // When explicit layout is provided, dorm_1 is uniquely located at dormitory[1] and fixed to ["乙"].
+  const fixedWithLayout = downloadManualMaa(partialDraft, structuredClone(concreteCurrentMaa), true, false, reversedDormLayout);
+  assert.deepEqual(fixedWithLayout.plans[0]?.rooms.dormitory?.[0]?.operators, ["甲"]);
+  assert.deepEqual(fixedWithLayout.plans[0]?.rooms.dormitory?.[1]?.operators, ["乙"]);
+
+  // Without layout, explicit maaSource (kind="dormitory", roomIndex=1) also uniquely locates dorm_1 at dormitory[1].
+  const sourcedPartialDraft = structuredClone(partialDraft);
+  sourcedPartialDraft.shifts[0]!.rooms.dorm_1!.maaSource = {
+    primary: ["丁"],
+    operators: ["丁"],
+    kind: "dormitory",
+    roomIndex: 1,
+  };
+  const fixedWithoutLayout = downloadManualMaa(sourcedPartialDraft, structuredClone(concreteCurrentMaa));
+  assert.deepEqual(fixedWithoutLayout.plans[0]?.rooms.dormitory?.[0]?.operators, ["甲"]);
+  assert.deepEqual(fixedWithoutLayout.plans[0]?.rooms.dormitory?.[1]?.operators, ["乙"]);
 });

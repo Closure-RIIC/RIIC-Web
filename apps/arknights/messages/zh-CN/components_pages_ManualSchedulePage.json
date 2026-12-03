@@ -84,5 +84,10 @@
   "signInRequiredForManualCalculation": "请先登录后再计算",
   "authPendingForManualCalculation": "正在确认登录状态，请稍候再计算。",
   "offlineRequiredForManualCalculation": "当前处于离线状态，无法发起新计算；仍可编辑草稿与查看已有结果。",
-  "signInAction": "前往登录"
+  "signInAction": "前往登录",
+  "maaExportFailed": "MAA 导出失败，请检查当前排班与完整布局后重试。",
+  "maaExportInvalidImportRecord": "无法导出 MAA：作业文件中的 MAA 导入记录无效。",
+  "maaExportAutofillConflict": "班次 {shift} 的 {room} 候选分组与槽位自动补位冲突，且缺少该房间的具体干员或完整排班布局，无法安全导出 MAA；请补全排班布局后重试。",
+  "maaExportDormLockConflict": "班次 {shift} 的 {room} 候选分组与宿舍锁定冲突，且缺少该房间的具体干员或完整排班布局，无法安全导出 MAA；请补全排班布局后重试。",
+  "maaExportUnmatchedDormLock": "班次 {shift} 的宿舍锁定（{operators}）无法在缺少完整排班布局时唯一定位到具体宿舍，无法安全导出 MAA；请补全排班布局后重试。"
 }

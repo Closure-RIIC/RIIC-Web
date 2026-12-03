@@ -36,6 +36,7 @@ import {
   isManualResultOutdated,
   mapContractMaaToMaaJson,
   resolveManualMaaExport,
+  type ManualPlanResult,
 } from "./manual-plan-result.ts";
 import {
   assignManualOperator,
@@ -45,12 +46,15 @@ import {
   MANUAL_SCHEDULE_STORAGE_KEY,
   manualScheduleDraftContentEqual,
   manualScheduleToMaa,
+  normalizeMaaScheduleForManualImport,
   parseMaaScheduleText,
   persistManualScheduleDraft,
   reconcileManualScheduleDraft,
+  resizeManualScheduleDraft,
   setManualRoomSkillEfficiency,
   toggleDormOperatorLock,
 } from "./manual-schedule.ts";
+import { rememberMaaImport } from "./maa-import-export.ts";
 import { MOOD_STORAGE_KEY } from "./manual-schedule-config.ts";
 import { POSTER_HANDOFF_KEY, POSTER_STORAGE_KEY } from "./schedule-poster-storage.ts";
 import { SESSION_KEY_V5 } from "@riic/arknights-domain/persistence";
@@ -2249,7 +2253,14 @@ async function withWorkbenchAppHarness(
                 return { contents: `export const useIsMobile = () => false;` };
               }
               if (args.path === "./download" || args.path === "@/download") {
-                return { contents: `export const downloadJson = () => {}; export const copyText = () => {};` };
+                return {
+                  contents: `
+                    export const downloadJson = (...args) => {
+                      if (typeof globalThis.__TEST_DOWNLOAD_JSON__ === "function") return globalThis.__TEST_DOWNLOAD_JSON__(...args);
+                    };
+                    export const copyText = () => {};
+                  `,
+                };
               }
               if (args.path === "@/skland-status-metrics") {
                 return { contents: `export const deriveSklandBuildingMetrics = () => []; export const sklandTradingOrderRewardLabel = () => "";` };
@@ -8385,6 +8396,272 @@ test("ManualSchedulePage applyDormBatch sets autofill=false and clears stale aut
           renderer!.unmount();
         });
       }
+    }
+  });
+});
+
+test("R19 #3: ManualSchedulePage exportMaa renders localized MAA errors and non-Mower fallback without triggering download", async () => {
+  const messagesByLocale = {
+    en: await loadMessages("en"),
+    "zh-TW": await loadMessages("zh-TW"),
+    "zh-CN": await loadMessages("zh-CN"),
+  } as const;
+
+  await withWorkbenchAppHarness(async ({
+    ManualSchedulePage,
+  }) => {
+    const personalBox: OperBoxEntry[] = [
+      { id: "char_wulian", name: "巫恋", own: true, elite: 2, level: 80, potential: 1, rarity: 5 },
+    ];
+    const conflictSource = parseMaaScheduleText(JSON.stringify({
+      plans: [
+        {
+          name: "班次 1",
+          duration: 720,
+          groups: [{ name: "G1", operators: ["甲"] }],
+          rooms: {
+            dormitory: [{ operators: ["G1"], use_operator_groups: true, autofill: true, autofill_slots: [0] }],
+          },
+        },
+        { name: "班次 2", duration: 720, rooms: {} },
+      ],
+    }));
+    const idx: number[] = [];
+    const conflictDraft = reconcileManualScheduleDraft(
+      createManualScheduleDraftFromCalculator({
+        layout,
+        maa: normalizeMaaScheduleForManualImport(conflictSource, idx),
+        fallbackDurations: [],
+        fiammettaEnabled: false,
+        preferMaaTiming: true,
+        preserveExternalOperators: true,
+      }),
+      layout,
+      personalBox,
+      true,
+    );
+    conflictDraft.maaImport = rememberMaaImport(conflictSource, manualScheduleToMaa(conflictDraft, layout, false), idx);
+    const emptyLayout: BaseBlueprint = { ...structuredClone(layout), template: "243", rooms: [] };
+    const reconciledEmptyDraft = reconcileManualScheduleDraft(
+      resizeManualScheduleDraft(conflictDraft, [12, 12], "08:00"),
+      emptyLayout,
+      personalBox,
+    );
+    const conflictResult: ManualPlanResult = {
+      kind: "manual",
+      revision: 1,
+      mode: "schedule",
+      layout: emptyLayout,
+      maa: structuredClone(conflictSource),
+      maaLossyNotes: [],
+      effectiveDormLocks: [],
+      droneAccounting: { per_shift: [], total_lmd_per_day: 0, total_pure_gold_per_day: 0, total_battle_records_per_day: 0 },
+      rotation: {
+        profile: "abc_12_12_12",
+        shifts: [],
+        daily: {
+          trade: 0,
+          manufacture: 0,
+          power: 0,
+          production: { lmd: 0, pure_gold: 0, battle_records: 0, originium_shards: 0, orundum: 0 },
+          drone_production: { lmd: 0, pure_gold: 0, battle_records: 0 },
+        },
+      },
+      roomsByShift: [[], []],
+      warnings: [],
+      elapsedMs: 1,
+      evaluationKey: buildManualEvaluationKey({
+        layout: emptyLayout,
+        draft: reconciledEmptyDraft,
+        operbox: personalBox,
+        mode: "native",
+      }),
+    };
+
+    const corruptDraft = createManualScheduleDraft([12, 12]);
+    corruptDraft.maaImport = "{not-valid-maa-import";
+
+    const cleanDraft = reconcileManualScheduleDraft(createManualScheduleDraft([12, 12]), layout, personalBox);
+
+    let downloadCalls = 0;
+    const globalHooks = globalThis as Record<string, unknown>;
+    const originalDownloadHook = globalHooks.__TEST_DOWNLOAD_JSON__;
+
+    const baseProps = (
+      draftOverride: ReturnType<typeof createManualScheduleDraft>,
+      pageLayout: BaseBlueprint,
+      resultOverride: ManualPlanResult | null = null,
+    ) => ({
+      persistDraft: false,
+      layout: pageLayout,
+      operbox: personalBox,
+      authenticated: true,
+      authPending: false,
+      sourceName: "Personal Box",
+      shiftDurations: [12, 12],
+      shiftStartTime: "08:00",
+      scheduleMode: "sequential",
+      fiammettaEnabled: false,
+      initialDraft: draftOverride,
+      restorationReady: true,
+      onInitialDraftConsumed: () => {},
+      result: resultOverride,
+      evaluationPending: false,
+      onEvaluate: async () => undefined,
+      onPaperEvaluate: async () => undefined,
+      onRestoreEvaluation: () => {},
+      onOpenCalculator: () => {},
+      onShiftDurationsChange: () => {},
+      onShiftStartTimeChange: () => {},
+      onScheduleModeChange: () => {},
+      onImportedLayoutChange: () => {},
+      onFiammettaEnabledChange: () => {},
+      onOpenSetup: () => {},
+      strictMaaOperatorOrder: true,
+      allowReplacementOperatorSort: false,
+    });
+
+    const getAlertText = (renderer: ReturnType<typeof create>) => {
+      const alerts = renderer.root.findAll((node) => node.type === "p" && node.props?.role === "alert");
+      return alerts.map((node) => node.children.map((c) => String(c)).join("")).join("\n");
+    };
+
+    try {
+      for (const locale of ["en", "zh-TW", "zh-CN"] as const) {
+        downloadCalls = 0;
+        globalHooks.__TEST_DOWNLOAD_JSON__ = () => {
+          downloadCalls += 1;
+        };
+
+        // 1. Structured MaaExportError (MAA_GROUP_AUTOFILL_CONFLICT) renders in the active page locale without triggering download.
+        let renderer: ReturnType<typeof create> | undefined;
+        try {
+          await act(async () => {
+            renderer = create(
+              React.createElement(
+                IntlProvider,
+                {
+                  locale,
+                  messages: messagesByLocale[locale],
+                  timeZone: "Asia/Shanghai",
+                  children: React.createElement(ManualSchedulePage, baseProps(conflictDraft, emptyLayout, conflictResult)),
+                },
+              ),
+            );
+            await new Promise((r) => setTimeout(r, 20));
+          });
+          const exportLabel = (messagesByLocale[locale].components_pages_ManualSchedulePage as Record<string, string>).exportMaa!;
+          const exportBtn = renderer!.root.findAllByType("button").find((b) =>
+            b.children.some((c) => String(c).includes(exportLabel)),
+          );
+          assert.ok(exportBtn, `missing export button for ${locale}`);
+          await act(async () => {
+            exportBtn.props.onClick();
+            await Promise.resolve();
+          });
+          assert.equal(downloadCalls, 0);
+          const conflictAlert = getAlertText(renderer!);
+          if (locale === "en") {
+            assert.match(conflictAlert, /Shift 1 dormitory\[0\] uses candidate groups that conflict with autofill slots/);
+          } else if (locale === "zh-TW") {
+            assert.match(conflictAlert, /班次 1 的 dormitory\[0\] 候選分組與欄位自動補位衝突.*無法安全匯出 MAA/);
+          } else {
+            assert.match(conflictAlert, /班次 1 的 dormitory\[0\] 候选分组与槽位自动补位冲突.*无法安全导出 MAA/);
+          }
+        } finally {
+          if (renderer) {
+            await act(async () => { renderer!.unmount(); });
+          }
+        }
+
+        // 2. Structured MaaExportError (INVALID_MAA_IMPORT) renders in the active page locale without triggering download.
+        let corruptRenderer: ReturnType<typeof create> | undefined;
+        try {
+          await act(async () => {
+            corruptRenderer = create(
+              React.createElement(
+                IntlProvider,
+                {
+                  locale,
+                  messages: messagesByLocale[locale],
+                  timeZone: "Asia/Shanghai",
+                  children: React.createElement(ManualSchedulePage, baseProps(corruptDraft, layout)),
+                },
+              ),
+            );
+            await new Promise((r) => setTimeout(r, 20));
+          });
+          const exportLabel = (messagesByLocale[locale].components_pages_ManualSchedulePage as Record<string, string>).exportMaa!;
+          const exportBtn = corruptRenderer!.root.findAllByType("button").find((b) =>
+            b.children.some((c) => String(c).includes(exportLabel)),
+          );
+          assert.ok(exportBtn);
+          await act(async () => {
+            exportBtn.props.onClick();
+            await Promise.resolve();
+          });
+          assert.equal(downloadCalls, 0);
+          const corruptAlert = getAlertText(corruptRenderer!);
+          if (locale === "en") {
+            assert.match(corruptAlert, /Could not export MAA: the MAA import record in this work file is invalid/);
+          } else if (locale === "zh-TW") {
+            assert.match(corruptAlert, /無法匯出 MAA：作業檔案中的 MAA 匯入記錄無效/);
+          } else {
+            assert.match(corruptAlert, /无法导出 MAA：作业文件中的 MAA 导入记录无效/);
+          }
+        } finally {
+          if (corruptRenderer) {
+            await act(async () => { corruptRenderer!.unmount(); });
+          }
+        }
+
+        // 3. Non-Error exception fallback renders MAA export failure in active locale, never Mower's facility/product copy.
+        globalHooks.__TEST_DOWNLOAD_JSON__ = () => {
+          throw "non-error-export-failure";
+        };
+        let fallbackRenderer: ReturnType<typeof create> | undefined;
+        try {
+          await act(async () => {
+            fallbackRenderer = create(
+              React.createElement(
+                IntlProvider,
+                {
+                  locale,
+                  messages: messagesByLocale[locale],
+                  timeZone: "Asia/Shanghai",
+                  children: React.createElement(ManualSchedulePage, baseProps(cleanDraft, layout)),
+                },
+              ),
+            );
+            await new Promise((r) => setTimeout(r, 20));
+          });
+          const exportLabel = (messagesByLocale[locale].components_pages_ManualSchedulePage as Record<string, string>).exportMaa!;
+          const exportBtn = fallbackRenderer!.root.findAllByType("button").find((b) =>
+            b.children.some((c) => String(c).includes(exportLabel)),
+          );
+          assert.ok(exportBtn);
+          await act(async () => {
+            exportBtn.props.onClick();
+            await Promise.resolve();
+          });
+          const fallbackAlert = getAlertText(fallbackRenderer!);
+          assert.ok(fallbackAlert.length > 0);
+          assert.doesNotMatch(fallbackAlert, /9 间|4 间|9 間|4 間|产物|產物|9 production rooms|4 dormitories|every factory/);
+          if (locale === "en") {
+            assert.match(fallbackAlert, /Could not export the MAA schedule/);
+          } else if (locale === "zh-TW") {
+            assert.match(fallbackAlert, /MAA 匯出失敗/);
+          } else {
+            assert.match(fallbackAlert, /MAA 导出失败/);
+          }
+        } finally {
+          if (fallbackRenderer) {
+            await act(async () => { fallbackRenderer!.unmount(); });
+          }
+        }
+      }
+    } finally {
+      globalHooks.__TEST_DOWNLOAD_JSON__ = originalDownloadHook;
     }
   });
 });

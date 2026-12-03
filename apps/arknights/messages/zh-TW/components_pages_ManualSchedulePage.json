@@ -84,5 +84,10 @@
   "signInRequiredForManualCalculation": "請先登入後再計算",
   "authPendingForManualCalculation": "正在確認登入狀態，請稍後再計算。",
   "offlineRequiredForManualCalculation": "目前處於離線狀態，無法發起新計算；仍可編輯草稿與檢視已有結果。",
-  "signInAction": "前往登入"
+  "signInAction": "前往登入",
+  "maaExportFailed": "MAA 匯出失敗，請檢查目前排班與完整佈局後重試。",
+  "maaExportInvalidImportRecord": "無法匯出 MAA：作業檔案中的 MAA 匯入記錄無效。",
+  "maaExportAutofillConflict": "班次 {shift} 的 {room} 候選分組與欄位自動補位衝突，且缺少該房間的具體幹員或完整排班佈局，無法安全匯出 MAA；請補全排班佈局後重試。",
+  "maaExportDormLockConflict": "班次 {shift} 的 {room} 候選分組與宿舍鎖定衝突，且缺少該房間的具體幹員或完整排班佈局，無法安全匯出 MAA；請補全排班佈局後重試。",
+  "maaExportUnmatchedDormLock": "班次 {shift} 的宿舍鎖定（{operators}）無法在缺少完整排班佈局時唯一定位到具體宿舍，無法安全匯出 MAA；請補全排班佈局後重試。"
 }

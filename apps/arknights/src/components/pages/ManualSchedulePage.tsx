@@ -58,7 +58,7 @@ import { buildManualScheduleContext, type AgentPageContext } from "@/agent-page-
 import { loadManualEvaluationCache } from "@/manual-evaluation-cache";
 import { localizedOperatorName, localizedRoomTitle } from "@/i18n/game-data";
 import { useGameCatalog } from "@/i18n/game-data-client";
-import { rememberMaaImport } from "@/maa-import-export";
+import { MaaExportError, rememberMaaImport } from "@/maa-import-export";
 import { maaToMowerPlan, mowerPlanToMaa } from "@/mower-plan";
 import {
   assignManualOperator,
@@ -505,7 +505,7 @@ export function ManualSchedulePage({
   const [dormRestOnly, setDormRestOnly] = useState(false);
   const [pickerQuery, setPickerQuery] = useState("");
   const [maaImportPreview, setMaaImportPreview] = useState<MaaImportPreview | null>(null);
-  const [maaImportError, setMaaImportError] = useState<string | null>(null);
+  const [maaImportError, setMaaImportError] = useState<string | { kind: "maa-export"; error: unknown } | null>(null);
   const [mowerExportOpen, setMowerExportOpen] = useState(false);
   const [pickerRoomFilter, setPickerRoomFilter] = useState<BuildingRoomPrefix | null>(null);
   const [pickerSkillTag, setPickerSkillTag] = useState<string | null>(null);
@@ -1010,6 +1010,28 @@ export function ManualSchedulePage({
     ));
   }
 
+  function formatManualMaaExportError(error: unknown): string {
+    if (error instanceof MaaExportError) {
+      const shift = (error.details.shiftIndex ?? 0) + 1;
+      const room = `${error.details.kind ?? "dormitory"}[${error.details.roomIndex ?? 0}]`;
+      const operators = (error.details.operators ?? []).join(en === "en" ? ", " : "、");
+      switch (error.code) {
+        case "INVALID_MAA_IMPORT":
+          return intl("components_pages_ManualSchedulePage.maaExportInvalidImportRecord");
+        case "MAA_GROUP_AUTOFILL_CONFLICT":
+          return intl("components_pages_ManualSchedulePage.maaExportAutofillConflict", { shift, room });
+        case "MAA_GROUP_DORM_LOCK_CONFLICT":
+          return intl("components_pages_ManualSchedulePage.maaExportDormLockConflict", { shift, room });
+        case "MAA_UNMATCHED_DORM_LOCK":
+          return intl("components_pages_ManualSchedulePage.maaExportUnmatchedDormLock", { shift, operators });
+      }
+    }
+    if (error instanceof Error && error.message.trim().length > 0) {
+      return error.message;
+    }
+    return intl("components_pages_ManualSchedulePage.maaExportFailed");
+  }
+
   function exportMaa() {
     try {
       const exported = resolveManualMaaExport({
@@ -1024,7 +1046,7 @@ export function ManualSchedulePage({
       downloadJson("arknights-infra-schedule-maa.json", exported);
       setMaaImportError(null);
     } catch (error) {
-      setMaaImportError(error instanceof Error ? error.message : intl("components_pages_ManualSchedulePage.mowerExportFailed"));
+      setMaaImportError({ kind: "maa-export", error });
     }
   }
 
@@ -1458,7 +1480,11 @@ export function ManualSchedulePage({
         <Button type="button" size="sm" className="min-w-0 max-md:h-auto max-md:min-h-11 max-md:whitespace-normal max-md:px-3 max-md:py-2 max-md:text-xs" onClick={exportMaa}><Download />{intl("components_pages_ManualSchedulePage.exportMaa")}</Button>
         {showMower ? <Button type="button" variant="outline" size="sm" onClick={() => setMowerExportOpen(true)}><Download />{intl("components_pages_ManualSchedulePage.exportMower")}</Button> : null}
       </header>
-      {maaImportError ? <p className="mb-3 text-sm text-destructive" role="alert">{maaImportError}</p> : null}
+      {maaImportError ? (
+        <p className="mb-3 text-sm text-destructive" role="alert">
+          {typeof maaImportError === "string" ? maaImportError : formatManualMaaExportError(maaImportError.error)}
+        </p>
+      ) : null}
 
       <div className="mb-4 border-y border-border/70 bg-muted/25 px-3 py-3">
         <div className="flex min-w-0 items-baseline gap-3" data-manual-draft-info>
