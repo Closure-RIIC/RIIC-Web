@@ -1981,26 +1981,33 @@ type ResumeArtifactDependencies = Partial<PlanArtifactFinalizerDependencies> & {
   findPlanRun?: typeof findPlanRunRecord;
   inspectTaskAttempt?: typeof inspectPlanTaskAttemptForStagedCleanup;
   stagedOrphanGraceMs?: number;
+  signal?: AbortSignal;
 };
 
 export async function resumePendingPlanArtifactFinalizations(
   dependencyOverrides: ResumeArtifactDependencies = {},
 ): Promise<number> {
+  const signal = dependencyOverrides.signal;
+  if (signal?.aborted) return 0;
   const dependencies = { ...defaultPlanArtifactFinalizerDependencies, ...dependencyOverrides };
   const lookupPlanRun = dependencyOverrides.findPlanRun ?? findPlanRunRecord;
   const inspectTaskAttempt = dependencyOverrides.inspectTaskAttempt ?? inspectPlanTaskAttemptForStagedCleanup;
   const stagedOrphanGraceMs = dependencyOverrides.stagedOrphanGraceMs ?? 60_000;
   await mkdir(cliRunRoot, { recursive: true });
+  if (signal?.aborted) return 0;
   const entries = await readdir(cliRunRoot, { withFileTypes: true });
   let resumed = 0;
   const directories = entries.filter((entry) => entry.isDirectory());
   const batchSize = 64;
   for (let offset = 0; offset < directories.length; offset += batchSize) {
+    if (signal?.aborted) break;
     const envelopePaths = await Promise.all(
       directories.slice(offset, offset + batchSize).map(async (entry) => {
         try {
+          if (signal?.aborted) return null;
           const runDir = path.join(cliRunRoot, entry.name);
           const files = new Set(await readdir(runDir).catch(() => []));
+          if (signal?.aborted) return null;
           if (
             files.has("artifact-finalized.json")
             || files.has("artifact-failed.json")
@@ -2012,6 +2019,7 @@ export async function resumePendingPlanArtifactFinalizations(
             const stagedPath = path.join(runDir, "run-envelope.staged.json");
             const targetPath = path.join(runDir, "run-envelope.json");
             const stagedEnvelope = await readJsonIfExists(stagedPath);
+            if (signal?.aborted) return null;
             if (!isObject(stagedEnvelope) || typeof stagedEnvelope.diagnosticId !== "string") {
               return null;
             }
@@ -2022,6 +2030,7 @@ export async function resumePendingPlanArtifactFinalizations(
                 attempt: typeof stagedEnvelope.attempt === "number" ? stagedEnvelope.attempt : null,
                 diagnosticId: stagedEnvelope.diagnosticId,
               });
+              if (signal?.aborted) return null;
               if (cleanupSafety === "committed_run") {
                 const promoted = await promoteStagedEnvelopeFile(stagedPath, targetPath);
                 return promoted ? targetPath : null;
@@ -2030,12 +2039,14 @@ export async function resumePendingPlanArtifactFinalizations(
                 return null;
               }
               const details = await stat(stagedPath).catch(() => null);
+              if (signal?.aborted) return null;
               if (details && dependencies.now() - details.mtimeMs >= stagedOrphanGraceMs) {
                 await rm(runDir, { recursive: true, force: true }).catch(() => undefined);
               }
               return null;
             }
             const committedRun = await lookupPlanRun(stagedEnvelope.diagnosticId).catch(() => undefined);
+            if (signal?.aborted) return null;
             if (committedRun) {
               const promoted = await promoteStagedEnvelopeFile(stagedPath, targetPath);
               return promoted ? targetPath : null;
@@ -2055,7 +2066,9 @@ export async function resumePendingPlanArtifactFinalizations(
         }
       }),
     );
+    if (signal?.aborted) break;
     for (const envelopePath of envelopePaths) {
+      if (signal?.aborted) break;
       if (!envelopePath) continue;
       enqueuePlanArtifactEnvelope(envelopePath, dependencies);
       resumed += 1;
@@ -2399,7 +2412,7 @@ export async function runPlan(
             toPublicPlanData({success:true,profileJson:payload.profile as unknown as PlanApiResponse["profileJson"],
               maaJson:payload.maa as unknown as PlanApiResponse["maaJson"],rotationJson:payload.rotation as unknown as PlanApiResponse["rotationJson"],
               trainingRoomJson:payload.trainingRoom,trainingAdviceJson:payload.trainingAdvice},
-            {layoutLabel:body.layout.template,sourceName:body.sourceName ?? "已导入的干员数据",rotationKey:encodeRotationKey(body.rotation)},runId);
+            {layoutLabel:body.layout.template,sourceName:body.sourceName ?? "已导入的干员数据",layout:body.layout,rotationKey:encodeRotationKey(body.rotation)},runId);
             return {wire,payload};
           },budgetMs,()=>client.stop("Solver attempt deadline exceeded."));
         } catch(error) {
@@ -2537,6 +2550,7 @@ export async function runPlan(
       source: rotationSource,
       shifts: serveShifts,
       profile: profileJson,
+      layout: body.layout,
       fallbackProfile: rotationFallback,
       fallbackDurations: typeof body.rotation === "string" ? undefined : [...body.rotation.shift_hours],
     });

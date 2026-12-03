@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { Buffer } from "node:buffer";
 import { randomUUID } from "node:crypto";
 import { registerHooks } from "node:module";
 import { URL } from "node:url";
@@ -13,9 +14,13 @@ if (!databaseUrl || !/(?:test|integration)/i.test(new URL(databaseUrl).pathname)
 process.env.DATABASE_URL = databaseUrl;
 process.env.BETA_BUSINESS_DB_ENABLED = "1";
 process.env.ACCOUNT_CLOUD_SYNC_ENABLED = "1";
+process.env.WORKSPACE_ACTIVE_KEY_VERSION = process.env.WORKSPACE_ACTIVE_KEY_VERSION || "v1";
+process.env.WORKSPACE_MASTER_KEYS = process.env.WORKSPACE_MASTER_KEYS || JSON.stringify({
+  v1: `base64:${Buffer.alloc(32, 17).toString("base64")}`,
+});
 const serverOnlyHook = registerHooks({
   resolve(specifier, context, nextResolve) {
-    return specifier === "server-only"
+    return specifier === "server-only" || specifier === "@tanstack/react-start/server-only"
       ? { shortCircuit: true, url: "data:text/javascript,export{}" }
       : nextResolve(specifier, context);
   },
@@ -25,6 +30,11 @@ const schema = await import("./db/schema.ts");
 const { acceptAccountDataConsent } = await import("./data-consent.ts");
 const { PRIVACY_VERSION, TERMS_VERSION } = await import("@riic/platform/legal-policy");
 const { getWorkspace, putWorkspace } = await import("./workspace.ts");
+const { workspaceMasterKeys } = await import("./business-config.ts");
+const { planOperboxContentHmac } = await import("./workspace-crypto.ts");
+const { publicPlanSha256 } = await import("./plan-result-binding.ts");
+const { sanitizePublicPlanOutput, toPublicPlanData } = await import("./public-plan.ts");
+const { normalizePersistedPlanData } = await import("@riic/arknights-domain/persistence");
 test.after(async () => {
   await getDatabasePool().end();
   serverOnlyHook.deregister();
@@ -77,6 +87,183 @@ test("concurrent workspace writes have one winner and stale requests leave data 
     const restored = await putWorkspace(userId, { restoreRevisionId: current.revisions[0].id, baseRevision: 2 });
     assert.equal(restored.revision, 3);
     assert.deepEqual(restored.state, first.state);
+  } finally {
+    await db.delete(schema.user).where(eq(schema.user.id, userId));
+  }
+});
+
+test("first cloud save accepts legacy completed task sanitized on upgrade and fresh 80-char layout while rejecting tampered client results", async () => {
+  const db = getDatabase();
+  const userId = randomUUID();
+  const longLayoutTemplate = "L".repeat(80);
+  const layout = {
+    template: longLayoutTemplate,
+    drone_cap: 235,
+    scenario: {},
+    rooms: [
+      { id: "control", kind: "control_center", level: 5 },
+      { id: "power", kind: "power_plant", level: 3 },
+    ],
+  };
+  const operbox = [{ id: "char_002_amiya", name: "阿米娅", elite: 2, level: 80, own: true, potential: 6, rarity: 5 }];
+  const state = {
+    presetLabel: longLayoutTemplate,
+    layout,
+    sourceName: "测试 Box",
+    boxSource: "maa",
+    layoutDirty: false,
+    layoutSource: "local",
+    localLayoutBackup: null,
+    rotationProfile: "abc_12_6_6",
+    fiammettaEnabled: false,
+    activeShift: 0,
+  };
+  const calculationContext = {
+    presetLabel: longLayoutTemplate,
+    layout,
+    rotationProfile: "abc_12_6_6",
+    fiammettaEnabled: false,
+  };
+
+  await db.insert(schema.user).values({ id: userId, name: "Legacy Save Test", email: `${userId}@example.test`, emailVerified: true });
+  try {
+    await acceptAccountDataConsent(userId, { termsAccepted: true, privacyAccepted: true, termsVersion: TERMS_VERSION, privacyVersion: PRIVACY_VERSION });
+    const { activeVersion, keys } = workspaceMasterKeys();
+    const activeKey = keys.get(activeVersion);
+    assert.ok(activeKey);
+    const operboxContentHmac = planOperboxContentHmac({ userId, operbox, masterKey: activeKey });
+
+    // 1. Pre-upgrade completed task whose stored result contains legacy extra fields and a 90-char title
+    //    (pre-upgrade plan_run.publicResultSha256 was hashed from that legacy shape).
+    const legacyDiagId = randomUUID();
+    const legacyTaskId = randomUUID();
+    const legacyResult = {
+      diagnosticId: legacyDiagId,
+      durationMs: 12,
+      profile: {
+        schema_version: 4,
+        rotation_profile: "abc_12_6_6",
+        layout_label: longLayoutTemplate,
+        operbox_label: "测试 Box",
+        baseline_label: "产品推荐基准",
+        summary: { owned: 1, tier_up_owned: 1, trade_pool_ready: 1, backend_note: "legacy-summary-extra" },
+        domains: [],
+        rotation: {},
+        baseline_rotation: {},
+        actions: [],
+        flags: [],
+        narration_hints: [],
+        nestedInternal: { cliPath: "C:\\legacy\\cli" },
+      },
+      maa: {
+        title: `可露希尔基建终端 · ${longLayoutTemplate}`,
+        plans: [
+          { name: "B1", rooms: { control: [{ operators: ["阿米娅"], backend_note: "legacy-room" }] } },
+          { name: "B2", rooms: { control: [{ operators: ["阿米娅"] }] } },
+        ],
+        nestedInternal: { solver: { legacy: true } },
+      },
+      rotation: {
+        profile: "abc_12_6_6",
+        backend_note: "legacy-rotation",
+        shifts: [
+          { index: 0, duration_hours: 12, active_teams: ["alpha"], resting_team: "beta", scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 0, weighted_manu: 0, weighted_power: 0 },
+          { index: 1, duration_hours: 12, active_teams: ["beta"], resting_team: "alpha", scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 0, weighted_manu: 0, weighted_power: 0 },
+        ],
+        daily: { trade: 1, manufacture: 2, power: 1 },
+      },
+    };
+    const legacyPersisted = normalizePersistedPlanData(legacyResult, "abc_12_6_6");
+    assert.ok(legacyPersisted);
+    const legacySha256 = publicPlanSha256(legacyPersisted);
+
+    const now = new Date();
+    const expiresAt = new Date(now.getTime() + 60 * 60 * 1000);
+    await db.insert(schema.planRun).values({
+      diagnosticId: legacyDiagId,
+      userId,
+      sourceType: "maa",
+      status: "success",
+      layoutTemplate: longLayoutTemplate,
+      roomCount: 2,
+      operatorCount: 1,
+      rotation: "abc_12_6_6",
+      fiammettaEnable: false,
+      calculationContext,
+      publicResultSha256: legacySha256,
+      operboxContentHmac,
+      operboxHmacKeyVersion: activeVersion,
+      createdAt: now,
+      expiresAt,
+    });
+    await db.insert(schema.planTask).values({
+      id: legacyTaskId,
+      userId,
+      accountClass: "established",
+      requestIpHmac: "a".repeat(64),
+      status: "done",
+      result: legacyResult,
+      attempts: 1,
+      createdAt: now,
+      finishedAt: now,
+      expiresAt,
+    });
+
+    // Post-upgrade read sanitizes the task result, changing its SHA relative to legacySha256.
+    const sanitizedForClient = sanitizePublicPlanOutput(legacyResult);
+    assert.ok(sanitizedForClient);
+    assert.equal(sanitizedForClient.maa.title.length, 80);
+    const sanitizedPersisted = normalizePersistedPlanData(sanitizedForClient, "abc_12_6_6");
+    assert.ok(sanitizedPersisted);
+    assert.notEqual(publicPlanSha256(sanitizedPersisted), legacySha256);
+
+    // Tampered client output with the same diagnosticId must still be rejected.
+    const tamperedResult = { ...sanitizedForClient, durationMs: 9999 };
+    await assert.rejects(
+      putWorkspace(userId, { baseRevision: 0, state, operbox, result: tamperedResult }),
+      { code: "AIC-DATA-8003" },
+    );
+
+    // Legitimate post-upgrade sanitized task output succeeds on first cloud save!
+    const savedLegacy = await putWorkspace(userId, { baseRevision: 0, state, operbox, result: sanitizedForClient });
+    assert.equal(savedLegacy.revision, 1);
+    assert.equal(savedLegacy.result?.diagnosticId, legacyDiagId);
+
+    // 2. Fresh 80-char layout from toPublicPlanData -> sanitizePublicPlanOutput roundtrips via direct SHA match.
+    const freshDiagId = randomUUID();
+    const freshRaw = toPublicPlanData({
+      success: true,
+      durationMs: 20,
+      runId: freshDiagId,
+      profileJson: legacyResult.profile,
+      maaJson: { title: "ignored", plans: [{ name: "B1", rooms: { control: [{ operators: ["阿米娅"] }] } }] },
+      rotationJson: legacyResult.rotation,
+    }, { layoutLabel: longLayoutTemplate, sourceName: "测试 Box", layout, rotationKey: "abc_12_6_6" }, freshDiagId);
+    const freshFinal = sanitizePublicPlanOutput(freshRaw);
+    assert.ok(freshFinal);
+    const freshPersisted = normalizePersistedPlanData(freshFinal, "abc_12_6_6");
+    assert.ok(freshPersisted);
+    await db.insert(schema.planRun).values({
+      diagnosticId: freshDiagId,
+      userId,
+      sourceType: "maa",
+      status: "success",
+      layoutTemplate: longLayoutTemplate,
+      roomCount: 2,
+      operatorCount: 1,
+      rotation: "abc_12_6_6",
+      fiammettaEnable: false,
+      calculationContext,
+      publicResultSha256: publicPlanSha256(freshPersisted),
+      operboxContentHmac,
+      operboxHmacKeyVersion: activeVersion,
+      createdAt: now,
+      expiresAt,
+    });
+    const savedFresh = await putWorkspace(userId, { baseRevision: 1, state, operbox, result: freshFinal });
+    assert.equal(savedFresh.revision, 2);
+    assert.equal(savedFresh.result?.diagnosticId, freshDiagId);
+    assert.equal(savedFresh.result?.maa.title.length, 80);
   } finally {
     await db.delete(schema.user).where(eq(schema.user.id, userId));
   }

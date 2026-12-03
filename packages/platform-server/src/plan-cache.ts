@@ -170,6 +170,7 @@ async function readCacheState(keyHmac: string, startedAt: number, rotationKey: s
   const [row] = await getDatabase().select({
     result: planCache.publicResult,
     createdAt: planCache.createdAt,
+    createdAtText: sql<string>`${planCache.createdAt}::text`,
     solverExecutableSha256: planCache.solverExecutableSha256,
     protocolVersion: planCache.protocolVersion,
     planSchemaVersion: planCache.planSchemaVersion,
@@ -181,7 +182,16 @@ async function readCacheState(keyHmac: string, startedAt: number, rotationKey: s
   if (!row) return { hit: null, leased: false };
   const durationMs = Math.max(0, Math.round(performance.now() - startedAt));
   const result = cachedResult(row.result, randomUUID(), durationMs, rotationKey);
-  if (!result) return { hit: null, leased: Boolean(row.leaseActive) };
+  if (!result) {
+    if (row.result !== null) {
+      await getDatabase().delete(planCache).where(and(
+        eq(planCache.keyHmac, keyHmac),
+        sql`${planCache.createdAt}::text = ${row.createdAtText}`,
+        sql`${planCache.publicResult} is not null`,
+      )).catch(() => undefined);
+    }
+    return { hit: null, leased: Boolean(row.leaseActive) };
+  }
   const cacheVersion = computePlanCacheVersion({
     createdAt: row.createdAt,
     solverExecutableSha256: row.solverExecutableSha256,

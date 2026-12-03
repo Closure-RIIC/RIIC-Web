@@ -624,4 +624,31 @@ test("assertValidManualEvaluateResponse, assertValidMoodSimulateResponse, and as
       ),
     /incomplete or mismatched rotation/,
   );
+
+  for (const badRooms of [null, {}, "not-an-array", 123]) {
+    assert.throws(
+      () =>
+        assertCompleteSolverOutput(
+          makeValidPayload(
+            {
+              profile: "auto",
+              rotation_mode: "auto_rotation",
+              auto_rotation: {
+                mode: "auto_rotation",
+                timing: { shift_hours: [24, 24] },
+                rooms: badRooms,
+              },
+              shifts: [
+                { index: 0, duration_hours: 24 },
+                { index: 1, duration_hours: 24 },
+              ],
+            },
+            2,
+            { rotation_mode: "auto_rotation" },
+          ),
+          "auto",
+        ),
+      /incomplete or mismatched rotation/,
+    );
+  }
 });

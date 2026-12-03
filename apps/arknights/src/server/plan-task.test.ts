@@ -1904,6 +1904,47 @@ test(
       (dirtyPublicResult.profile as Record<string, unknown>).backend_note = "strip-legacy-profile";
       (dirtyPublicResult.maa as Record<string, unknown>).nestedInternal = { solver: { secret: true } };
       (((dirtyPublicResult.maa as Record<string, unknown>).plans as Array<Record<string, unknown>>)[0]!.rooms as Record<string, Array<Record<string, unknown>>>).control![0]!.backend_note = "strip-legacy-room";
+      dirtyPublicResult.trainingAdvice = {
+        schema_version: 2,
+        context: { engineering_robot_count: 16 },
+        newbie_section_status: "complete",
+        incomplete_newbie: [],
+        combinations: [],
+        recommendations: [{
+          operator: "至简",
+          action: "train",
+          target: { kind: "explicit", elite: 2 },
+          priority: "high_efficiency_standalone",
+          priority_rank: 50,
+          reason: "standalone",
+          product: "general_manufacturing",
+          conditions: [
+            {
+              condition: {
+                kind: "engineering_robots",
+                key: "engineering_robot_count_at_least",
+                value: 64,
+                description: "至少 64 个工程机器人",
+              },
+              status: "unsatisfied",
+            },
+            {
+              condition: {
+                kind: "custom",
+                key: "nested_leak",
+                value: {
+                  visible: true,
+                  backend_note: "legacy-advice-note",
+                  access_token: "legacy-advice-token",
+                  nested: { access_token: "legacy-nested-token", backend_note: "legacy-nested-note" },
+                },
+                description: "自定义条件",
+              },
+              status: "unknown",
+            },
+          ],
+        }],
+      };
 
       await pool.query(
         `INSERT INTO app.plan_cache
@@ -1923,7 +1964,9 @@ test(
         solver: dummySolver,
       });
       assert.equal(legacyLookup.kind, "hit");
-      assert.doesNotMatch(JSON.stringify(legacyLookup.result), /nestedInternal|backend_note|secret\\cli/);
+      assert.doesNotMatch(JSON.stringify(legacyLookup.result), /nestedInternal|backend_note|access_token|secret\\cli|visible/);
+      assert.equal(legacyLookup.result.trainingAdvice?.recommendations[0]?.conditions?.[0]?.condition.value, 64);
+      assert.equal(legacyLookup.result.trainingAdvice?.recommendations[0]?.conditions?.[1]?.condition.value, undefined);
 
       const legacyResolve = await resolvePlanCache({
         layout: sampleLayout,
@@ -1936,7 +1979,9 @@ test(
         solver: dummySolver,
       });
       assert.equal(legacyResolve.kind, "hit");
-      assert.doesNotMatch(JSON.stringify(legacyResolve.result), /nestedInternal|backend_note|secret\\cli/);
+      assert.doesNotMatch(JSON.stringify(legacyResolve.result), /nestedInternal|backend_note|access_token|secret\\cli|visible/);
+      assert.equal(legacyResolve.result.trainingAdvice?.recommendations[0]?.conditions?.[0]?.condition.value, 64);
+      assert.equal(legacyResolve.result.trainingAdvice?.recommendations[0]?.conditions?.[1]?.condition.value, undefined);
 
       const legacyTaskId = randomUUID();
       await pool.query(
@@ -1947,7 +1992,68 @@ test(
       );
       const legacyTaskRow = await getPlanTask(legacyTaskId);
       assert.ok(legacyTaskRow?.result);
-      assert.doesNotMatch(JSON.stringify(legacyTaskRow.result), /nestedInternal|backend_note/);
+      assert.doesNotMatch(JSON.stringify(legacyTaskRow.result), /nestedInternal|backend_note|access_token|visible/);
+      assert.equal(legacyTaskRow.result.trainingAdvice?.recommendations[0]?.conditions?.[0]?.condition.value, 64);
+      assert.equal(legacyTaskRow.result.trainingAdvice?.recommendations[0]?.conditions?.[1]?.condition.value, undefined);
+
+      // 1b. Corrupt cache row with invalid auto_rotation.rooms/facility MUST be rejected (not return complete:true with dropped rooms) and evicted for recompute.
+      const corruptAutoSourceName = `corrupt-auto-cache-${randomUUID()}`;
+      const corruptAutoKey = createPlanCacheKey({
+        layout: sampleLayout,
+        operbox: sampleOperbox,
+        sourceType: "maa",
+        sourceName: corruptAutoSourceName,
+        rotation: "auto",
+        fiammettaEnable: false,
+        supportCombinationsEnable: false,
+        solver: dummySolver,
+      });
+      assert.ok(corruptAutoKey);
+      cacheKeys.push(corruptAutoKey);
+      const corruptAutoCachedResult = makePublicPlanResult("corrupt-auto-diag", corruptAutoSourceName) as unknown as Record<string, unknown>;
+      (corruptAutoCachedResult.profile as Record<string, unknown>).rotation_profile = "auto";
+      corruptAutoCachedResult.rotation = {
+        profile: "auto",
+        rotation_mode: "auto_rotation",
+        auto_rotation: {
+          mode: "auto_rotation",
+          timing: { shift_hours: [24, 24] },
+          complete: true,
+          rooms: [{ room_id: "trade_1", facility: "bad_facility" }],
+        },
+        shifts: (corruptAutoCachedResult.rotation as Record<string, unknown>).shifts,
+        daily: { trade: 1, manufacture: 2, power: 1 },
+      };
+      await pool.query(
+        `INSERT INTO app.plan_cache
+          (key_hmac, solver_executable_sha256, protocol_version, plan_schema_version, public_result, created_at, updated_at, expires_at, hit_count)
+         VALUES ($1, $2, $3, $4, $5::jsonb, now(), now(), now() + interval '1 hour', 0)`,
+        [corruptAutoKey, dummySolver.solver_executable_sha256, dummySolver.protocol_version, dummySolver.plan_schema_version, JSON.stringify(corruptAutoCachedResult)],
+      );
+      const corruptLookup = await lookupPlanCache({
+        layout: sampleLayout,
+        operbox: sampleOperbox,
+        sourceType: "maa",
+        sourceName: corruptAutoSourceName,
+        rotation: "auto",
+        fiammettaEnable: false,
+        supportCombinationsEnable: false,
+        solver: dummySolver,
+      });
+      assert.equal(corruptLookup.kind, "bypass");
+      const corruptResolve = await resolvePlanCache({
+        layout: sampleLayout,
+        operbox: sampleOperbox,
+        sourceType: "maa",
+        sourceName: corruptAutoSourceName,
+        rotation: "auto",
+        fiammettaEnable: false,
+        supportCombinationsEnable: false,
+        solver: dummySolver,
+      });
+      assert.equal(corruptResolve.kind, "lease");
+      const { releasePlanCacheLease } = await import("@riic/platform-server/plan-cache");
+      await releasePlanCacheLease(corruptResolve);
 
       await pool.query(
         `INSERT INTO "user" (id, name, email, email_verified, created_at, updated_at)
@@ -2228,6 +2334,7 @@ test(
         const origConnect = probePool.connect.bind(probePool);
         const wrappedClients = new WeakSet();
         let failPlanRunInsert = true;
+        let planRunInsertInjectedHits = 0;
         const wrapClient = (client) => {
           if (!client || wrappedClients.has(client)) return client;
           wrappedClients.add(client);
@@ -2239,6 +2346,7 @@ test(
                 ? String(qArgs[0].text ?? "")
                 : "";
             if (failPlanRunInsert && /insert\\s+into\\s+"?app"?\\."?plan_run"?/i.test(text)) {
+              planRunInsertInjectedHits += 1;
               const err = new Error("simulated plan_run outage");
               const maybeCb = qArgs[qArgs.length - 1];
               if (typeof maybeCb === "function") {
@@ -2263,20 +2371,26 @@ test(
         };
 
         let planUnavailRes, planUnavailJson, anonTasksUnavailRes, authTasksFallbackRes, authTasksJson;
+        let planUnavailInjectedHits = 0, anonTasksUnavailInjectedHits = 0, authTasksFallbackInjectedHits = 0;
         try {
+          const h1 = planRunInsertInjectedHits;
           planUnavailRes = await planRoute.POST(new Request("http://127.0.0.1:5174/api/plan", {
             method: "POST",
             headers: { host: "127.0.0.1:5174", origin: "http://127.0.0.1:5174", "content-type": "application/json" },
             body: JSON.stringify({ layout, boxSource: "sample", rotation: "abc_12_6_6", fiammetta_enable: false }),
           }));
           planUnavailJson = await planUnavailRes.json();
+          planUnavailInjectedHits = planRunInsertInjectedHits - h1;
 
+          const h2 = planRunInsertInjectedHits;
           anonTasksUnavailRes = await tasksRoute.POST(new Request("http://127.0.0.1:5174/api/tasks", {
             method: "POST",
             headers: { host: "127.0.0.1:5174", origin: "http://127.0.0.1:5174", "content-type": "application/json" },
             body: JSON.stringify({ layout, boxSource: "sample", rotation: "abc_12_6_6", fiammetta_enable: false }),
           }));
+          anonTasksUnavailInjectedHits = planRunInsertInjectedHits - h2;
 
+          const h3 = planRunInsertInjectedHits;
           authTasksFallbackRes = await tasksRoute.POST(new Request("http://127.0.0.1:5174/api/tasks", {
             method: "POST",
             headers: {
@@ -2295,6 +2409,7 @@ test(
             }),
           }));
           authTasksJson = await authTasksFallbackRes.json();
+          authTasksFallbackInjectedHits = planRunInsertInjectedHits - h3;
         } finally {
           failPlanRunInsert = false;
           probePool.connect = origConnect;
@@ -2311,11 +2426,14 @@ test(
           tasksSubMinCode: tasksSubMinJson?.error?.code,
           planUnavailStatus: planUnavailRes.status,
           planUnavailCode: planUnavailJson?.error?.code,
+          planUnavailInjectedHits,
           anonTasksUnavailStatus: anonTasksUnavailRes.status,
+          anonTasksUnavailInjectedHits,
           authTasksFallbackStatus: authTasksFallbackRes.status,
           authTasksFallbackOk: authTasksJson?.success,
           authTasksFallbackTaskStatus: authTasksJson?.data?.status,
           authTasksFallbackTaskId: authTasksJson?.data?.taskId,
+          authTasksFallbackInjectedHits,
         }));
         setTimeout(() => process.exit(0), 25).unref();
         `,
@@ -2334,7 +2452,7 @@ test(
       assert.equal(probeOutcome.taskGetStatus, 200);
       assert.equal(probeOutcome.taskGetOk, true);
       assert.equal(probeOutcome.taskGetHasData, true);
-      assert.doesNotMatch(String(probeOutcome.taskGetSerialized ?? ""), /nestedInternal|backend_note/);
+      assert.doesNotMatch(String(probeOutcome.taskGetSerialized ?? ""), /nestedInternal|backend_note|access_token|visible/);
 
       assert.equal(probeOutcome.planSubMinStatus, 503);
       assert.equal(probeOutcome.planSubMinCode, "AIC-PLAN-3001");
@@ -2343,11 +2461,14 @@ test(
 
       assert.equal(probeOutcome.planUnavailStatus, 503);
       assert.equal(probeOutcome.planUnavailCode, "AIC-PLAN-3001");
+      assert.equal(probeOutcome.planUnavailInjectedHits, 1);
       assert.equal(solveHits, 0);
       assert.equal(probeOutcome.anonTasksUnavailStatus, 503);
+      assert.equal(probeOutcome.anonTasksUnavailInjectedHits, 1);
       assert.equal(probeOutcome.authTasksFallbackStatus, 200);
       assert.equal(probeOutcome.authTasksFallbackOk, true);
       assert.equal(probeOutcome.authTasksFallbackTaskStatus, "pending");
+      assert.equal(probeOutcome.authTasksFallbackInjectedHits, 1);
       assert.ok(typeof probeOutcome.authTasksFallbackTaskId === "string" && probeOutcome.authTasksFallbackTaskId.length > 0);
     } finally {
       await lockClient.query("ROLLBACK").catch(() => undefined);

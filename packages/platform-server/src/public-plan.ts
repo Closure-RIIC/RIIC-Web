@@ -381,12 +381,21 @@ function sanitizeMaa(maa: MaaJson, layoutLabel?: string, fallbackLayoutLabel = "
       ...(dormitory !== undefined ? { dormitory } : {}),
     };
   }
+  const MAA_TITLE_MAX_LENGTH = 80;
   const plans = Array.isArray(source.plans)
     ? source.plans.map(projectPublicMaaPlan).filter((plan): plan is MaaPlan => plan !== null)
     : [];
   const title = layoutLabel !== undefined
-    ? `可露希尔基建终端 · ${safeDisplayName(layoutLabel, "当前布局")}`
-    : safeDisplayName(source.title, `可露希尔基建终端 · ${safeDisplayName(fallbackLayoutLabel, "当前布局")}`);
+    ? safeDisplayName(
+      `可露希尔基建终端 · ${safeDisplayName(layoutLabel, "当前布局", MAA_TITLE_MAX_LENGTH)}`,
+      "可露希尔基建终端 · 当前布局",
+      MAA_TITLE_MAX_LENGTH,
+    )
+    : safeDisplayName(
+      source.title,
+      `可露希尔基建终端 · ${safeDisplayName(fallbackLayoutLabel, "当前布局", MAA_TITLE_MAX_LENGTH)}`,
+      MAA_TITLE_MAX_LENGTH,
+    );
   const projected: MaaJson & { buildingType?: number } = {
     ...(author !== undefined ? { author } : {}),
     ...(buildingType !== undefined ? { buildingType } : {}),
@@ -936,12 +945,28 @@ function projectAutoFiammetta(value: unknown): SolverJsonValue {
   return null;
 }
 
+function isValidAutoRotationMetadata(value: unknown): boolean {
+  if (value === undefined || value === null) return true;
+  if (!isObjectRecord(value)) return false;
+  if (value.rooms !== undefined) {
+    if (!Array.isArray(value.rooms)) return false;
+    for (const room of value.rooms) {
+      if (!isObjectRecord(room) || typeof room.room_id !== "string" || !asFacilityKind(room.facility)) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
 function projectAutoRotation(
   value: ContractAutoRotationMetadata | null | undefined,
 ): ContractAutoRotationMetadata | null | undefined {
   if (value === undefined) return undefined;
   if (value === null) return null;
-  if (!isObjectRecord(value)) return undefined;
+  if (!isObjectRecord(value)) {
+    throw new PublicApiError("AIC-PLAN-3004");
+  }
   const rawHours = isObjectRecord(value.timing) && Array.isArray(value.timing.shift_hours)
     ? value.timing.shift_hours
     : null;
@@ -954,24 +979,30 @@ function projectAutoRotation(
       .filter((entry): entry is [string, unknown[]] => Array.isArray(entry) && typeof entry[0] === "string" && Array.isArray(entry[1]))
       .map(([roomId, ops]) => [roomId, ops.filter((op): op is string => typeof op === "string")])
     : [];
+  if (value.rooms !== undefined && !Array.isArray(value.rooms)) {
+    throw new PublicApiError("AIC-PLAN-3004");
+  }
   const rooms: ContractAutoRoomSummary[] = Array.isArray(value.rooms)
-    ? value.rooms
-      .filter(isObjectRecord)
-      .flatMap((room): ContractAutoRoomSummary[] => {
-        const roomId = asString(room.room_id);
-        const facility = asFacilityKind(room.facility);
-        if (roomId === undefined || !facility) return [];
-        return [{
-          room_id: roomId,
-          facility,
-          main: projectAutoRoomState(room.main),
-          main_complete: Boolean(room.main_complete),
-          main_missing_seats: asFiniteNumber(room.main_missing_seats) ?? 0,
-          backup: projectAutoRoomState(room.backup),
-          backup_complete: Boolean(room.backup_complete),
-          backup_missing_seats: asFiniteNumber(room.backup_missing_seats) ?? 0,
-        }];
-      })
+    ? value.rooms.map((room): ContractAutoRoomSummary => {
+      if (!isObjectRecord(room)) {
+        throw new PublicApiError("AIC-PLAN-3004");
+      }
+      const roomId = asString(room.room_id);
+      const facility = asFacilityKind(room.facility);
+      if (roomId === undefined || !facility) {
+        throw new PublicApiError("AIC-PLAN-3004");
+      }
+      return {
+        room_id: roomId,
+        facility,
+        main: projectAutoRoomState(room.main),
+        main_complete: Boolean(room.main_complete),
+        main_missing_seats: asFiniteNumber(room.main_missing_seats) ?? 0,
+        backup: projectAutoRoomState(room.backup),
+        backup_complete: Boolean(room.backup_complete),
+        backup_missing_seats: asFiniteNumber(room.backup_missing_seats) ?? 0,
+      };
+    })
     : [];
   return {
     assignment_plans: Array.isArray(value.assignment_plans)
@@ -1098,6 +1129,7 @@ export function sanitizePublicPlanOutput(
       : null;
   if (!rawProfile || !rawMaa || !rawRotation) return null;
   if (!Array.isArray(rawMaa.plans) || !Array.isArray(rawRotation.shifts)) return null;
+  if (!isValidAutoRotationMetadata(rawRotation.auto_rotation)) return null;
 
   const resolvedFallback = resolveFallbackRotationForPublic(options.rotationKey, rawRotation, rawProfile);
   if (!resolvedFallback) return null;
@@ -1195,7 +1227,7 @@ export function toPublicPlanData(
       ? decodedKey
       : undefined;
   const rawRotationSource = result.rotationJson as unknown as Record<string, unknown>;
-  const enrichedRotationSource = {
+  const enrichedRotationSource: Record<string, unknown> = {
     ...rawRotationSource,
     ...(rawRotationSource.rotation_mode === undefined && result.rotation_mode !== undefined
       ? { rotation_mode: result.rotation_mode }
@@ -1208,9 +1240,14 @@ export function toPublicPlanData(
       : {}),
   };
 
+  if (!isValidAutoRotationMetadata(enrichedRotationSource.auto_rotation)) {
+    throw new PublicApiError("AIC-PLAN-3004");
+  }
+
   const normalizedRotation = normalizeRotationResult({
     source: enrichedRotationSource,
     profile: result.profileJson,
+    layout: input.layout,
     fallbackProfile: requestedProfile ?? rotationFallbackProfile(result.profileJson, DEFAULT_ROTATION_PROFILE),
     fallbackDurations,
   });

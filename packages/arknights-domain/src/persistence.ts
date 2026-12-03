@@ -154,6 +154,35 @@ function resolveFallbackRotation(
   return null;
 }
 
+const PERSISTED_FACILITY_KINDS = new Set([
+  "control_center",
+  "trade_post",
+  "factory",
+  "power_plant",
+  "dormitory",
+  "office",
+  "meeting_room",
+  "training_room",
+  "workshop",
+  "recycle",
+]);
+
+function hasValidAutoRotationShape(value: unknown): boolean {
+  if (value === undefined || value === null) return true;
+  if (!isObject(value)) return false;
+  if (value.rooms !== undefined) {
+    if (!Array.isArray(value.rooms)) return false;
+    if (
+      !value.rooms.every((room) =>
+        isObject(room) && typeof room.room_id === "string" && PERSISTED_FACILITY_KINDS.has(String(room.facility)),
+      )
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export function normalizePersistedPlanData(
   value: unknown,
   fallbackProfile: RotationProfile | string,
@@ -165,6 +194,7 @@ export function normalizePersistedPlanData(
   const rotation = value.rotation ?? value.rotationJson;
   if (!isObject(profile) || !isObject(maa) || !isObject(rotation)) return null;
   if (!Array.isArray(maa.plans) || !Array.isArray(rotation.shifts)) return null;
+  if (!hasValidAutoRotationShape(rotation.auto_rotation)) return null;
 
   const resolvedFallback = resolveFallbackRotation(fallbackProfile, rotation, profile as unknown as Record<string, unknown>);
   if (!resolvedFallback) return null;

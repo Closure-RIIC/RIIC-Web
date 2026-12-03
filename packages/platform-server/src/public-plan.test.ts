@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import type { PlanApiResponse, UserProfile } from "@riic/arknights-domain/types";
+import type { BaseBlueprint, PlanApiResponse, UserProfile } from "@riic/arknights-domain/types";
+import { normalizePersistedPlanData } from "@riic/arknights-domain/persistence";
 import { PublicApiError } from "./api-contract.ts";
+import { publicPlanSha256 } from "./plan-result-binding.ts";
 import {
   safeDisplayName,
   sanitizePublicPlanOutput,
@@ -100,16 +102,34 @@ function internalResult(): PlanApiResponse {
         priority_rank: 100,
         reason: "standalone",
         product: "originium_shards",
-        conditions: [{
-          condition: {
-            kind: "custom",
-            key: "safe",
-            value: { visible: true, stdout: "secret", nested: { solver: "secret" } },
-            description: "待核对条件",
+        conditions: [
+          {
+            condition: {
+              kind: "layout",
+              key: "has_originium_shard_factory",
+              value: true,
+              description: "当前布局存在源石碎片制造站",
+              backend_note: "strip-cond-note",
+            },
+            status: "satisfied",
           },
-          status: "unknown",
-          stderr: "secret",
-        }],
+          {
+            condition: {
+              kind: "custom",
+              key: "safe",
+              value: {
+                visible: true,
+                backend_note: "secret-note",
+                access_token: "secret-token",
+                stdout: "secret",
+                nested: { solver: "secret", access_token: "nested-token" },
+              },
+              description: "待核对条件",
+            },
+            status: "unknown",
+            stderr: "secret",
+          },
+        ],
         solver: { private: true },
       }],
       command: "secret",
@@ -261,15 +281,25 @@ test("production public plan data recursively excludes internal fields", () => {
         priority_rank: 100,
         reason: "standalone",
         product: "originium_shards",
-        conditions: [{
-          condition: {
-            kind: "custom",
-            key: "safe",
-            value: { visible: true, nested: {} },
-            description: "待核对条件",
+        conditions: [
+          {
+            condition: {
+              kind: "layout",
+              key: "has_originium_shard_factory",
+              value: true,
+              description: "当前布局存在源石碎片制造站",
+            },
+            status: "satisfied",
           },
-          status: "unknown",
-        }],
+          {
+            condition: {
+              kind: "custom",
+              key: "safe",
+              description: "待核对条件",
+            },
+            status: "unknown",
+          },
+        ],
       }],
     });
     assert.equal(publicData.profile.baseline_label, "产品推荐基准");
@@ -515,11 +545,12 @@ test("auto rotation projects rooms[].main/backup, assignment_plans, and fiammett
     maa_execution_complete: true,
     warnings: ["自动轮换估算告警", "宿舍未满"],
     auto_rotation: {
-      mode: "auto_rotation",
+        mode: "auto_rotation",
       timing: { shift_hours: [16, 8] },
       complete: true,
       maa_execution_complete: true,
       constant_dorm_support: [["dorm_1", ["杜林"]]],
+      candidates: ["/secret/auto-root"],
       rooms: [{
         room_id: "trade_1",
         facility: "trade_post",
@@ -547,13 +578,20 @@ test("auto rotation projects rooms[].main/backup, assignment_plans, and fiammett
       }],
       assignment_plans: [{
         mode: "peak",
+        candidates: ["/secret/plan"],
         activated: [{
           system_id: "shamare_tailor",
           priority: 100,
           tier: "core",
-          slots: [{ kind: "fixed", operator: "巫恋", elite: 2, facility: "trade_post", room_id: "trade_1", backend_note: "strip-slot" }],
+          slots: [
+            { kind: "fixed", operator: "巫恋", elite: 2, facility: "trade_post", room_id: "trade_1", candidates: ["/secret/fixed"], backend_note: "strip-slot" },
+            { kind: "pick_one", candidates: ["柏喙", "折光"], elite: 2, facility: "trade_post", room_id: "trade_1", backend_note: "strip-pick" },
+          ],
           backend_note: "strip-activated",
         }],
+        control_candidate_requirements: [
+          { candidates: ["令", "夕"], min_count: 1, backend_note: "strip-ctrl-cand" },
+        ],
         excluded_operators: ["黑键"],
         backend_note: "strip-assignment-plan",
       }],
@@ -580,13 +618,60 @@ test("auto rotation projects rooms[].main/backup, assignment_plans, and fiammett
       backend_note: "strip-auto-root",
     },
     shifts: [
-      { index: 0, duration_hours: 16, active_teams: [], resting_team: "", scores: { trade_score: 1.8, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 1.2, weighted_manu: 0, weighted_power: 0 },
-      { index: 1, duration_hours: 8, active_teams: [], resting_team: "", scores: { trade_score: 1.5, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 0.5, weighted_manu: 0, weighted_power: 0 },
+      {
+        index: 0,
+        duration_hours: 16,
+        active_teams: [],
+        resting_team: "",
+        efficiencies: {
+          trade_efficiency: 1.8,
+          manufacture_efficiency: 1.85,
+          power_efficiency: 1.3,
+          room_lines: [
+            { room_id: "trade_1", trade_efficiency: 1.8, manufacture_efficiency: 0, power_efficiency: 0, total_efficiency: 1.8, order_multiplier: 1 },
+            { room_id: "manu_1", trade_efficiency: 0, manufacture_efficiency: 1.85, power_efficiency: 0, total_efficiency: 1.85, order_multiplier: 1 },
+            { room_id: "power_1", trade_efficiency: 0, manufacture_efficiency: 0, power_efficiency: 1.3, total_efficiency: 1.3, order_multiplier: 1 },
+          ],
+        },
+        weighted_trade: 1.2,
+        weighted_manu: 1.23,
+        weighted_power: 0.87,
+      },
+      {
+        index: 1,
+        duration_hours: 8,
+        active_teams: [],
+        resting_team: "",
+        efficiencies: {
+          trade_efficiency: 0,
+          manufacture_efficiency: 1.4,
+          power_efficiency: 0,
+          room_lines: [
+            { room_id: "trade_1", trade_efficiency: 0, manufacture_efficiency: 0, power_efficiency: 0, total_efficiency: 0, order_multiplier: 1 },
+            { room_id: "manu_1", trade_efficiency: 0, manufacture_efficiency: 1.4, power_efficiency: 0, total_efficiency: 1.4, order_multiplier: 1 },
+            { room_id: "power_1", trade_efficiency: 0, manufacture_efficiency: 0, power_efficiency: 0, total_efficiency: 0, order_multiplier: 1 },
+          ],
+        },
+        weighted_trade: 0,
+        weighted_manu: 0.47,
+        weighted_power: 0,
+      },
     ],
-    daily: { trade: 1.7, manufacture: 0, power: 0 },
+    daily: { trade: 1.2, manufacture: 1.7, power: 0.87 },
   } as never;
 
-  const data = toPublicPlanData(result, { layoutLabel: "243", sourceName: "示例", rotationKey: "auto_16_8" }, "req-auto");
+  const autoLayout: BaseBlueprint = {
+    template: "243",
+    drone_cap: 135,
+    scenario: {},
+    rooms: [
+      { id: "trade_1", kind: "trade_post", level: 3, product: { trade: { order: "gold" } } },
+      { id: "manu_1", kind: "factory", level: 3, product: { factory: { recipe: "gold" } } },
+      { id: "power_1", kind: "power_plant", level: 3 },
+    ],
+  };
+
+  const data = toPublicPlanData(result, { layoutLabel: "243", sourceName: "示例", layout: autoLayout, rotationKey: "auto_16_8" }, "req-auto");
   const keys = keysDeep(data);
   assert.equal(keys.has("backend_note"), false);
   assert.deepEqual(data.rotation.warnings, ["自动轮换估算告警", "宿舍未满"]);
@@ -596,9 +681,27 @@ test("auto rotation projects rooms[].main/backup, assignment_plans, and fiammett
   assert.deepEqual((room.main as Record<string, unknown>).efficiency, { trade_total_efficiency: 1.8, trade_rule_id: "shamare_tailor" });
   assert.deepEqual((room.backup as Record<string, unknown>).operators, [{ name: "巫恋", elite: 2 }]);
   assert.equal(data.rotation.auto_rotation!.assignment_plans.length, 1);
-  assert.deepEqual((data.rotation.auto_rotation!.assignment_plans[0] as Record<string, unknown>).excluded_operators, ["黑键"]);
+  const projectedPlan = data.rotation.auto_rotation!.assignment_plans[0] as Record<string, unknown>;
+  assert.equal("candidates" in projectedPlan, false);
+  const projectedSlots = ((projectedPlan.activated as Array<Record<string, unknown>>)[0]!.slots as Array<Record<string, unknown>>);
+  assert.equal("candidates" in projectedSlots[0]!, false);
+  assert.deepEqual(projectedSlots[1], {
+    kind: "pick_one",
+    candidates: ["柏喙", "折光"],
+    elite: 2,
+    facility: "trade_post",
+    room_id: "trade_1",
+  });
+  assert.deepEqual(projectedPlan.control_candidate_requirements, [{ candidates: ["令", "夕"], min_count: 1 }]);
+  assert.deepEqual(projectedPlan.excluded_operators, ["黑键"]);
   assert.equal((data.rotation.auto_rotation!.fiammetta as Record<string, unknown>).enabled, true);
   assert.equal(((data.rotation.auto_rotation!.fiammetta as Record<string, unknown>).exchanges as unknown[]).length, 1);
+  assert.equal(data.rotation.shifts[0]!.scores.room_lines[0]!.final_efficiency, 1.8);
+  assert.equal(data.rotation.shifts[0]!.scores.room_lines[1]!.final_efficiency, 1.85);
+  assert.equal(data.rotation.shifts[0]!.scores.room_lines[2]!.final_efficiency, 1.3);
+  assert.equal(data.rotation.shifts[1]!.scores.room_lines[0]!.final_efficiency, 0);
+  assert.equal(data.rotation.shifts[1]!.scores.room_lines[1]!.final_efficiency, 1.4);
+  assert.equal(data.rotation.shifts[1]!.scores.room_lines[2]!.final_efficiency, 0);
 });
 
 test("sanitizePublicPlanOutput strips legacy nestedInternal/backend_note and is idempotent on toPublicPlanData", () => {
@@ -690,4 +793,148 @@ test("toPublicManualEvaluateData and toPublicMoodSimulateData fail closed on unk
       }),
     (error: unknown) => error instanceof PublicApiError && error.code === "AIC-PLAN-3004",
   );
+});
+
+test("trainingAdvice nested condition negative case is stripped on both toPublicPlanData and sanitizePublicPlanOutput", () => {
+  const nestedNegativeAdvice = {
+    schema_version: 2,
+    context: { engineering_robot_count: 16 },
+    newbie_section_status: "complete",
+    incomplete_newbie: [],
+    combinations: [],
+    recommendations: [{
+      operator: "至简",
+      action: "train",
+      target: { kind: "explicit", elite: 2 },
+      priority: "high_efficiency_standalone",
+      priority_rank: 50,
+      reason: "standalone",
+      product: "general_manufacturing",
+      conditions: [
+        {
+          condition: {
+            kind: "engineering_robots",
+            key: "engineering_robot_count_at_least",
+            value: 64,
+            description: "至少 64 个工程机器人",
+          },
+          status: "unsatisfied",
+        },
+        {
+          condition: {
+            kind: "custom",
+            key: "custom_check",
+            value: {
+              visible: true,
+              backend_note: "secret-note",
+              access_token: "secret-token",
+              nested: { backend_note: "nested-note", access_token: "nested-token" },
+            },
+            description: "自定义条件",
+          },
+          status: "unknown",
+        },
+      ],
+    }],
+  };
+
+  const freshInput = internalResult();
+  freshInput.trainingAdviceJson = structuredClone(nestedNegativeAdvice) as PlanApiResponse["trainingAdviceJson"];
+  const freshPublic = toPublicPlanData(freshInput, { layoutLabel: "243", sourceName: "示例" }, "req-advice-neg");
+
+  const legacyPersisted = {
+    diagnosticId: "legacy-advice-diag",
+    durationMs: 10,
+    profile: freshPublic.profile,
+    maa: freshPublic.maa,
+    rotation: freshPublic.rotation,
+    trainingAdvice: structuredClone(nestedNegativeAdvice),
+  };
+  const legacySanitized = sanitizePublicPlanOutput(legacyPersisted);
+  assert.ok(legacySanitized);
+
+  for (const output of [freshPublic, legacySanitized]) {
+    const serialized = JSON.stringify(output.trainingAdvice);
+    assert.doesNotMatch(serialized, /backend_note|access_token|secret-note|secret-token|nested|visible/);
+    assert.deepEqual(output.trainingAdvice?.recommendations[0]?.conditions, [
+      {
+        condition: {
+          kind: "engineering_robots",
+          key: "engineering_robot_count_at_least",
+          value: 64,
+          description: "至少 64 个工程机器人",
+        },
+        status: "unsatisfied",
+      },
+      {
+        condition: {
+          kind: "custom",
+          key: "custom_check",
+          description: "自定义条件",
+        },
+        status: "unknown",
+      },
+    ]);
+  }
+});
+
+test("80-char layoutLabel produces identical MAA title and SHA-256 across toPublicPlanData and sanitizePublicPlanOutput", () => {
+  const longLayoutLabel = "L".repeat(80);
+  const fresh = toPublicPlanData(internalResult(), { layoutLabel: longLayoutLabel, sourceName: "示例" }, "req-long-title");
+  assert.equal(fresh.maa.title.length, 80);
+  const reprojected = sanitizePublicPlanOutput(fresh);
+  assert.ok(reprojected);
+  assert.equal(reprojected.maa.title, fresh.maa.title);
+  assert.deepEqual(reprojected, fresh);
+  const freshPersisted = normalizePersistedPlanData(fresh, "abc_12_6_6");
+  const reprojectedPersisted = normalizePersistedPlanData(reprojected, "abc_12_6_6");
+  assert.ok(freshPersisted && reprojectedPersisted);
+  assert.equal(publicPlanSha256(freshPersisted), publicPlanSha256(reprojectedPersisted));
+});
+
+test("sanitizePublicPlanOutput and toPublicPlanData reject corrupt auto_rotation.rooms or invalid facility instead of dropping rooms", () => {
+  const base = toPublicPlanData(internalResult(), { layoutLabel: "243", sourceName: "示例", rotationKey: "auto" }, "req-auto-valid");
+  const corruptCases = [
+    { mode: "auto_rotation", timing: { shift_hours: [24, 24] }, complete: true, rooms: [{ room_id: "trade_1", facility: "bad_facility" }] },
+    { mode: "auto_rotation", timing: { shift_hours: [24, 24] }, complete: true, rooms: "not-an-array" },
+    { mode: "auto_rotation", timing: { shift_hours: [24, 24] }, complete: true, rooms: [{ room_id: 123, facility: "trade_post" }] },
+  ];
+
+  for (const autoRotation of corruptCases) {
+    assert.equal(
+      sanitizePublicPlanOutput({
+        diagnosticId: "bad-auto-cache",
+        durationMs: 5,
+        profile: { ...base.profile, rotation_profile: "auto" },
+        maa: { title: base.maa.title, plans: [base.maa.plans[0], base.maa.plans[0]] },
+        rotation: {
+          profile: "auto",
+          rotation_mode: "auto_rotation",
+          auto_rotation: autoRotation,
+          shifts: [
+            { index: 0, duration_hours: 24, active_teams: [], resting_team: "", scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 0, weighted_manu: 0, weighted_power: 0 },
+            { index: 1, duration_hours: 24, active_teams: [], resting_team: "", scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 0, weighted_manu: 0, weighted_power: 0 },
+          ],
+          daily: { trade: 0, manufacture: 0, power: 0 },
+        },
+      }),
+      null,
+    );
+
+    const rawResult = internalResult();
+    rawResult.rotationJson = {
+      profile: "auto",
+      rotation_mode: "auto_rotation",
+      auto_rotation: autoRotation,
+      shifts: [
+        { index: 0, duration_hours: 24, active_teams: [], resting_team: "", scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 0, weighted_manu: 0, weighted_power: 0 },
+        { index: 1, duration_hours: 24, active_teams: [], resting_team: "", scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 0, weighted_manu: 0, weighted_power: 0 },
+      ],
+      daily: { trade: 0, manufacture: 0, power: 0 },
+    } as never;
+    assert.throws(
+      () => toPublicPlanData(rawResult, { layoutLabel: "243", sourceName: "示例", rotationKey: "auto" }, "req-bad-auto"),
+      (error: unknown) => error instanceof PublicApiError && error.code === "AIC-PLAN-3004",
+    );
+  }
 });

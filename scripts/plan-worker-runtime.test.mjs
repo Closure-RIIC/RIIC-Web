@@ -13,6 +13,8 @@ const {
   waitForPlanExecutionUpdates,
 } = await import("./plan-worker-runtime.mts");
 const { toPublicPlanData, sanitizePublicPlanOutput } = await import("@riic/platform-server/public-plan");
+const { normalizePersistedPlanData } = await import("@riic/arknights-domain/persistence");
+const { publicPlanSha256 } = await import("@riic/platform-server/plan-result-binding");
 
 function claimedTask(id = "11111111-1111-4111-8111-111111111111") {
   const now = new Date("2026-09-02T00:00:00.000Z");
@@ -1105,4 +1107,109 @@ test("executePlanTask rejects sub-minute rotation keys (<1 min rounded) and sani
   assert.ok(committedResult);
   const serialized = JSON.stringify(committedResult);
   assert.doesNotMatch(serialized, /nestedInternal|backend_note|cliPath/);
+});
+
+test("executePlanTask validates rotation key BEFORE cache lookup so invalid legacy task with cache hit fails instead of done", async () => {
+  const invalidLegacyTask = claimedTask("45454545-4545-4454-8454-454545454545");
+  invalidLegacyTask.payload.rotation = "auto_0.000001_24";
+  let cacheLookupCalled = 0;
+  let solverCalled = 0;
+  const { calls, dependencies, recordedRuns, finalizations } = executionHarness({
+    getCacheSolverIdentity: async () => ({
+      protocol_version: 1,
+      plan_schema_version: 7,
+      solver_executable_sha256: "c".repeat(64),
+      data_fingerprint: "d".repeat(64),
+      observed_at: "2026-09-02T00:00:00.000Z",
+    }),
+    resolveCache: async () => {
+      cacheLookupCalled += 1;
+      return {
+        kind: "hit",
+        keyHmac: "would-hit-key",
+        cacheVersion: "v1",
+        result: { diagnosticId: "should-not-hit", durationMs: 1 },
+        lookupDurationMs: 1,
+      };
+    },
+    runPlan: async () => {
+      solverCalled += 1;
+      throw new Error("should not run solver");
+    },
+  });
+
+  assert.equal(await executePlanTask(invalidLegacyTask, 0, dependencies), null);
+  assert.equal(cacheLookupCalled, 0);
+  assert.equal(solverCalled, 0);
+  assert.equal(calls.includes("start:cache"), false);
+  assert.equal(calls.includes("task:done"), false);
+  assert.ok(calls.includes("task:failed"));
+  assert.equal(finalizations[0]?.outcome?.status, "failed");
+  assert.equal(recordedRuns[0]?.errorCode, "AIC-PLAN-3001");
+});
+
+test("executePlanTask hashes the exact final DTO for an 80-char layoutTemplate", async () => {
+  const longLayoutTask = claimedTask("56565656-5656-4565-8565-565656565656");
+  longLayoutTask.payload.layoutTemplate = "L".repeat(80);
+  longLayoutTask.payload.operboxContentHmac = "e".repeat(64);
+  longLayoutTask.payload.operboxHmacKeyVersion = "v1";
+  const { dependencies, finalizations, recordedRuns } = executionHarness({
+    normalizePersisted: normalizePersistedPlanData,
+    publicResultSha256: publicPlanSha256,
+    toPublicPlanData,
+    sanitizePublicPlanOutput,
+    runPlan: async (_input, options) => ({
+      success: true,
+      runId: options.runId,
+      durationMs: 15,
+      solverDurationMs: 10,
+      profileJson: {
+        schema_version: 4,
+        rotation_profile: "abc_12_6_6",
+        layout_label: "L".repeat(80),
+        operbox_label: "fixture",
+        baseline_label: "产品推荐基准",
+        summary: { owned: 1, tier_up_owned: 1, trade_pool_ready: 1 },
+        domains: [],
+        rotation: {},
+        baseline_rotation: {},
+        actions: [],
+        flags: [],
+        narration_hints: [],
+      },
+      maaJson: {
+        title: "ignored",
+        plans: [{ name: "B1", rooms: { control: [{ operators: ["阿米娅"] }] } }],
+      },
+      rotationJson: {
+        profile: "abc_12_6_6",
+        shifts: [{
+          index: 0,
+          duration_hours: 12,
+          active_teams: ["alpha"],
+          resting_team: "beta",
+          scores: { trade_score: 1, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] },
+          weighted_trade: 0.5,
+          weighted_manu: 0,
+          weighted_power: 0,
+        }],
+        daily: { trade: 1, manufacture: 0, power: 0 },
+      },
+      solver: {
+        protocol_version: 1,
+        plan_schema_version: 7,
+        solver_executable_sha256: "c".repeat(64),
+        data_fingerprint: "d".repeat(64),
+        observed_at: "2026-09-02T00:00:00.000Z",
+      },
+    }),
+  });
+
+  await executePlanTask(longLayoutTask, 0, dependencies);
+  const storedOutcomeResult = finalizations[0]?.outcome?.result;
+  assert.ok(storedOutcomeResult);
+  assert.equal(storedOutcomeResult.maa.title.length, 80);
+  const persisted = normalizePersistedPlanData(storedOutcomeResult, longLayoutTask.payload.rotation);
+  assert.ok(persisted);
+  assert.equal(recordedRuns[0]?.publicResultSha256, publicPlanSha256(persisted));
 });

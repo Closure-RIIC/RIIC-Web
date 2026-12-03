@@ -238,3 +238,99 @@ test("auto_rotation 16/8 keeps profile='auto' even when upstream reports generic
   assert.equal(rotation.rotation_mode, "auto_rotation");
   assert.equal((rotation.auto_rotation as Record<string, unknown> | null)?.internal_debug, undefined);
 });
+
+test("normalizeRotationResult preserves HTTP manufacture/power/zero room efficiencies via layout and keeps PickOne/ControlCandidateRequirement candidates only", () => {
+  const rotation = normalizeRotationResult({
+    source: {
+      profile: "auto",
+      rotation_mode: "auto_rotation",
+      auto_rotation: {
+        mode: "auto_rotation",
+        timing: { shift_hours: [24, 24] },
+        candidates: ["/secret/global"],
+        assignment_plans: [{
+          mode: "peak",
+          candidates: ["/secret/plan"],
+          activated: [{
+            system_id: "control_pick",
+            priority: 100,
+            tier: "core",
+            slots: [
+              { kind: "fixed", operator: "阿米娅", elite: 2, facility: "control_center", room_id: "control_1", candidates: ["/secret/fixed"] },
+              { kind: "pick_one", candidates: ["迷迭香", "清流"], elite: 2, facility: "control_center", room_id: "control_1" },
+            ],
+          }],
+          control_candidate_requirements: [
+            { candidates: ["令", "夕"], min_count: 1, backend_note: "keep-only-candidates-and-min-count" },
+          ],
+        }],
+      },
+      shifts: [{
+        index: 0,
+        duration_hours: 24,
+        efficiencies: {
+          trade_efficiency: 0,
+          manufacture_efficiency: 1.8,
+          power_efficiency: 1.35,
+          room_lines: [
+            {
+              room_id: "trade_empty",
+              trade_efficiency: 0,
+              manufacture_efficiency: 0,
+              power_efficiency: 0,
+              total_efficiency: 0,
+              order_multiplier: 1,
+            },
+            {
+              room_id: "manu_1",
+              trade_efficiency: 0,
+              manufacture_efficiency: 1.8,
+              manufacture_skill_efficiency: 0.72,
+              power_efficiency: 0,
+              total_efficiency: 1.8,
+              order_multiplier: 1,
+            },
+            {
+              room_id: "power_1",
+              trade_efficiency: 0,
+              manufacture_efficiency: 0,
+              power_efficiency: 1.35,
+              power_skill_efficiency: 0.3,
+              total_efficiency: 1.35,
+              order_multiplier: 1,
+            },
+          ],
+        },
+      }],
+      daily: { trade: 0, manufacture: 1.8, power: 1.35 },
+    },
+    layout: {
+      template: "243",
+      drone_cap: 135,
+      scenario: {},
+      rooms: [
+        { id: "trade_empty", kind: "trade_post", level: 3 },
+        { id: "manu_1", kind: "factory", level: 3 },
+        { id: "power_1", kind: "power_plant", level: 3 },
+      ],
+    },
+    fallbackProfile: "auto",
+    fallbackDurations: [24, 24],
+  });
+
+  const lines = rotation.shifts[0]?.scores.room_lines ?? [];
+  assert.equal(lines[0]?.final_efficiency, 0);
+  assert.equal(lines[1]?.final_efficiency, 1.8);
+  assert.equal(lines[1]?.manu_score, 180);
+  assert.equal(lines[2]?.final_efficiency, 1.35);
+  assert.equal(lines[2]?.power_score, 135);
+
+  const auto = rotation.auto_rotation as unknown as Record<string, unknown>;
+  assert.equal("candidates" in auto, false);
+  const plan = (auto.assignment_plans as Array<Record<string, unknown>>)[0]!;
+  assert.equal("candidates" in plan, false);
+  const slots = ((plan.activated as Array<Record<string, unknown>>)[0]!.slots as Array<Record<string, unknown>>);
+  assert.equal("candidates" in slots[0]!, false);
+  assert.deepEqual(slots[1]!.candidates, ["迷迭香", "清流"]);
+  assert.deepEqual(plan.control_candidate_requirements, [{ candidates: ["令", "夕"], min_count: 1, backend_note: "keep-only-candidates-and-min-count" }]);
+});

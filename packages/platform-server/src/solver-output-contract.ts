@@ -156,11 +156,17 @@ export function assertCompleteSolverOutput(payload: {
       throw new Error("Solver returned an incomplete or mismatched rotation.");
     }
   }
+  if (rotation.auto_rotation !== undefined && rotation.auto_rotation !== null && !record(rotation.auto_rotation)) {
+    throw new Error("Solver returned an incomplete or mismatched rotation.");
+  }
   if (
     record(rotation.auto_rotation)
-    && Array.isArray(rotation.auto_rotation.rooms)
-    && !rotation.auto_rotation.rooms.every((room) =>
-      record(room) && typeof room.room_id === "string" && isValidFacilityKind(room.facility),
+    && rotation.auto_rotation.rooms !== undefined
+    && (
+      !Array.isArray(rotation.auto_rotation.rooms)
+      || !rotation.auto_rotation.rooms.every((room) =>
+        record(room) && typeof room.room_id === "string" && isValidFacilityKind(room.facility),
+      )
     )
   ) {
     throw new Error("Solver returned an incomplete or mismatched rotation.");

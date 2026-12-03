@@ -30,6 +30,7 @@ import {
   planCache,
   planCacheReference,
   planRun,
+  planTask,
   policyConsent,
   savedPlan,
   userWorkspace,
@@ -51,6 +52,7 @@ import {
   type ValidatedWorkspace,
 } from "./workspace-payload";
 import { publicPlanSha256 } from "./plan-result-binding";
+import { sanitizePublicPlanOutput } from "./public-plan";
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -244,8 +246,44 @@ async function storeSavedPlan(
     return invalidSavedPlanBinding("找不到与该结果绑定的求解记录，请重新求解后再同步。");
   }
   const normalized = normalizePersistedPlanData(result, calculationContext.rotationProfile);
-  if (!normalized || publicPlanSha256(normalized) !== binding.publicResultSha256) {
+  if (!normalized) {
     return invalidSavedPlanBinding("排班结果校验失败，请重新求解后再同步。");
+  }
+  if (publicPlanSha256(normalized) !== binding.publicResultSha256) {
+    // 升级前已完成的任务在 GET /api/tasks/[id] 时会经新版白名单脱敏（剥离历史多余字段或统一标题），
+    // 仅当服务端已持久化且可核验匹配 plan_run.publicResultSha256 的旧任务结果重新脱敏后
+    // 与客户端提交结果完全一致时，才放行首次云保存，绝不放宽对客户端任意输入的校验。
+    const [legacyTask] = await db.select({
+      result: planTask.result,
+    }).from(planTask).where(and(
+      eq(planTask.userId, userId),
+      eq(planTask.status, "done"),
+      sql`${planTask.result}->>'diagnosticId' = ${candidate.diagnosticId}`,
+    )).orderBy(desc(planTask.finishedAt)).limit(1);
+    const serverLegacyResult = legacyTask?.result;
+    const serverLegacyPersisted = serverLegacyResult
+      ? normalizePersistedPlanData(serverLegacyResult, calculationContext.rotationProfile)
+      : null;
+    const legacyMatchesBinding = Boolean(
+      serverLegacyResult
+      && (
+        (serverLegacyPersisted !== null && publicPlanSha256(serverLegacyPersisted) === binding.publicResultSha256)
+        || publicPlanSha256(serverLegacyResult as PublicPlanData) === binding.publicResultSha256
+      ),
+    );
+    const serverReprojected = serverLegacyResult
+      ? sanitizePublicPlanOutput(serverLegacyResult, { rotationKey: calculationContext.rotationProfile })
+      : null;
+    const serverReprojectedPersisted = serverReprojected
+      ? normalizePersistedPlanData(serverReprojected, calculationContext.rotationProfile)
+      : null;
+    const clientMatchesReprojected = Boolean(
+      serverReprojectedPersisted
+      && publicPlanSha256(normalized) === publicPlanSha256(serverReprojectedPersisted),
+    );
+    if (!legacyMatchesBinding || !clientMatchesReprojected) {
+      return invalidSavedPlanBinding("排班结果校验失败，请重新求解后再同步。");
+    }
   }
   const activeBinding = activeOperboxBinding(
     userId,

@@ -1,6 +1,6 @@
 import { localize as localizeEfficiency } from "./i18n/helpers/efficiency.ts";
 import type { AppLocale } from "./i18n/config.ts";
-import type { RoomEfficiency, RotationRoomLine, UserProfileComboSnapshot, UserProfileSummary } from "./types";
+import type { RoomEfficiency, RoomKind, RotationRoomLine, UserProfileComboSnapshot, UserProfileSummary } from "./types";
 
 export interface EfficiencyDetail {
   label: string;
@@ -32,7 +32,21 @@ function finiteNumber(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) ? value : undefined;
 }
 
-export function normalizeServeRoomEfficiency(line: Record<string, unknown>): RotationRoomLine {
+type NormalizedEfficiencyFacility = "trade_post" | "factory" | "power_plant" | "recycle" | "other";
+
+function normalizeEfficiencyFacility(value: unknown): NormalizedEfficiencyFacility | undefined {
+  if (typeof value !== "string") return undefined;
+  if (value === "trade_post" || value === "trading") return "trade_post";
+  if (value === "factory" || value === "manufacture") return "factory";
+  if (value === "power_plant" || value === "power") return "power_plant";
+  if (value === "recycle") return "recycle";
+  return "other";
+}
+
+export function normalizeServeRoomEfficiency(
+  line: Record<string, unknown>,
+  facility?: RoomKind | string,
+): RotationRoomLine {
   const explicitFinal = finiteNumber(line.final_efficiency);
   const trade = finiteNumber(line.trade_efficiency);
   const tradeSkill = finiteNumber(line.trade_skill_efficiency);
@@ -43,13 +57,34 @@ export function normalizeServeRoomEfficiency(line: Record<string, unknown>): Rot
   const power = finiteNumber(line.power_efficiency);
   const powerSkill = finiteNumber(line.power_skill_efficiency);
   const powerDisplay = finiteNumber(line.power_display_efficiency);
-  const final = explicitFinal ?? trade ?? manufacture ?? power;
   const totalEfficiency = finiteNumber(line.total_efficiency);
   const orderMultiplier = finiteNumber(line.order_multiplier);
   const baseEfficiency = finiteNumber(line.base_efficiency);
   const equivalentEfficiency = finiteNumber(line.equivalent_efficiency);
   const globalEfficiency = finiteNumber(line.global_efficiency);
   const tradeEquivalent = finiteNumber(line.trade_equivalent_efficiency);
+
+  const resolvedFacility = normalizeEfficiencyFacility(facility ?? line.facility);
+  let final: number | undefined;
+  if (resolvedFacility === "trade_post") {
+    final = explicitFinal ?? trade;
+  } else if (resolvedFacility === "factory") {
+    final = explicitFinal ?? manufacture;
+  } else if (resolvedFacility === "power_plant") {
+    final = explicitFinal ?? power;
+  } else if (resolvedFacility === "recycle") {
+    final = explicitFinal ?? totalEfficiency;
+  } else if (resolvedFacility === "other") {
+    final = explicitFinal;
+  } else {
+    const candidates = [trade, manufacture, power].filter((value): value is number => value !== undefined);
+    final = explicitFinal
+      ?? (candidates.length === 1 ? candidates[0] : candidates.find((value) => value !== 0) ?? candidates[0]);
+  }
+
+  const includeTrade = resolvedFacility === undefined || resolvedFacility === "trade_post";
+  const includeManufacture = resolvedFacility === undefined || resolvedFacility === "factory";
+  const includePower = resolvedFacility === undefined || resolvedFacility === "power_plant";
 
   return {
     room_id: typeof line.room_id === "string" ? line.room_id : "",
@@ -59,16 +94,16 @@ export function normalizeServeRoomEfficiency(line: Record<string, unknown>): Rot
     ...(baseEfficiency !== undefined ? { base_efficiency: baseEfficiency } : {}),
     ...(equivalentEfficiency !== undefined ? { equivalent_efficiency: equivalentEfficiency } : {}),
     ...(globalEfficiency !== undefined ? { global_efficiency: globalEfficiency } : {}),
-    ...(tradeEquivalent !== undefined ? { trade_equivalent_efficiency: tradeEquivalent } : {}),
-    ...(trade !== undefined ? { trade_score: trade } : {}),
-    ...(tradeSkill !== undefined ? { trade_skill_pct: tradeSkill * 100 } : {}),
-    ...(tradeDisplay !== undefined ? { trade_display_pct: tradeDisplay * 100 } : {}),
-    ...(manufacture !== undefined ? { manu_score: manufacture * 100 } : {}),
-    ...(manufactureSkill !== undefined ? { manu_prod_skill: manufactureSkill * 100 } : {}),
-    ...(manufactureDisplay !== undefined ? { manu_display_pct: manufactureDisplay * 100 } : {}),
-    ...(power !== undefined ? { power_score: power * 100 } : {}),
-    ...(powerSkill !== undefined ? { power_skill_pct: powerSkill * 100 } : {}),
-    ...(powerDisplay !== undefined ? { power_display_pct: powerDisplay * 100 } : {}),
+    ...(includeTrade && tradeEquivalent !== undefined ? { trade_equivalent_efficiency: tradeEquivalent } : {}),
+    ...(includeTrade && trade !== undefined ? { trade_score: trade } : {}),
+    ...(includeTrade && tradeSkill !== undefined ? { trade_skill_pct: tradeSkill * 100 } : {}),
+    ...(includeTrade && tradeDisplay !== undefined ? { trade_display_pct: tradeDisplay * 100 } : {}),
+    ...(includeManufacture && manufacture !== undefined ? { manu_score: manufacture * 100 } : {}),
+    ...(includeManufacture && manufactureSkill !== undefined ? { manu_prod_skill: manufactureSkill * 100 } : {}),
+    ...(includeManufacture && manufactureDisplay !== undefined ? { manu_display_pct: manufactureDisplay * 100 } : {}),
+    ...(includePower && power !== undefined ? { power_score: power * 100 } : {}),
+    ...(includePower && powerSkill !== undefined ? { power_skill_pct: powerSkill * 100 } : {}),
+    ...(includePower && powerDisplay !== undefined ? { power_display_pct: powerDisplay * 100 } : {}),
   };
 }
 

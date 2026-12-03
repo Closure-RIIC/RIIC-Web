@@ -3,6 +3,7 @@ import { normalizeServeRoomEfficiency } from "./efficiency.ts";
 import { stripInternalFields } from "./internal-field-safety.ts";
 import { isRotationProfile, rotationOption } from "./rotation-settings.ts";
 import type {
+  BaseBlueprint,
   RoomEfficiency,
   RotationJson,
   RotationProfile,
@@ -78,7 +79,7 @@ function normalizedDroneProduction(value: unknown): RotationJson["daily"]["drone
   return { lmd, pure_gold: pureGold, battle_records: battleRecords };
 }
 
-function normalizedRoomLine(value: unknown): RotationRoomLine {
+function normalizedRoomLine(value: unknown, facility?: string): RotationRoomLine {
   if (!isObject(value)) return { room_id: "" };
 
   const usesWorkerFields = [
@@ -100,7 +101,7 @@ function normalizedRoomLine(value: unknown): RotationRoomLine {
     "power_display_efficiency",
   ].some((field) => field in value);
   if (usesWorkerFields) {
-    const normalized = normalizeServeRoomEfficiency(value) as unknown as Record<string, unknown>;
+    const normalized = normalizeServeRoomEfficiency(value, facility) as unknown as Record<string, unknown>;
     // 幂等：行可能已被归一化过一次（worker 字段已转成 score/pct 旧字段），
     // 二次归一化时把这些旧字段原样保留，避免把 power_skill_pct / trade_skill_pct /
     // manu_prod_skill / power_score 等吞掉。
@@ -135,7 +136,12 @@ function normalizedRoomLine(value: unknown): RotationRoomLine {
   return line;
 }
 
-function normalizedShift(value: unknown, fallbackIndex: number, fallbackDuration: number): RotationShift {
+function normalizedShift(
+  value: unknown,
+  fallbackIndex: number,
+  fallbackDuration: number,
+  facilityByRoomId?: ReadonlyMap<string, string>,
+): RotationShift {
   const shift = isObject(value) ? value : {};
   const efficiencies = isObject(shift.efficiencies) ? shift.efficiencies : {};
   const scores = isObject(shift.scores) ? shift.scores : {};
@@ -161,7 +167,10 @@ function normalizedShift(value: unknown, fallbackIndex: number, fallbackDuration
         ?? (finiteNumber(efficiencies.manufacture_efficiency) ?? 0) * 100,
       power_charge_sum: finiteNumber(scores.power_charge_sum)
         ?? (finiteNumber(efficiencies.power_efficiency) ?? 0) * 100,
-      room_lines: roomLines.map(normalizedRoomLine),
+      room_lines: roomLines.map((line) => {
+        const roomId = isObject(line) && typeof line.room_id === "string" ? line.room_id : "";
+        return normalizedRoomLine(line, roomId ? facilityByRoomId?.get(roomId) : undefined);
+      }),
     },
     weighted_trade: finiteNumber(shift.weighted_trade) ?? 0,
     weighted_manu: finiteNumber(shift.weighted_manu) ?? finiteNumber(shift.weighted_manufacture) ?? 0,
@@ -173,6 +182,60 @@ function profileRotation(profile: unknown): JsonRecord {
   return isObject(profile) && isObject(profile.rotation) ? profile.rotation : {};
 }
 
+function validCandidateList(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((candidate) => typeof candidate === "string");
+}
+
+function restoreAutoAssignmentPlanCandidates(
+  sourcePlans: unknown,
+  sanitizedPlans: unknown,
+): void {
+  if (!Array.isArray(sourcePlans) || !Array.isArray(sanitizedPlans)) return;
+  for (let planIndex = 0; planIndex < sourcePlans.length; planIndex += 1) {
+    const sourcePlan = sourcePlans[planIndex];
+    const sanitizedPlan = sanitizedPlans[planIndex];
+    if (!isObject(sourcePlan) || !isObject(sanitizedPlan)) continue;
+
+    if (Array.isArray(sourcePlan.activated) && Array.isArray(sanitizedPlan.activated)) {
+      for (let actIndex = 0; actIndex < sourcePlan.activated.length; actIndex += 1) {
+        const sourceAct = sourcePlan.activated[actIndex];
+        const sanitizedAct = sanitizedPlan.activated[actIndex];
+        if (!isObject(sourceAct) || !isObject(sanitizedAct)) continue;
+        if (!Array.isArray(sourceAct.slots) || !Array.isArray(sanitizedAct.slots)) continue;
+        for (let slotIndex = 0; slotIndex < sourceAct.slots.length; slotIndex += 1) {
+          const sourceSlot = sourceAct.slots[slotIndex];
+          const sanitizedSlot = sanitizedAct.slots[slotIndex];
+          if (
+            isObject(sourceSlot)
+            && isObject(sanitizedSlot)
+            && sourceSlot.kind === "pick_one"
+            && validCandidateList(sourceSlot.candidates)
+          ) {
+            sanitizedSlot.candidates = [...sourceSlot.candidates];
+          }
+        }
+      }
+    }
+
+    if (
+      Array.isArray(sourcePlan.control_candidate_requirements)
+      && Array.isArray(sanitizedPlan.control_candidate_requirements)
+    ) {
+      for (let reqIndex = 0; reqIndex < sourcePlan.control_candidate_requirements.length; reqIndex += 1) {
+        const sourceReq = sourcePlan.control_candidate_requirements[reqIndex];
+        const sanitizedReq = sanitizedPlan.control_candidate_requirements[reqIndex];
+        if (
+          isObject(sourceReq)
+          && isObject(sanitizedReq)
+          && validCandidateList(sourceReq.candidates)
+        ) {
+          sanitizedReq.candidates = [...sourceReq.candidates];
+        }
+      }
+    }
+  }
+}
+
 function normalizedAutoRotation(
   value: unknown,
   fallbackDurations?: number[],
@@ -181,6 +244,7 @@ function normalizedAutoRotation(
   if (!isObject(value)) return undefined;
   if (typeof value.mode !== "string") return undefined;
   const sanitized = stripInternalFields(structuredClone(value));
+  restoreAutoAssignmentPlanCandidates(value.assignment_plans, sanitized.assignment_plans);
   const timingObj = isObject(sanitized.timing) ? sanitized.timing : null;
   const rawShiftHours = timingObj && Array.isArray(timingObj.shift_hours) ? timingObj.shift_hours : null;
   const validFallbackDurations = Array.isArray(fallbackDurations)
@@ -242,12 +306,14 @@ export function normalizeRotationResult({
   source,
   shifts,
   profile,
+  layout,
   fallbackProfile,
   fallbackDurations: explicitFallbackDurations,
 }: {
   source: unknown;
   shifts?: unknown[];
   profile?: unknown;
+  layout?: BaseBlueprint;
   fallbackProfile: RotationProfile;
   fallbackDurations?: number[];
 }): RotationJson {
@@ -255,6 +321,19 @@ export function normalizeRotationResult({
   const daily = isObject(rotation.daily) ? rotation.daily : {};
   const profileDaily = profileRotation(profile);
   const autoRotation = normalizedAutoRotation(rotation.auto_rotation, explicitFallbackDurations);
+  const facilityByRoomId = new Map<string, string>();
+  if (autoRotation) {
+    for (const room of autoRotation.rooms) {
+      facilityByRoomId.set(room.room_id, room.facility);
+    }
+  }
+  if (layout && Array.isArray(layout.rooms)) {
+    for (const room of layout.rooms) {
+      if (typeof room.id === "string" && typeof room.kind === "string") {
+        facilityByRoomId.set(room.id, room.kind);
+      }
+    }
+  }
   const rotationMode = normalizedRotationMode(rotation.rotation_mode, autoRotation);
   const rawProfile = isRotationProfile(rotation.profile)
     ? rotation.profile
@@ -298,7 +377,8 @@ export function normalizeRotationResult({
     shifts: rawShifts.map((shift, index) => normalizedShift(
       shift,
       index,
-      fallbackDurations[index] ?? (index === 0 ? 12 : 6)
+      fallbackDurations[index] ?? (index === 0 ? 12 : 6),
+      facilityByRoomId,
     )),
     daily: {
       trade: nullableNumber(
