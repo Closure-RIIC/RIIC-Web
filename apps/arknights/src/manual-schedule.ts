@@ -346,9 +346,11 @@ export function toggleDormOperatorLock(
         continue;
       }
       if (parsed.shiftIndex === null) {
-        // 全局锁拆成其余班次的显式锁，避免误解锁其他班次。
+        // 全局锁拆成其余班次的显式锁，避免误解锁其他班次或含缺失/占位宿舍的未知归属班次。
         for (let idx = 0; idx < draft.shifts.length; idx++) {
-          if (idx !== shiftIndex && dormOperatorsInShift(draft.shifts[idx]!, layout).has(operator)) {
+          if (idx === shiftIndex) continue;
+          const otherShift = draft.shifts[idx]!;
+          if (dormOperatorsInShift(otherShift, layout).has(operator) || shiftHasMissingDormRoom(otherShift, layout)) {
             nextLocks.push(formatDormLock(idx, operator));
           }
         }
@@ -2098,8 +2100,6 @@ export function manualScheduleToMaa(
             importedRecycleOperators: !shift.emptyRecycle ? importedRecycleByShift[shiftIndex] : undefined,
           })];
         } else if (shift.emptyRecycle) rooms.recycle = [];
-      } else if (shift.emptyRecycle) {
-        rooms.recycle = [];
       }
       const trainingRoom = layout.rooms.find(room => room.kind === "training_room");
       const positions = trainingRoom && shift.rooms[trainingRoom.id]?.operators;
