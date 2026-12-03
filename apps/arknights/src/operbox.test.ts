@@ -140,3 +140,45 @@ test("invalid progression is rejected before plan, task, or cloud HTTP requests"
   await assert.rejects(putCloudWorkspace({ state: { boxSource: "maa" } as never, operbox: payload.operbox, result: null }), { code: "AIC-DATA-8003", retryable: false });
   assert.equal(fetch.mock.callCount(), 0);
 });
+
+test("assertOperbox and readOperboxText preserve valid mainSkillLevel and skills while rejecting coerced non-integer types", async () => {
+  const validOwned = {
+    ...entry,
+    mainSkillLevel: 7,
+    skills: [
+      { index: 1, specializeLevel: 0 },
+      { index: 2, specializeLevel: 1 },
+      { index: 3, specializeLevel: 3 },
+    ],
+  };
+  const validUnowned = {
+    ...entry,
+    id: "char_test_unowned",
+    name: "未持有测试干员",
+    own: false,
+    elite: -1,
+    level: 0,
+    potential: 0,
+    mainSkillLevel: 0,
+    skills: [{ index: 1, specializeLevel: 0 }],
+  };
+  assert.deepEqual(assertOperbox([validOwned, validUnowned]), [validOwned, validUnowned]);
+  assert.deepEqual(await readOperboxText(JSON.stringify([validOwned, validUnowned])), [validOwned, validUnowned]);
+
+  const invalidSkillInputs: Array<Record<string, unknown>> = [
+    { ...entry, mainSkillLevel: true },
+    { ...entry, mainSkillLevel: null },
+    { ...entry, mainSkillLevel: "7" },
+    { ...entry, mainSkillLevel: 6.5 },
+    { ...entry, mainSkillLevel: 0 },
+    { ...entry, skills: [{ index: true, specializeLevel: 0 }] },
+    { ...entry, skills: [{ index: "1", specializeLevel: 0 }] },
+    { ...entry, skills: [{ index: 1, specializeLevel: null }] },
+    { ...entry, skills: [{ index: 1, specializeLevel: false }] },
+    { ...entry, skills: [{ index: 1, specializeLevel: "3" }] },
+  ];
+  for (const invalid of invalidSkillInputs) {
+    assert.throws(() => assertOperbox([invalid]));
+    await assert.rejects(() => readOperboxText(JSON.stringify([invalid])));
+  }
+});

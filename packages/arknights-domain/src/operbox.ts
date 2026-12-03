@@ -72,11 +72,16 @@ export function assertOperbox(value: unknown): OperBoxEntry[] {
     }
     let mainSkillLevel: number | undefined;
     if (row.mainSkillLevel !== undefined) {
-      mainSkillLevel = Number(row.mainSkillLevel);
       const minSkillLevel = owned ? 1 : 0;
-      if (!Number.isInteger(mainSkillLevel) || mainSkillLevel < minSkillLevel || mainSkillLevel > 7) {
+      if (
+        typeof row.mainSkillLevel !== "number"
+        || !Number.isInteger(row.mainSkillLevel)
+        || row.mainSkillLevel < minSkillLevel
+        || row.mainSkillLevel > 7
+      ) {
         throw new Error(`${name} 的 mainSkillLevel 必须是 ${minSkillLevel}–7 的整数。`);
       }
+      mainSkillLevel = row.mainSkillLevel;
     }
     let skills: OperBoxEntry["skills"];
     if (row.skills !== undefined) {
@@ -89,16 +94,25 @@ export function assertOperbox(value: unknown): OperBoxEntry[] {
           throw new Error(`${name} 的技能专精项无效。`);
         }
         const skillRow = item as Record<string, unknown>;
-        const indexValue = Number(skillRow.index);
-        const specializeLevel = Number(skillRow.specializeLevel);
-        if (!Number.isInteger(indexValue) || indexValue < 1 || indexValue > 3 || skillIndices.has(indexValue)) {
+        if (
+          typeof skillRow.index !== "number"
+          || !Number.isInteger(skillRow.index)
+          || skillRow.index < 1
+          || skillRow.index > 3
+          || skillIndices.has(skillRow.index)
+        ) {
           throw new Error(`${name} 的技能序号必须是唯一的 1–3 整数。`);
         }
-        if (!Number.isInteger(specializeLevel) || specializeLevel < 0 || specializeLevel > 3) {
+        if (
+          typeof skillRow.specializeLevel !== "number"
+          || !Number.isInteger(skillRow.specializeLevel)
+          || skillRow.specializeLevel < 0
+          || skillRow.specializeLevel > 3
+        ) {
           throw new Error(`${name} 的技能专精等级必须是 0–3 的整数。`);
         }
-        skillIndices.add(indexValue);
-        return { index: indexValue, specializeLevel };
+        skillIndices.add(skillRow.index);
+        return { index: skillRow.index, specializeLevel: skillRow.specializeLevel };
       });
     }
     seen.add(id);
