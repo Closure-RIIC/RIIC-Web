@@ -39,7 +39,15 @@ export {
 export interface ManualRoomAssignment {
   operators: Array<string | null>;
   /** Preserve MAA choices that a single editable position cannot display. */
-  maaSource?: { primary: (string | null)[]; operators?: MaaRoom["operators"]; useGroups?: boolean; candidates?: string[]; skip?: boolean };
+  maaSource?: {
+    primary: (string | null)[];
+    operators?: MaaRoom["operators"];
+    useGroups?: boolean;
+    candidates?: string[];
+    skip?: boolean;
+    kind?: keyof MaaPlan["rooms"];
+    roomIndex?: number;
+  };
   autofill?: boolean;
   /** Slots explicitly marked as automatic in the editor; MAA exports autofill per room. */
   autofillSlots?: number[];
@@ -935,7 +943,7 @@ export function createManualScheduleDraftFromCalculator(input: {
         operators,
         ...(group === "recycle" || sourceRoom.use_operator_groups || sourceRoom.candidates || sourceRoom.skip || roomOperators.some(op => typeof op === "object" && op !== null)
           ? { maaSource: { primary: operators.slice(), operators: structuredClone(roomOperators), useGroups: sourceRoom.use_operator_groups,
-              candidates: sourceRoom.candidates?.slice(), skip: sourceRoom.skip } } : {}),
+              candidates: sourceRoom.candidates?.slice(), skip: sourceRoom.skip, kind: group, roomIndex } } : {}),
         ...(typeof autofill === "boolean" ? { autofill } : {}),
         ...(autofillSlots.length ? { autofillSlots } : {}),
         ...(importedProduct ? { product: normalizedManualProduct(room, importedProduct, input.layout) } : {}),
@@ -1673,6 +1681,41 @@ export function roomGroupConflictsWithDormLocks(input: {
   return false;
 }
 
+const layoutByGeneratedMaa = new WeakMap<MaaJson, BaseBlueprint>();
+
+export function layoutForGeneratedMaa(maa: MaaJson): BaseBlueprint | undefined {
+  return layoutByGeneratedMaa.get(maa);
+}
+
+function importedRecycleOperatorsByShift(
+  maaImportRaw: string | undefined,
+  shiftCount: number,
+  roomIndex = 0,
+): Array<MaaRoom["operators"] | undefined> {
+  const result: Array<MaaRoom["operators"] | undefined> = Array.from({ length: shiftCount }, () => undefined);
+  if (!maaImportRaw) return result;
+  try {
+    const parsed = JSON.parse(maaImportRaw) as {
+      original?: { plans?: MaaPlan[] };
+      sourceIndexes?: Array<number | null>;
+    };
+    const origPlans = parsed?.original?.plans;
+    const sourceIndexes = parsed?.sourceIndexes;
+    if (!Array.isArray(origPlans) || !Array.isArray(sourceIndexes)) return result;
+    for (let shiftIndex = 0; shiftIndex < shiftCount; shiftIndex += 1) {
+      const si = sourceIndexes[shiftIndex];
+      if (typeof si !== "number" || !Number.isInteger(si) || si < 0 || si >= origPlans.length) continue;
+      const origRecycle = origPlans[si]?.rooms?.recycle?.[roomIndex];
+      if (origRecycle && origRecycle.use_operator_groups !== true && Array.isArray(origRecycle.operators)) {
+        result[shiftIndex] = origRecycle.operators;
+      }
+    }
+  } catch {
+    // Ignore malformed maaImport metadata here; downloadManualMaa validates it separately.
+  }
+  return result;
+}
+
 function maaRoom(
   room: EditableRoom,
   assignment: ManualRoomAssignment | undefined,
@@ -1680,6 +1723,7 @@ function maaRoom(
     planGroups?: MaaPlan["groups"];
     lockedInThisDorm?: ReadonlySet<string>;
     allDormLockedInShift?: ReadonlySet<string>;
+    importedRecycleOperators?: MaaRoom["operators"];
   },
 ): MaaRoom {
   const capacity = manualRoomCapacity(room);
@@ -1775,13 +1819,22 @@ function maaRoom(
   const effectiveAutofill = hasLockedInDorm && freeBeds === 0 ? false : baseAutofill;
   const finalAutofillSlots = hasLockedInDorm && freeBeds === 0 ? [] : remappedAutofillSlots;
   const compactOperators = boundedOccupied.map(([, name]) => name);
+  const importedRecycleMatches = Boolean(
+    !keepSelection
+    && room.kind === "recycle"
+    && boundedOccupied.length > 0
+    && options?.importedRecycleOperators
+    && sameAssignedSlots(options.importedRecycleOperators.map(maaOperatorSlotName), rawSlots.slice(0, capacity)),
+  );
 
   return {
     operators: keepSelection
       ? structuredClone(source!.operators!)
-      : room.kind === "recycle"
-        ? compactOperators
-        : positionalOperators,
+      : importedRecycleMatches
+        ? structuredClone(options!.importedRecycleOperators!)
+        : room.kind === "recycle"
+          ? compactOperators
+          : positionalOperators,
     ...(keepSelection && source?.useGroups ? { use_operator_groups: true } : {}),
     ...(source?.candidates?.length ? { candidates: source.candidates.slice() } : {}),
     sort: true,
@@ -1800,7 +1853,8 @@ export function manualScheduleToMaa(
   const ranges = manualShiftTimeRanges(draft.startTime, draft.shifts.map((shift) => shift.durationHours));
   const cycleMinutes = ranges.reduce((sum, range) => sum + range.durationMinutes, 0);
   const useDailyPeriods = draft.scheduleMode === "period" && cycleMinutes === MINUTES_PER_DAY;
-  return {
+  const importedRecycleByShift = importedRecycleOperatorsByShift(draft.maaImport, draft.shifts.length);
+  const generated: MaaJson = {
     title: `手动排班 · ${layout.template}`,
     description: "由可露希尔基建终端手动排班生成",
     planTimes: `${draft.shifts.length}班`,
@@ -1841,6 +1895,7 @@ export function manualScheduleToMaa(
           rooms.recycle = [maaRoom(recyclingRoom, recycling, {
             planGroups: shift.maaGroups,
             allDormLockedInShift,
+            importedRecycleOperators: !shift.emptyRecycle ? importedRecycleByShift[shiftIndex] : undefined,
           })];
         } else if (shift.emptyRecycle) rooms.recycle = [];
       } else if (shift.emptyRecycle) {
@@ -1882,6 +1937,8 @@ export function manualScheduleToMaa(
       };
     }),
   };
+  layoutByGeneratedMaa.set(generated, layout);
+  return generated;
 }
 
 export function buildManualEditorRows(input: {

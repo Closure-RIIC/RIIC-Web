@@ -2,6 +2,7 @@ import type { BaseBlueprint, MaaJson, MaaPlan, MaaRoom, RoomKind } from "@riic/a
 import { prepareMaaForExport, sanitizeMaaJson } from "@riic/arknights-domain/maa-safety";
 import {
   isDormOperatorLocked,
+  layoutForGeneratedMaa,
   MAA_GROUP_BY_ROOM_KIND,
   maaOperatorSlotName,
   manualRoomCapacity,
@@ -10,6 +11,7 @@ import {
   roomGroupConflictsWithAutofillSlots,
   roomGroupConflictsWithDormLocks,
   sameAssignedSlots,
+  type ManualRoomAssignment,
   type ManualScheduleDraft,
 } from "./manual-schedule.ts";
 import { manualEditableRooms, RECYCLING_ROOM_ID } from "./recycling-room.ts";
@@ -257,6 +259,24 @@ function layoutRoomsByMaaGroup(layout?: BaseBlueprint) {
   return byGroup;
 }
 
+function inferRoomKindFromShiftEntry(
+  roomId: string,
+  assignment?: ManualRoomAssignment,
+): keyof MaaPlan["rooms"] | undefined {
+  if (assignment?.maaSource?.kind) return assignment.maaSource.kind;
+  if (roomId === "control") return "control";
+  if (/^trade_\d+$/.test(roomId)) return "trading";
+  if (/^manu_\d+$/.test(roomId)) return "manufacture";
+  if (/^power_\d+$/.test(roomId)) return "power";
+  if (/^dorm_\d+$/.test(roomId)) return "dormitory";
+  if (roomId === "meeting" || /^meeting_\d+$/.test(roomId)) return "meeting";
+  if (roomId === "office" || roomId === "hire" || /^office_\d+$/.test(roomId)) return "hire";
+  if (roomId === "workshop" || /^workshop_\d+$/.test(roomId)) return "processing";
+  if (roomId === RECYCLING_ROOM_ID) return "recycle";
+  if (roomId === "training_room") return "training";
+  return undefined;
+}
+
 function lockedDormOperatorsForShift(
   draft: ManualScheduleDraft,
   shiftIndex: number,
@@ -285,10 +305,18 @@ function lockedDormOperatorsForShift(
   }
   (currentPlan?.rooms.dormitory ?? []).forEach((room, idx) => {
     const set = new Set<string>();
-    const fallbackOperators = room.use_operator_groups && shift
-      ? findShiftAssignmentWithoutLayout(shift, "dormitory", idx, room.operators, new Set())?.operators
+    const verifiedAssignment = shift
+      ? findShiftAssignmentWithoutLayout(
+          draft,
+          shift,
+          "dormitory",
+          idx,
+          room.use_operator_groups ? room.operators : undefined,
+          currentPlan,
+          new Set(),
+        )
       : undefined;
-    const entries = fallbackOperators ?? (room.use_operator_groups ? [] : (room.operators ?? []));
+    const entries = verifiedAssignment?.operators ?? (room.use_operator_groups ? [] : (room.operators ?? []));
     for (const entry of entries) {
       const name = typeof entry === "string" ? entry.trim() : (entry?.name ?? "").trim();
       if (name && isDormOperatorLocked(draft, shiftIndex, name, 0)) {
@@ -298,6 +326,19 @@ function lockedDormOperatorsForShift(
     }
     lockedByDormIndex[idx] = set;
   });
+  if (shift) {
+    for (const [roomId, assignment] of Object.entries(shift.rooms)) {
+      const inferredKind = inferRoomKindFromShiftEntry(roomId, assignment);
+      if (inferredKind !== undefined && inferredKind !== "dormitory") continue;
+      for (const op of assignment.operators) {
+        if (typeof op !== "string") continue;
+        const trimmed = op.trim();
+        if (trimmed && isDormOperatorLocked(draft, shiftIndex, trimmed, 0)) {
+          allDormLocked.add(trimmed);
+        }
+      }
+    }
+  }
   return { lockedByDormIndex, allDormLocked };
 }
 
@@ -316,56 +357,111 @@ function concreteOperatorsFromAssignment(
   return ops;
 }
 
-function standardRoomIdsForKind(kind: keyof MaaPlan["rooms"], roomIndex: number): string[] {
-  switch (kind) {
-    case "control":
-      return roomIndex === 0 ? ["control"] : [];
-    case "trading":
-      return [`trade_${roomIndex + 1}`];
-    case "manufacture":
-      return [`manu_${roomIndex + 1}`];
-    case "power":
-      return [`power_${roomIndex + 1}`];
-    case "dormitory":
-      return [`dorm_${roomIndex + 1}`];
-    case "meeting":
-      return roomIndex === 0 ? ["meeting_1", "meeting"] : [`meeting_${roomIndex + 1}`];
-    case "hire":
-      return roomIndex === 0 ? ["office_1", "office", "hire"] : [`office_${roomIndex + 1}`];
-    case "processing":
-      return roomIndex === 0 ? ["workshop_1", "workshop"] : [`workshop_${roomIndex + 1}`];
-    case "recycle":
-      return roomIndex === 0 ? [RECYCLING_ROOM_ID] : [];
-    default:
-      return [];
-  }
-}
-
 function findShiftAssignmentWithoutLayout(
+  draft: ManualScheduleDraft,
   shift: ManualScheduleDraft["shifts"][number],
   kind: keyof MaaPlan["rooms"],
   roomIndex: number,
-  groupOperators: MaaRoom["operators"],
+  groupOperators: MaaRoom["operators"] | undefined,
+  currentPlan: MaaPlan | undefined,
   lockedInThisDorm: ReadonlySet<string>,
 ) {
-  for (const candidateId of standardRoomIdsForKind(kind, roomIndex)) {
-    const candidate = shift.rooms[candidateId];
-    if (!candidate) continue;
-    if (!candidate.maaSource?.operators || same(candidate.maaSource.operators, groupOperators)) {
+  const entries = Object.entries(shift.rooms);
+
+  // 1. Exact source identity recorded at import time.
+  const exactMatches = entries.filter(([, entry]) => (
+    entry.maaSource?.kind === kind && entry.maaSource?.roomIndex === roomIndex
+  ));
+  if (exactMatches.length === 1) {
+    const candidate = exactMatches[0]![1];
+    if (!groupOperators || !candidate.maaSource?.operators || same(candidate.maaSource.operators, groupOperators)) {
       return candidate;
     }
+    return undefined;
   }
-  const groupMatches = Object.values(shift.rooms).filter((entry) => {
-    if (!entry.maaSource?.useGroups || !same(entry.maaSource.operators, groupOperators)) return false;
-    if (kind === "dormitory" && lockedInThisDorm.size > 0) {
-      const assigned = new Set(entry.operators.filter((name): name is string => typeof name === "string" && name.trim().length > 0));
-      for (const locked of lockedInThisDorm) {
-        if (!assigned.has(locked)) return false;
-      }
+
+  const hasUnknownRoomId = entries.some(([id, entry]) => inferRoomKindFromShiftEntry(id, entry) === undefined);
+  const anyShiftHasUnknown = draft.shifts.some((candidateShift) => (
+    Object.entries(candidateShift.rooms).some(([id, entry]) => inferRoomKindFromShiftEntry(id, entry) === undefined)
+  ));
+  const kindEntries = entries.filter(([id, entry]) => inferRoomKindFromShiftEntry(id, entry) === kind);
+  const planRoomCount = currentPlan?.rooms[kind]?.length ?? 0;
+  const maxShiftKindCount = Math.max(
+    0,
+    ...draft.shifts.map((candidateShift) => (
+      Object.entries(candidateShift.rooms).filter(([id, entry]) => inferRoomKindFromShiftEntry(id, entry) === kind).length
+    )),
+  );
+
+  // 2. Facility kind is demonstrably unique (<= 1 room) across shifts and current plan.
+  if (
+    roomIndex === 0
+    && !hasUnknownRoomId
+    && !anyShiftHasUnknown
+    && kindEntries.length === 1
+    && planRoomCount <= 1
+    && maxShiftKindCount <= 1
+  ) {
+    const candidate = kindEntries[0]![1];
+    if (
+      (candidate.maaSource?.roomIndex === undefined || candidate.maaSource.roomIndex === 0)
+      && (!groupOperators || !candidate.maaSource?.operators || same(candidate.maaSource.operators, groupOperators))
+    ) {
+      return candidate;
     }
-    return true;
-  });
-  return groupMatches.length === 1 ? groupMatches[0] : undefined;
+    return undefined;
+  }
+
+  // 3. Complete shift.rooms order (from reconcileManualScheduleDraft) matching plan.rooms[kind] length.
+  const orderedOrderConsistent = (
+    !hasUnknownRoomId
+    && !anyShiftHasUnknown
+    && planRoomCount > 0
+    && kindEntries.length === planRoomCount
+    && maxShiftKindCount === planRoomCount
+    && kindEntries.every(([, entry], idx) => (
+      (entry.maaSource?.kind === undefined || entry.maaSource.kind === kind)
+      && (entry.maaSource?.roomIndex === undefined || entry.maaSource.roomIndex === idx)
+    ))
+  );
+  if (orderedOrderConsistent) {
+    const candidate = kindEntries[roomIndex]?.[1];
+    if (
+      candidate
+      && (!groupOperators || !candidate.maaSource?.operators || same(candidate.maaSource.operators, groupOperators))
+    ) {
+      return candidate;
+    }
+    return undefined;
+  }
+
+  // 4. Unique group signature match when partial shift.rooms lacks full room list.
+  if (groupOperators && kind !== "training") {
+    const planRoomsOfKind: MaaRoom[] = currentPlan?.rooms[kind] ?? [];
+    const matchingPlanRooms = planRoomsOfKind.filter(
+      (room) => room.use_operator_groups && same(room.operators, groupOperators),
+    );
+    const groupMatches = entries.filter(([id, entry]) => {
+      if (!entry.maaSource?.useGroups || !same(entry.maaSource.operators, groupOperators)) return false;
+      const entryKind = inferRoomKindFromShiftEntry(id, entry);
+      if (entryKind !== undefined && entryKind !== kind) return false;
+      if (entry.maaSource.roomIndex !== undefined && entry.maaSource.roomIndex !== roomIndex) return false;
+      if (kind === "dormitory" && lockedInThisDorm.size > 0) {
+        const assigned = new Set(entry.operators.filter((name): name is string => typeof name === "string" && name.trim().length > 0));
+        for (const locked of lockedInThisDorm) {
+          if (!assigned.has(locked)) return false;
+        }
+      }
+      return true;
+    });
+    if (
+      groupMatches.length === 1
+      && (groupMatches[0]![1].maaSource?.roomIndex === roomIndex || matchingPlanRooms.length <= 1)
+    ) {
+      return groupMatches[0]![1];
+    }
+  }
+  return undefined;
 }
 
 export function downloadManualMaa(
@@ -375,7 +471,8 @@ export function downloadManualMaa(
   replacementSort = false,
   layout?: BaseBlueprint,
 ): MaaJson {
-  const capacitiesByKind = roomCapacitiesByKind(layout);
+  const effectiveLayout = layout ?? layoutForGeneratedMaa(current);
+  const capacitiesByKind = roomCapacitiesByKind(effectiveLayout);
   if (!draft.maaImport) {
     const exported = prepareMaaForExport(current, strictOrder, replacementSort, true);
     exported.plans.forEach((plan, planIndex) => {
@@ -390,7 +487,7 @@ export function downloadManualMaa(
     return exported;
   }
   const { original, baseline, sourceIndexes, originalPlanCount, originalShiftCount, shiftCountChanged } = readMaaImport(draft.maaImport);
-  const roomsByGroup = layoutRoomsByMaaGroup(layout);
+  const roomsByGroup = layoutRoomsByMaaGroup(effectiveLayout);
   const projected = current.plans.flatMap((plan, i) =>
     sourceIndexes[i] === null && same(baseline.plans[i], plan) ? [] : [{ plan, index: i }]);
   const edited = projected.map(({ plan, index: i }) => {
@@ -400,7 +497,7 @@ export function downloadManualMaa(
       ? editedPlan(source, baseline.plans[i]!, plan)
       : structuredClone(plan);
     const shift = draft.shifts[i];
-    const { lockedByDormIndex, allDormLocked } = lockedDormOperatorsForShift(draft, i, plan, layout);
+    const { lockedByDormIndex, allDormLocked } = lockedDormOperatorsForShift(draft, i, plan, effectiveLayout);
     for (const kind of Object.keys(merged.rooms) as (keyof MaaPlan["rooms"])[]) {
       if (kind === "training") continue;
       const rooms = merged.rooms[kind];
@@ -498,10 +595,12 @@ export function downloadManualMaa(
               resolvedOperators = concreteOperatorsFromAssignment(kind, assignment, capacity);
             } else if (shift) {
               const fallbackAssignment = findShiftAssignmentWithoutLayout(
+                draft,
                 shift,
                 kind,
                 roomIndex,
                 room.operators,
+                plan,
                 lockedInThisDorm,
               );
               if (fallbackAssignment) {

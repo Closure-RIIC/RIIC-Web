@@ -2699,3 +2699,153 @@ test("R16 #3: legacy 345d4153 shrunk drafts with originalPlanCount but without o
   const normalExport = downloadManualMaa(normalDraft, manualScheduleToMaa(normalDraft, layout, false), true, false, layout);
   assert.equal(normalExport.planTimes, 2);
 });
+
+test("R17 #1: reversed dorm order [dorm_2, dorm_1] never maps locked dorm_1 onto dorm_2 with or without layout/WeakMap", () => {
+  const reversedDormLayout: BaseBlueprint = {
+    ...structuredClone(layout),
+    rooms: [
+      ...layout.rooms.filter((room) => room.kind !== "dormitory"),
+      { id: "dorm_2", kind: "dormitory", level: 5 },
+      { id: "dorm_1", kind: "dormitory", level: 5 },
+    ],
+  };
+
+  const reversedSource = parseMaaScheduleText(JSON.stringify({
+    plans: [
+      {
+        name: "班次 1",
+        duration: 720,
+        groups: [
+          { name: "G1", operators: ["甲"] },
+          { name: "G2", operators: ["丙"] },
+        ],
+        rooms: {
+          dormitory: [
+            { operators: ["G1", "G2"], use_operator_groups: true, autofill: true },
+            { operators: ["丁"], autofill: false },
+          ],
+        },
+      },
+      { name: "班次 2", duration: 720, rooms: {} },
+    ],
+  }));
+  const indexes: number[] = [];
+  const normalized = normalizeMaaScheduleForManualImport(reversedSource, indexes);
+  let draft = reconcileManualScheduleDraft(
+    createManualScheduleDraftFromCalculator({
+      layout: reversedDormLayout,
+      maa: normalized,
+      fallbackDurations: [],
+      fiammettaEnabled: false,
+      preferMaaTiming: true,
+      preserveExternalOperators: true,
+    }),
+    reversedDormLayout,
+    [],
+    true,
+  );
+  draft.maaImport = rememberMaaImport(reversedSource, manualScheduleToMaa(draft, reversedDormLayout, false), indexes);
+
+  // Directly clear dorm_1 (2nd dorm), assign 乙 (no maaSource), and lock 乙.
+  draft = clearManualRoom(draft, reversedDormLayout, 0, "dorm_1");
+  draft = assignManualOperator({
+    draft,
+    layout: reversedDormLayout,
+    shiftIndex: 0,
+    roomId: "dorm_1",
+    slotIndex: 0,
+    operator: "乙",
+  }).draft;
+  draft = toggleDormOperatorLock(draft, reversedDormLayout, 0, "乙");
+  assert.equal(draft.shifts[0]?.rooms.dorm_1?.maaSource, undefined);
+
+  const currentMaa = manualScheduleToMaa(draft, reversedDormLayout, false);
+  const detachedCurrentMaa = structuredClone(currentMaa);
+  const legacyNoKindDraft = structuredClone(draft);
+  for (const room of Object.values(legacyNoKindDraft.shifts[0]!.rooms)) {
+    if (room.maaSource) {
+      delete room.maaSource.kind;
+      delete room.maaSource.roomIndex;
+    }
+  }
+
+  const withLayout = downloadManualMaa(draft, currentMaa, true, false, reversedDormLayout);
+  const viaWeakMap = downloadManualMaa(draft, currentMaa);
+  const withoutLayoutDetached = downloadManualMaa(draft, detachedCurrentMaa);
+  const legacyWithoutLayoutDetached = downloadManualMaa(legacyNoKindDraft, detachedCurrentMaa);
+
+  assert.deepEqual(viaWeakMap, withLayout);
+  assert.deepEqual(withoutLayoutDetached, withLayout);
+  assert.deepEqual(legacyWithoutLayoutDetached, withLayout);
+
+  const dorm0 = withLayout.plans[0]?.rooms.dormitory?.[0];
+  const dorm1 = withLayout.plans[0]?.rooms.dormitory?.[1];
+  assert.equal(dorm0?.use_operator_groups, true);
+  assert.deepEqual(dorm0?.operators, ["G1", "G2"]);
+  assert.equal("use_operator_groups" in (dorm1 ?? {}), false);
+  assert.deepEqual(dorm1?.operators, ["乙"]);
+
+  // Cross-dorm conflict case on reversed [dorm_2, dorm_1]: dorm_2 has G1=[甲], G2=[乙] while dorm_1 locks 乙.
+  // Even with a stale currentMaa (cloned, bypassing WeakMap), dorm_2 must downgrade to ["甲"], NEVER ["乙"].
+  const conflictReversedSource = parseMaaScheduleText(JSON.stringify({
+    plans: [
+      {
+        name: "班次 1",
+        duration: 720,
+        groups: [
+          { name: "G1", operators: ["甲"] },
+          { name: "G2", operators: ["乙"] },
+        ],
+        rooms: {
+          dormitory: [
+            { operators: ["G1", "G2"], use_operator_groups: true, autofill: true },
+            { operators: ["丁"], autofill: false },
+          ],
+        },
+      },
+      { name: "班次 2", duration: 720, rooms: {} },
+    ],
+  }));
+  const cIndexes: number[] = [];
+  const cNorm = normalizeMaaScheduleForManualImport(conflictReversedSource, cIndexes);
+  let conflictDraft = reconcileManualScheduleDraft(
+    createManualScheduleDraftFromCalculator({
+      layout: reversedDormLayout,
+      maa: cNorm,
+      fallbackDurations: [],
+      fiammettaEnabled: false,
+      preferMaaTiming: true,
+      preserveExternalOperators: true,
+    }),
+    reversedDormLayout,
+    [],
+    true,
+  );
+  conflictDraft = clearManualRoom(conflictDraft, reversedDormLayout, 0, "dorm_1");
+  conflictDraft = assignManualOperator({
+    draft: conflictDraft,
+    layout: reversedDormLayout,
+    shiftIndex: 0,
+    roomId: "dorm_1",
+    slotIndex: 0,
+    operator: "乙",
+  }).draft;
+  const staleCurrentMaa = manualScheduleToMaa(conflictDraft, reversedDormLayout, false);
+  conflictDraft.maaImport = rememberMaaImport(conflictReversedSource, staleCurrentMaa, cIndexes);
+  conflictDraft = toggleDormOperatorLock(conflictDraft, reversedDormLayout, 0, "乙");
+
+  const conflictWithLayout = downloadManualMaa(conflictDraft, staleCurrentMaa, true, false, reversedDormLayout);
+  const conflictDetached = downloadManualMaa(conflictDraft, structuredClone(staleCurrentMaa));
+  assert.deepEqual(conflictDetached, conflictWithLayout);
+  assert.equal("use_operator_groups" in (conflictDetached.plans[0]?.rooms.dormitory?.[0] ?? {}), false);
+  assert.deepEqual(conflictDetached.plans[0]?.rooms.dormitory?.[0]?.operators, ["甲"]);
+  assert.deepEqual(conflictDetached.plans[0]?.rooms.dormitory?.[1]?.operators, ["乙"]);
+
+  // Partial shift.rooms missing dorm_2 must never guess dorm_1 for dorm_2.
+  const partialDraft = structuredClone(conflictDraft);
+  partialDraft.shifts[0]!.rooms = { dorm_1: { operators: ["乙"] } };
+  const partialExport = downloadManualMaa(partialDraft, structuredClone(staleCurrentMaa));
+  assert.equal(partialExport.plans[0]?.rooms.dormitory?.[0]?.use_operator_groups, true);
+  assert.deepEqual(partialExport.plans[0]?.rooms.dormitory?.[0]?.operators, ["G1", "G2"]);
+  assert.deepEqual(partialExport.plans[0]?.rooms.dormitory?.[1]?.operators, ["乙"]);
+});
