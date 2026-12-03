@@ -72,11 +72,17 @@ export interface PersistedSessionV5 {
   activeShift: number;
 }
 
-const legacyUnknownResults = new WeakSet<PublicPlanData>();
+const resultProvenance = new WeakMap<PublicPlanData, ShiftDurationProvenance>();
+const PROVENANCE_RESULT = Symbol("shiftDurationProvenanceResult");
+
+type PersistedSessionWithProvenanceHost = PersistedSessionV5 & {
+  [PROVENANCE_RESULT]?: PublicPlanData | null;
+};
 
 function toStoredSession(session: PersistedSessionV5): Omit<PersistedSessionV5, "shiftDurationProvenance"> {
-  const stored: PersistedSessionV5 = { ...session };
+  const stored: PersistedSessionWithProvenanceHost = { ...session };
   delete stored.shiftDurationProvenance;
+  delete stored[PROVENANCE_RESULT];
   return stored;
 }
 
@@ -424,11 +430,11 @@ function normalizeSession(value: unknown, now: number): PersistedSessionV5 | nul
           ? "legacy_unknown"
           : "original"
       : undefined;
-  if (result && shiftDurationProvenance === "legacy_unknown") {
-    legacyUnknownResults.add(result);
+  if (result) {
+    resultProvenance.set(result, shiftDurationProvenance ?? "original");
   }
   const layoutDirty = Boolean(value.layoutDirty);
-  return {
+  const normalizedSession: PersistedSessionWithProvenanceHost = {
     version: 5,
     savedAt: new Date(savedAt).toISOString(),
     expiresAt: new Date(expiresAt).toISOString(),
@@ -453,11 +459,13 @@ function normalizeSession(value: unknown, now: number): PersistedSessionV5 | nul
     ...(rotationSelection !== undefined ? { rotationSelection } : {}),
     ...(inferredShiftDurations !== undefined ? { inferredShiftDurations } : {}),
     ...(shiftDurationProvenance !== undefined ? { shiftDurationProvenance } : {}),
+    ...(result ? { [PROVENANCE_RESULT]: result } : {}),
     customRotation,
     fiammettaEnabled: Boolean(value.fiammettaEnabled),
     result,
     activeShift: clampActiveShift(value.activeShift, result),
   };
+  return normalizedSession;
 }
 
 /** 自定义时长只接受形状与班次数合法的记录；否则退回默认值。 */
@@ -528,51 +536,64 @@ export function persistSession(
   const {
     inferredShiftDurations: inputInferred,
     shiftDurationProvenance: inputProvenance,
+    [PROVENANCE_RESULT]: inputProvenanceResult,
     ...restInput
-  } = input;
+  } = input as typeof input & { [PROVENANCE_RESULT]?: PublicPlanData | null };
   const rawHours = rawShiftDurationsFromResult(input.result);
   const hasCompleteRawDurations = Boolean(
     rawHours
     && isPositiveFiniteHours(rawHours, rawHours.length),
   );
-  const isLegacyUnknownInput = Boolean(
-    !hasExplicitSelection
-    && result
-    && hasCompleteRawDurations
-    && inputInferred === undefined
-    && inputProvenance !== "original"
-    && (
-      inputProvenance === "legacy_unknown"
-      || Boolean(input.result && legacyUnknownResults.has(input.result))
-    ),
-  );
-  const isKnownInferredInput = Boolean(
-    !hasExplicitSelection
-    && result
-    && (
-      inputInferred === true
-      || (inputProvenance === "inferred" && inputInferred !== false)
-      || !hasCompleteRawDurations
-    ),
-  );
-  const inferredShiftDurations: boolean | undefined = !hasExplicitSelection && result
-    ? isKnownInferredInput
-      ? true
-      : isLegacyUnknownInput
-        ? undefined
-        : false
-    : undefined;
-  const shiftDurationProvenance: ShiftDurationProvenance | undefined = !hasExplicitSelection && result
-    ? isKnownInferredInput
-      ? "inferred"
-      : isLegacyUnknownInput
-        ? "legacy_unknown"
-        : "original"
-    : undefined;
-  if (result && shiftDurationProvenance === "legacy_unknown") {
-    legacyUnknownResults.add(result);
+  const recordedProvenance = input.result ? resultProvenance.get(input.result) : undefined;
+  const isReplacedSpreadResult =
+    inputProvenanceResult !== undefined && inputProvenanceResult !== input.result;
+  const effectiveInputInferred = isReplacedSpreadResult ? undefined : inputInferred;
+  const effectiveInputProvenance = isReplacedSpreadResult ? undefined : inputProvenance;
+
+  let shiftDurationProvenance: ShiftDurationProvenance | undefined;
+  let inferredShiftDurations: boolean | undefined;
+
+  if (!hasExplicitSelection && result) {
+    if (!hasCompleteRawDurations) {
+      shiftDurationProvenance = "inferred";
+      inferredShiftDurations = true;
+    } else if (recordedProvenance !== undefined) {
+      if (effectiveInputInferred === true) {
+        shiftDurationProvenance = "inferred";
+      } else if (effectiveInputInferred === false) {
+        shiftDurationProvenance = "original";
+      } else if (effectiveInputProvenance !== undefined) {
+        shiftDurationProvenance = effectiveInputProvenance;
+      } else {
+        shiftDurationProvenance = recordedProvenance;
+      }
+      inferredShiftDurations =
+        shiftDurationProvenance === "inferred"
+          ? true
+          : shiftDurationProvenance === "original"
+            ? false
+            : undefined;
+    } else if (
+      effectiveInputInferred === true
+      || (effectiveInputProvenance === "inferred" && effectiveInputInferred !== false)
+    ) {
+      shiftDurationProvenance = "inferred";
+      inferredShiftDurations = true;
+    } else if (
+      effectiveInputInferred === undefined
+      && effectiveInputProvenance === "legacy_unknown"
+    ) {
+      shiftDurationProvenance = "legacy_unknown";
+      inferredShiftDurations = undefined;
+    } else {
+      shiftDurationProvenance = "original";
+      inferredShiftDurations = false;
+    }
   }
-  const value: PersistedSessionV5 = {
+  if (result) {
+    resultProvenance.set(result, shiftDurationProvenance ?? "original");
+  }
+  const value: PersistedSessionWithProvenanceHost = {
     ...restInput,
     localLayoutBackup: input.localLayoutBackup ? structuredClone(input.localLayoutBackup) : null,
     sourceName: input.boxSource === "skland" ? SKLAND_SOURCE_NAME : input.sourceName,
@@ -581,6 +602,7 @@ export function persistSession(
     expiresAt: new Date(now + SESSION_TTL_MS).toISOString(),
     ...(inferredShiftDurations !== undefined ? { inferredShiftDurations } : {}),
     ...(shiftDurationProvenance !== undefined ? { shiftDurationProvenance } : {}),
+    ...(result ? { [PROVENANCE_RESULT]: result } : {}),
     result,
     activeShift: clampActiveShift(input.activeShift, result),
   };

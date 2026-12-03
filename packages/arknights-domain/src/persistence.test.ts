@@ -822,6 +822,63 @@ test("legacy V4 sessions without rotationSelection migrate idempotently across t
     assert.equal(second?.rotationSelection, undefined);
     assert.equal(second?.inferredShiftDurations, true);
     assert.deepEqual(second, first);
+
+    if (scenario.name === "second-missing-18") {
+      // 仅传 loaded.result 引用重存（不传 inferredShiftDurations 与 shiftDurationProvenance），
+      // 必须继续保留 inferredShiftDurations: true，不得误写 false 或升格为 custom_zb_18_6
+      const resavedByRef = persistSession(storage, {
+        presetLabel: "243",
+        layout,
+        operbox,
+        sourceName: "示例",
+        boxSource: "sample",
+        layoutDirty: false,
+        layoutSource: "local",
+        rotationProfile: "abc_12_6_6",
+        customRotation: { topology: "main_backup", hours: [12, 12] },
+        fiammettaEnabled: false,
+        result: first.result,
+        activeShift: 1,
+      }, now);
+      assert.equal(resavedByRef.rotationSelection, undefined);
+      assert.equal(resavedByRef.inferredShiftDurations, true);
+      assert.equal(resavedByRef.shiftDurationProvenance, "inferred");
+      assert.equal("inferredShiftDurations" in resavedByRef.result!, false);
+      assert.equal("shiftDurationProvenance" in resavedByRef.result!, false);
+      assert.equal(Object.getOwnPropertySymbols(resavedByRef.result!).length, 0);
+
+      persistSession(storage, {
+        presetLabel: "243",
+        layout,
+        operbox,
+        sourceName: "示例",
+        boxSource: "sample",
+        layoutDirty: false,
+        layoutSource: "local",
+        rotationProfile: "abc_12_6_6",
+        customRotation: { topology: "main_backup", hours: [12, 12] },
+        fiammettaEnabled: false,
+        result: resavedByRef.result,
+        activeShift: 1,
+      }, now);
+
+      const storedAfterRef = JSON.parse(storage.getItem(SESSION_KEY_V5) ?? "{}") as Record<string, unknown>;
+      assert.equal(storedAfterRef.inferredShiftDurations, true);
+      assert.equal("rotationSelection" in storedAfterRef, false);
+      assert.equal("shiftDurationProvenance" in storedAfterRef, false);
+      assert.equal("inferredShiftDurations" in (storedAfterRef.result as Record<string, unknown>), false);
+      assert.equal("shiftDurationProvenance" in (storedAfterRef.result as Record<string, unknown>), false);
+
+      const reloadedAfterRef1 = loadPersistedSession(storage, now);
+      const reloadedAfterRef2 = loadPersistedSession(storage, now);
+      assert.equal(reloadedAfterRef1?.activeShift, 1);
+      assert.equal(reloadedAfterRef1?.rotationSelection, undefined);
+      assert.equal(reloadedAfterRef1?.inferredShiftDurations, true);
+      assert.equal(reloadedAfterRef1?.shiftDurationProvenance, "inferred");
+      assert.equal(reloadedAfterRef1?.result?.diagnosticId, "legacy-second-missing-18");
+      assert.deepEqual(reloadedAfterRef1?.result?.rotation.shifts.map((shift) => shift.duration_hours), [18, 6]);
+      assert.deepEqual(reloadedAfterRef2, reloadedAfterRef1);
+    }
   }
 
   // 3b-v5. 原生 V5（无 rotationSelection、generic_main_backup、完整原始 [16, 8] + 2 份 MAA）加载后仍应重建 custom_zb_16_8；
@@ -1316,6 +1373,102 @@ test("legacy V4 sessions without rotationSelection migrate idempotently across t
     assert.equal(loadedExplicit?.rotationSelection, pairedCase.expectedSelection);
     assert.equal(loadedExplicit?.inferredShiftDurations, undefined);
     assert.equal(loadedExplicit?.result?.diagnosticId, `legacy-resave-ref-${pairedCase.name}`);
+
+    // (e) 展开旧会话并直接替换 result（不额外手传 shiftDurationProvenance / inferredShiftDurations）：
+    //     旧会话的 legacy_unknown 或 inferredShiftDurations: true 均不得套用到 freshResult 上，
+    //     重载后必须恢复对应 custom_zb_18_6 / custom_zb_12_12
+    const legacyOverwriteStorage = new MemoryStorage();
+    const overwriteFromLegacy = structuredClone(freshResult);
+    overwriteFromLegacy.diagnosticId = `overwrite-plain-legacy-${pairedCase.name}`;
+    const savedFromLegacy = persistSession(legacyOverwriteStorage, {
+      ...reloadedSpread,
+      result: overwriteFromLegacy,
+      activeShift: 0,
+    }, now);
+    assert.equal(savedFromLegacy.inferredShiftDurations, false);
+    assert.equal(savedFromLegacy.shiftDurationProvenance, "original");
+    const storedFromLegacy = JSON.parse(legacyOverwriteStorage.getItem(SESSION_KEY_V5) ?? "{}") as Record<string, unknown>;
+    assert.equal(storedFromLegacy.inferredShiftDurations, false);
+    assert.equal("shiftDurationProvenance" in storedFromLegacy, false);
+    const reloadedFromLegacy = loadPersistedSession(legacyOverwriteStorage, now);
+    assert.equal(reloadedFromLegacy?.rotationSelection, pairedCase.expectedSelection);
+    assert.equal(reloadedFromLegacy?.inferredShiftDurations, undefined);
+    assert.equal(reloadedFromLegacy?.result?.diagnosticId, `overwrite-plain-legacy-${pairedCase.name}`);
+    assert.deepEqual(loadPersistedSession(legacyOverwriteStorage, now), reloadedFromLegacy);
+
+    // 从 V4 已知补值（inferred）会话先验证同引用展开保留 true，再验证替换新结果自动清掉继承的 true
+    const inferredSourceStorage = new MemoryStorage();
+    const v4InferredRaw = structuredClone(resultWithShifts(2, "generic_main_backup")) as unknown as Record<string, unknown>;
+    v4InferredRaw.diagnosticId = `v4-inferred-source-${pairedCase.name}`;
+    const v4InferredShifts = (v4InferredRaw.rotation as Record<string, unknown>).shifts as Array<Record<string, unknown>>;
+    v4InferredShifts[0]!.duration_hours = pairedCase.durations[0];
+    delete v4InferredShifts[1]!.duration_hours;
+    inferredSourceStorage.setItem(SESSION_KEY_V4, JSON.stringify({
+      version: 4,
+      savedAt: new Date(now).toISOString(),
+      expiresAt: new Date(now + SESSION_TTL_MS).toISOString(),
+      presetLabel: "243",
+      layout,
+      operbox,
+      sourceName: "示例",
+      boxSource: "sample",
+      layoutDirty: false,
+      rotationProfile: "abc_12_6_6",
+      result: v4InferredRaw,
+      activeShift: 0,
+    }));
+    const loadedInferred = loadPersistedSession(inferredSourceStorage, now);
+    assert.ok(loadedInferred?.result);
+    assert.equal(loadedInferred.inferredShiftDurations, true);
+    assert.equal(loadedInferred.shiftDurationProvenance, "inferred");
+    assert.equal(loadedInferred.rotationSelection, undefined);
+
+    const resavedSameInferred = persistSession(inferredSourceStorage, {
+      ...loadedInferred,
+      activeShift: 1,
+    }, now);
+    assert.equal(resavedSameInferred.inferredShiftDurations, true);
+    assert.equal(resavedSameInferred.shiftDurationProvenance, "inferred");
+    const reloadedSameInferred = loadPersistedSession(inferredSourceStorage, now);
+    assert.equal(reloadedSameInferred?.activeShift, 1);
+    assert.equal(reloadedSameInferred?.rotationSelection, undefined);
+    assert.equal(reloadedSameInferred?.inferredShiftDurations, true);
+    assert.deepEqual(loadPersistedSession(inferredSourceStorage, now), reloadedSameInferred);
+
+    const overwriteFromInferred = structuredClone(freshResult);
+    overwriteFromInferred.diagnosticId = `overwrite-plain-inferred-${pairedCase.name}`;
+    const savedFromInferred = persistSession(inferredSourceStorage, {
+      ...loadedInferred,
+      result: overwriteFromInferred,
+      activeShift: 0,
+    }, now);
+    assert.equal(savedFromInferred.inferredShiftDurations, false);
+    assert.equal(savedFromInferred.shiftDurationProvenance, "original");
+    const storedFromInferred = JSON.parse(inferredSourceStorage.getItem(SESSION_KEY_V5) ?? "{}") as Record<string, unknown>;
+    assert.equal(storedFromInferred.inferredShiftDurations, false);
+    assert.equal("shiftDurationProvenance" in storedFromInferred, false);
+    const reloadedFromInferred = loadPersistedSession(inferredSourceStorage, now);
+    assert.equal(reloadedFromInferred?.rotationSelection, pairedCase.expectedSelection);
+    assert.equal(reloadedFromInferred?.inferredShiftDurations, undefined);
+    assert.equal(reloadedFromInferred?.result?.diagnosticId, `overwrite-plain-inferred-${pairedCase.name}`);
+    assert.deepEqual(loadPersistedSession(inferredSourceStorage, now), reloadedFromInferred);
+
+    // 显式传 shiftDurationProvenance: "original" 覆盖来自 inferred 会话的新结果时，不得被继承的 inferredShiftDurations: true 压过
+    const explicitOriginalStorage = new MemoryStorage();
+    const overwriteExplicitOriginal = structuredClone(freshResult);
+    overwriteExplicitOriginal.diagnosticId = `overwrite-explicit-original-${pairedCase.name}`;
+    const savedExplicitOriginal = persistSession(explicitOriginalStorage, {
+      ...loadedInferred,
+      result: overwriteExplicitOriginal,
+      shiftDurationProvenance: "original",
+      activeShift: 0,
+    }, now);
+    assert.equal(savedExplicitOriginal.inferredShiftDurations, false);
+    assert.equal(savedExplicitOriginal.shiftDurationProvenance, "original");
+    const reloadedExplicitOriginal = loadPersistedSession(explicitOriginalStorage, now);
+    assert.equal(reloadedExplicitOriginal?.rotationSelection, pairedCase.expectedSelection);
+    assert.equal(reloadedExplicitOriginal?.inferredShiftDurations, undefined);
+    assert.equal(reloadedExplicitOriginal?.result?.diagnosticId, `overwrite-explicit-original-${pairedCase.name}`);
   }
 
   // 3b-v5-91eb0cba-shape-compat. 构造等效于 91eb0cba 迁移落盘 V5 输出形状的兼容夹具：
