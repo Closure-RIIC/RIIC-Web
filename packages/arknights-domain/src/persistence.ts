@@ -655,14 +655,8 @@ export function persistSession(
   if (
     (
       hasNonNullInputResult
-      && hasExplicitSelection
       && isExplicitLegacyUnknownDeclaration
-    )
-    || (
-      hasNonNullInputResult
-      && explicitReplacementProvenance === undefined
-      && isExplicitLegacyUnknownDeclaration
-      && typeof effectiveInputInferred === "boolean"
+      && (!result || hasExplicitSelection)
     )
     || (
       result

@@ -2571,6 +2571,39 @@ test("explicit legacy_unknown on parsed stored V5 JSON with boolean inferredShif
     }, now), /legacy_unknown/);
     assert.equal(storageFalse.getItem(SESSION_KEY_V5), storedFalseRawBefore);
 
+    // 3a. 最高优先级 replacementShiftDurationProvenance: "legacy_unknown" 在归一化返回 null 时同样必须拒收
+    assert.throws(() => persistSession(storageFalse, {
+      ...(parsedFalseNoSelection as unknown as Parameters<typeof persistSession>[1]),
+      rotationProfile: "auto",
+      replacementShiftDurationProvenance: "legacy_unknown",
+    }, now), /legacy_unknown/);
+    assert.equal(storageFalse.getItem(SESSION_KEY_V5), storedFalseRawBefore);
+
+    assert.throws(() => persistSession(storageFalse, {
+      ...(parsedFalseNoSelection as unknown as Parameters<typeof persistSession>[1]),
+      rotationProfile: "auto",
+      shiftDurationProvenance: "legacy_unknown",
+      replacementShiftDurationProvenance: "legacy_unknown",
+    }, now), /legacy_unknown/);
+    assert.equal(storageFalse.getItem(SESSION_KEY_V5), storedFalseRawBefore);
+
+    // 3b. 直接构造无 inferredShiftDurations 字段输入 + 显式 shiftDurationProvenance/replacementShiftDurationProvenance: "legacy_unknown" 同样必须拒收
+    assert.throws(() => persistSession(storageFalse, {
+      ...baseInput,
+      rotationProfile: "auto",
+      result: structuredClone(ambiguous18_6),
+      shiftDurationProvenance: "legacy_unknown",
+    }, now), /legacy_unknown/);
+    assert.equal(storageFalse.getItem(SESSION_KEY_V5), storedFalseRawBefore);
+
+    assert.throws(() => persistSession(storageFalse, {
+      ...baseInput,
+      rotationProfile: "auto",
+      result: structuredClone(ambiguous18_6),
+      replacementShiftDurationProvenance: "legacy_unknown",
+    }, now), /legacy_unknown/);
+    assert.equal(storageFalse.getItem(SESSION_KEY_V5), storedFalseRawBefore);
+
     const normalizedFalseWithReplacement = persistSession(storageFalse, {
       ...(parsedFalseNoSelection as unknown as Parameters<typeof persistSession>[1]),
       rotationProfile: "auto",
@@ -2604,6 +2637,12 @@ test("explicit legacy_unknown on parsed stored V5 JSON with boolean inferredShif
     }, now), /legacy_unknown/);
     assert.equal(storageTrue.getItem(SESSION_KEY_V5), storedTrueRawBefore);
 
+    assert.throws(() => persistSession(storageTrue, {
+      ...(parsedTrueWithoutSelection as unknown as Parameters<typeof persistSession>[1]),
+      replacementShiftDurationProvenance: "legacy_unknown",
+    }, now), /legacy_unknown/);
+    assert.equal(storageTrue.getItem(SESSION_KEY_V5), storedTrueRawBefore);
+
     const normalizedTrueWithReplacement = persistSession(storageTrue, {
       ...(parsedTrueWithoutSelection as unknown as Parameters<typeof persistSession>[1]),
       shiftDurationProvenance: "legacy_unknown",
@@ -2613,6 +2652,66 @@ test("explicit legacy_unknown on parsed stored V5 JSON with boolean inferredShif
     assert.equal(normalizedTrueWithReplacement.inferredShiftDurations, undefined);
     assert.equal(normalizedTrueWithReplacement.shiftDurationProvenance, undefined);
     assert.equal(loadPersistedSession(storageTrue, now)?.result, null);
+
+    // 3c. 无 inferredShiftDurations 字段的历史 V5 JSON 解析展开 + 显式 shiftDurationProvenance: "legacy_unknown" 同样必须拒收，
+    //     而仅继承加载的 legacy_unknown（{ ...loadedLegacy, rotationProfile: "auto" }）仍正常归一化为 null
+    const storageMissingInferred = new MemoryStorage();
+    persistSession(storageMissingInferred, {
+      ...baseInput,
+      result: structuredClone(ambiguous18_6),
+      replacementShiftDurationProvenance: "legacy_unknown",
+    }, now);
+    const storedMissingInferredRawBefore = storageMissingInferred.getItem(SESSION_KEY_V5);
+    assert.ok(storedMissingInferredRawBefore);
+    const parsedMissingInferred = JSON.parse(storedMissingInferredRawBefore) as Record<string, unknown>;
+    assert.equal("inferredShiftDurations" in parsedMissingInferred, false);
+    assert.equal("shiftDurationProvenance" in parsedMissingInferred, false);
+
+    assert.throws(() => persistSession(storageMissingInferred, {
+      ...(parsedMissingInferred as unknown as Parameters<typeof persistSession>[1]),
+      rotationProfile: "auto",
+      shiftDurationProvenance: "legacy_unknown",
+    }, now), /legacy_unknown/);
+    assert.equal(storageMissingInferred.getItem(SESSION_KEY_V5), storedMissingInferredRawBefore);
+
+    const loadedLegacyForAuto = loadPersistedSession(storageMissingInferred, now);
+    assert.ok(loadedLegacyForAuto?.result);
+    assert.equal(loadedLegacyForAuto.shiftDurationProvenance, "legacy_unknown");
+    const normalizedInheritedLegacy = persistSession(storageMissingInferred, {
+      ...loadedLegacyForAuto,
+      rotationProfile: "auto",
+    }, now);
+    assert.equal(normalizedInheritedLegacy.result, null);
+    assert.equal(normalizedInheritedLegacy.shiftDurationProvenance, undefined);
+    assert.equal(loadPersistedSession(storageMissingInferred, now)?.result, null);
+
+    // 3d. 展开 loadedInferred（didOverrideSpreadProvenanceOnly 清空 effectiveInputInferred 为 undefined）并覆写 shiftDurationProvenance: "legacy_unknown" 必须拒收
+    const storageLoadedInferred = new MemoryStorage();
+    persistSession(storageLoadedInferred, {
+      ...baseInput,
+      result: structuredClone(ambiguous18_6),
+      inferredShiftDurations: true,
+    }, now);
+    const loadedInferred = loadPersistedSession(storageLoadedInferred, now);
+    assert.ok(loadedInferred?.result);
+    assert.equal(loadedInferred.inferredShiftDurations, true);
+    assert.equal(loadedInferred.shiftDurationProvenance, "inferred");
+    const storedInferredRawBefore = storageLoadedInferred.getItem(SESSION_KEY_V5);
+    assert.ok(storedInferredRawBefore);
+
+    assert.throws(() => persistSession(storageLoadedInferred, {
+      ...loadedInferred,
+      rotationProfile: "auto",
+      shiftDurationProvenance: "legacy_unknown",
+    }, now), /legacy_unknown/);
+    assert.equal(storageLoadedInferred.getItem(SESSION_KEY_V5), storedInferredRawBefore);
+
+    assert.throws(() => persistSession(storageLoadedInferred, {
+      ...loadedInferred,
+      rotationProfile: "auto",
+      replacementShiftDurationProvenance: "legacy_unknown",
+    }, now), /legacy_unknown/);
+    assert.equal(storageLoadedInferred.getItem(SESSION_KEY_V5), storedInferredRawBefore);
   }
 });
 
