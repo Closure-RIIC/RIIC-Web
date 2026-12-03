@@ -322,6 +322,13 @@ function isPositiveFiniteHours(hours: unknown[] | null, expectedLength: number):
   );
 }
 
+function isAmbiguousLegacyGenericResult(result: PublicPlanData): boolean {
+  return Boolean(
+    (result.rotation.profile === "generic_main_backup" || result.rotation.profile === "generic_abc")
+    && result.rotation.shifts.some((shift, index) => shift.duration_hours === (index === 0 ? 12 : 6)),
+  );
+}
+
 /** 从已验证的历史结果重建精确的 rotationSelection；若结果不足以唯一证明完整轮换形态则返回 undefined，避免把回退值伪装成用户显式选择。 */
 function deriveSelectionFromValidResult(
   result: PublicPlanData,
@@ -419,8 +426,7 @@ function normalizeSession(value: unknown, now: number): PersistedSessionV5 | nul
     && explicitSelection === undefined
     && rawInferredFlag === undefined
     && result
-    && (result.rotation.profile === "generic_main_backup" || result.rotation.profile === "generic_abc")
-    && result.rotation.shifts.some((shift, index) => shift.duration_hours === (index === 0 ? 12 : 6)),
+    && isAmbiguousLegacyGenericResult(result),
   );
   const isKnownInferred = Boolean(
     explicitSelection === undefined
@@ -581,8 +587,16 @@ export function persistSession(
   const recordedProvenance = input.result ? resultProvenance.get(input.result) : undefined;
   const isReplacedSpreadResult =
     inputProvenanceHost !== undefined && inputProvenanceHost.result !== input.result;
+  const didOverrideSpreadProvenanceOnly = Boolean(
+    !isReplacedSpreadResult
+    && inputProvenanceHost !== undefined
+    && isShiftDurationProvenance(inputProvenance)
+    && inputProvenance !== inputProvenanceHost.shiftDurationProvenance
+    && inputInferred === inputProvenanceHost.inferredShiftDurations,
+  );
   const effectiveInputInferred =
-    isReplacedSpreadResult && inputInferred === inputProvenanceHost.inferredShiftDurations
+    (isReplacedSpreadResult && inputInferred === inputProvenanceHost.inferredShiftDurations)
+    || didOverrideSpreadProvenanceOnly
       ? undefined
       : inputInferred;
   const effectiveInputProvenance =
@@ -593,60 +607,59 @@ export function persistSession(
     ? replacementProvenance
     : undefined;
 
-  let shiftDurationProvenance: ShiftDurationProvenance | undefined;
-  let inferredShiftDurations: boolean | undefined;
-
-  if (!hasExplicitSelection && result) {
+  let resolvedResultProvenance: ShiftDurationProvenance | undefined;
+  if (result) {
     if (!hasCompleteRawDurations) {
-      shiftDurationProvenance = "inferred";
-      inferredShiftDurations = true;
+      resolvedResultProvenance = "inferred";
     } else if (explicitReplacementProvenance !== undefined) {
-      shiftDurationProvenance = explicitReplacementProvenance;
-      inferredShiftDurations =
-        shiftDurationProvenance === "inferred"
-          ? true
-          : shiftDurationProvenance === "original"
-            ? false
-            : undefined;
+      resolvedResultProvenance = explicitReplacementProvenance;
     } else if (recordedProvenance !== undefined) {
       if (effectiveInputInferred === true) {
-        shiftDurationProvenance = "inferred";
+        resolvedResultProvenance = "inferred";
       } else if (effectiveInputInferred === false) {
-        shiftDurationProvenance = "original";
+        resolvedResultProvenance = "original";
       } else if (effectiveInputProvenance !== undefined) {
-        shiftDurationProvenance = effectiveInputProvenance;
+        resolvedResultProvenance = effectiveInputProvenance;
       } else {
-        shiftDurationProvenance = recordedProvenance;
+        resolvedResultProvenance = recordedProvenance;
       }
-      inferredShiftDurations =
-        shiftDurationProvenance === "inferred"
-          ? true
-          : shiftDurationProvenance === "original"
-            ? false
-            : undefined;
     } else if (
       effectiveInputInferred === true
       || (effectiveInputProvenance === "inferred" && effectiveInputInferred !== false)
     ) {
-      shiftDurationProvenance = "inferred";
-      inferredShiftDurations = true;
+      resolvedResultProvenance = "inferred";
     } else if (
       effectiveInputInferred === undefined
       && effectiveInputProvenance === "legacy_unknown"
     ) {
-      shiftDurationProvenance = "legacy_unknown";
-      inferredShiftDurations = undefined;
+      resolvedResultProvenance = "legacy_unknown";
     } else {
-      shiftDurationProvenance = "original";
-      inferredShiftDurations = false;
+      resolvedResultProvenance = "original";
     }
   }
-  if (result) {
-    const finalProvenance = shiftDurationProvenance ?? "original";
-    resultProvenance.set(result, finalProvenance);
-    if (input.result) {
-      resultProvenance.set(input.result, finalProvenance);
-    }
+
+  if (
+    result
+    && resolvedResultProvenance === "legacy_unknown"
+    && !isAmbiguousLegacyGenericResult(result)
+    && deriveSelectionFromValidResult(result, normalizeRotationProfile(input.rotationProfile), result) !== undefined
+  ) {
+    throw new Error(
+      "Cannot persist shiftDurationProvenance 'legacy_unknown' for a complete result that unambiguously restores a rotationSelection in V5 storage.",
+    );
+  }
+
+  let shiftDurationProvenance: ShiftDurationProvenance | undefined;
+  let inferredShiftDurations: boolean | undefined;
+
+  if (!hasExplicitSelection && result && resolvedResultProvenance !== undefined) {
+    shiftDurationProvenance = resolvedResultProvenance;
+    inferredShiftDurations =
+      shiftDurationProvenance === "inferred"
+        ? true
+        : shiftDurationProvenance === "original"
+          ? false
+          : undefined;
   }
   const value: PersistedSessionWithProvenanceHost = {
     ...restInput,
@@ -673,6 +686,12 @@ export function persistSession(
   storage.removeItem(SESSION_KEY_V4);
   storage.removeItem(SESSION_KEY_V3);
   storage.removeItem(SESSION_KEY_V2);
+  if (result && resolvedResultProvenance !== undefined) {
+    resultProvenance.set(result, resolvedResultProvenance);
+    if (input.result) {
+      resultProvenance.set(input.result, resolvedResultProvenance);
+    }
+  }
   return value;
 }
 

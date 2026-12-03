@@ -1854,3 +1854,299 @@ test("legacy V4 sessions without rotationSelection migrate idempotently across t
     assert.deepEqual(loadPersistedSession(storage, now), first);
   }
 });
+
+test("explicit rotationSelection, quota failures, and same-reference provenance overrides preserve input result provenance", () => {
+  const now = Date.parse("2026-07-28T00:00:00.000Z");
+  const baseInput = {
+    presetLabel: "243",
+    layout,
+    operbox,
+    sourceName: "示例",
+    boxSource: "sample" as const,
+    layoutDirty: false,
+    layoutSource: "local" as const,
+    rotationProfile: "abc_12_6_6" as const,
+    customRotation: { topology: "main_backup" as const, hours: [12, 12] },
+    fiammettaEnabled: false,
+    activeShift: 0,
+  };
+
+  const makeLoadedInferredB = () => {
+    const v4Storage = new MemoryStorage();
+    const raw = structuredClone(resultWithShifts(2, "generic_main_backup")) as unknown as Record<string, unknown>;
+    raw.diagnosticId = "v4-inferred-18-missing";
+    const shifts = (raw.rotation as Record<string, unknown>).shifts as Array<Record<string, unknown>>;
+    shifts[0]!.duration_hours = 18;
+    delete shifts[1]!.duration_hours;
+    v4Storage.setItem(SESSION_KEY_V4, JSON.stringify({
+      version: 4,
+      savedAt: new Date(now).toISOString(),
+      expiresAt: new Date(now + SESSION_TTL_MS).toISOString(),
+      presetLabel: "243",
+      layout,
+      operbox,
+      sourceName: "示例",
+      boxSource: "sample",
+      layoutDirty: false,
+      rotationProfile: "abc_12_6_6",
+      result: raw,
+      activeShift: 0,
+    }));
+    const loaded = loadPersistedSession(v4Storage, now);
+    assert.ok(loaded?.result);
+    assert.equal(loaded.inferredShiftDurations, true);
+    assert.equal(loaded.shiftDurationProvenance, "inferred");
+    return loaded;
+  };
+
+  // 1. 显式 rotationSelection 保存不得覆盖输入结果已知的 "inferred" 来源；第三次仅传 B 不带选择键重存仍落盘 true
+  {
+    const loaded = makeLoadedInferredB();
+    const inferredB = loaded.result!;
+    const storage = new MemoryStorage();
+
+    const savedWithExplicitSelection = persistSession(storage, {
+      ...baseInput,
+      rotationSelection: "custom_zb_18_6",
+      result: inferredB,
+    }, now);
+    assert.equal(savedWithExplicitSelection.rotationSelection, "custom_zb_18_6");
+    assert.equal(savedWithExplicitSelection.inferredShiftDurations, undefined);
+    assert.equal(savedWithExplicitSelection.shiftDurationProvenance, undefined);
+    const storedAfterExplicit = JSON.parse(storage.getItem(SESSION_KEY_V5) ?? "{}") as Record<string, unknown>;
+    assert.equal(storedAfterExplicit.rotationSelection, "custom_zb_18_6");
+    assert.equal("inferredShiftDurations" in storedAfterExplicit, false);
+    assert.equal("shiftDurationProvenance" in storedAfterExplicit, false);
+
+    // 第三次仅传同一输入引用 B（无 rotationSelection、无 provenance 字段）
+    const resavedWithoutSelection = persistSession(storage, {
+      ...baseInput,
+      result: inferredB,
+      activeShift: 1,
+    }, now);
+    assert.equal(resavedWithoutSelection.rotationSelection, undefined);
+    assert.equal(resavedWithoutSelection.inferredShiftDurations, true);
+    assert.equal(resavedWithoutSelection.shiftDurationProvenance, "inferred");
+    const storedAfterResave = JSON.parse(storage.getItem(SESSION_KEY_V5) ?? "{}") as Record<string, unknown>;
+    assert.equal(storedAfterResave.inferredShiftDurations, true);
+    assert.equal("rotationSelection" in storedAfterResave, false);
+    assert.equal("shiftDurationProvenance" in storedAfterResave, false);
+
+    const reloaded1 = loadPersistedSession(storage, now);
+    const reloaded2 = loadPersistedSession(storage, now);
+    assert.equal(reloaded1?.activeShift, 1);
+    assert.equal(reloaded1?.rotationSelection, undefined);
+    assert.equal(reloaded1?.inferredShiftDurations, true);
+    assert.equal(reloaded1?.shiftDurationProvenance, "inferred");
+    assert.deepEqual(reloaded2, reloaded1);
+
+    // 传入第二次保存返回的 result（或展开 savedWithExplicitSelection 去掉 rotationSelection）也同样保留 "inferred"
+    const secondaryStorage = new MemoryStorage();
+    const resavedReturnedResult = persistSession(secondaryStorage, {
+      ...savedWithExplicitSelection,
+      rotationSelection: undefined,
+      activeShift: 1,
+    }, now);
+    assert.equal(resavedReturnedResult.inferredShiftDurations, true);
+    assert.equal(resavedReturnedResult.shiftDurationProvenance, "inferred");
+    assert.equal(loadPersistedSession(secondaryStorage, now)?.rotationSelection, undefined);
+    assert.equal(loadPersistedSession(secondaryStorage, now)?.inferredShiftDurations, true);
+
+    // 若调用方在带显式 selection 时同时显式声明新的 provenance，则按新声明更新
+    const explicitOverrideStorage = new MemoryStorage();
+    persistSession(explicitOverrideStorage, {
+      ...baseInput,
+      rotationSelection: "custom_zb_18_6",
+      result: inferredB,
+      replacementShiftDurationProvenance: "original",
+    }, now);
+    const resavedAfterOverride = persistSession(explicitOverrideStorage, {
+      ...baseInput,
+      result: inferredB,
+      activeShift: 1,
+    }, now);
+    assert.equal(resavedAfterOverride.inferredShiftDurations, false);
+    assert.equal(resavedAfterOverride.shiftDurationProvenance, "original");
+    assert.equal(loadPersistedSession(explicitOverrideStorage, now)?.rotationSelection, "custom_zb_18_6");
+  }
+
+  // 2. 存储写入失败（QuotaExceededError）不得在 WeakMap 中提前污染 resultProvenance
+  {
+    const loaded = makeLoadedInferredB();
+    const inferredB = loaded.result!;
+    const storage = new MemoryStorage();
+    persistSession(storage, {
+      ...loaded,
+      activeShift: 0,
+    }, now);
+    const beforeFailureRaw = storage.getItem(SESSION_KEY_V5);
+
+    storage.failWrites = true;
+    assert.throws(() => persistSession(storage, {
+      ...loaded,
+      replacementShiftDurationProvenance: "original",
+      activeShift: 1,
+    }, now), /Quota/);
+    assert.throws(() => persistSession(storage, {
+      ...loaded,
+      shiftDurationProvenance: "original",
+      activeShift: 1,
+    }, now), /Quota/);
+    assert.equal(storage.getItem(SESSION_KEY_V5), beforeFailureRaw);
+
+    storage.failWrites = false;
+    const recovered = persistSession(storage, {
+      ...baseInput,
+      result: inferredB,
+      activeShift: 1,
+    }, now);
+    assert.equal(recovered.inferredShiftDurations, true);
+    assert.equal(recovered.shiftDurationProvenance, "inferred");
+    const storedAfterRecovery = JSON.parse(storage.getItem(SESSION_KEY_V5) ?? "{}") as Record<string, unknown>;
+    assert.equal(storedAfterRecovery.inferredShiftDurations, true);
+    assert.equal("rotationSelection" in storedAfterRecovery, false);
+    const reloaded = loadPersistedSession(storage, now);
+    assert.equal(reloaded?.activeShift, 1);
+    assert.equal(reloaded?.rotationSelection, undefined);
+    assert.equal(reloaded?.inferredShiftDurations, true);
+    assert.equal(reloaded?.shiftDurationProvenance, "inferred");
+  }
+
+  // 3. 同引用展开仅覆写 shiftDurationProvenance（未改 inferredShiftDurations）双向均必须生效
+  {
+    const loadedInferred = makeLoadedInferredB();
+    const storageForward = new MemoryStorage();
+    const overriddenToOriginal = persistSession(storageForward, {
+      ...loadedInferred,
+      shiftDurationProvenance: "original",
+      activeShift: 1,
+    }, now);
+    assert.equal(overriddenToOriginal.inferredShiftDurations, false);
+    assert.equal(overriddenToOriginal.shiftDurationProvenance, "original");
+    const storedForward = JSON.parse(storageForward.getItem(SESSION_KEY_V5) ?? "{}") as Record<string, unknown>;
+    assert.equal(storedForward.inferredShiftDurations, false);
+    assert.equal("shiftDurationProvenance" in storedForward, false);
+    const reloadedForward = loadPersistedSession(storageForward, now);
+    assert.equal(reloadedForward?.activeShift, 1);
+    assert.equal(reloadedForward?.rotationSelection, "custom_zb_18_6");
+    assert.equal(reloadedForward?.inferredShiftDurations, undefined);
+
+    const complete18_6 = structuredClone(resultWithShifts(2, "generic_main_backup"));
+    complete18_6.diagnosticId = "complete-18-6-same-ref-reverse";
+    complete18_6.rotation.shifts[0]!.duration_hours = 18;
+    complete18_6.rotation.shifts[1]!.duration_hours = 6;
+    const storageReverse = new MemoryStorage();
+    const savedOriginal = persistSession(storageReverse, {
+      ...baseInput,
+      result: complete18_6,
+      activeShift: 0,
+    }, now);
+    assert.equal(savedOriginal.inferredShiftDurations, false);
+    assert.equal(savedOriginal.shiftDurationProvenance, "original");
+
+    const overriddenToInferred = persistSession(storageReverse, {
+      ...savedOriginal,
+      shiftDurationProvenance: "inferred",
+      activeShift: 1,
+    }, now);
+    assert.equal(overriddenToInferred.inferredShiftDurations, true);
+    assert.equal(overriddenToInferred.shiftDurationProvenance, "inferred");
+    const storedReverse = JSON.parse(storageReverse.getItem(SESSION_KEY_V5) ?? "{}") as Record<string, unknown>;
+    assert.equal(storedReverse.inferredShiftDurations, true);
+    assert.equal("rotationSelection" in storedReverse, false);
+    const reloadedReverse1 = loadPersistedSession(storageReverse, now);
+    const reloadedReverse2 = loadPersistedSession(storageReverse, now);
+    assert.equal(reloadedReverse1?.activeShift, 1);
+    assert.equal(reloadedReverse1?.rotationSelection, undefined);
+    assert.equal(reloadedReverse1?.inferredShiftDurations, true);
+    assert.deepEqual(reloadedReverse2, reloadedReverse1);
+  }
+});
+
+test("explicit legacy_unknown is rejected when V5 reload would silently upgrade to a rotationSelection, and allowed for ambiguous or partial results", () => {
+  const now = Date.parse("2026-07-28T00:00:00.000Z");
+  const baseInput = {
+    presetLabel: "243",
+    layout,
+    operbox,
+    sourceName: "示例",
+    boxSource: "sample" as const,
+    layoutDirty: false,
+    layoutSource: "local" as const,
+    rotationProfile: "abc_12_6_6" as const,
+    customRotation: { topology: "main_backup" as const, hours: [12, 12] },
+    fiammettaEnabled: false,
+    activeShift: 0,
+  };
+
+  // 拒绝边界：complete [16, 8] generic_main_backup（2 班 2 MAA）、named profile、auto_rotation
+  const complete16_8 = structuredClone(resultWithShifts(2, "generic_main_backup"));
+  complete16_8.diagnosticId = "reject-legacy-unknown-16-8";
+  complete16_8.rotation.shifts[0]!.duration_hours = 16;
+  complete16_8.rotation.shifts[1]!.duration_hours = 8;
+
+  const named24_24 = structuredClone(resultWithShifts(2, "main_backup_24_24"));
+  named24_24.diagnosticId = "reject-legacy-unknown-named";
+
+  const auto16_8 = structuredClone(resultWithShifts(2)) as unknown as Record<string, unknown>;
+  auto16_8.diagnosticId = "reject-legacy-unknown-auto";
+  (auto16_8.profile as Record<string, unknown>).rotation_profile = "auto";
+  auto16_8.rotation = {
+    profile: "auto",
+    rotation_mode: "auto_rotation",
+    auto_rotation: { mode: "auto_rotation", timing: { shift_hours: [16, 8] }, rooms: [] },
+    shifts: [
+      { ...((auto16_8.rotation as Record<string, unknown>).shifts as Array<Record<string, unknown>>)[0], duration_hours: 16 },
+      { ...((auto16_8.rotation as Record<string, unknown>).shifts as Array<Record<string, unknown>>)[1], duration_hours: 8 },
+    ],
+    daily: { trade: 1, manufacture: 2, power: 3 },
+  };
+
+  for (const rejectCase of [
+    { result: complete16_8, field: "shiftDurationProvenance" as const },
+    { result: complete16_8, field: "replacementShiftDurationProvenance" as const },
+    { result: named24_24, field: "replacementShiftDurationProvenance" as const },
+    { result: auto16_8 as unknown as PublicPlanData, field: "replacementShiftDurationProvenance" as const },
+  ]) {
+    const storage = new MemoryStorage();
+    assert.throws(() => persistSession(storage, {
+      ...baseInput,
+      result: rejectCase.result,
+      [rejectCase.field]: "legacy_unknown",
+    }, now), /legacy_unknown/);
+    assert.equal(storage.getItem(SESSION_KEY_V5), null);
+  }
+
+  // 允许边界：1) [18, 6] generic_main_backup（符合 V5 歧义保留规则）；2) [16, 8] 缺 1 份 MAA（无法推导选择键）
+  const ambiguous18_6 = structuredClone(resultWithShifts(2, "generic_main_backup"));
+  ambiguous18_6.diagnosticId = "allow-legacy-unknown-18-6";
+  ambiguous18_6.rotation.shifts[0]!.duration_hours = 18;
+  ambiguous18_6.rotation.shifts[1]!.duration_hours = 6;
+
+  const partial16_8 = structuredClone(complete16_8);
+  partial16_8.diagnosticId = "allow-legacy-unknown-partial-16-8";
+  partial16_8.maa.plans = partial16_8.maa.plans.slice(0, 1);
+
+  for (const allowedResult of [ambiguous18_6, partial16_8]) {
+    const storage = new MemoryStorage();
+    const saved = persistSession(storage, {
+      ...baseInput,
+      result: allowedResult,
+      replacementShiftDurationProvenance: "legacy_unknown",
+    }, now);
+    assert.equal(saved.shiftDurationProvenance, "legacy_unknown");
+    assert.equal(saved.inferredShiftDurations, undefined);
+    assert.equal(saved.rotationSelection, undefined);
+    const stored = JSON.parse(storage.getItem(SESSION_KEY_V5) ?? "{}") as Record<string, unknown>;
+    assert.equal("inferredShiftDurations" in stored, false);
+    assert.equal("shiftDurationProvenance" in stored, false);
+    assert.equal("replacementShiftDurationProvenance" in stored, false);
+
+    const reloaded1 = loadPersistedSession(storage, now);
+    const reloaded2 = loadPersistedSession(storage, now);
+    assert.equal(reloaded1?.rotationSelection, undefined);
+    assert.equal(reloaded1?.inferredShiftDurations, undefined);
+    assert.equal(reloaded1?.shiftDurationProvenance, "legacy_unknown");
+    assert.deepEqual(reloaded2, reloaded1);
+  }
+});
