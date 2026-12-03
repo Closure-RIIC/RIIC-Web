@@ -4209,3 +4209,504 @@ test("R21 #5: unknown dorm capacity without layout/WeakMap blocks autofill: true
   const exportedFive = downloadManualMaa(fiveDraft, structuredClone(fiveCurrent));
   assert.equal(exportedFive.plans[0]?.rooms.dormitory?.[0]?.autofill, false);
 });
+
+test("R22 #1: unknown capacity never uses stale 5-bed projection when current draft removed operators", () => {
+  const fiveBedLayout: BaseBlueprint = {
+    ...structuredClone(layout),
+    template: "243",
+    rooms: [
+      { id: "control", kind: "control_center", level: 5 },
+      { id: "dorm_1", kind: "dormitory", level: 5, dorm_beds: 5 },
+    ],
+  };
+  const oneBedLayout: BaseBlueprint = {
+    ...structuredClone(layout),
+    template: "243",
+    rooms: [
+      { id: "control", kind: "control_center", level: 5 },
+      { id: "dorm_1", kind: "dormitory", level: 1, dorm_beds: 1 },
+    ],
+  };
+  const fiveOps = ["乙", "甲", "丙", "丁", "戊"];
+  const source = parseMaaScheduleText(JSON.stringify({
+    plans: [
+      { name: "班次 1", duration: 720, rooms: { dormitory: [{ operators: fiveOps, autofill: true }] } },
+      { name: "班次 2", duration: 720, rooms: {} },
+    ],
+  }));
+  const indexes: number[] = [];
+  let draft = reconcileManualScheduleDraft(
+    createManualScheduleDraftFromCalculator({
+      layout: fiveBedLayout,
+      maa: normalizeMaaScheduleForManualImport(source, indexes),
+      fallbackDurations: [],
+      fiammettaEnabled: false,
+      preferMaaTiming: true,
+      preserveExternalOperators: true,
+    }),
+    fiveBedLayout,
+    [],
+    true,
+  );
+  const staleFiveCurrent = manualScheduleToMaa(draft, fiveBedLayout, false);
+  staleFiveCurrent.plans[0]!.rooms.dormitory = [{ operators: fiveOps, sort: true, skip: false, autofill: true }];
+  draft.maaImport = rememberMaaImport(source, staleFiveCurrent, indexes);
+
+  // Remove 甲, 丙, 丁, 戊 from draft, leaving only 乙, then lock 0:乙.
+  for (let slot = 1; slot < 5; slot += 1) {
+    draft = assignManualOperator({
+      draft,
+      layout: fiveBedLayout,
+      shiftIndex: 0,
+      roomId: "dorm_1",
+      slotIndex: slot,
+      operator: null,
+    }).draft;
+  }
+  draft = setManualDormAutofill(draft, fiveBedLayout, 0, "dorm_1", true);
+  draft = toggleDormOperatorLock(draft, fiveBedLayout, 0, "乙");
+
+  // Negative: detached WeakMap + no layout against stale 5-bed projection must block instead of exporting 4 removed operators.
+  assert.throws(
+    () => downloadManualMaa(draft, structuredClone(staleFiveCurrent)),
+    (error: unknown) => error instanceof MaaExportError && error.code === "MAA_UNMATCHED_DORM_LOCK",
+  );
+
+  // Positive control 1: explicit 5-bed layout syncs draft operators (["乙"]) and keeps autofill: true.
+  const withFiveLayout = downloadManualMaa(draft, structuredClone(staleFiveCurrent), true, false, fiveBedLayout);
+  assert.deepEqual(withFiveLayout.plans[0]?.rooms.dormitory?.[0]?.operators, ["乙"]);
+  assert.equal(withFiveLayout.plans[0]?.rooms.dormitory?.[0]?.autofill, true);
+
+  // Positive control 2: explicit 1-bed layout syncs draft operators (["乙"]) and sets autofill: false.
+  const withOneLayout = downloadManualMaa(draft, structuredClone(staleFiveCurrent), true, false, oneBedLayout);
+  assert.deepEqual(withOneLayout.plans[0]?.rooms.dormitory?.[0]?.operators, ["乙"]);
+  assert.equal(withOneLayout.plans[0]?.rooms.dormitory?.[0]?.autofill, false);
+});
+
+test("R22 #2: stale skip: true on a locked dorm flips to false even when locked operator is already in stale operators, while unlocked explicit skip: true stays skipped", () => {
+  const twoDormLayout: BaseBlueprint = {
+    ...structuredClone(layout),
+    template: "243",
+    rooms: [
+      { id: "control", kind: "control_center", level: 5 },
+      { id: "dorm_1", kind: "dormitory", level: 5, dorm_beds: 5 },
+      { id: "dorm_2", kind: "dormitory", level: 5, dorm_beds: 5 },
+    ],
+  };
+  const omittedSource = parseMaaScheduleText(JSON.stringify({
+    plans: [
+      { name: "班次 1", duration: 720, rooms: {} },
+      { name: "班次 2", duration: 720, rooms: {} },
+    ],
+  }));
+  const indexes: number[] = [];
+  let draft = reconcileManualScheduleDraft(
+    createManualScheduleDraftFromCalculator({
+      layout: twoDormLayout,
+      maa: normalizeMaaScheduleForManualImport(omittedSource, indexes),
+      fallbackDurations: [],
+      fiammettaEnabled: false,
+      preferMaaTiming: true,
+      preserveExternalOperators: true,
+    }),
+    twoDormLayout,
+    [],
+    true,
+  );
+  draft.maaImport = rememberMaaImport(omittedSource, structuredClone(omittedSource), indexes);
+  draft = assignManualOperator({
+    draft,
+    layout: twoDormLayout,
+    shiftIndex: 0,
+    roomId: "dorm_1",
+    slotIndex: 0,
+    operator: "甲",
+  }).draft;
+  draft = assignManualOperator({
+    draft,
+    layout: twoDormLayout,
+    shiftIndex: 0,
+    roomId: "dorm_2",
+    slotIndex: 0,
+    operator: "乙",
+  }).draft;
+  draft = toggleDormOperatorLock(draft, twoDormLayout, 0, "乙");
+  draft.shifts[0]!.rooms.dorm_2!.autofill = true;
+  draft.shifts[0]!.rooms.dorm_2!.autofillSlots = [1, 2];
+
+  // Stale current has { operators: ["乙"], skip: true } — locked operator 乙 is already in stale list.
+  const staleHitCurrent = structuredClone(omittedSource);
+  staleHitCurrent.plans[0]!.rooms.dormitory = [
+    { operators: ["甲"], sort: true, skip: false, autofill: true },
+    { operators: ["乙"], skip: true },
+  ];
+  const exported = downloadManualMaa(draft, staleHitCurrent, true, false, twoDormLayout);
+  const dorm1 = exported.plans[0]?.rooms.dormitory?.[1];
+  assert.deepEqual(dorm1?.operators, ["乙"]);
+  assert.equal(dorm1?.skip, false);
+  assert.equal(dorm1?.sort, true);
+  assert.equal(dorm1?.autofill, true);
+  assert.deepEqual(dorm1?.autofill_slots, [1, 2]);
+
+  // Positive control: an unlocked dorm that explicitly carries maaSource.skip: true keeps skip: true.
+  const explicitSkipSource = parseMaaScheduleText(JSON.stringify({
+    plans: [
+      {
+        name: "班次 1",
+        duration: 720,
+        rooms: {
+          dormitory: [
+            { operators: ["甲"], skip: true },
+            { operators: ["丙"], skip: false },
+          ],
+        },
+      },
+      { name: "班次 2", duration: 720, rooms: {} },
+    ],
+  }));
+  const expIdx: number[] = [];
+  let explicitDraft = reconcileManualScheduleDraft(
+    createManualScheduleDraftFromCalculator({
+      layout: twoDormLayout,
+      maa: normalizeMaaScheduleForManualImport(explicitSkipSource, expIdx),
+      fallbackDurations: [],
+      fiammettaEnabled: false,
+      preferMaaTiming: true,
+      preserveExternalOperators: true,
+    }),
+    twoDormLayout,
+    [],
+    true,
+  );
+  const expBaseline = manualScheduleToMaa(explicitDraft, twoDormLayout, false);
+  explicitDraft.maaImport = rememberMaaImport(explicitSkipSource, expBaseline, expIdx);
+  explicitDraft = assignManualOperator({
+    draft: explicitDraft,
+    layout: twoDormLayout,
+    shiftIndex: 0,
+    roomId: "dorm_2",
+    slotIndex: 0,
+    operator: "乙",
+  }).draft;
+  explicitDraft = toggleDormOperatorLock(explicitDraft, twoDormLayout, 0, "乙");
+  const expExported = downloadManualMaa(explicitDraft, manualScheduleToMaa(explicitDraft, twoDormLayout, false), true, false, twoDormLayout);
+  assert.equal(expExported.plans[0]?.rooms.dormitory?.[0]?.skip, true);
+  assert.equal(expExported.plans[0]?.rooms.dormitory?.[1]?.skip, false);
+  assert.deepEqual(expExported.plans[0]?.rooms.dormitory?.[1]?.operators, ["乙"]);
+});
+
+test("R22 #3: shift-wide dorm lock checks strip locked operators from room.candidates and training candidates on both maaImport and non-maaImport paths", () => {
+  const fullLayout: BaseBlueprint = {
+    ...structuredClone(layout),
+    template: "243",
+    rooms: [
+      { id: "control", kind: "control_center", level: 5 },
+      { id: "trade_1", kind: "trade_post", level: 3, product: { trade: { order: "gold" } } },
+      { id: "training_room", kind: "training_room", level: 3 },
+      { id: "dorm_1", kind: "dormitory", level: 5, dorm_beds: 5 },
+      { id: "dorm_2", kind: "dormitory", level: 5, dorm_beds: 5 },
+    ],
+  };
+
+  // Path A: With maaImport — trading & secondary dorm candidates strip locked 乙 while preserving remaining candidate order.
+  const importSource = parseMaaScheduleText(JSON.stringify({
+    plans: [
+      {
+        name: "班次 1",
+        duration: 720,
+        rooms: {
+          trading: [{ operators: ["甲"], candidates: ["乙", "丙", "丁"], autofill: false }],
+          dormitory: [
+            { operators: ["路人"], autofill: false },
+            { operators: ["戊"], candidates: ["乙", "己"], autofill: false },
+          ],
+        },
+      },
+      { name: "班次 2", duration: 720, rooms: {} },
+    ],
+  }));
+  const impIdx: number[] = [];
+  let importDraft = reconcileManualScheduleDraft(
+    createManualScheduleDraftFromCalculator({
+      layout: fullLayout,
+      maa: normalizeMaaScheduleForManualImport(importSource, impIdx),
+      fallbackDurations: [],
+      fiammettaEnabled: false,
+      preferMaaTiming: true,
+      preserveExternalOperators: true,
+    }),
+    fullLayout,
+    [],
+    true,
+  );
+  const importBaseline = manualScheduleToMaa(importDraft, fullLayout, false);
+  importDraft.maaImport = rememberMaaImport(importSource, importBaseline, impIdx);
+  importDraft = assignManualOperator({
+    draft: importDraft,
+    layout: fullLayout,
+    shiftIndex: 0,
+    roomId: "dorm_1",
+    slotIndex: 0,
+    operator: "乙",
+  }).draft;
+  importDraft = toggleDormOperatorLock(importDraft, fullLayout, 0, "乙");
+
+  const importedDirect = manualScheduleToMaa(importDraft, fullLayout, false);
+  assert.deepEqual(importedDirect.plans[0]?.rooms.trading?.[0]?.candidates, ["丙", "丁"]);
+  assert.deepEqual(importedDirect.plans[0]?.rooms.dormitory?.[1]?.candidates, ["己"]);
+
+  // Even against stale current that still includes 乙 in candidates, downloadManualMaa strips 乙 and keeps remaining order.
+  const importedExport = downloadManualMaa(importDraft, structuredClone(importBaseline), true, false, fullLayout);
+  assert.deepEqual(importedExport.plans[0]?.rooms.trading?.[0]?.candidates, ["丙", "丁"]);
+  assert.deepEqual(importedExport.plans[0]?.rooms.dormitory?.[1]?.candidates, ["己"]);
+
+  // Path B: Without maaImport (calculator-derived draft with training operatorsA/operatorsB candidates & room.candidates).
+  const calcSource = parseMaaScheduleText(JSON.stringify({
+    plans: [
+      {
+        name: "班次 1",
+        duration: 720,
+        rooms: {
+          trading: [{ operators: ["甲"], candidates: ["乙"], autofill: false }],
+          training: [{ operatorsA: ["甲", "乙", "丙"], operatorsB: ["丁", "乙", "戊"] }],
+          dormitory: [{ operators: ["路人"], autofill: true }, { operators: [], autofill: false }],
+        },
+      },
+      { name: "班次 2", duration: 720, rooms: {} },
+    ],
+  }));
+  let calcDraft = reconcileManualScheduleDraft(
+    createManualScheduleDraftFromCalculator({
+      layout: fullLayout,
+      maa: calcSource,
+      fallbackDurations: [],
+      fiammettaEnabled: false,
+      preferMaaTiming: false,
+      preserveExternalOperators: true,
+    }),
+    fullLayout,
+    [],
+    true,
+  );
+  assert.equal(calcDraft.maaImport, undefined);
+  calcDraft = assignManualOperator({
+    draft: calcDraft,
+    layout: fullLayout,
+    shiftIndex: 0,
+    roomId: "dorm_1",
+    slotIndex: 0,
+    operator: "乙",
+  }).draft;
+  calcDraft = toggleDormOperatorLock(calcDraft, fullLayout, 0, "乙");
+
+  const calcDirect = manualScheduleToMaa(calcDraft, fullLayout, false);
+  assert.deepEqual(calcDirect.plans[0]?.rooms.training?.[0]?.operatorsA, ["甲", "丙"]);
+  assert.deepEqual(calcDirect.plans[0]?.rooms.training?.[0]?.operatorsB, ["丁", "戊"]);
+  assert.equal("candidates" in (calcDirect.plans[0]?.rooms.trading?.[0] ?? {}), false);
+
+  // Passing stale current (still carrying 乙 in training operatorsA/B and trading.candidates) without maaImport
+  // must NOT bypass terminal lock validation.
+  const calcExport = downloadManualMaa(calcDraft, structuredClone(calcSource), true, false, fullLayout);
+  assert.deepEqual(calcExport.plans[0]?.rooms.training?.[0]?.operatorsA, ["甲", "丙"]);
+  assert.deepEqual(calcExport.plans[0]?.rooms.training?.[0]?.operatorsB, ["丁", "戊"]);
+  assert.equal("candidates" in (calcExport.plans[0]?.rooms.trading?.[0] ?? {}), false);
+
+  // resolveManualMaaExport on fresh non-maaImport result must also enforce dormLocks.
+  const freshResolve = resolveManualMaaExport({
+    result: mapManualEvaluateResponseToResult({
+      layout: fullLayout,
+      evaluationKey: "k-r22-3",
+      response: {
+        mode: "schedule",
+        daily: { trade: 0, manufacture: 0, power: 0, production: { lmd: 0, pure_gold: 0, battle_records: 0, originium_shards: 0, orundum: 0 } },
+        drone_accounting: { per_shift: [], total_lmd_per_day: 0, total_pure_gold_per_day: 0, total_battle_records_per_day: 0 },
+        effective_dorm_locks: [],
+        elapsed_ms: 1,
+        maa_lossy_notes: [],
+        maa_plan: {
+          title: "计算器导出",
+          plans: [
+            {
+              name: "班次 1",
+              duration: 720,
+              Fiammetta: { enable: false, order: "pre", target: "" },
+              rooms: {
+                trading: [{ operators: ["甲"], candidates: ["乙"], autofill: false, skip: false, sort: true }],
+                training: [{ operatorsA: ["甲", "乙", "丙"], operatorsB: ["丁", "乙", "戊"] }],
+                dormitory: [
+                  { operators: ["路人"], autofill: true, skip: false, sort: true },
+                  { operators: [], autofill: false, skip: false, sort: true },
+                ],
+              },
+            },
+            { name: "班次 2", duration: 720, Fiammetta: { enable: false, order: "pre", target: "" }, rooms: {} },
+          ],
+        },
+        rooms_by_shift: [[], []],
+        shifts: [
+          { index: 0, duration_hours: 12, trade_efficiency: 0, manufacture_efficiency: 0, power_efficiency: 0, weighted_trade: 0, weighted_manufacture: 0, weighted_power: 0 },
+          { index: 1, duration_hours: 12, trade_efficiency: 0, manufacture_efficiency: 0, power_efficiency: 0, weighted_trade: 0, weighted_manufacture: 0, weighted_power: 0 },
+        ],
+        warnings: [],
+      },
+    }),
+    resultOutdated: false,
+    maaDraft: calcDraft,
+    currentMaa: calcDirect,
+    strictMaaOperatorOrder: true,
+    allowReplacementOperatorSort: false,
+    layout: fullLayout,
+  });
+  assert.deepEqual(freshResolve.plans[0]?.rooms.training?.[0]?.operatorsA, ["甲", "丙"]);
+  assert.deepEqual(freshResolve.plans[0]?.rooms.training?.[0]?.operatorsB, ["丁", "戊"]);
+  assert.equal("candidates" in (freshResolve.plans[0]?.rooms.trading?.[0] ?? {}), false);
+
+  // Negative: without maaImport, if draft training_room itself still holds locked 乙, export must block.
+  const conflictedCalcDraft = structuredClone(calcDraft);
+  conflictedCalcDraft.shifts[0]!.rooms.training_room!.operators = ["乙", "甲"];
+  assert.throws(
+    () => downloadManualMaa(conflictedCalcDraft, manualScheduleToMaa(conflictedCalcDraft, fullLayout, false), true, false, fullLayout),
+    (error: unknown) => error instanceof MaaExportError && error.code === "MAA_UNMATCHED_DORM_LOCK",
+  );
+});
+
+test("R22 #4: missing training_room entry in shift.rooms blocks even with explicit layout, distinct from an explicitly cleared entry", () => {
+  const trainingLayout: BaseBlueprint = {
+    ...structuredClone(layout),
+    template: "243",
+    rooms: [
+      { id: "control", kind: "control_center", level: 5 },
+      { id: "training_room", kind: "training_room", level: 3 },
+      { id: "dorm_1", kind: "dormitory", level: 5, dorm_beds: 5 },
+    ],
+  };
+  const source = parseMaaScheduleText(JSON.stringify({
+    plans: [
+      {
+        name: "班次 1",
+        duration: 720,
+        rooms: {
+          training: [{ operatorsA: ["乙"], operatorsB: ["银灰"] }],
+          dormitory: [{ operators: ["丁"], autofill: false }],
+        },
+      },
+      { name: "班次 2", duration: 720, rooms: {} },
+    ],
+  }));
+  const indexes: number[] = [];
+  let draft = reconcileManualScheduleDraft(
+    createManualScheduleDraftFromCalculator({
+      layout: trainingLayout,
+      maa: normalizeMaaScheduleForManualImport(source, indexes),
+      fallbackDurations: [],
+      fiammettaEnabled: false,
+      preferMaaTiming: true,
+      preserveExternalOperators: true,
+    }),
+    trainingLayout,
+    [],
+    true,
+  );
+  const staleCurrent = manualScheduleToMaa(draft, trainingLayout, false);
+  draft.maaImport = rememberMaaImport(source, staleCurrent, indexes);
+  draft = assignManualOperator({
+    draft,
+    layout: trainingLayout,
+    shiftIndex: 0,
+    roomId: "dorm_1",
+    slotIndex: 0,
+    operator: "乙",
+    moveExisting: true,
+  }).draft;
+  draft = toggleDormOperatorLock(draft, trainingLayout, 0, "乙");
+
+  // Negative: partial draft omitting training_room must block EVEN when explicit trainingLayout is passed.
+  const partialNoTrainingDraft = structuredClone(draft);
+  delete partialNoTrainingDraft.shifts[0]!.rooms.training_room;
+  assert.throws(
+    () => downloadManualMaa(partialNoTrainingDraft, structuredClone(staleCurrent), true, false, trainingLayout),
+    (error: unknown) => error instanceof MaaExportError && error.code === "MAA_UNMATCHED_DORM_LOCK" && error.details.kind === "training",
+  );
+
+  // Positive control: explicitly cleared training_room entry ({ operators: [null, null] }) with explicit layout succeeds and drops training.
+  const clearedDraft = clearManualRoom(draft, trainingLayout, 0, "training_room");
+  assert.ok(clearedDraft.shifts[0]!.rooms.training_room);
+  const clearedExport = downloadManualMaa(clearedDraft, structuredClone(staleCurrent), true, false, trainingLayout);
+  assert.equal("training" in (clearedExport.plans[0]?.rooms ?? {}), false);
+});
+
+test("R22 #5: no-layout resolution rejects corrupted or out-of-range maaSource.roomIndex in O(1) and skips resolution when shift has no dorm locks", () => {
+  const twoDormLayout: BaseBlueprint = {
+    ...structuredClone(layout),
+    template: "243",
+    rooms: [
+      { id: "control", kind: "control_center", level: 5 },
+      { id: "dorm_1", kind: "dormitory", level: 5, dorm_beds: 5 },
+      { id: "dorm_2", kind: "dormitory", level: 5, dorm_beds: 5 },
+    ],
+  };
+  const source = parseMaaScheduleText(JSON.stringify({
+    plans: [
+      {
+        name: "班次 1",
+        duration: 720,
+        rooms: {
+          dormitory: [
+            { operators: ["乙"], autofill: false },
+            { operators: ["丙"], autofill: false },
+          ],
+        },
+      },
+      { name: "班次 2", duration: 720, rooms: {} },
+    ],
+  }));
+  const indexes: number[] = [];
+  const draft = reconcileManualScheduleDraft(
+    createManualScheduleDraftFromCalculator({
+      layout: twoDormLayout,
+      maa: normalizeMaaScheduleForManualImport(source, indexes),
+      fallbackDurations: [],
+      fiammettaEnabled: false,
+      preferMaaTiming: true,
+      preserveExternalOperators: true,
+    }),
+    twoDormLayout,
+    [],
+    true,
+  );
+  const current = manualScheduleToMaa(draft, twoDormLayout, false);
+  draft.maaImport = rememberMaaImport(source, current, indexes);
+
+  // Simulate legacy persisted draft carrying huge corrupted roomIndex (via loadManualScheduleDraft).
+  const corruptedPersisted = structuredClone(draft);
+  corruptedPersisted.shifts[0]!.rooms.dorm_1!.maaSource = {
+    primary: ["乙"],
+    operators: ["乙"],
+    kind: "dormitory",
+    roomIndex: 1_000_000_000,
+  };
+  const loadedUnlocked = loadManualScheduleDraft({
+    getItem: () => JSON.stringify(corruptedPersisted),
+    setItem() {},
+  });
+  assert.ok(loadedUnlocked);
+
+  // Positive control: without dorm locks, no-layout export skips dorm-lock resolution and completes immediately.
+  const unlockedExport = downloadManualMaa(loadedUnlocked, structuredClone(current));
+  assert.deepEqual(unlockedExport.plans[0]?.rooms.dormitory?.[0]?.operators, ["乙"]);
+
+  // Negative 1: with dorm lock on shift 0, huge roomIndex must immediately throw MAA_UNMATCHED_DORM_LOCK instead of iterating 1e9 times.
+  const lockedHuge = { ...structuredClone(loadedUnlocked), dormLocks: ["0:乙"] };
+  assert.throws(
+    () => downloadManualMaa(lockedHuge, structuredClone(current)),
+    (error: unknown) => error instanceof MaaExportError && error.code === "MAA_UNMATCHED_DORM_LOCK",
+  );
+
+  // Negative 2: out-of-range roomIndex (2 >= provable maxDormCount 2) must also throw MAA_UNMATCHED_DORM_LOCK.
+  const lockedOutOfRange = structuredClone(lockedHuge);
+  lockedOutOfRange.shifts[0]!.rooms.dorm_1!.maaSource!.roomIndex = 2;
+  assert.throws(
+    () => downloadManualMaa(lockedOutOfRange, structuredClone(current)),
+    (error: unknown) => error instanceof MaaExportError && error.code === "MAA_UNMATCHED_DORM_LOCK",
+  );
+});

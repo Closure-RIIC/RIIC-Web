@@ -1,5 +1,4 @@
 import { normalizeOperboxEntries } from "@riic/arknights-domain/operbox-normalization";
-import { prepareMaaForExport } from "@riic/arknights-domain/maa-safety";
 import type {
   ContractMaaSchedule,
   ManualDroneAccounting,
@@ -22,7 +21,7 @@ import type {
   RotationShift,
 } from "@riic/arknights-domain/types";
 import { evaluateManualSchedule } from "./api.ts";
-import { downloadManualMaa, roomCapacitiesByKind, sanitizePlanAutofillSlots } from "./maa-import-export.ts";
+import { downloadManualMaa } from "./maa-import-export.ts";
 import {
   canonicalJsonStringify,
   expandDormLocksForCycles,
@@ -167,25 +166,6 @@ export function resolveManualMaaExport(input: {
   layout?: BaseBlueprint;
 }): MaaJson {
   const layout = input.layout ?? (input.result && !input.resultOutdated ? input.result.layout : undefined);
-  if (input.result && !input.resultOutdated && !input.maaDraft.maaImport) {
-    const exported = prepareMaaForExport(
-      input.result.maa,
-      input.strictMaaOperatorOrder,
-      input.allowReplacementOperatorSort,
-      true,
-    );
-    const capacitiesByKind = roomCapacitiesByKind(layout);
-    exported.plans.forEach((plan, planIndex) => {
-      const sourceDorms = input.result!.maa.plans[planIndex]?.rooms.dormitory;
-      plan.rooms.dormitory?.forEach((room, roomIndex) => {
-        if (sourceDorms?.[roomIndex]?.autofill === false) {
-          room.autofill = false;
-        }
-      });
-      sanitizePlanAutofillSlots(plan, capacitiesByKind);
-    });
-    return exported;
-  }
   return downloadManualMaa(
     input.maaDraft,
     input.result && !input.resultOutdated ? input.result.maa : input.currentMaa,

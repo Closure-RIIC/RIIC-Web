@@ -314,6 +314,22 @@ function inferRoomIndexFromRoomId(roomId: string): number | undefined {
   return Number.isInteger(parsed) && parsed >= 1 ? parsed - 1 : undefined;
 }
 
+function hasDormLocksForShift(
+  draft: ManualScheduleDraft,
+  shiftIndex: number,
+): boolean {
+  if (!draft.dormLocks?.length) return false;
+  return draft.dormLocks.some((raw) => {
+    if (typeof raw !== "string") return false;
+    const parsed = parseDormLock(raw);
+    return Boolean(
+      parsed
+      && (parsed.cycle === null || parsed.cycle === 0)
+      && (parsed.shiftIndex === null || parsed.shiftIndex === shiftIndex),
+    );
+  });
+}
+
 function explicitShiftDormLockedOperators(
   draft: ManualScheduleDraft,
   shiftIndex: number,
@@ -339,25 +355,38 @@ type WithoutLayoutDormResolution = {
 function resolveDormAssignmentsWithoutLayout(
   draft: ManualScheduleDraft,
   shift: ManualScheduleDraft["shifts"][number] | undefined,
+  shiftIndex: number,
   currentPlan: MaaPlan | undefined,
   extraPlans: readonly (MaaPlan | undefined)[],
 ): WithoutLayoutDormResolution {
   const currentDorms = currentPlan?.rooms.dormitory ?? [];
-  const maxDormIndexFromShift = shift
-    ? Object.values(shift.rooms).reduce((max, entry) => (
-        entry.maaSource?.kind === "dormitory"
-        && typeof entry.maaSource.roomIndex === "number"
-        && Number.isInteger(entry.maaSource.roomIndex)
-        && entry.maaSource.roomIndex >= 0
-          ? Math.max(max, entry.maaSource.roomIndex + 1)
-          : max
-      ), 0)
-    : 0;
   const maxDormCount = Math.max(
     currentDorms.length,
-    maxDormIndexFromShift,
     ...extraPlans.map((candidatePlan) => candidatePlan?.rooms.dormitory?.length ?? 0),
   );
+  if (shift) {
+    for (const entry of Object.values(shift.rooms)) {
+      if (entry.maaSource?.kind !== "dormitory") continue;
+      const rawIndex = entry.maaSource.roomIndex;
+      if (rawIndex === undefined) continue;
+      if (
+        typeof rawIndex !== "number"
+        || !Number.isInteger(rawIndex)
+        || rawIndex < 0
+        || rawIndex >= maxDormCount
+      ) {
+        throw new MaaExportError(
+          "MAA_UNMATCHED_DORM_LOCK",
+          `班次 ${shiftIndex + 1} 的宿舍来源索引无效或超出可验证范围，无法在缺少完整排班布局时安全导出 MAA；请补全排班布局后重试。`,
+          {
+            shiftIndex,
+            kind: "dormitory",
+            ...(typeof rawIndex === "number" && Number.isFinite(rawIndex) ? { roomIndex: rawIndex } : {}),
+          },
+        );
+      }
+    }
+  }
   const verifiedByIdx = new Map<number, { roomId: string; assignment: ManualRoomAssignment }>();
   const matchedRoomIds = new Set<string>();
   if (!shift || maxDormCount === 0) {
@@ -443,7 +472,9 @@ function lockedDormOperatorsForShift(
 ): { lockedByDormIndex: Set<string>[]; allDormLocked: Set<string>; unmatchedDormLocked: Set<string> } {
   const allDormLocked = new Set<string>();
   const lockedByDormIndex: Set<string>[] = [];
-  if (!draft.dormLocks?.length) return { lockedByDormIndex, allDormLocked, unmatchedDormLocked: new Set<string>() };
+  if (!hasDormLocksForShift(draft, shiftIndex)) {
+    return { lockedByDormIndex, allDormLocked, unmatchedDormLocked: new Set<string>() };
+  }
   const shift = draft.shifts[shiftIndex];
   const explicitShiftLocked = explicitShiftDormLockedOperators(draft, shiftIndex);
   const dormRooms = layout?.rooms.filter((room) => room.kind === "dormitory") ?? [];
@@ -477,7 +508,7 @@ function lockedDormOperatorsForShift(
     return { lockedByDormIndex, allDormLocked, unmatchedDormLocked };
   }
 
-  const resolution = withoutLayoutResolution ?? resolveDormAssignmentsWithoutLayout(draft, shift, currentPlan, extraPlans);
+  const resolution = withoutLayoutResolution ?? resolveDormAssignmentsWithoutLayout(draft, shift, shiftIndex, currentPlan, extraPlans);
   for (let idx = 0; idx < resolution.maxDormCount; idx += 1) {
     lockedByDormIndex[idx] = new Set<string>();
   }
@@ -748,6 +779,583 @@ function nextTrainingOperatorList(
   return [primary, ...new Set(rest)];
 }
 
+function filterForeignDormLockedCandidates(
+  room: MaaRoom,
+  allDormLocked: ReadonlySet<string>,
+  lockedInThisRoom: ReadonlySet<string>,
+): void {
+  if (!Array.isArray(room.candidates) || room.candidates.length === 0) return;
+  const filtered = room.candidates.filter((name) => {
+    if (typeof name !== "string") return false;
+    const trimmed = name.trim();
+    return trimmed.length > 0 && (!allDormLocked.has(trimmed) || lockedInThisRoom.has(trimmed));
+  });
+  if (filtered.length > 0) {
+    room.candidates = filtered;
+  } else {
+    delete room.candidates;
+  }
+}
+
+function completeActivatedRoomFields(
+  room: MaaRoom,
+  kind: keyof MaaPlan["rooms"],
+  locatedAssignment: ManualRoomAssignment | undefined,
+  concreteRoom: MaaRoom | undefined,
+): void {
+  if (room.sort === undefined) room.sort = true;
+  const hasCandidates = Boolean(room.candidates?.length);
+  if (room.autofill === undefined) {
+    room.autofill = hasCandidates
+      ? false
+      : locatedAssignment?.autofill !== undefined
+        ? locatedAssignment.autofill
+        : concreteRoom?.autofill !== undefined
+          ? concreteRoom.autofill
+          : kind === "dormitory";
+  }
+  if (
+    kind !== "recycle"
+    && room.autofill !== false
+    && locatedAssignment?.autofillSlots?.length
+    && !("autofill_slots" in room)
+  ) {
+    (room as MaaRoom & { autofill_slots?: number[] }).autofill_slots = [...locatedAssignment.autofillSlots];
+  }
+}
+
+function enforceDormLocksOnPlan(input: {
+  draft: ManualScheduleDraft;
+  shiftIndex: number;
+  merged: MaaPlan;
+  currentPlan: MaaPlan;
+  extraPlans: readonly (MaaPlan | undefined)[];
+  effectiveLayout?: BaseBlueprint;
+  roomsByGroup: Partial<Record<keyof MaaPlan["rooms"], ReturnType<typeof manualEditableRooms>>>;
+  capacitiesByKind: Partial<Record<keyof MaaPlan["rooms"], number[]>>;
+  withoutLayoutResolution?: WithoutLayoutDormResolution;
+  resolvedLocks?: { lockedByDormIndex: Set<string>[]; allDormLocked: Set<string>; unmatchedDormLocked: Set<string> };
+}): void {
+  const { draft, shiftIndex, merged, currentPlan, extraPlans, effectiveLayout, roomsByGroup, capacitiesByKind } = input;
+  const shift = draft.shifts[shiftIndex];
+  const withoutLayoutResolution = input.withoutLayoutResolution ?? (
+    !effectiveLayout && hasDormLocksForShift(draft, shiftIndex)
+      ? resolveDormAssignmentsWithoutLayout(draft, shift, shiftIndex, currentPlan, extraPlans)
+      : undefined
+  );
+  const { lockedByDormIndex, allDormLocked, unmatchedDormLocked } = input.resolvedLocks ?? lockedDormOperatorsForShift(
+    draft,
+    shiftIndex,
+    currentPlan,
+    effectiveLayout,
+    extraPlans,
+    withoutLayoutResolution,
+  );
+  if (allDormLocked.size === 0) return;
+
+  const dormLayoutRooms = roomsByGroup.dormitory;
+  let highestLockedDormIndex = -1;
+  for (let idx = lockedByDormIndex.length - 1; idx >= 0; idx -= 1) {
+    if ((lockedByDormIndex[idx]?.size ?? 0) > 0) {
+      highestLockedDormIndex = idx;
+      break;
+    }
+  }
+
+  const locateDormAssignment = (
+    dormIndex: number,
+    lockedInThisDorm: ReadonlySet<string>,
+  ): ManualRoomAssignment | undefined => {
+    const dormLayoutRoom = dormLayoutRooms?.[dormIndex];
+    if (shift && dormLayoutRoom) return shift.rooms[dormLayoutRoom.id];
+    if (!shift) return undefined;
+    return withoutLayoutResolution?.verifiedByIdx.get(dormIndex)?.assignment
+      ?? findShiftAssignmentWithoutLayout(
+        draft,
+        shift,
+        "dormitory",
+        dormIndex,
+        undefined,
+        currentPlan,
+        lockedInThisDorm,
+        extraPlans,
+      );
+  };
+
+  const buildReconstructedDorm = (
+    dormIndex: number,
+    locatedAssignment: ManualRoomAssignment | undefined,
+    locatedOperators: MaaRoom["operators"],
+    lockedInThisDorm: ReadonlySet<string>,
+  ): MaaRoom => {
+    const verifiedCapacity = capacitiesByKind.dormitory?.[dormIndex];
+    const occupiedCount = locatedOperators.filter(isOccupiedMaaOperator).length;
+    const draftOccupiedCount = locatedAssignment ? occupiedCount : undefined;
+    const concreteDorm = currentPlan.rooms.dormitory?.[dormIndex];
+    const filteredCandidates = (locatedAssignment?.maaSource?.candidates ?? []).filter((name) => {
+      if (typeof name !== "string") return false;
+      const trimmed = name.trim();
+      return trimmed.length > 0 && (!allDormLocked.has(trimmed) || lockedInThisDorm.has(trimmed));
+    });
+    const hasCandidates = filteredCandidates.length > 0;
+    const isFullWithLock = lockedInThisDorm.size > 0 && occupiedCount >= (verifiedCapacity ?? 5);
+    const reconstructedAutofill = isFullWithLock || hasCandidates
+      ? false
+      : locatedAssignment?.autofill !== undefined
+        ? locatedAssignment.autofill
+        : concreteDorm?.autofill !== undefined
+          ? concreteDorm.autofill
+          : true;
+    if (
+      lockedInThisDorm.size > 0
+      && reconstructedAutofill !== false
+      && verifiedCapacity === undefined
+      && !(draftOccupiedCount !== undefined && draftOccupiedCount >= 5)
+    ) {
+      const ops = [...lockedInThisDorm];
+      throw new MaaExportError(
+        "MAA_UNMATCHED_DORM_LOCK",
+        `班次 ${shiftIndex + 1} 的宿舍容量未知且存在锁定干员（${ops.join("、")}），无法确认是否需要关闭自动补位，请补全排班布局后重试。`,
+        { shiftIndex, kind: "dormitory", roomIndex: dormIndex, operators: ops },
+      );
+    }
+    return {
+      operators: locatedOperators,
+      sort: true,
+      skip: lockedInThisDorm.size > 0 ? false : (locatedAssignment?.maaSource?.skip ?? false),
+      autofill: reconstructedAutofill,
+      ...(reconstructedAutofill !== false && locatedAssignment?.autofillSlots?.length
+        ? { autofill_slots: [...locatedAssignment.autofillSlots] }
+        : {}),
+      ...(hasCandidates ? { candidates: filteredCandidates } : {}),
+    };
+  };
+
+  // 1. Reconstruct omitted or { skip: true } placeholder dormitory slots up to highestLockedDormIndex
+  //    without overwriting preceding occupied dormitories with { skip: true }.
+  for (let dormIndex = 0; dormIndex <= highestLockedDormIndex; dormIndex += 1) {
+    const lockedInThisDorm = lockedByDormIndex[dormIndex] ?? new Set<string>();
+    const existingRoom = merged.rooms.dormitory?.[dormIndex];
+    if (existingRoom && !isSkipPlaceholderRoom(existingRoom)) continue;
+    const dormLayoutRoom = dormLayoutRooms?.[dormIndex];
+    const locatedAssignment = locateDormAssignment(dormIndex, lockedInThisDorm);
+    const capacity = roomCapacityFor("dormitory", dormIndex, capacitiesByKind);
+    const canLocate = Boolean(shift && (locatedAssignment || (lockedInThisDorm.size === 0 && dormLayoutRoom)));
+    const locatedOperators = canLocate
+      ? concreteOperatorsFromAssignment("dormitory", locatedAssignment, capacity)
+      : undefined;
+    const locatedNames = new Set(
+      (locatedOperators ?? [])
+        .map(maaOperatorSlotName)
+        .filter((name): name is string => Boolean(name)),
+    );
+
+    if (lockedInThisDorm.size > 0) {
+      const missingFromLocated = [...lockedInThisDorm].filter((name) => !locatedNames.has(name));
+      const foreignInLocated = [...locatedNames].filter(
+        (name) => allDormLocked.has(name) && !lockedInThisDorm.has(name),
+      );
+      if (locatedOperators === undefined || missingFromLocated.length > 0 || foreignInLocated.length > 0) {
+        const operators = missingFromLocated.length > 0
+          ? missingFromLocated
+          : foreignInLocated.length > 0
+            ? foreignInLocated
+            : [...lockedInThisDorm];
+        throw new MaaExportError(
+          "MAA_UNMATCHED_DORM_LOCK",
+          `班次 ${shiftIndex + 1} 的宿舍锁定（${operators.join("、")}）无法在缺少完整排班布局时唯一定位到具体宿舍，无法安全导出 MAA；请补全排班布局后重试。`,
+          { shiftIndex, kind: "dormitory", roomIndex: dormIndex, operators },
+        );
+      }
+      const mergedDorms = merged.rooms.dormitory ?? (merged.rooms.dormitory = []);
+      mergedDorms[dormIndex] = buildReconstructedDorm(dormIndex, locatedAssignment, locatedOperators, lockedInThisDorm);
+      continue;
+    }
+
+    // Unlocked preceding dormitory slot before a higher-indexed locked dorm.
+    const foreignInLocated = [...locatedNames].filter((name) => allDormLocked.has(name));
+    if (foreignInLocated.length > 0) {
+      throw new MaaExportError(
+        "MAA_UNMATCHED_DORM_LOCK",
+        `班次 ${shiftIndex + 1} 的宿舍锁定（${foreignInLocated.join("、")}）无法在缺少完整排班布局时唯一定位到具体宿舍，无法安全导出 MAA；请补全排班布局后重试。`,
+        { shiftIndex, kind: "dormitory", roomIndex: dormIndex, operators: foreignInLocated },
+      );
+    }
+    if (locatedOperators && locatedOperators.some(isOccupiedMaaOperator)) {
+      const mergedDorms = merged.rooms.dormitory ?? (merged.rooms.dormitory = []);
+      mergedDorms[dormIndex] = buildReconstructedDorm(dormIndex, locatedAssignment, locatedOperators, lockedInThisDorm);
+      continue;
+    }
+    if (!canLocate && shift) {
+      const hasUnmappedOccupiedDorm = Object.entries(shift.rooms).some(([roomId, entry]) => {
+        const inferredKind = inferRoomKindFromShiftEntry(roomId, entry);
+        if (inferredKind !== undefined && inferredKind !== "dormitory") return false;
+        if (withoutLayoutResolution?.matchedRoomIds.has(roomId)) return false;
+        return entry.operators.some(isOccupiedMaaOperator);
+      });
+      if (hasUnmappedOccupiedDorm) {
+        throw new MaaExportError(
+          "MAA_UNMATCHED_DORM_LOCK",
+          `班次 ${shiftIndex + 1} 存在无法唯一定位的前置已排班宿舍，无法安全导出 MAA；请补全排班布局后重试。`,
+          { shiftIndex, kind: "dormitory", roomIndex: dormIndex },
+        );
+      }
+    }
+    const mergedDorms = merged.rooms.dormitory ?? (merged.rooms.dormitory = []);
+    if (!mergedDorms[dormIndex]) {
+      mergedDorms[dormIndex] = { skip: true } as MaaRoom;
+    }
+  }
+
+  // 2. Validate every room in the shift (including candidates and training operatorsA/operatorsB)
+  //    so locked operators only appear in their assigned dorm, stale skip: true is cleared,
+  //    and unknown dorm capacity always checks confirmed current draft beds.
+  const trainingLayoutRooms = effectiveLayout?.rooms.filter((room) => room.kind === "training_room") ?? [];
+  for (const kind of Object.keys(merged.rooms) as (keyof MaaPlan["rooms"])[]) {
+    if (kind === "training") {
+      const trainingRooms = merged.rooms.training;
+      if (!Array.isArray(trainingRooms)) continue;
+      const keptTrainingRooms: NonNullable<MaaPlan["rooms"]["training"]> = [];
+      trainingRooms.forEach((trainingRoom, roomIndex) => {
+        const foreignA = (trainingRoom.operatorsA ?? [])
+          .map((name) => name.trim())
+          .filter((name) => name.length > 0 && allDormLocked.has(name));
+        const foreignB = (trainingRoom.operatorsB ?? [])
+          .map((name) => name.trim())
+          .filter((name) => name.length > 0 && allDormLocked.has(name));
+        const layoutRoom = trainingLayoutRooms[roomIndex];
+        const locatedAssignment = shift && layoutRoom
+          ? shift.rooms[layoutRoom.id]
+          : shift
+            ? findShiftAssignmentWithoutLayout(
+                draft,
+                shift,
+                "training",
+                roomIndex,
+                undefined,
+                currentPlan,
+                new Set(),
+                extraPlans,
+              )
+            : undefined;
+        if (foreignA.length === 0 && foreignB.length === 0) {
+          if (locatedAssignment) {
+            const draftConflict = (locatedAssignment.operators ?? [])
+              .map((name) => (typeof name === "string" ? name.trim() : ""))
+              .filter((name) => name.length > 0 && allDormLocked.has(name));
+            if (draftConflict.length > 0) {
+              throw new MaaExportError(
+                "MAA_UNMATCHED_DORM_LOCK",
+                `班次 ${shiftIndex + 1} 的宿舍锁定（${draftConflict.join("、")}）仍存在于训练室草稿中，无法安全导出 MAA；请补全排班布局后重试。`,
+                { shiftIndex, kind: "training", roomIndex, operators: draftConflict },
+              );
+            }
+          }
+          keptTrainingRooms.push(trainingRoom);
+          return;
+        }
+        if (!shift || !locatedAssignment) {
+          const operators = [...new Set([...foreignA, ...foreignB])];
+          throw new MaaExportError(
+            "MAA_UNMATCHED_DORM_LOCK",
+            `班次 ${shiftIndex + 1} 的宿舍锁定（${operators.join("、")}）与训练室排班冲突，且缺少完整排班布局确认训练室安排，无法安全导出 MAA；请补全排班布局后重试。`,
+            { shiftIndex, kind: "training", roomIndex, operators },
+          );
+        }
+        const traineeRaw = locatedAssignment.operators?.[0];
+        const trainerRaw = locatedAssignment.operators?.[1];
+        const trainee = typeof traineeRaw === "string" && traineeRaw.trim().length > 0 ? traineeRaw.trim() : null;
+        const trainer = typeof trainerRaw === "string" && trainerRaw.trim().length > 0 ? trainerRaw.trim() : null;
+        const stillForeign = [trainee, trainer].filter(
+          (name): name is string => Boolean(name && allDormLocked.has(name)),
+        );
+        if (stillForeign.length > 0) {
+          throw new MaaExportError(
+            "MAA_UNMATCHED_DORM_LOCK",
+            `班次 ${shiftIndex + 1} 的宿舍锁定（${stillForeign.join("、")}）仍存在于训练室草稿中，无法安全导出 MAA；请补全排班布局后重试。`,
+            { shiftIndex, kind: "training", roomIndex, operators: stillForeign },
+          );
+        }
+        const nextA = nextTrainingOperatorList(trainer, trainingRoom.operatorsA, allDormLocked);
+        const nextB = nextTrainingOperatorList(trainee, trainingRoom.operatorsB, allDormLocked);
+        if (nextA.length === 0 && nextB.length === 0 && (!shift.maaTraining?.length || trainingRoom.skip !== true)) {
+          return;
+        }
+        const updatedTraining: NonNullable<MaaPlan["rooms"]["training"]>[number] = {
+          ...trainingRoom,
+          ...(Array.isArray(trainingRoom.operatorsB) || trainee !== null ? { operatorsB: nextB } : {}),
+          ...(Array.isArray(trainingRoom.operatorsA) || trainer !== null ? { operatorsA: nextA } : {}),
+        };
+        keptTrainingRooms.push(updatedTraining);
+      });
+      if (keptTrainingRooms.length > 0) {
+        merged.rooms.training = keptTrainingRooms;
+      } else if (shift?.maaTraining) {
+        merged.rooms.training = [];
+      } else {
+        delete merged.rooms.training;
+      }
+      continue;
+    }
+    const rooms = merged.rooms[kind];
+    if (!Array.isArray(rooms)) continue;
+    const layoutRooms = roomsByGroup[kind];
+    const roomKind = ROOM_KIND_BY_MAA_GROUP[kind];
+    rooms.forEach((room, roomIndex) => {
+      const lockedInThisRoom = kind === "dormitory"
+        ? (lockedByDormIndex[roomIndex] ?? new Set<string>())
+        : new Set<string>();
+      const verifiedCapacity = kind === "dormitory" ? capacitiesByKind.dormitory?.[roomIndex] : undefined;
+      const capacity = roomCapacityFor(kind, roomIndex, capacitiesByKind);
+      const layoutRoom = layoutRooms?.[roomIndex];
+      const concreteRoom = currentPlan.rooms[kind]?.[roomIndex];
+
+      filterForeignDormLockedCandidates(room, allDormLocked, lockedInThisRoom);
+
+      if (room.use_operator_groups) {
+        if (roomKind) {
+          const dormLockConflict = roomGroupConflictsWithDormLocks({
+            roomKind,
+            capacity,
+            groupOperators: room.operators,
+            planGroups: merged.groups,
+            lockedInThisDorm: lockedInThisRoom,
+            allDormLockedInShift: allDormLocked,
+          });
+          const assignment = shift && layoutRoom
+            ? shift.rooms[layoutRoom.id]
+            : shift
+              ? (
+                  (kind === "dormitory" ? withoutLayoutResolution?.verifiedByIdx.get(roomIndex)?.assignment : undefined)
+                  ?? findShiftAssignmentWithoutLayout(
+                    draft,
+                    shift,
+                    kind,
+                    roomIndex,
+                    room.operators,
+                    currentPlan,
+                    lockedInThisRoom,
+                    extraPlans,
+                  )
+                )
+              : undefined;
+          const unverifiedDormLock = Boolean(
+            kind === "dormitory"
+            && unmatchedDormLocked.size > 0
+            && !layoutRoom
+            && !(concreteRoom && !concreteRoom.use_operator_groups)
+            && !assignment,
+          );
+          if (dormLockConflict || unverifiedDormLock) {
+            let resolvedOperators: MaaRoom["operators"] | undefined;
+            if (concreteRoom && !concreteRoom.use_operator_groups) {
+              resolvedOperators = structuredClone(concreteRoom.operators);
+            } else if (shift && layoutRoom) {
+              resolvedOperators = concreteOperatorsFromAssignment(kind, assignment, capacity);
+            } else if (assignment) {
+              resolvedOperators = concreteOperatorsFromAssignment(kind, assignment, capacity);
+            }
+            if (resolvedOperators === undefined) {
+              throw new MaaExportError(
+                "MAA_GROUP_DORM_LOCK_CONFLICT",
+                `班次 ${shiftIndex + 1} 的 ${kind}[${roomIndex}] 候选分组与宿舍锁定冲突，且缺少该房间的具体干员或完整排班布局，无法安全导出 MAA；请补全排班布局后重试。`,
+                { shiftIndex, kind, roomIndex },
+              );
+            }
+            room.operators = resolvedOperators;
+            delete room.use_operator_groups;
+          }
+        }
+        if (room.use_operator_groups) {
+          if (kind === "dormitory" && lockedInThisRoom.size > 0) {
+            const assignment = shift && layoutRoom
+              ? shift.rooms[layoutRoom.id]
+              : shift
+                ? (
+                    withoutLayoutResolution?.verifiedByIdx.get(roomIndex)?.assignment
+                    ?? findShiftAssignmentWithoutLayout(
+                      draft,
+                      shift,
+                      "dormitory",
+                      roomIndex,
+                      room.operators,
+                      currentPlan,
+                      lockedInThisRoom,
+                      extraPlans,
+                    )
+                  )
+                : undefined;
+            if (room.skip === true) {
+              room.skip = false;
+              completeActivatedRoomFields(room, kind, assignment, concreteRoom);
+            }
+            const draftOccupiedCount = assignment
+              ? concreteOperatorsFromAssignment("dormitory", assignment, capacity).filter(isOccupiedMaaOperator).length
+              : undefined;
+            if (verifiedCapacity !== undefined) {
+              if ((draftOccupiedCount ?? 0) >= verifiedCapacity) {
+                room.autofill = false;
+                delete (room as MaaRoom & { autofill_slots?: unknown }).autofill_slots;
+              }
+            } else if (draftOccupiedCount !== undefined && draftOccupiedCount >= 5) {
+              room.autofill = false;
+              delete (room as MaaRoom & { autofill_slots?: unknown }).autofill_slots;
+            } else if (room.autofill !== false) {
+              const ops = [...lockedInThisRoom];
+              throw new MaaExportError(
+                "MAA_UNMATCHED_DORM_LOCK",
+                `班次 ${shiftIndex + 1} 的宿舍容量未知且存在锁定干员（${ops.join("、")}），无法确认是否需要关闭自动补位，请补全排班布局后重试。`,
+                { shiftIndex, kind, roomIndex, operators: ops },
+              );
+            }
+          }
+          return;
+        }
+      }
+
+      const present = new Set(
+        (room.operators ?? [])
+          .map(maaOperatorSlotName)
+          .filter((name): name is string => Boolean(name)),
+      );
+      const missingLocked = [...lockedInThisRoom].filter((name) => !present.has(name));
+      const foreignLocked = [...present].filter(
+        (name) => allDormLocked.has(name) && !lockedInThisRoom.has(name),
+      );
+      const isLockedDorm = kind === "dormitory" && lockedInThisRoom.size > 0;
+      const needsOperatorSync = missingLocked.length > 0 || foreignLocked.length > 0;
+      const needsSkipCheck = room.skip === true;
+      const locatedAssignment = (needsOperatorSync || needsSkipCheck || isLockedDorm)
+        ? (
+            shift && layoutRoom
+              ? shift.rooms[layoutRoom.id]
+              : shift
+                ? (
+                    (kind === "dormitory" ? withoutLayoutResolution?.verifiedByIdx.get(roomIndex)?.assignment : undefined)
+                    ?? findShiftAssignmentWithoutLayout(
+                      draft,
+                      shift,
+                      kind,
+                      roomIndex,
+                      undefined,
+                      currentPlan,
+                      lockedInThisRoom,
+                      extraPlans,
+                    )
+                  )
+                : undefined
+          )
+        : undefined;
+
+      if (needsOperatorSync || isLockedDorm) {
+        const canLocate = Boolean(shift && (locatedAssignment || (!isLockedDorm && layoutRoom)));
+        const locatedOperators = canLocate
+          ? concreteOperatorsFromAssignment(kind, locatedAssignment, capacity)
+          : undefined;
+        const locatedNames = new Set(
+          (locatedOperators ?? [])
+            .map(maaOperatorSlotName)
+            .filter((name): name is string => Boolean(name)),
+        );
+        const stillMissing = [...lockedInThisRoom].filter((name) => !locatedNames.has(name));
+        const stillForeign = [...locatedNames].filter(
+          (name) => allDormLocked.has(name) && !lockedInThisRoom.has(name),
+        );
+        if (
+          locatedOperators === undefined
+          || (isLockedDorm && !locatedAssignment)
+          || stillMissing.length > 0
+          || stillForeign.length > 0
+        ) {
+          const operators = [
+            ...new Set([
+              ...missingLocked,
+              ...foreignLocked,
+              ...stillMissing,
+              ...stillForeign,
+              ...(isLockedDorm ? [...lockedInThisRoom] : []),
+            ]),
+          ];
+          throw new MaaExportError(
+            "MAA_UNMATCHED_DORM_LOCK",
+            `班次 ${shiftIndex + 1} 的宿舍锁定（${operators.join("、")}）无法在缺少完整排班布局时唯一定位到具体宿舍，无法安全导出 MAA；请补全排班布局后重试。`,
+            { shiftIndex, kind, roomIndex, operators },
+          );
+        }
+        if (
+          needsOperatorSync
+          || !sameAssignedSlots(
+            (room.operators ?? []).map(maaOperatorSlotName),
+            locatedOperators.map(maaOperatorSlotName),
+          )
+        ) {
+          room.operators = locatedOperators;
+        }
+      }
+
+      if (room.skip === true) {
+        const shouldActivate = isLockedDorm || Boolean(
+          locatedAssignment
+          && locatedAssignment.maaSource?.skip !== true
+          && concreteOperatorsFromAssignment(kind, locatedAssignment, capacity).some(isOccupiedMaaOperator),
+        );
+        if (shouldActivate) {
+          room.skip = false;
+          completeActivatedRoomFields(room, kind, locatedAssignment, concreteRoom);
+        }
+      }
+
+      if (isLockedDorm) {
+        const draftOccupiedCount = locatedAssignment
+          ? concreteOperatorsFromAssignment("dormitory", locatedAssignment, capacity).filter(isOccupiedMaaOperator).length
+          : undefined;
+        if (verifiedCapacity !== undefined) {
+          if ((draftOccupiedCount ?? 0) >= verifiedCapacity) {
+            room.autofill = false;
+            delete (room as MaaRoom & { autofill_slots?: unknown }).autofill_slots;
+          }
+        } else if (draftOccupiedCount !== undefined && draftOccupiedCount >= 5) {
+          room.autofill = false;
+          delete (room as MaaRoom & { autofill_slots?: unknown }).autofill_slots;
+        } else if (room.autofill !== false) {
+          const ops = [...lockedInThisRoom];
+          throw new MaaExportError(
+            "MAA_UNMATCHED_DORM_LOCK",
+            `班次 ${shiftIndex + 1} 的宿舍容量未知且存在锁定干员（${ops.join("、")}），无法确认是否需要关闭自动补位，请补全排班布局后重试。`,
+            { shiftIndex, kind, roomIndex, operators: ops },
+          );
+        }
+      }
+    });
+  }
+
+  if (shift) {
+    for (let idx = 0; idx < trainingLayoutRooms.length; idx += 1) {
+      const assignment = shift.rooms[trainingLayoutRooms[idx]!.id];
+      if (!assignment) continue;
+      const draftConflict = (assignment.operators ?? [])
+        .map((name) => (typeof name === "string" ? name.trim() : ""))
+        .filter((name) => name.length > 0 && allDormLocked.has(name));
+      if (draftConflict.length > 0) {
+        throw new MaaExportError(
+          "MAA_UNMATCHED_DORM_LOCK",
+          `班次 ${shiftIndex + 1} 的宿舍锁定（${draftConflict.join("、")}）仍存在于训练室草稿中，无法安全导出 MAA；请补全排班布局后重试。`,
+          { shiftIndex, kind: "training", roomIndex: idx, operators: draftConflict },
+        );
+      }
+    }
+  }
+
+  if (unmatchedDormLocked.size > 0) {
+    const unmatched = [...unmatchedDormLocked];
+    throw new MaaExportError(
+      "MAA_UNMATCHED_DORM_LOCK",
+      `班次 ${shiftIndex + 1} 的宿舍锁定（${unmatched.join("、")}）无法在缺少完整排班布局时唯一定位到具体宿舍，无法安全导出 MAA；请补全排班布局后重试。`,
+      { shiftIndex, operators: unmatched },
+    );
+  }
+}
+
 export function downloadManualMaa(
   draft: ManualScheduleDraft,
   current: MaaJson,
@@ -757,21 +1365,34 @@ export function downloadManualMaa(
 ): MaaJson {
   const effectiveLayout = layout ?? layoutForGeneratedMaa(current);
   const capacitiesByKind = roomCapacitiesByKind(effectiveLayout);
+  const roomsByGroup = layoutRoomsByMaaGroup(effectiveLayout);
   if (!draft.maaImport) {
     const exported = prepareMaaForExport(current, strictOrder, replacementSort, true);
     exported.plans.forEach((plan, planIndex) => {
-      const sourceDorms = current.plans[planIndex]?.rooms.dormitory;
+      const sourcePlan = current.plans[planIndex];
+      const sourceDorms = sourcePlan?.rooms.dormitory;
       plan.rooms.dormitory?.forEach((room, roomIndex) => {
         if (sourceDorms?.[roomIndex]?.autofill === false) {
           room.autofill = false;
         }
       });
+      if (hasDormLocksForShift(draft, planIndex)) {
+        enforceDormLocksOnPlan({
+          draft,
+          shiftIndex: planIndex,
+          merged: plan,
+          currentPlan: sourcePlan ?? plan,
+          extraPlans: [sourcePlan, plan],
+          effectiveLayout,
+          roomsByGroup,
+          capacitiesByKind,
+        });
+      }
       sanitizePlanAutofillSlots(plan, capacitiesByKind);
     });
     return exported;
   }
   const { original, baseline, sourceIndexes, originalPlanCount, originalShiftCount, shiftCountChanged } = readMaaImport(draft.maaImport);
-  const roomsByGroup = layoutRoomsByMaaGroup(effectiveLayout);
   const projected = current.plans.flatMap((plan, i) =>
     sourceIndexes[i] === null && same(baseline.plans[i], plan) ? [] : [{ plan, index: i }]);
   const edited = projected.map(({ plan, index: i }) => {
@@ -783,10 +1404,11 @@ export function downloadManualMaa(
     const mergedSnapshot = structuredClone(merged);
     const extraPlans = [mergedSnapshot, source, baseline.plans[i]];
     const shift = draft.shifts[i];
-    const withoutLayoutResolution = effectiveLayout
-      ? undefined
-      : resolveDormAssignmentsWithoutLayout(draft, shift, plan, extraPlans);
-    const { lockedByDormIndex, allDormLocked, unmatchedDormLocked } = lockedDormOperatorsForShift(
+    const hasShiftLocks = hasDormLocksForShift(draft, i);
+    const withoutLayoutResolution = !effectiveLayout && hasShiftLocks
+      ? resolveDormAssignmentsWithoutLayout(draft, shift, i, plan, extraPlans)
+      : undefined;
+    const resolvedLocks = lockedDormOperatorsForShift(
       draft,
       i,
       plan,
@@ -794,6 +1416,7 @@ export function downloadManualMaa(
       extraPlans,
       withoutLayoutResolution,
     );
+    const { lockedByDormIndex, allDormLocked, unmatchedDormLocked } = resolvedLocks;
     for (const kind of Object.keys(merged.rooms) as (keyof MaaPlan["rooms"])[]) {
       if (kind === "training") continue;
       const rooms = merged.rooms[kind];
@@ -947,384 +1570,18 @@ export function downloadManualMaa(
         }
       });
     }
-    if (allDormLocked.size > 0) {
-      const dormLayoutRooms = roomsByGroup.dormitory;
-      let highestLockedDormIndex = -1;
-      for (let idx = lockedByDormIndex.length - 1; idx >= 0; idx -= 1) {
-        if ((lockedByDormIndex[idx]?.size ?? 0) > 0) {
-          highestLockedDormIndex = idx;
-          break;
-        }
-      }
-
-      const locateDormAssignment = (
-        dormIndex: number,
-        lockedInThisDorm: ReadonlySet<string>,
-      ): ManualRoomAssignment | undefined => {
-        const dormLayoutRoom = dormLayoutRooms?.[dormIndex];
-        if (shift && dormLayoutRoom) return shift.rooms[dormLayoutRoom.id];
-        if (!shift) return undefined;
-        return withoutLayoutResolution?.verifiedByIdx.get(dormIndex)?.assignment
-          ?? findShiftAssignmentWithoutLayout(
-            draft,
-            shift,
-            "dormitory",
-            dormIndex,
-            undefined,
-            plan,
-            lockedInThisDorm,
-            extraPlans,
-          );
-      };
-
-      const buildReconstructedDorm = (
-        dormIndex: number,
-        locatedAssignment: ManualRoomAssignment | undefined,
-        locatedOperators: MaaRoom["operators"],
-        lockedInThisDorm: ReadonlySet<string>,
-      ): MaaRoom => {
-        const verifiedCapacity = capacitiesByKind.dormitory?.[dormIndex];
-        const occupiedCount = locatedOperators.filter(isOccupiedMaaOperator).length;
-        const concreteDorm = plan.rooms.dormitory?.[dormIndex];
-        const hasCandidates = Boolean(locatedAssignment?.maaSource?.candidates?.length);
-        const isFullWithLock = lockedInThisDorm.size > 0 && occupiedCount >= (verifiedCapacity ?? 5);
-        const reconstructedAutofill = isFullWithLock || hasCandidates
-          ? false
-          : locatedAssignment?.autofill !== undefined
-            ? locatedAssignment.autofill
-            : concreteDorm?.autofill !== undefined
-              ? concreteDorm.autofill
-              : true;
-        if (
-          lockedInThisDorm.size > 0
-          && reconstructedAutofill !== false
-          && verifiedCapacity === undefined
-          && occupiedCount < 5
-        ) {
-          const ops = [...lockedInThisDorm];
-          throw new MaaExportError(
-            "MAA_UNMATCHED_DORM_LOCK",
-            `班次 ${i + 1} 的宿舍容量未知且存在锁定干员（${ops.join("、")}），无法确认是否需要关闭自动补位，请补全排班布局后重试。`,
-            { shiftIndex: i, kind: "dormitory", roomIndex: dormIndex, operators: ops },
-          );
-        }
-        return {
-          operators: locatedOperators,
-          sort: true,
-          skip: locatedAssignment?.maaSource?.skip ?? false,
-          autofill: reconstructedAutofill,
-          ...(reconstructedAutofill !== false && locatedAssignment?.autofillSlots?.length
-            ? { autofill_slots: [...locatedAssignment.autofillSlots] }
-            : {}),
-          ...(hasCandidates ? { candidates: locatedAssignment!.maaSource!.candidates!.slice() } : {}),
-        };
-      };
-
-      // 1. Reconstruct omitted or { skip: true } placeholder dormitory slots up to highestLockedDormIndex
-      //    without overwriting preceding occupied dormitories with { skip: true }.
-      for (let dormIndex = 0; dormIndex <= highestLockedDormIndex; dormIndex += 1) {
-        const lockedInThisDorm = lockedByDormIndex[dormIndex] ?? new Set<string>();
-        const existingRoom = merged.rooms.dormitory?.[dormIndex];
-        if (existingRoom && !isSkipPlaceholderRoom(existingRoom)) continue;
-        const dormLayoutRoom = dormLayoutRooms?.[dormIndex];
-        const locatedAssignment = locateDormAssignment(dormIndex, lockedInThisDorm);
-        const capacity = roomCapacityFor("dormitory", dormIndex, capacitiesByKind);
-        const canLocate = Boolean(shift && (dormLayoutRoom || locatedAssignment));
-        const locatedOperators = canLocate
-          ? concreteOperatorsFromAssignment("dormitory", locatedAssignment, capacity)
-          : undefined;
-        const locatedNames = new Set(
-          (locatedOperators ?? [])
-            .map(maaOperatorSlotName)
-            .filter((name): name is string => Boolean(name)),
-        );
-
-        if (lockedInThisDorm.size > 0) {
-          const missingFromLocated = [...lockedInThisDorm].filter((name) => !locatedNames.has(name));
-          const foreignInLocated = [...locatedNames].filter(
-            (name) => allDormLocked.has(name) && !lockedInThisDorm.has(name),
-          );
-          if (locatedOperators === undefined || missingFromLocated.length > 0 || foreignInLocated.length > 0) {
-            const operators = missingFromLocated.length > 0
-              ? missingFromLocated
-              : foreignInLocated.length > 0
-                ? foreignInLocated
-                : [...lockedInThisDorm];
-            throw new MaaExportError(
-              "MAA_UNMATCHED_DORM_LOCK",
-              `班次 ${i + 1} 的宿舍锁定（${operators.join("、")}）无法在缺少完整排班布局时唯一定位到具体宿舍，无法安全导出 MAA；请补全排班布局后重试。`,
-              { shiftIndex: i, kind: "dormitory", roomIndex: dormIndex, operators },
-            );
-          }
-          const mergedDorms = merged.rooms.dormitory ?? (merged.rooms.dormitory = []);
-          mergedDorms[dormIndex] = buildReconstructedDorm(dormIndex, locatedAssignment, locatedOperators, lockedInThisDorm);
-          continue;
-        }
-
-        // Unlocked preceding dormitory slot before a higher-indexed locked dorm.
-        const foreignInLocated = [...locatedNames].filter((name) => allDormLocked.has(name));
-        if (foreignInLocated.length > 0) {
-          throw new MaaExportError(
-            "MAA_UNMATCHED_DORM_LOCK",
-            `班次 ${i + 1} 的宿舍锁定（${foreignInLocated.join("、")}）无法在缺少完整排班布局时唯一定位到具体宿舍，无法安全导出 MAA；请补全排班布局后重试。`,
-            { shiftIndex: i, kind: "dormitory", roomIndex: dormIndex, operators: foreignInLocated },
-          );
-        }
-        if (locatedOperators && locatedOperators.some(isOccupiedMaaOperator)) {
-          const mergedDorms = merged.rooms.dormitory ?? (merged.rooms.dormitory = []);
-          mergedDorms[dormIndex] = buildReconstructedDorm(dormIndex, locatedAssignment, locatedOperators, lockedInThisDorm);
-          continue;
-        }
-        if (!canLocate && shift) {
-          const hasUnmappedOccupiedDorm = Object.entries(shift.rooms).some(([roomId, entry]) => {
-            const inferredKind = inferRoomKindFromShiftEntry(roomId, entry);
-            if (inferredKind !== undefined && inferredKind !== "dormitory") return false;
-            if (withoutLayoutResolution?.matchedRoomIds.has(roomId)) return false;
-            return entry.operators.some(isOccupiedMaaOperator);
-          });
-          if (hasUnmappedOccupiedDorm) {
-            throw new MaaExportError(
-              "MAA_UNMATCHED_DORM_LOCK",
-              `班次 ${i + 1} 存在无法唯一定位的前置已排班宿舍，无法安全导出 MAA；请补全排班布局后重试。`,
-              { shiftIndex: i, kind: "dormitory", roomIndex: dormIndex },
-            );
-          }
-        }
-        const mergedDorms = merged.rooms.dormitory ?? (merged.rooms.dormitory = []);
-        if (!mergedDorms[dormIndex]) {
-          mergedDorms[dormIndex] = { skip: true } as MaaRoom;
-        }
-      }
-
-      // 2. Validate every room in the shift (including training operatorsA/operatorsB) so locked operators
-      //    only appear in their assigned dorm (High #2) and full locked dormitories always disable autofill.
-      for (const kind of Object.keys(merged.rooms) as (keyof MaaPlan["rooms"])[]) {
-        if (kind === "training") {
-          const trainingRooms = merged.rooms.training;
-          if (!Array.isArray(trainingRooms)) continue;
-          const trainingLayoutRooms = effectiveLayout?.rooms.filter((room) => room.kind === "training_room") ?? [];
-          const keptTrainingRooms: NonNullable<MaaPlan["rooms"]["training"]> = [];
-          trainingRooms.forEach((trainingRoom, roomIndex) => {
-            const foreignA = (trainingRoom.operatorsA ?? [])
-              .map((name) => name.trim())
-              .filter((name) => name.length > 0 && allDormLocked.has(name));
-            const foreignB = (trainingRoom.operatorsB ?? [])
-              .map((name) => name.trim())
-              .filter((name) => name.length > 0 && allDormLocked.has(name));
-            if (foreignA.length === 0 && foreignB.length === 0) {
-              keptTrainingRooms.push(trainingRoom);
-              return;
-            }
-            const layoutRoom = trainingLayoutRooms[roomIndex];
-            const locatedAssignment = shift && layoutRoom
-              ? shift.rooms[layoutRoom.id]
-              : shift
-                ? findShiftAssignmentWithoutLayout(
-                    draft,
-                    shift,
-                    "training",
-                    roomIndex,
-                    undefined,
-                    plan,
-                    new Set(),
-                    extraPlans,
-                  )
-                : undefined;
-            if (!shift || (!layoutRoom && !locatedAssignment)) {
-              const operators = [...new Set([...foreignA, ...foreignB])];
-              throw new MaaExportError(
-                "MAA_UNMATCHED_DORM_LOCK",
-                `班次 ${i + 1} 的宿舍锁定（${operators.join("、")}）与训练室排班冲突，且缺少完整排班布局确认训练室安排，无法安全导出 MAA；请补全排班布局后重试。`,
-                { shiftIndex: i, kind: "training", roomIndex, operators },
-              );
-            }
-            const traineeRaw = locatedAssignment?.operators?.[0];
-            const trainerRaw = locatedAssignment?.operators?.[1];
-            const trainee = typeof traineeRaw === "string" && traineeRaw.trim().length > 0 ? traineeRaw.trim() : null;
-            const trainer = typeof trainerRaw === "string" && trainerRaw.trim().length > 0 ? trainerRaw.trim() : null;
-            const stillForeign = [trainee, trainer].filter(
-              (name): name is string => Boolean(name && allDormLocked.has(name)),
-            );
-            if (stillForeign.length > 0) {
-              throw new MaaExportError(
-                "MAA_UNMATCHED_DORM_LOCK",
-                `班次 ${i + 1} 的宿舍锁定（${stillForeign.join("、")}）仍存在于训练室草稿中，无法安全导出 MAA；请补全排班布局后重试。`,
-                { shiftIndex: i, kind: "training", roomIndex, operators: stillForeign },
-              );
-            }
-            const nextA = nextTrainingOperatorList(trainer, trainingRoom.operatorsA, allDormLocked);
-            const nextB = nextTrainingOperatorList(trainee, trainingRoom.operatorsB, allDormLocked);
-            if (nextA.length === 0 && nextB.length === 0 && (!shift.maaTraining?.length || trainingRoom.skip !== true)) {
-              return;
-            }
-            const updatedTraining: NonNullable<MaaPlan["rooms"]["training"]>[number] = {
-              ...trainingRoom,
-              ...(Array.isArray(trainingRoom.operatorsB) || trainee !== null ? { operatorsB: nextB } : {}),
-              ...(Array.isArray(trainingRoom.operatorsA) || trainer !== null ? { operatorsA: nextA } : {}),
-            };
-            keptTrainingRooms.push(updatedTraining);
-          });
-          if (keptTrainingRooms.length > 0) {
-            merged.rooms.training = keptTrainingRooms;
-          } else if (shift?.maaTraining) {
-            merged.rooms.training = [];
-          } else {
-            delete merged.rooms.training;
-          }
-          continue;
-        }
-        const rooms = merged.rooms[kind];
-        if (!Array.isArray(rooms)) continue;
-        const layoutRooms = roomsByGroup[kind];
-        rooms.forEach((room, roomIndex) => {
-          const lockedInThisRoom = kind === "dormitory"
-            ? (lockedByDormIndex[roomIndex] ?? new Set<string>())
-            : new Set<string>();
-          const verifiedCapacity = kind === "dormitory" ? capacitiesByKind.dormitory?.[roomIndex] : undefined;
-          const capacity = roomCapacityFor(kind, roomIndex, capacitiesByKind);
-          const layoutRoom = layoutRooms?.[roomIndex];
-          const concreteRoom = plan.rooms[kind]?.[roomIndex];
-          if (room.use_operator_groups) {
-            if (kind === "dormitory" && lockedInThisRoom.size > 0) {
-              const assignment = shift && layoutRoom
-                ? shift.rooms[layoutRoom.id]
-                : shift
-                  ? findShiftAssignmentWithoutLayout(
-                      draft,
-                      shift,
-                      "dormitory",
-                      roomIndex,
-                      room.operators,
-                      plan,
-                      lockedInThisRoom,
-                      extraPlans,
-                    )
-                  : undefined;
-              const occupiedCount = assignment
-                ? concreteOperatorsFromAssignment("dormitory", assignment, capacity).filter(isOccupiedMaaOperator).length
-                : lockedInThisRoom.size;
-              if (verifiedCapacity !== undefined) {
-                if (occupiedCount >= verifiedCapacity) {
-                  room.autofill = false;
-                  delete (room as MaaRoom & { autofill_slots?: unknown }).autofill_slots;
-                }
-              } else if (occupiedCount >= 5) {
-                room.autofill = false;
-                delete (room as MaaRoom & { autofill_slots?: unknown }).autofill_slots;
-              } else if (room.autofill !== false) {
-                const ops = [...lockedInThisRoom];
-                throw new MaaExportError(
-                  "MAA_UNMATCHED_DORM_LOCK",
-                  `班次 ${i + 1} 的宿舍容量未知且存在锁定干员（${ops.join("、")}），无法确认是否需要关闭自动补位，请补全排班布局后重试。`,
-                  { shiftIndex: i, kind, roomIndex, operators: ops },
-                );
-              }
-            }
-            return;
-          }
-          const present = new Set(
-            (room.operators ?? [])
-              .map(maaOperatorSlotName)
-              .filter((name): name is string => Boolean(name)),
-          );
-          const missingLocked = [...lockedInThisRoom].filter((name) => !present.has(name));
-          const foreignLocked = [...present].filter(
-            (name) => allDormLocked.has(name) && !lockedInThisRoom.has(name),
-          );
-          if (missingLocked.length > 0 || foreignLocked.length > 0) {
-            const locatedAssignment = shift && layoutRoom
-              ? shift.rooms[layoutRoom.id]
-              : shift
-                ? (
-                    (kind === "dormitory" ? withoutLayoutResolution?.verifiedByIdx.get(roomIndex)?.assignment : undefined)
-                    ?? findShiftAssignmentWithoutLayout(
-                      draft,
-                      shift,
-                      kind,
-                      roomIndex,
-                      undefined,
-                      plan,
-                      lockedInThisRoom,
-                      extraPlans,
-                    )
-                  )
-                : undefined;
-            const canLocate = Boolean(shift && (layoutRoom || locatedAssignment));
-            const locatedOperators = canLocate
-              ? concreteOperatorsFromAssignment(kind, locatedAssignment, capacity)
-              : undefined;
-            const locatedNames = new Set(
-              (locatedOperators ?? [])
-                .map(maaOperatorSlotName)
-                .filter((name): name is string => Boolean(name)),
-            );
-            const stillMissing = [...lockedInThisRoom].filter((name) => !locatedNames.has(name));
-            const stillForeign = [...locatedNames].filter(
-              (name) => allDormLocked.has(name) && !lockedInThisRoom.has(name),
-            );
-            if (locatedOperators === undefined || stillMissing.length > 0 || stillForeign.length > 0) {
-              const operators = [...new Set([...missingLocked, ...foreignLocked, ...stillMissing, ...stillForeign])];
-              throw new MaaExportError(
-                "MAA_UNMATCHED_DORM_LOCK",
-                `班次 ${i + 1} 的宿舍锁定（${operators.join("、")}）无法在缺少完整排班布局时唯一定位到具体宿舍，无法安全导出 MAA；请补全排班布局后重试。`,
-                { shiftIndex: i, kind, roomIndex, operators },
-              );
-            }
-            room.operators = locatedOperators;
-            if (room.skip === true && (lockedInThisRoom.size > 0 || locatedOperators.some(isOccupiedMaaOperator))) {
-              room.skip = locatedAssignment?.maaSource?.skip ?? false;
-              if (room.sort === undefined) room.sort = true;
-              const hasCandidates = Boolean(locatedAssignment?.maaSource?.candidates?.length);
-              if (room.autofill === undefined) {
-                room.autofill = hasCandidates
-                  ? false
-                  : locatedAssignment?.autofill !== undefined
-                    ? locatedAssignment.autofill
-                    : concreteRoom?.autofill !== undefined
-                      ? concreteRoom.autofill
-                      : kind === "dormitory";
-              }
-              if (
-                kind !== "recycle"
-                && room.autofill !== false
-                && locatedAssignment?.autofillSlots?.length
-                && !("autofill_slots" in room)
-              ) {
-                (room as MaaRoom & { autofill_slots?: number[] }).autofill_slots = [...locatedAssignment.autofillSlots];
-              }
-            }
-          }
-          if (kind === "dormitory" && lockedInThisRoom.size > 0) {
-            const occupiedCount = (room.operators ?? []).filter(isOccupiedMaaOperator).length;
-            if (verifiedCapacity !== undefined) {
-              if (occupiedCount >= verifiedCapacity) {
-                room.autofill = false;
-                delete (room as MaaRoom & { autofill_slots?: unknown }).autofill_slots;
-              }
-            } else if (occupiedCount >= 5) {
-              room.autofill = false;
-              delete (room as MaaRoom & { autofill_slots?: unknown }).autofill_slots;
-            } else if (room.autofill !== false) {
-              const ops = [...lockedInThisRoom];
-              throw new MaaExportError(
-                "MAA_UNMATCHED_DORM_LOCK",
-                `班次 ${i + 1} 的宿舍容量未知且存在锁定干员（${ops.join("、")}），无法确认是否需要关闭自动补位，请补全排班布局后重试。`,
-                { shiftIndex: i, kind, roomIndex, operators: ops },
-              );
-            }
-          }
-        });
-      }
-
-      if (unmatchedDormLocked.size > 0) {
-        const unmatched = [...unmatchedDormLocked];
-        throw new MaaExportError(
-          "MAA_UNMATCHED_DORM_LOCK",
-          `班次 ${i + 1} 的宿舍锁定（${unmatched.join("、")}）无法在缺少完整排班布局时唯一定位到具体宿舍，无法安全导出 MAA；请补全排班布局后重试。`,
-          { shiftIndex: i, operators: unmatched },
-        );
-      }
-    }
+    enforceDormLocksOnPlan({
+      draft,
+      shiftIndex: i,
+      merged,
+      currentPlan: plan,
+      extraPlans,
+      effectiveLayout,
+      roomsByGroup,
+      capacitiesByKind,
+      withoutLayoutResolution,
+      resolvedLocks,
+    });
     sanitizePlanAutofillSlots(merged, capacitiesByKind);
     return merged;
   });

@@ -1827,6 +1827,12 @@ function maaRoom(
     && sameAssignedSlots(options.importedRecycleOperators.map(maaOperatorSlotName), rawSlots),
   );
 
+  const filteredCandidates = source?.candidates?.filter((name) => {
+    const trimmed = typeof name === "string" ? name.trim() : "";
+    if (!trimmed) return false;
+    return !options?.allDormLockedInShift?.has(trimmed) || Boolean(options?.lockedInThisDorm?.has(trimmed));
+  });
+
   return {
     operators: keepSelection
       ? structuredClone(source!.operators!)
@@ -1836,7 +1842,7 @@ function maaRoom(
           ? compactOperators
           : positionalOperators,
     ...(keepSelection && source?.useGroups ? { use_operator_groups: true } : {}),
-    ...(source?.candidates?.length ? { candidates: source.candidates.slice() } : {}),
+    ...(filteredCandidates?.length ? { candidates: filteredCandidates } : {}),
     sort: true,
     skip: source?.skip ?? false,
     autofill: effectiveAutofill,
@@ -1905,8 +1911,19 @@ export function manualScheduleToMaa(
       const positions = trainingRoom && shift.rooms[trainingRoom.id]?.operators;
       if (positions?.some(Boolean) || shift.maaTraining?.length) {
         const original = shift.maaTraining?.[0];
-        const candidates = (value: string | null | undefined, list?: string[]) =>
-          value ? [value, ...(list ?? []).slice(1).filter(name => name !== value)] : [];
+        const candidates = (value: string | null | undefined, list?: string[]) => {
+          const primary = typeof value === "string" ? value.trim() : "";
+          if (!primary) return [];
+          const seen = new Set<string>([primary]);
+          const rest: string[] = [];
+          for (const raw of (list ?? []).slice(1)) {
+            const name = typeof raw === "string" ? raw.trim() : "";
+            if (!name || seen.has(name) || allDormLockedInShift.has(name)) continue;
+            seen.add(name);
+            rest.push(name);
+          }
+          return [primary, ...rest];
+        };
         rooms.training = [{ operatorsB: candidates(positions?.[0], original?.operatorsB),
           operatorsA: candidates(positions?.[1], original?.operatorsA), ...(original?.skip !== undefined ? { skip: original.skip } : {}) }];
       } else if (shift.maaTraining) rooms.training = [];
