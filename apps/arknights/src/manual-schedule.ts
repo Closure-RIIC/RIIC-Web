@@ -1533,28 +1533,173 @@ function maaProduct(room: BlueprintRoom, productOverride?: BlueprintRoom["produc
   return "Pure Gold";
 }
 
-function maaRoom(room: EditableRoom, assignment: ManualRoomAssignment | undefined): MaaRoom {
-  const operators = (assignment?.operators ?? []).slice(0, manualRoomCapacity(room)).filter(
-    (operator): operator is string => typeof operator === "string" && operator.length > 0,
+function sameAssignedSlots(
+  left: readonly (string | null | undefined)[],
+  right: readonly (string | null | undefined)[],
+): boolean {
+  const maxLen = Math.max(left.length, right.length);
+  for (let index = 0; index < maxLen; index += 1) {
+    const l = typeof left[index] === "string" && left[index]!.trim().length > 0 ? left[index]!.trim() : null;
+    const r = typeof right[index] === "string" && right[index]!.trim().length > 0 ? right[index]!.trim() : null;
+    if (l !== r) return false;
+  }
+  return true;
+}
+
+export function roomGroupConflictsWithDormLocks(input: {
+  roomKind: EditableRoom["kind"];
+  capacity: number;
+  groupOperators: readonly (string | { name?: string } | null | undefined)[];
+  planGroups?: MaaPlan["groups"];
+  lockedInThisDorm: ReadonlySet<string>;
+  allDormLockedInShift: ReadonlySet<string>;
+}): boolean {
+  if (input.roomKind === "dormitory") {
+    if (input.lockedInThisDorm.size === 0) return false;
+  } else if (input.allDormLockedInShift.size === 0) {
+    return false;
+  }
+  const groupNames = input.groupOperators
+    .map((entry) => (typeof entry === "string" ? entry : entry?.name ?? "").trim())
+    .filter(Boolean);
+  if (groupNames.length === 0) return input.roomKind === "dormitory" && input.lockedInThisDorm.size > 0;
+  const groupMap = new Map(
+    (input.planGroups ?? [])
+      .filter((group) => typeof group?.name === "string" && Array.isArray(group.operators))
+      .map((group) => [group.name.trim(), group.operators]),
   );
-  const product = room.kind === "recycle" ? undefined : maaProduct(manualRoomForShift(room, assignment));
-  const source = assignment?.maaSource;
-  const keepSelection = source?.operators && source.primary.every((name, i) => name === assignment?.operators[i]);
+  for (const groupName of groupNames) {
+    const members = groupMap.get(groupName);
+    if (!members) return true;
+    const activeMembers = members
+      .slice(0, input.capacity)
+      .map((name) => (typeof name === "string" ? name.trim() : ""))
+      .filter(Boolean);
+    if (input.roomKind === "dormitory") {
+      for (const locked of input.lockedInThisDorm) {
+        if (!activeMembers.includes(locked)) return true;
+      }
+    } else {
+      for (const member of activeMembers) {
+        if (input.allDormLockedInShift.has(member)) return true;
+      }
+    }
+  }
+  return false;
+}
+
+function maaRoom(
+  room: EditableRoom,
+  assignment: ManualRoomAssignment | undefined,
+  options?: {
+    planGroups?: MaaPlan["groups"];
+    lockedInThisDorm?: ReadonlySet<string>;
+    allDormLockedInShift?: ReadonlySet<string>;
+  },
+): MaaRoom {
+  const capacity = manualRoomCapacity(room);
+  const rawSlots = assignment?.operators ?? [];
+  const occupiedEntries: Array<[number, string]> = [];
+  rawSlots.forEach((operator, index) => {
+    if (typeof operator !== "string") return;
+    const trimmed = operator.trim();
+    if (trimmed.length > 0) occupiedEntries.push([index, trimmed]);
+  });
+  const boundedOccupied = occupiedEntries.slice(0, capacity);
   const validAutofillSlots = normalizedAutofillSlots(
     assignment?.autofillSlots,
-    manualRoomCapacity(room),
-    assignment?.operators ?? [],
+    capacity,
+    rawSlots,
     assignment?.autofill,
   );
+
+  const fitsPositionally = boundedOccupied.every(([index]) => index < capacity);
+  let positionalOperators: Array<string | null>;
+  let remappedAutofillSlots: number[];
+  if (fitsPositionally) {
+    const maxOcc = boundedOccupied.reduce((max, [index]) => Math.max(max, index + 1), 0);
+    positionalOperators = Array.from({ length: maxOcc }, () => null);
+    for (const [index, name] of boundedOccupied) {
+      positionalOperators[index] = name;
+    }
+    remappedAutofillSlots = validAutofillSlots;
+  } else {
+    positionalOperators = boundedOccupied.map(([, name]) => name);
+    const used = new Set<number>(Array.from({ length: positionalOperators.length }, (_, i) => i));
+    const remap = new Map<number, number>();
+    for (const rawIndex of validAutofillSlots) {
+      if (rawIndex >= positionalOperators.length && rawIndex < capacity && !used.has(rawIndex)) {
+        used.add(rawIndex);
+        remap.set(rawIndex, rawIndex);
+      }
+    }
+    for (const rawIndex of validAutofillSlots) {
+      if (remap.has(rawIndex)) continue;
+      for (let candidate = positionalOperators.length; candidate < capacity; candidate += 1) {
+        if (!used.has(candidate)) {
+          used.add(candidate);
+          remap.set(rawIndex, candidate);
+          break;
+        }
+      }
+    }
+    remappedAutofillSlots = [...new Set(
+      validAutofillSlots.flatMap((rawIndex) => {
+        const mapped = remap.get(rawIndex);
+        return mapped !== undefined ? [mapped] : [];
+      }),
+    )].sort((left, right) => left - right);
+  }
+
+  const product = room.kind === "recycle" ? undefined : maaProduct(manualRoomForShift(room, assignment));
+  const source = assignment?.maaSource;
+  let keepSelection = Boolean(source?.operators && sameAssignedSlots(source.primary, rawSlots));
+  if (keepSelection && source?.useGroups && source.operators) {
+    const groupMap = new Map(
+      (options?.planGroups ?? [])
+        .filter((group) => typeof group?.name === "string" && Array.isArray(group.operators))
+        .map((group) => [group.name.trim(), group.operators]),
+    );
+    const candidateOccupiedSlots = new Set<number>();
+    for (const entry of source.operators) {
+      const groupName = (typeof entry === "string" ? entry : entry?.name ?? "").trim();
+      const members = groupName ? groupMap.get(groupName) : undefined;
+      if (!members) continue;
+      members.slice(0, capacity).forEach((member, idx) => {
+        if (typeof member === "string" && member.trim().length > 0) candidateOccupiedSlots.add(idx);
+      });
+    }
+    const groupAutofillConflict = remappedAutofillSlots.some((idx) => candidateOccupiedSlots.has(idx));
+    const groupDormLockConflict = roomGroupConflictsWithDormLocks({
+      roomKind: room.kind,
+      capacity,
+      groupOperators: source.operators,
+      planGroups: options?.planGroups,
+      lockedInThisDorm: options?.lockedInThisDorm ?? new Set(),
+      allDormLockedInShift: options?.allDormLockedInShift ?? new Set(),
+    });
+    if (groupAutofillConflict || groupDormLockConflict) {
+      keepSelection = false;
+    }
+  }
+
+  const isDorm = room.kind === "dormitory";
+  const hasLockedInDorm = isDorm && (options?.lockedInThisDorm?.size ?? 0) > 0;
+  const freeBeds = Math.max(0, capacity - boundedOccupied.length);
+  const baseAutofill = assignment?.autofill === true
+    || remappedAutofillSlots.length > 0
+    || (isDorm && assignment?.autofill !== false);
+  const effectiveAutofill = hasLockedInDorm && freeBeds === 0 ? false : baseAutofill;
+  const finalAutofillSlots = hasLockedInDorm && freeBeds === 0 ? [] : remappedAutofillSlots;
+
   return {
-    operators: keepSelection ? structuredClone(source.operators!) : operators,
-    ...(keepSelection && source.useGroups ? { use_operator_groups: true } : {}),
-    ...(source?.candidates ? { candidates: source.candidates.slice() } : {}),
+    operators: keepSelection ? structuredClone(source!.operators!) : positionalOperators,
+    ...(keepSelection && source?.useGroups ? { use_operator_groups: true } : {}),
+    ...(source?.candidates?.length ? { candidates: source.candidates.slice() } : {}),
     sort: true,
     skip: source?.skip ?? false,
-    autofill: assignment?.autofill === true
-      || validAutofillSlots.length > 0
-      || (room.kind === "dormitory" && assignment?.autofill !== false),
+    autofill: effectiveAutofill,
+    ...(room.kind !== "recycle" && finalAutofillSlots.length > 0 ? { autofill_slots: finalAutofillSlots } : {}),
     ...(product ? { product } : {}),
   };
 }
@@ -1585,11 +1730,29 @@ export function manualScheduleToMaa(
       const droneIndex = droneGroup === "trading" || droneGroup === "manufacture"
         ? layout.rooms.filter((room) => MAA_GROUP_BY_ROOM_KIND[room.kind] === droneGroup).findIndex((room) => room.id === droneRoom?.id) + 1
         : 0;
+      const lockedByDormRoom = new Map<string, Set<string>>();
+      const allDormLockedInShift = new Set<string>();
+      for (const room of layout.rooms) {
+        if (room.kind !== "dormitory") continue;
+        const locked = new Set<string>();
+        for (const op of shift.rooms[room.id]?.operators ?? []) {
+          if (typeof op !== "string") continue;
+          const trimmed = op.trim();
+          if (trimmed.length > 0 && isDormOperatorLocked(draft, shiftIndex, trimmed, 0)) {
+            locked.add(trimmed);
+            allDormLockedInShift.add(trimmed);
+          }
+        }
+        lockedByDormRoom.set(room.id, locked);
+      }
       const rooms: MaaPlan["rooms"] = {};
       const recyclingRoom = manualEditableRooms(layout).find(room => room.kind === "recycle")!;
       const recycling = shift.rooms[recyclingRoom.id];
       if (recycling?.operators.some(Boolean) || recycling?.maaSource || recycling?.autofill || recycling?.autofillSlots?.length) {
-        rooms.recycle = [maaRoom(recyclingRoom, recycling)];
+        rooms.recycle = [maaRoom(recyclingRoom, recycling, {
+          planGroups: shift.maaGroups,
+          allDormLockedInShift,
+        })];
       } else if (shift.emptyRecycle) rooms.recycle = [];
       const trainingRoom = layout.rooms.find(room => room.kind === "training_room");
       const positions = trainingRoom && shift.rooms[trainingRoom.id]?.operators;
@@ -1605,7 +1768,11 @@ export function manualScheduleToMaa(
         const group = MAA_GROUP_BY_ROOM_KIND[room.kind];
         if (!group) continue;
         const groupRooms = rooms[group] ?? [];
-        groupRooms.push(maaRoom(room, shift.rooms[room.id]));
+        groupRooms.push(maaRoom(room, shift.rooms[room.id], {
+          planGroups: shift.maaGroups,
+          lockedInThisDorm: lockedByDormRoom.get(room.id),
+          allDormLockedInShift,
+        }));
         rooms[group] = groupRooms;
       }
       return {

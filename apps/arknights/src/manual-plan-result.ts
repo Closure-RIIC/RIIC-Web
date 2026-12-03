@@ -22,7 +22,7 @@ import type {
   RotationShift,
 } from "@riic/arknights-domain/types";
 import { evaluateManualSchedule } from "./api.ts";
-import { downloadManualMaa } from "./maa-import-export.ts";
+import { downloadManualMaa, roomCapacitiesByKind, sanitizePlanAutofillSlots } from "./maa-import-export.ts";
 import {
   canonicalJsonStringify,
   expandDormLocksForCycles,
@@ -168,12 +168,23 @@ export function resolveManualMaaExport(input: {
 }): MaaJson {
   const layout = input.layout ?? (input.result && !input.resultOutdated ? input.result.layout : undefined);
   if (input.result && !input.resultOutdated && !input.maaDraft.maaImport) {
-    return prepareMaaForExport(
+    const exported = prepareMaaForExport(
       input.result.maa,
       input.strictMaaOperatorOrder,
       input.allowReplacementOperatorSort,
       true,
     );
+    const capacitiesByKind = roomCapacitiesByKind(layout);
+    exported.plans.forEach((plan, planIndex) => {
+      const sourceDorms = input.result!.maa.plans[planIndex]?.rooms.dormitory;
+      plan.rooms.dormitory?.forEach((room, roomIndex) => {
+        if (sourceDorms?.[roomIndex]?.autofill === false) {
+          room.autofill = false;
+        }
+      });
+      sanitizePlanAutofillSlots(plan, capacitiesByKind);
+    });
+    return exported;
   }
   return downloadManualMaa(
     input.maaDraft,
@@ -237,13 +248,33 @@ export function buildManualEvaluateRequest(input: {
         assignment.operators,
         assignment.autofill,
       );
+      const hasAnyOperator = assignment.operators.some((op) => typeof op === "string" && op.trim().length > 0);
+      const canExplicitlyClearImportedRoomMeta = Boolean(draft.maaImport) && (
+        room
+          ? (room.kind !== "training_room" && (room.kind !== "recycle" || hasAnyOperator || Boolean(assignment.maaSource)))
+          : true
+      );
+      const explicitTrainingClearSkip = Boolean(draft.maaImport)
+        && room?.kind === "training_room"
+        && hasAnyOperator
+        && !shift.maaTraining;
+      const candidates = assignment.maaSource?.candidates?.length
+        ? [...assignment.maaSource.candidates]
+        : canExplicitlyClearImportedRoomMeta
+          ? []
+          : undefined;
+      const skip = typeof assignment.maaSource?.skip === "boolean"
+        ? assignment.maaSource.skip
+        : (canExplicitlyClearImportedRoomMeta || explicitTrainingClearSkip)
+          ? false
+          : undefined;
 
       rooms[roomId] = {
         operators: [...assignment.operators],
         ...(typeof assignment.autofill === "boolean" ? { autofill: assignment.autofill } : {}),
-        ...(autofillSlots.length ? { autofill_slots: autofillSlots } : {}),
-        ...(assignment.maaSource?.candidates?.length ? { candidates: [...assignment.maaSource.candidates] } : {}),
-        ...(typeof assignment.maaSource?.skip === "boolean" ? { skip: assignment.maaSource.skip } : {}),
+        ...(assignment.autofill !== false ? { autofill_slots: autofillSlots } : {}),
+        ...(candidates !== undefined ? { candidates } : {}),
+        ...(skip !== undefined ? { skip } : {}),
         ...(typeof assignment.maaSource?.useGroups === "boolean" ? { use_groups: assignment.maaSource.useGroups } : {}),
         ...(product ? { product } : {}),
         ...(hasManualPct ? { manual_skill_efficiency_pct: assignment.manualSkillEfficiencyPct } : {}),
@@ -316,7 +347,20 @@ export function mapContractMaaToMaaJson(contract: ContractMaaSchedule): MaaJson 
           }
         : {}),
       ...(Array.isArray(plan.groups) ? { groups: plan.groups as unknown as MaaPlan["groups"] } : {}),
-      rooms: structuredClone(plan.rooms) as unknown as MaaPlan["rooms"],
+      rooms: (() => {
+        const clonedRooms = structuredClone(plan.rooms) as unknown as MaaPlan["rooms"];
+        for (const kind of Object.keys(clonedRooms) as (keyof MaaPlan["rooms"])[]) {
+          if (kind === "training") continue;
+          const roomList = clonedRooms[kind];
+          if (!Array.isArray(roomList)) continue;
+          for (const room of roomList) {
+            if (Array.isArray(room.candidates) && room.candidates.length === 0) {
+              delete room.candidates;
+            }
+          }
+        }
+        return clonedRooms;
+      })(),
     })),
   };
 }

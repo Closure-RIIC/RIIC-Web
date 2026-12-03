@@ -1,6 +1,6 @@
 import "./i18n/test-setup.ts";
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -509,6 +509,27 @@ test("mood-view-store reconstructs pre-event left limits from events[i].moods_be
   assert.equal(pointAtBackend(adapted, 12).夜莺, 12);
   assert.equal(detailAtBackend(adapted, 12, "砾").recover, 3.0);
   assert.equal(detailAtBackend(adapted, 12 + eps, "夜莺").consume, 1.0);
+
+  // Strictly open-interval probes within <= 1e-12h of a breakpoint must read segment.rates, never point.rates!
+  const subEps = 5e-13;
+  const subEpsPayload: MoodSimulateResponse = {
+    ...backendPayload,
+    points: [
+      backendPayload.points[0]!,
+      {
+        time: 12,
+        moods: { 砾: 24, 夜莺: 12 },
+        rates: { 砾: rateLedger(9.9, 0, "exact_point_only"), 夜莺: rateLedger(1.0, 0, "work_shift2") },
+      },
+      backendPayload.points[2]!,
+    ],
+  };
+  const subEpsAdapted = adaptMoodSimulateResponse(subEpsPayload);
+  assert.equal(detailAtBackend(subEpsAdapted, 12 - subEps, "砾").consume, 1.0);
+  assert.equal(detailAtBackend(subEpsAdapted, 12 - subEps, "砾").recover, 0);
+  assert.equal(detailAtBackend(subEpsAdapted, 12, "砾").consume, 9.9);
+  assert.equal(detailAtBackend(subEpsAdapted, 12 + subEps, "砾").consume, 0);
+  assert.equal(detailAtBackend(subEpsAdapted, 12 + subEps, "砾").recover, 3.0);
 
   // At total_hours=24: final values and rates match endpoint snapshot.
   assert.equal(pointAtBackend(adapted, 24).夜莺, 0);
@@ -2329,7 +2350,7 @@ async function withWorkbenchAppHarness(
                       onSelect,
                     });
                     export const OperatorSlot = () => null;
-                    export const ScheduleBoard = ({ toolbarNoticeSlot }) => createElement("div", { "data-schedule-board": "true" }, toolbarNoticeSlot ?? null);
+                    export const ScheduleBoard = ({ toolbarNoticeSlot, viewModeActionSlot, rows }) => createElement("div", { "data-schedule-board": "true", rows }, toolbarNoticeSlot ?? null, viewModeActionSlot ?? null);
                     export const ShiftTabs = () => null;
                     export const LevelDiamonds = () => null;
                     export const roomVisualFor = () => ({});
@@ -6709,7 +6730,6 @@ test("unauthenticated, missing scheduleSnapshot, or rejected getSklandAccounts e
     }
   });
 });
-
 test("direct navigation from /skland to /manual?code=Q blocks late role-switch and logout responses during commit-to-effect microtask window", async () => {
   await withWorkbenchAppHarness(async ({
     WorkbenchApp,
@@ -6852,7 +6872,9 @@ test("direct navigation from /skland to /manual?code=Q blocks late role-switch a
       };
 
       let onCommitToQ: (() => void) | null = null;
+      let qPosterFetchStarted = false;
       let qPosterFetchCompleted = false;
+      let passiveEffectRanForQ = false;
       let resolveQPosterFetch!: () => void;
       let resolveMicrotaskSampleReady!: () => void;
       const microtaskSampleReady = new Promise<void>((resolve) => {
@@ -6864,11 +6886,23 @@ test("direct navigation from /skland to /manual?code=Q blocks late role-switch a
         sourceName: string | null;
         busy: boolean;
         selectedUid: string | null;
+        qPosterFetchStartedWhenSampled: boolean;
         qPosterFetchCompletedWhenSampled: boolean;
+        passiveEffectRanAtLayoutCommit: boolean;
+        passiveEffectRanWhenSampled: boolean;
       }> = [];
       function RouteHost() {
         const pathname = useRenderedPathname();
         latestCtx = useWorkbench();
+        React.useEffect(() => {
+          if (
+            pathname === "/manual"
+            && typeof window !== "undefined"
+            && window.location.search === `?code=${codeQ}`
+          ) {
+            passiveEffectRanForQ = true;
+          }
+        });
         React.useLayoutEffect(() => {
           if (
             pathname === "/manual"
@@ -6878,6 +6912,7 @@ test("direct navigation from /skland to /manual?code=Q blocks late role-switch a
           ) {
             const cb = onCommitToQ;
             onCommitToQ = null;
+            const passiveRanAtLayout = passiveEffectRanForQ;
             // Schedule microtask right after commit (useLayoutEffect) and yield multiple microtask turns
             // so the post-await continuation and finally block in handleSklandRole/handleSklandLogout actually execute.
             queueMicrotask(async () => {
@@ -6899,7 +6934,10 @@ test("direct navigation from /skland to /manual?code=Q blocks late role-switch a
                   sourceName: sk.scheduleSnapshot?.sourceName ?? null,
                   busy: Boolean(sk.busy),
                   selectedUid: sk.accounts?.[0]?.selectedUid ?? null,
+                  qPosterFetchStartedWhenSampled: qPosterFetchStarted,
                   qPosterFetchCompletedWhenSampled: qPosterFetchCompleted,
+                  passiveEffectRanAtLayoutCommit: passiveRanAtLayout,
+                  passiveEffectRanWhenSampled: passiveEffectRanForQ,
                 });
               } finally {
                 resolveMicrotaskSampleReady();
@@ -6963,6 +7001,7 @@ test("direct navigation from /skland to /manual?code=Q blocks late role-switch a
         });
         globalThis.fetch = (async (url: unknown, init?: RequestInit) => {
           if (String(url).includes(`/api/schedule-posters?code=${codeQ}`)) {
+            qPosterFetchStarted = true;
             await qFetchPaused;
             qPosterFetchCompleted = true;
           }
@@ -6977,6 +7016,11 @@ test("direct navigation from /skland to /manual?code=Q blocks late role-switch a
           await slowPromise;
         });
         assert.equal(observedSamplesAfterCommit.length, 1, mode);
+        assert.equal(observedSamplesAfterCommit[0]!.passiveEffectRanAtLayoutCommit, false, mode);
+        // App.tsx's useLayoutEffect triggers a synchronous state update (cancelPosterOwnedSklandMutation),
+        // so React flushes passive effects before async microtasks resume, while Q's poster fetch is still paused.
+        assert.equal(observedSamplesAfterCommit[0]!.passiveEffectRanWhenSampled, true, mode);
+        assert.equal(observedSamplesAfterCommit[0]!.qPosterFetchStartedWhenSampled, true, mode);
         assert.equal(observedSamplesAfterCommit[0]!.qPosterFetchCompletedWhenSampled, false, mode);
         assert.equal(observedSamplesAfterCommit[0]!.busy, false, mode);
         assert.equal(observedSamplesAfterCommit[0]!.selectedUid, "1001", mode);
@@ -6985,6 +7029,9 @@ test("direct navigation from /skland to /manual?code=Q blocks late role-switch a
         await act(async () => {
           await new Promise((r) => setTimeout(r, 40));
         });
+        assert.equal(passiveEffectRanForQ, true, mode);
+        assert.equal(qPosterFetchStarted, true, mode);
+        assert.equal(qPosterFetchCompleted, true, mode);
         if (mode === "role") {
           assert.equal(observedSamplesAfterCommit[0]!.sourceName, null, mode);
           assert.equal(
@@ -7020,7 +7067,6 @@ test("direct navigation from /skland to /manual?code=Q blocks late role-switch a
     }
   });
 });
-
 test("in-place poster document import on same URL rejects late skland role-switch snapshot from previous poster P", async () => {
   await withWorkbenchAppHarness(async ({
     WorkbenchApp,
@@ -7303,6 +7349,8 @@ test("real navigation.ts keeps useRenderedPathname and useSearchParams aligned w
   (globalThis as Record<string, unknown>).document = {
     visibilityState: "visible",
     querySelector: () => null,
+    addEventListener: () => {},
+    removeEventListener: () => {},
   };
   (globalThis as Record<string, unknown>).window = {
     location: { pathname: "/manual", search: "?code=aaaa11110001", href: "http://localhost/manual?code=aaaa11110001" },
@@ -8035,6 +8083,307 @@ test("concurrent sklandFullRestore during failing role switch and failing fallba
             renderer!.unmount();
           });
         }
+      }
+    }
+  });
+});
+
+test("real router.tsx getRouter() preserves scientific-notation hex code 1234567890e2 and numeric search strings without JSON.parse coercion", async () => {
+  const root = fileURLToPath(new URL("../", import.meta.url));
+  const tempDir = await mkdtemp(path.join(root, ".router-search-test-"));
+  const originalDocument = globalThis.document;
+  const originalWindow = globalThis.window;
+  const originalSelf = (globalThis as Record<string, unknown>).self;
+  const originalScrollTo = (globalThis as Record<string, unknown>).scrollTo;
+  const originalHistory = (globalThis as Record<string, unknown>).history;
+  const originalAddEventListener = (globalThis as Record<string, unknown>).addEventListener;
+  const originalRemoveEventListener = (globalThis as Record<string, unknown>).removeEventListener;
+  (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+  (globalThis as Record<string, unknown>).document = {
+    visibilityState: "visible",
+    querySelector: () => null,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+  (globalThis as Record<string, unknown>).window = {
+    location: { pathname: "/manual", search: "?code=1234567890e2", href: "http://localhost/manual?code=1234567890e2" },
+    history: { state: null, length: 1, pushState: () => {}, replaceState: () => {}, go: () => {}, back: () => {}, forward: () => {} },
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    scrollTo: () => {},
+  };
+  (globalThis as Record<string, unknown>).self = globalThis.window;
+  (globalThis as Record<string, unknown>).history = (globalThis.window as { history: unknown }).history;
+  (globalThis as Record<string, unknown>).addEventListener = () => {};
+  (globalThis as Record<string, unknown>).removeEventListener = () => {};
+  (globalThis as Record<string, unknown>).scrollTo = () => {};
+  try {
+    const entry = path.join(tempDir, "router-bundle.cjs");
+    const isServerClientPath = path.join(root, "../../node_modules/@tanstack/router-core/dist/esm/isServer/client.js");
+    const routeTreeStubPath = path.join(tempDir, "routeTree.stub.ts");
+    const navPath = JSON.stringify(path.join(root, "src/navigation.ts"));
+    await writeFile(
+      routeTreeStubPath,
+      `
+        import React from "react";
+        import { createRootRoute, createRoute, Outlet } from "@tanstack/react-router";
+        import { useRenderedPathname, useSearchParams } from ${navPath};
+        export const capturedSnapshots: Array<{
+          pathname: string;
+          code: string | null;
+          q: string | null;
+          offset: string | null;
+          draft: string | null;
+          validatedIssues?: { q?: string; offset?: string };
+          validatedQuality?: { draft?: string };
+        }> = [];
+        let latestIssuesValidated: { q?: string; offset?: string } | undefined;
+        let latestQualityValidated: { draft?: string } | undefined;
+        function Probe() {
+          const pathname = useRenderedPathname();
+          const searchParams = useSearchParams();
+          capturedSnapshots.push({
+            pathname,
+            code: searchParams.get("code"),
+            q: searchParams.get("q"),
+            offset: searchParams.get("offset"),
+            draft: searchParams.get("draft"),
+            validatedIssues: latestIssuesValidated,
+            validatedQuality: latestQualityValidated,
+          });
+          return null;
+        }
+        const rootRoute = createRootRoute({
+          component: () => React.createElement(React.Fragment, null, React.createElement(Probe), React.createElement(Outlet)),
+        });
+        const manualRoute = createRoute({
+          getParentRoute: () => rootRoute,
+          path: "/manual",
+          component: () => null,
+        });
+        const issuesRoute = createRoute({
+          getParentRoute: () => rootRoute,
+          path: "/admin/issues",
+          validateSearch: (search: Record<string, unknown>) => {
+            latestIssuesValidated = {
+              q: typeof search.q === "string" ? search.q : undefined,
+              offset: typeof search.offset === "string" ? search.offset : undefined,
+            };
+            return latestIssuesValidated;
+          },
+          component: () => null,
+        });
+        const qualityRoute = createRoute({
+          getParentRoute: () => rootRoute,
+          path: "/admin/quality",
+          validateSearch: (search: Record<string, unknown>) => {
+            latestQualityValidated = {
+              draft: typeof search.draft === "string" ? search.draft : undefined,
+            };
+            return latestQualityValidated;
+          },
+          component: () => null,
+        });
+        export const routeTree = rootRoute.addChildren([manualRoute, issuesRoute, qualityRoute]);
+      `,
+      "utf8",
+    );
+    await build({
+      stdin: {
+        contents: `
+          export { getRouter } from ${JSON.stringify(path.join(root, "src/router.tsx"))};
+          export { capturedSnapshots } from ${JSON.stringify(routeTreeStubPath)};
+          export { createMemoryHistory, RouterProvider } from "@tanstack/react-router";
+        `,
+        resolveDir: root,
+        loader: "ts",
+      },
+      outfile: entry,
+      bundle: true,
+      platform: "node",
+      format: "cjs",
+      external: ["react", "react-dom", "react-test-renderer", "react/jsx-runtime", "react/jsx-dev-runtime"],
+      jsx: "automatic",
+      plugins: [
+        {
+          name: "tanstack-client-is-server",
+          setup(builder) {
+            builder.onResolve({ filter: /^@tanstack\/router-core\/isServer$/ }, () => ({
+              path: isServerClientPath,
+            }));
+            builder.onResolve({ filter: /^\.\/routeTree\.gen$/ }, () => ({
+              path: routeTreeStubPath,
+            }));
+          },
+        },
+      ],
+    });
+    const {
+      getRouter,
+      capturedSnapshots,
+      createMemoryHistory,
+      RouterProvider,
+    } = await import(pathToFileURL(entry).href);
+
+    const router = getRouter();
+    router.update({ history: createMemoryHistory({ initialEntries: ["/manual?code=1234567890e2"] }) });
+
+    let renderer: ReturnType<typeof create> | undefined;
+    try {
+      await act(async () => {
+        await router.load();
+        renderer = create(React.createElement(RouterProvider, { router }));
+        await Promise.resolve();
+      });
+
+      const initialSnap = capturedSnapshots.at(-1);
+      assert.equal(initialSnap?.pathname, "/manual");
+      assert.equal(initialSnap?.code, "1234567890e2");
+      assert.notEqual(initialSnap?.code, "123456789000");
+      assert.equal(/^[a-f0-9]{12}$/.test(initialSnap?.code ?? ""), true);
+
+      await act(async () => {
+        await router.navigate({ href: "/admin/issues?q=12345&offset=10" });
+        await Promise.resolve();
+      });
+      const issuesSnap = capturedSnapshots.at(-1);
+      assert.equal(issuesSnap?.pathname, "/admin/issues");
+      assert.equal(issuesSnap?.q, "12345");
+      assert.equal(issuesSnap?.offset, "10");
+      assert.deepEqual(issuesSnap?.validatedIssues, { q: "12345", offset: "10" });
+
+      await act(async () => {
+        await router.navigate({ href: "/admin/quality?draft=1234567890e2" });
+        await Promise.resolve();
+      });
+      const qualitySnap = capturedSnapshots.at(-1);
+      assert.equal(qualitySnap?.pathname, "/admin/quality");
+      assert.equal(qualitySnap?.draft, "1234567890e2");
+      assert.deepEqual(qualitySnap?.validatedQuality, { draft: "1234567890e2" });
+    } finally {
+      if (renderer) {
+        await act(async () => {
+          renderer!.unmount();
+        });
+      }
+    }
+  } finally {
+    (globalThis as Record<string, unknown>).scrollTo = originalScrollTo;
+    (globalThis as Record<string, unknown>).addEventListener = originalAddEventListener;
+    (globalThis as Record<string, unknown>).removeEventListener = originalRemoveEventListener;
+    (globalThis as Record<string, unknown>).history = originalHistory;
+    (globalThis as Record<string, unknown>).self = originalSelf;
+    globalThis.window = originalWindow;
+    globalThis.document = originalDocument;
+    await rm(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("ManualSchedulePage applyDormBatch sets autofill=false and clears stale autofillSlots on draft and rows", async () => {
+  await withWorkbenchAppHarness(async ({
+    WorkbenchApp,
+    ManualScheduleRoute,
+    ManualSchedulePage,
+    lsStore,
+    localStorageMock,
+    navState,
+    messages,
+  }) => {
+    const personalBox: OperBoxEntry[] = [
+      { id: "char_wulian", name: "巫恋", own: true, elite: 2, level: 80, potential: 1, rarity: 5 },
+      { id: "char_danshu", name: "但书", own: true, elite: 2, level: 80, potential: 1, rarity: 5 },
+    ];
+    lsStore.set(SESSION_KEY_V5, JSON.stringify({
+      version: 5,
+      savedAt: new Date().toISOString(),
+      expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+      presetLabel: "243",
+      layout,
+      operbox: personalBox,
+      sourceName: "PersonalMaa.json",
+      boxSource: "maa",
+      layoutDirty: false,
+      layoutSource: "local",
+      localLayoutBackup: null,
+      rotationProfile: "abc_12_6_6",
+      fiammettaEnabled: false,
+      result: null,
+      activeShift: 0,
+    }));
+    const seededDraft = reconcileManualScheduleDraft(createManualScheduleDraft([12, 12]), layout, personalBox);
+    seededDraft.shifts[0]!.rooms.dorm_1 = {
+      operators: ["巫恋", null, null, null, null],
+      autofill: true,
+      autofillSlots: [1, 3],
+    };
+    persistManualScheduleDraft(localStorageMock, seededDraft);
+
+    navState.pathname = "/manual";
+    navState.search = "";
+    (globalThis.window as { location: { pathname: string; search: string; href: string } }).location = {
+      pathname: "/manual",
+      search: "",
+      href: "http://localhost/manual",
+    };
+
+    let renderer: ReturnType<typeof create> | undefined;
+    try {
+      await act(async () => {
+        renderer = create(
+          React.createElement(
+            IntlProvider,
+            {
+              locale: "zh-CN",
+              messages,
+              timeZone: "Asia/Shanghai",
+              children: React.createElement(WorkbenchApp, null, React.createElement(ManualScheduleRoute)),
+            },
+          ),
+        );
+        await new Promise((r) => setTimeout(r, 40));
+      });
+
+      const page = renderer!.root.findByType(ManualSchedulePage);
+      const boardBefore = page.find((n) => n.props?.["data-schedule-board"] === "true");
+      const dormRowBefore = (boardBefore.props.rows as Array<{ roomId: string; autofill?: boolean; autofillSlotIndices?: number[] }>)
+        .find((row) => row.roomId === "dorm_1");
+      assert.equal(dormRowBefore?.autofill, true);
+      assert.deepEqual(dormRowBefore?.autofillSlotIndices, [1, 3]);
+
+      const batchBtn = page.findAllByType("button").find((b) =>
+        b.children.some((c) => String(c).includes("宿舍安排")),
+      );
+      assert.ok(batchBtn);
+      await act(async () => {
+        batchBtn.props.onClick();
+        await Promise.resolve();
+      });
+
+      const applyBtn = page.findAllByType("button").find((b) =>
+        b.children.some((c) => String(c).includes("应用宿舍安排")),
+      );
+      assert.ok(applyBtn);
+      await act(async () => {
+        applyBtn.props.onClick();
+        await new Promise((r) => setTimeout(r, 30));
+      });
+
+      const boardAfter = page.find((n) => n.props?.["data-schedule-board"] === "true");
+      const dormRowAfter = (boardAfter.props.rows as Array<{ roomId: string; autofill?: boolean; autofillSlotIndices?: number[] }>)
+        .find((row) => row.roomId === "dorm_1");
+      assert.equal(dormRowAfter?.autofill, false);
+      assert.equal(dormRowAfter?.autofillSlotIndices, undefined);
+
+      const persistedDraft = JSON.parse(localStorageMock.getItem(MANUAL_SCHEDULE_STORAGE_KEY)!) as {
+        shifts: Array<{ rooms: Record<string, { autofill?: boolean; autofillSlots?: number[] }> }>;
+      };
+      assert.equal(persistedDraft.shifts[0]?.rooms.dorm_1?.autofill, false);
+      assert.equal("autofillSlots" in (persistedDraft.shifts[0]?.rooms.dorm_1 ?? {}), false);
+    } finally {
+      if (renderer) {
+        await act(async () => {
+          renderer!.unmount();
+        });
       }
     }
   });

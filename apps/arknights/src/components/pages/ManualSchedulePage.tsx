@@ -821,11 +821,13 @@ export function ManualSchedulePage({
       let offset = 0;
       for (const room of dormRooms) {
         const capacity = manualRoomCapacity(room);
-        shift.rooms[room.id] = {
+        const nextRoom = {
           ...shift.rooms[room.id],
           operators: Array.from({ length: capacity }, (_, index) => dormBatchSelection[offset + index] ?? null),
           autofill: false,
         };
+        delete nextRoom.autofillSlots;
+        shift.rooms[room.id] = nextRoom;
         offset += capacity;
       }
       return withPrunedDormLocks(next, layout);

@@ -385,7 +385,7 @@ export function detailAtBackend(simulation: AdaptedMoodSimulation, time: number,
   const t = Math.max(0, Math.min(simulation.total, time));
   for (let index = simulation.backendPoints.length - 1; index >= 0; index--) {
     const point = simulation.backendPoints[index]!;
-    if (sameTime(point.time, t)) {
+    if (point.time === t) {
       return toMoodRate(point.rates[name]);
     }
   }
