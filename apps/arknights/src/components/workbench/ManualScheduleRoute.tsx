@@ -10,12 +10,23 @@ const rawText = createRawLocalizer<typeof RawMessages>("AK_Raw_components_workbe
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
-import type { ManualPlanResult } from "@/manual-plan-result";
-import type { ManualScheduleDraft } from "@/manual-schedule";
+import {
+  beginManualEvaluation,
+  canCommitManualEvaluation,
+  createManualEvaluationGuard,
+  invalidateManualEvaluation,
+  type ManualPlanResult,
+} from "@/manual-plan-result";
+import {
+  manualScheduleDraftContentEqual,
+  type ManualScheduleDraft,
+  type ManualScheduleMode,
+} from "@/manual-schedule";
 import type { SchedulePosterDocument } from "@/schedule-poster-document";
 import { POSTER_HANDOFF_KEY } from "@/schedule-poster-storage";
 import { DEFAULT_MANUAL_SHIFT_START_TIME } from "@/manual-schedule-config";
 import { useWorkbench } from "@/workbench-context";
+import type { BaseBlueprint } from "@riic/arknights-domain/types";
 
 function ManualScheduleLoading() {
   return <section className="grid min-h-[calc(100svh-9rem)] content-start gap-4 py-5" aria-hidden="true" data-manual-schedule-loading><Skeleton className="h-9 w-full" /><Skeleton className="h-20 w-full" /><Skeleton className="h-40 w-full" /></section>;
@@ -27,29 +38,47 @@ export function ManualScheduleRoute() {
   const { manual } = useWorkbench();
   const [poster, setPoster] = useState<SchedulePosterDocument | null>(null);
   const [posterResult, setPosterResult] = useState<ManualPlanResult | null>(null);
+  const [posterLayout, setPosterLayout] = useState<BaseBlueprint | null>(null);
+  const [posterShiftDurations, setPosterShiftDurations] = useState<number[] | null>(null);
+  const [posterShiftStartTime, setPosterShiftStartTime] = useState<string | null>(null);
+  const [posterScheduleMode, setPosterScheduleMode] = useState<ManualScheduleMode | null>(null);
+  const [posterFiammettaEnabled, setPosterFiammettaEnabled] = useState<boolean | null>(null);
+  const [posterEvaluationPending, setPosterEvaluationPending] = useState(false);
   const [revision, setRevision] = useState(0);
   const [ready, setReady] = useState(false);
   const [error, setError] = useState("");
   const restored = useRef(false);
   const [initial, setInitial] = useState<ManualScheduleDraft | null>(null);
   const callbacks = useRef(manual);
+  const posterEvalGuardRef = useRef(createManualEvaluationGuard());
+  const posterLastDraftRef = useRef<ManualScheduleDraft | null>(null);
   useEffect(() => { callbacks.current = manual; }, [manual]);
+  useEffect(() => () => {
+    callbacks.current.onPosterWorkingBoxChange?.(null);
+    callbacks.current.onPosterWorkingLayoutChange?.(null);
+  }, []);
   async function importPoster(document: SchedulePosterDocument) {
     const [{ posterDraftForManual }, { posterOperators }] = await Promise.all([
       import("@/schedule-poster-document"),
       import("@/schedule-poster-operators"),
     ]);
     const operators = posterOperators(document);
+    const clonedLayout = structuredClone(document.layout);
+    invalidateManualEvaluation(posterEvalGuardRef.current, { bumpContextRevision: true });
+    posterLastDraftRef.current = null;
+    setPosterEvaluationPending(false);
     setInitial(posterDraftForManual(document));
     setPosterResult(null);
-    setPoster({ ...document, operators }); setRevision(value => value + 1);
+    setPosterLayout(clonedLayout);
+    setPosterShiftDurations(document.draft.shifts.map(shift => shift.durationHours));
+    setPosterShiftStartTime(document.draft.startTime || DEFAULT_MANUAL_SHIFT_START_TIME);
+    setPosterScheduleMode(document.draft.scheduleMode);
+    setPosterFiammettaEnabled(document.draft.fiammettaEnabled);
+    setPoster({ ...document, operators });
+    setRevision(value => value + 1);
     const shared = callbacks.current;
     shared.onPosterWorkingBoxChange?.(operators);
-    shared.onImportedLayoutChange(document.layout);
-    shared.onShiftDurationsChange(document.draft.shifts.map(shift => shift.durationHours));
-    shared.onShiftStartTimeChange(document.draft.startTime || DEFAULT_MANUAL_SHIFT_START_TIME);
-    shared.onScheduleModeChange(document.draft.scheduleMode);
-    shared.onFiammettaEnabledChange(document.draft.fiammettaEnabled);
+    shared.onPosterWorkingLayoutChange?.(clonedLayout);
   }
   useEffect(() => {
     if (restored.current || !manual.restorationReady) return;
@@ -75,9 +104,16 @@ export function ManualScheduleRoute() {
     void restore();
   }, [manual.restorationReady]);
   if (!ready) return <ManualScheduleLoading />;
+  const activePosterLayout = poster
+    ? (manual.posterWorkingLayout ?? posterLayout ?? poster.layout)
+    : manual.layout;
   return <>
     {error ? <p role="alert" className="mb-3 text-sm text-destructive">{error === "@manual:invalidCode" ? rawText.text(rawLocale, "invalidCode") : error === "@manual:loadFailed" ? rawText.text(rawLocale, "loadFailed") : error}</p> : null}
-    {poster ? <div className="mb-3 flex flex-wrap items-center gap-3 border-y py-2 text-xs text-muted-foreground"><span>{rawText.rich(rawLocale, "scheduleCopyUsesTheScheduleSTrainingLevelsWhich", { part1: richValue((poster.meta.title)) })}</span><Button size="sm" variant="ghost" onClick={() => { window.location.href = "/manual"; }}>{rawText.text(rawLocale, "backToPersonalDraft")}</Button></div> : null}
+    {poster ? <div className="mb-3 flex flex-wrap items-center gap-3 border-y py-2 text-xs text-muted-foreground"><span>{rawText.rich(rawLocale, "scheduleCopyUsesTheScheduleSTrainingLevelsWhich", { part1: richValue((poster.meta.title)) })}</span><Button size="sm" variant="ghost" onClick={() => {
+      callbacks.current.onPosterWorkingBoxChange?.(null);
+      callbacks.current.onPosterWorkingLayoutChange?.(null);
+      window.location.href = "/manual";
+    }}>{rawText.text(rawLocale, "backToPersonalDraft")}</Button></div> : null}
     {/* R4.2 integration hook: wt-web-integrate wires personalOperbox inheritance action onto poster/copied schedules here. */}
     <ManualSchedulePage
       key={revision}
@@ -86,21 +122,85 @@ export function ManualScheduleRoute() {
         ? {
             persistDraft: false,
             sourceName: rawText.text(rawLocale, "copiedTraining"),
+            layout: activePosterLayout,
+            shiftDurations: posterShiftDurations ?? poster.draft.shifts.map(shift => shift.durationHours),
+            shiftStartTime: posterShiftStartTime ?? (poster.draft.startTime || DEFAULT_MANUAL_SHIFT_START_TIME),
+            scheduleMode: posterScheduleMode ?? poster.draft.scheduleMode,
+            fiammettaEnabled: posterFiammettaEnabled ?? poster.draft.fiammettaEnabled,
+            onImportedLayoutChange: (nextLayout) => {
+              const cloned = structuredClone(nextLayout);
+              invalidateManualEvaluation(posterEvalGuardRef.current);
+              setPosterLayout(cloned);
+              manual.onPosterWorkingLayoutChange?.(cloned);
+            },
+            onShiftDurationsChange: (durations) => {
+              invalidateManualEvaluation(posterEvalGuardRef.current);
+              setPosterShiftDurations(durations);
+            },
+            onShiftStartTimeChange: setPosterShiftStartTime,
+            onScheduleModeChange: setPosterScheduleMode,
+            onFiammettaEnabledChange: (enabled) => {
+              invalidateManualEvaluation(posterEvalGuardRef.current);
+              setPosterFiammettaEnabled(enabled);
+            },
+            onDraftChange: (nextDraft) => {
+              if (posterLastDraftRef.current !== null && !manualScheduleDraftContentEqual(posterLastDraftRef.current, nextDraft)) {
+                invalidateManualEvaluation(posterEvalGuardRef.current);
+              }
+              posterLastDraftRef.current = nextDraft;
+            },
             initialDraft: initial,
             restorationReady: true,
             onInitialDraftConsumed: () => setInitial(null),
             personalOperbox: manual.personalOperbox,
             result: posterResult,
+            evaluationPending: posterEvaluationPending,
             onRestoreEvaluation: () => {},
             onEvaluate: async (input) => {
-              const res = await manual.onEvaluate({ ...input, persistCache: false });
-              if (res) setPosterResult(res);
-              return res;
+              const token = beginManualEvaluation(posterEvalGuardRef.current);
+              setPosterEvaluationPending(true);
+              try {
+                const res = await manual.onEvaluate({
+                  ...input,
+                  layout: input.layout ?? activePosterLayout,
+                  persistCache: false,
+                });
+                if (res && canCommitManualEvaluation(posterEvalGuardRef.current, token)) {
+                  setPosterResult(res);
+                  return res;
+                }
+                return undefined;
+              } finally {
+                if (
+                  posterEvalGuardRef.current.latestSeq === token.seq
+                  && posterEvalGuardRef.current.contextRevision === token.contextRevision
+                ) {
+                  setPosterEvaluationPending(false);
+                }
+              }
             },
             onPaperEvaluate: async (input) => {
-              const res = await manual.onPaperEvaluate({ ...input, persistCache: false });
-              if (res) setPosterResult(res);
-              return res;
+              const token = beginManualEvaluation(posterEvalGuardRef.current);
+              setPosterEvaluationPending(true);
+              try {
+                const res = await manual.onPaperEvaluate({
+                  ...input,
+                  layout: input.layout ?? activePosterLayout,
+                  persistCache: false,
+                });
+                if (res && canCommitManualEvaluation(posterEvalGuardRef.current, token)) {
+                  setPosterResult(res);
+                  return res;
+                }
+                return undefined;
+              } finally {
+                if (
+                  posterEvalGuardRef.current.latestSeq === token.seq
+                  && posterEvalGuardRef.current.contextRevision === token.contextRevision
+                ) {
+                  setPosterEvaluationPending(false);
+                }
+              }
             },
           }
         : {})}

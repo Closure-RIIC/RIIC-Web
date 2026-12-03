@@ -105,9 +105,24 @@ import {
   MANUAL_SCHEDULE_STORAGE_KEY,
   MOOD_STORAGE_KEY,
 } from "./manual-schedule-config";
-import { loadManualScheduleDraft, type ManualScheduleDraft, type ManualScheduleMode } from "./manual-schedule";
-import type { ManualPlanResult } from "./manual-plan-result";
-import { clearManualEvaluationCache, persistManualEvaluationCache } from "./manual-evaluation-cache";
+import {
+  canonicalJsonStringify,
+  manualScheduleDraftContentEqual,
+  type ManualScheduleDraft,
+  type ManualScheduleMode,
+} from "./manual-schedule";
+import {
+  beginManualEvaluation,
+  canCommitManualEvaluation,
+  createManualEvaluationGuard,
+  invalidateManualEvaluation,
+  type ManualPlanResult,
+} from "./manual-plan-result";
+import {
+  clearManualEvaluationCache,
+  hasViewableLocalManualContent,
+  persistManualEvaluationCache,
+} from "./manual-evaluation-cache";
 import { DEFAULT_USER_SETTINGS, loadUserSettings, persistUserSettings, USER_SETTINGS_CHANGED_EVENT, type UserSettings } from "./user-settings";
 import { effectiveFiammettaSetting, resolvePlanPresentationLayout } from "@riic/arknights-domain/plan-presentation";
 import {
@@ -379,11 +394,24 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
   const [manualProductChangeRequest, setManualProductChangeRequest] = useState<{ shiftIndex: number; roomId: string; product: RoomProduct; token: number } | null>(null);
   const manualProductChangeToken = useRef(0);
   const [manualPosterBox, setManualPosterBox] = useState<OperBoxEntry[] | null>(null);
+  const [manualPosterLayout, setManualPosterLayout] = useState<BaseBlueprint | null>(null);
   const [manualPlanResult, setManualPlanResult] = useState<ManualPlanResult | null>(null);
   const [manualAgentPageContext, setManualAgentPageContext] = useState<AgentPageContext | null>(null);
   const [accountHealthAgentPageContext, setAccountHealthAgentPageContext] = useState<AgentPageContext | null>(null);
   const [trainingPlannerAgentPageContext, setTrainingPlannerAgentPageContext] = useState<AgentPageContext | null>(null);
   const [manualEvaluationPending, setManualEvaluationPending] = useState(false);
+  const personalManualEvalGuardRef = useRef(createManualEvaluationGuard());
+  const prevPersonalManualDraftRef = useRef<ManualScheduleDraft | null>(null);
+  const handleManualDraftChange = useCallback((nextDraft: ManualScheduleDraft) => {
+    setManualDraftSnapshot(nextDraft);
+    if (
+      prevPersonalManualDraftRef.current !== null
+      && !manualScheduleDraftContentEqual(prevPersonalManualDraftRef.current, nextDraft)
+    ) {
+      invalidateManualEvaluation(personalManualEvalGuardRef.current);
+    }
+    prevPersonalManualDraftRef.current = nextDraft;
+  }, []);
   const [pendingManualDraftReplacement, setPendingManualDraftReplacement] = useState<ManualScheduleDraft | null>(null);
   const [inputMode, setInputMode] = useState<"skland" | "maa" | "manual">(CLIENT_SKLAND_ENABLED ? "skland" : "maa");
   const [maaPaste, setMaaPaste] = useState("");
@@ -1528,63 +1556,104 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
     await downloadScheduleImage(board, `arknights-infra-schedule-shift-${activeShift + 1}.png`);
   }
 
+  const personalEvalDepsKey = useMemo(() => canonicalJsonStringify([layout, operbox]), [layout, operbox]);
+  const prevPersonalEvalDepsKeyRef = useRef(personalEvalDepsKey);
+  useEffect(() => {
+    if (prevPersonalEvalDepsKeyRef.current !== personalEvalDepsKey) {
+      prevPersonalEvalDepsKeyRef.current = personalEvalDepsKey;
+      invalidateManualEvaluation(personalManualEvalGuardRef.current);
+    }
+  }, [personalEvalDepsKey]);
+
   async function evaluateManualScheduleFromPage(input: {
     draft: ManualScheduleDraft;
+    layout?: BaseBlueprint;
     operbox?: OperBoxEntry[];
     evaluationKey?: string;
     persistCache?: boolean;
   }): Promise<ManualPlanResult | void> {
-    if (manualEvaluationPending) return;
-    setManualEvaluationPending(true);
-    try {
-      const { assembleNativeManualPlanResult } = await import("./manual-plan-result");
-      const result = await assembleNativeManualPlanResult({
+    const { assembleNativeManualPlanResult } = await import("./manual-plan-result");
+    if (input.persistCache === false) {
+      return assembleNativeManualPlanResult({
         draft: input.draft,
-        layout,
+        layout: input.layout ?? layout,
         operbox: input.operbox ?? operbox,
         evaluationKey: input.evaluationKey,
       });
-      if (input.persistCache !== false) {
-        setManualPlanResult(result);
-        try {
-          persistManualEvaluationCache(window.localStorage, result);
-        } catch {
-          // The in-memory result remains available for the current workbench session.
-        }
+    }
+    if (manualEvaluationPending) return;
+    const token = beginManualEvaluation(personalManualEvalGuardRef.current);
+    setManualEvaluationPending(true);
+    try {
+      const result = await assembleNativeManualPlanResult({
+        draft: input.draft,
+        layout: input.layout ?? layout,
+        operbox: input.operbox ?? operbox,
+        evaluationKey: input.evaluationKey,
+      });
+      if (!canCommitManualEvaluation(personalManualEvalGuardRef.current, token)) {
+        return undefined;
+      }
+      setManualPlanResult(result);
+      try {
+        persistManualEvaluationCache(window.localStorage, result);
+      } catch {
+        // The in-memory result remains available for the current workbench session.
       }
       return result;
     } finally {
-      setManualEvaluationPending(false);
+      if (
+        personalManualEvalGuardRef.current.latestSeq === token.seq
+        && personalManualEvalGuardRef.current.contextRevision === token.contextRevision
+      ) {
+        setManualEvaluationPending(false);
+      }
     }
   }
 
   async function evaluatePaperManualScheduleFromPage(input: {
     draft: ManualScheduleDraft;
+    layout?: BaseBlueprint;
     operbox?: OperBoxEntry[];
     evaluationKey?: string;
     persistCache?: boolean;
   }): Promise<ManualPlanResult | void> {
-    if (manualEvaluationPending) return;
-    setManualEvaluationPending(true);
-    try {
-      const { assemblePaperManualPlanResult } = await import("./manual-plan-result");
-      const result = await assemblePaperManualPlanResult({
+    const { assemblePaperManualPlanResult } = await import("./manual-plan-result");
+    if (input.persistCache === false) {
+      return assemblePaperManualPlanResult({
         draft: input.draft,
-        layout,
+        layout: input.layout ?? layout,
         operbox: input.operbox ?? operbox,
         evaluationKey: input.evaluationKey,
       });
-      if (input.persistCache !== false) {
-        setManualPlanResult(result);
-        try {
-          persistManualEvaluationCache(window.localStorage, result);
-        } catch {
-          // The in-memory result remains available for the current workbench session.
-        }
+    }
+    if (manualEvaluationPending) return;
+    const token = beginManualEvaluation(personalManualEvalGuardRef.current);
+    setManualEvaluationPending(true);
+    try {
+      const result = await assemblePaperManualPlanResult({
+        draft: input.draft,
+        layout: input.layout ?? layout,
+        operbox: input.operbox ?? operbox,
+        evaluationKey: input.evaluationKey,
+      });
+      if (!canCommitManualEvaluation(personalManualEvalGuardRef.current, token)) {
+        return undefined;
+      }
+      setManualPlanResult(result);
+      try {
+        persistManualEvaluationCache(window.localStorage, result);
+      } catch {
+        // The in-memory result remains available for the current workbench session.
       }
       return result;
     } finally {
-      setManualEvaluationPending(false);
+      if (
+        personalManualEvalGuardRef.current.latestSeq === token.seq
+        && personalManualEvalGuardRef.current.contextRevision === token.contextRevision
+      ) {
+        setManualEvaluationPending(false);
+      }
     }
   }
 
@@ -1593,6 +1662,7 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
   }
 
   function clearManualEvaluation() {
+    invalidateManualEvaluation(personalManualEvalGuardRef.current, { bumpContextRevision: true });
     setManualPlanResult(null);
     setManualEvaluationPending(false);
     try {
@@ -1603,6 +1673,8 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
   }
 
   function openManualScheduleDraft(draft: ManualScheduleDraft) {
+    invalidateManualEvaluation(personalManualEvalGuardRef.current, { bumpContextRevision: true });
+    prevPersonalManualDraftRef.current = draft;
     setPendingManualDraftReplacement(null);
     clearManualEvaluation();
     setManualShiftDurations(draft.shifts.map((shift) => shift.durationHours));
@@ -1986,6 +2058,20 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
     applyPartialLocalLayoutEdit((current) => updateRoomLevel(current, roomId, level));
   }
 
+  async function handleManualPosterLayoutFile(file: File, signal?: AbortSignal) {
+    try {
+      const parsed = parseLayoutJson(JSON.parse(await file.text()));
+      if (!parsed) throw new Error(intl("App.invalidLayoutFileCheckRoomNamesTypesAndFacility"));
+      signal?.throwIfAborted();
+      setManualPosterLayout(parsed);
+      setInputError(null);
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      setInputErrorCode("AIC-LAYOUT-1201");
+      throw new Error(localize_App.text(locale, "additional4", { choice3: ((error instanceof Error) ? ("yes") : ("no")), value4: (((error instanceof Error)) ? (String(error.message)) : ("")) }), { cause: error });
+    }
+  }
+
   async function handleLayoutFile(file: File, signal?: AbortSignal) {
     try {
       const parsed = parseLayoutJson(JSON.parse(await file.text()));
@@ -2089,7 +2175,7 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
     if (
       nextPage === "manual"
       && !accountCanUseCurrentBox
-      && !(typeof window !== "undefined" && loadManualScheduleDraft(window.localStorage))
+      && !(typeof window !== "undefined" && hasViewableLocalManualContent(window.localStorage))
     ) {
       requestWebsiteAccount("manual", trigger);
       return false;
@@ -2542,13 +2628,15 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
       authPending: websiteSessionPending,
       onRequireWebsiteAccount: () => requestWebsiteAccount("account"),
       sourceName: manualPosterBox ? intl("Common.copiedTraining") : accountCanUseCurrentBox ? fileName : null,
+      posterWorkingLayout: manualPosterLayout,
       onPosterWorkingBoxChange: setManualPosterBox,
+      onPosterWorkingLayoutChange: setManualPosterLayout,
       shiftDurations: manualShiftDurations,
       shiftStartTime: manualShiftStartTime,
       scheduleMode: manualScheduleMode,
       fiammettaEnabled: manualFiammettaEnabled,
       initialDraft: accountCanUseCurrentBox ? manualDraftHandoff : null,
-      onDraftChange: setManualDraftSnapshot,
+      onDraftChange: handleManualDraftChange,
       manualProductChangeRequest,
       onManualProductChangeRequestConsumed: (token: number) => {
         setManualProductChangeRequest((current) => current?.token === token ? null : current);
@@ -2872,11 +2960,11 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
         onManualBox={setupMode === "manual" && manualPosterBox ? setManualPosterBox : handleManualBox}
         onRequireWebsiteAccount={requireWebsiteAccountFromSetup}
         presets={PRESETS}
-        preset={preset}
-        layout={layout}
+        preset={setupMode === "manual" && manualPosterLayout ? resolvePreset(PRESETS.find((candidate) => candidate.label === manualPosterLayout.template)) : preset}
+        layout={setupMode === "manual" && manualPosterLayout ? manualPosterLayout : layout}
         configurationKey={setupMode === "manual" ? `${setupConfigurationKey}:${manualScheduleMode}:${manualShiftStartTime}:${manualShiftDurations.join(",")}:${manualFiammettaEnabled}` : setupConfigurationKey}
-        manualDraft={setupMode === "manual" ? manualDraftSnapshot : null}
-        onManualProductChange={setupMode === "manual" ? handleManualSetupProductChange : undefined}
+        manualDraft={setupMode === "manual" && !manualPosterBox ? manualDraftSnapshot : null}
+        onManualProductChange={setupMode === "manual" && !manualPosterBox ? handleManualSetupProductChange : undefined}
         rotationProfile={setupMode === "manual" ? DEFAULT_ROTATION_PROFILE : rotationKey}
         onRotationProfileChange={handleRotationKeyChange}
         customRotation={customRotation}
@@ -2884,26 +2972,27 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
         supportCombinationsEnabled={supportCombinationsEnabled}
         onSupportCombinationsEnabledChange={setSupportCombinationsEnabled}
         manualShiftDurations={manualShiftDurations}
-        onManualShiftDurationsChange={setManualShiftDurations}
+        onManualShiftDurationsChange={setupMode === "manual" && manualPosterBox ? undefined : setManualShiftDurations}
         manualShiftStartTime={manualShiftStartTime}
-        onManualShiftStartTimeChange={setManualShiftStartTime}
+        onManualShiftStartTimeChange={setupMode === "manual" && manualPosterBox ? undefined : setManualShiftStartTime}
         manualScheduleMode={manualScheduleMode}
-        onManualScheduleModeChange={setManualScheduleMode}
+        onManualScheduleModeChange={setupMode === "manual" && manualPosterBox ? undefined : setManualScheduleMode}
         fiammettaEnabled={setupMode === "manual" ? effectiveManualFiammettaEnabled : effectiveFiammettaEnabled}
-        onFiammettaEnabledChange={setupMode === "manual" ? setManualFiammettaEnabled : handleFiammettaEnabledChange}
-        onPresetSelect={handlePresetSelect}
-        onLayoutFile={handleLayoutFile}
+        onFiammettaEnabledChange={setupMode === "manual" ? (manualPosterBox ? () => {} : setManualFiammettaEnabled) : handleFiammettaEnabledChange}
+        onPresetSelect={setupMode === "manual" && manualPosterBox ? (nextPreset) => setManualPosterLayout(buildBlueprint(nextPreset)) : handlePresetSelect}
+        onLayoutFile={setupMode === "manual" && manualPosterBox ? handleManualPosterLayoutFile : handleLayoutFile}
         onDownloadLayout={() => {
-          void import("./download").then(({ downloadJson }) => downloadJson(`layout-${layout.template}.json`, layout));
+          const targetLayout = setupMode === "manual" && manualPosterLayout ? manualPosterLayout : layout;
+          void import("./download").then(({ downloadJson }) => downloadJson(`layout-${targetLayout.template}.json`, targetLayout));
         }}
         onRestoreResultClearWarning={restoreResultClearWarning}
         storageNotice={storageNotice}
-        onClearLocalData={handleClearLocalData}
-        onFactoryRecipeChange={handleFactoryRecipeChange}
-        onTradeOrderChange={handleTradeOrderChange}
-        onRoomLevelChange={handleRoomLevelChange}
+        onClearLocalData={setupMode === "manual" && manualPosterBox ? () => {} : handleClearLocalData}
+        onFactoryRecipeChange={setupMode === "manual" && manualPosterBox ? (roomId, recipe) => setManualPosterLayout((current) => current ? updateFactoryRecipe(current, roomId, recipe) : current) : handleFactoryRecipeChange}
+        onTradeOrderChange={setupMode === "manual" && manualPosterBox ? (roomId, order) => setManualPosterLayout((current) => current ? updateTradeOrder(current, roomId, order) : current) : handleTradeOrderChange}
+        onRoomLevelChange={setupMode === "manual" && manualPosterBox ? (roomId, level) => setManualPosterLayout((current) => current ? updateRoomLevel(current, roomId, level) : current) : handleRoomLevelChange}
         recyclingRoomLevel={userSettings.recyclingRoomLevel}
-        powerBudget={powerBudget}
+        powerBudget={setupMode === "manual" && manualPosterLayout ? computePowerBudget(manualPosterLayout) : powerBudget}
         onFinish={closeSetup}
         onSkip={closeSetup}
       /></Suspense> : null}

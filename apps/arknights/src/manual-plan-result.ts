@@ -23,7 +23,12 @@ import type {
 } from "@riic/arknights-domain/types";
 import { evaluateManualSchedule } from "./api.ts";
 import { downloadManualMaa } from "./maa-import-export.ts";
-import { expandDormLocksForCycles, manualRoomForShift, type ManualScheduleDraft } from "./manual-schedule.ts";
+import {
+  canonicalJsonStringify,
+  expandDormLocksForCycles,
+  manualRoomForShift,
+  type ManualScheduleDraft,
+} from "./manual-schedule.ts";
 import type { ManualEvaluationWarning, ManualRoomEvaluation } from "./manual-schedule-evaluator.ts";
 
 export type ManualPlanWarning = Omit<ManualEvaluationWarning, "code"> & {
@@ -58,7 +63,7 @@ export function buildManualEvaluationKey(input: {
   operbox: readonly OperBoxEntry[];
   mode: "native" | "manual";
 }): string {
-  return JSON.stringify([input.layout, { ...input.draft, activeShift: 0 }, input.operbox, input.mode]);
+  return canonicalJsonStringify([input.layout, { ...input.draft, activeShift: 0 }, input.operbox, input.mode]);
 }
 
 export function isManualResultOutdated(
@@ -67,8 +72,60 @@ export function isManualResultOutdated(
   currentEvaluationKey: string,
 ): boolean {
   if (!result) return false;
-  const effectiveEvaluatedKey = evaluatedKey || result.evaluationKey || "";
-  return effectiveEvaluatedKey !== currentEvaluationKey;
+  if (!result.evaluationKey || result.evaluationKey !== currentEvaluationKey) return true;
+  if (evaluatedKey && evaluatedKey !== currentEvaluationKey) return true;
+  return false;
+}
+
+export interface ManualEvaluationGuardState {
+  latestSeq: number;
+  version: number;
+  contextRevision: number;
+}
+
+export interface ManualEvaluationRequestToken {
+  seq: number;
+  version: number;
+  contextRevision: number;
+}
+
+export function createManualEvaluationGuard(): ManualEvaluationGuardState {
+  return {
+    latestSeq: 0,
+    version: 0,
+    contextRevision: 0,
+  };
+}
+
+export function beginManualEvaluation(guard: ManualEvaluationGuardState): ManualEvaluationRequestToken {
+  guard.latestSeq += 1;
+  return {
+    seq: guard.latestSeq,
+    version: guard.version,
+    contextRevision: guard.contextRevision,
+  };
+}
+
+export function invalidateManualEvaluation(
+  guard: ManualEvaluationGuardState,
+  options?: { bumpContextRevision?: boolean },
+): void {
+  guard.version += 1;
+  if (options?.bumpContextRevision) {
+    guard.contextRevision += 1;
+    guard.latestSeq += 1;
+  }
+}
+
+export function canCommitManualEvaluation(
+  guard: ManualEvaluationGuardState,
+  token: ManualEvaluationRequestToken,
+): boolean {
+  return (
+    token.seq === guard.latestSeq
+    && token.version === guard.version
+    && token.contextRevision === guard.contextRevision
+  );
 }
 
 export function resolveManualMaaExport(input: {

@@ -1,4 +1,5 @@
 import type { ManualPlanResult } from "./manual-plan-result.ts";
+import { loadManualScheduleDraft } from "./manual-schedule.ts";
 
 export const MANUAL_EVALUATION_CACHE_STORAGE_KEY = "arknights-infra-manual-evaluation-v1";
 const CACHE_VERSION = 6;
@@ -70,4 +71,13 @@ export function persistManualEvaluationCache(storage: StorageLike, evaluation: M
 
 export function clearManualEvaluationCache(storage: Pick<Storage, "removeItem">): void {
   storage.removeItem(MANUAL_EVALUATION_CACHE_STORAGE_KEY);
+}
+
+export function hasViewableLocalManualContent(storage: StorageLike | null | undefined): boolean {
+  if (!storage) return false;
+  try {
+    return Boolean(loadManualScheduleDraft(storage) || loadManualEvaluationCache(storage));
+  } catch {
+    return false;
+  }
 }

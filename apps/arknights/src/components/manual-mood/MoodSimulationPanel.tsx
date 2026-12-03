@@ -249,6 +249,7 @@ export default function MoodSimulationPanel({
   authPending,
   onRequireWebsiteAccount,
   isOffline,
+  persistSettings = true,
   simulateRunner,
 }: {
   layout: BaseBlueprint; operbox: OperBoxEntry[]; draft: ManualScheduleDraft; fiammettaEnabled: boolean;
@@ -264,6 +265,7 @@ export default function MoodSimulationPanel({
   authPending?: boolean;
   onRequireWebsiteAccount?: () => void;
   isOffline?: boolean;
+  persistSettings?: boolean;
   simulateRunner?: (payload: MoodSimulateRequest, options?: { signal?: AbortSignal }) => Promise<MoodSimulateResponse>;
 }) {
   const rawLocale = useRawLocale();
@@ -300,9 +302,11 @@ export default function MoodSimulationPanel({
     return () => observer.disconnect();
   },[result,mode,pending]);
   useEffect(() => {
-    try {setSettings(readSettings(localStorage.getItem(MOOD_STORAGE_KEY),initialSignature.current));} catch {setStorageWarning(true);}
+    if (persistSettings) {
+      try {setSettings(readSettings(localStorage.getItem(MOOD_STORAGE_KEY),initialSignature.current));} catch {setStorageWarning(true);}
+    }
     setReady(true);
-  },[]);
+  },[persistSettings]);
   useEffect(() => {
     const scope=JSON.parse(configScope) as {shifts:number;names:string[];rooms:string[]};
     setSettings(current => {
@@ -311,9 +315,9 @@ export default function MoodSimulationPanel({
     });
   },[configScope,settings.cycles]);
   useEffect(() => {
-    if (!ready) return;
+    if (!ready || !persistSettings) return;
     try {localStorage.setItem(MOOD_STORAGE_KEY,JSON.stringify({signature,settings}));} catch {setStorageWarning(true);}
-  },[ready,signature,settings]);
+  },[persistSettings,ready,signature,settings]);
   const input=useMemo<MoodSimulationInput>(() => ({layout,operbox,draft,settings,fiammettaEnabled}),[layout,operbox,draft,settings,fiammettaEnabled]);
   // The active editor tab and display start clock must not trigger a new calculation.
   const calculationKey=useMemo(() => JSON.stringify({...input,draft:{...draft,activeShift:0,startTime:"00:00"}}),[input,draft]);

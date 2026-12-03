@@ -1,6 +1,14 @@
 import "./i18n/test-setup.ts";
 import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import path from "node:path";
 import test from "node:test";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { build } from "esbuild";
+import React from "react";
+import { act, create } from "react-test-renderer";
+import { IntlProvider } from "use-intl";
+import { loadMessages } from "./i18n/messages.ts";
 import type {
   ManualEvaluateRequest,
   ManualEvaluateResponse,
@@ -11,14 +19,19 @@ import type { BaseBlueprint, OperBoxEntry } from "@riic/arknights-domain/types";
 import { ApiClientError, evaluateManualSchedule } from "./api.ts";
 import {
   MANUAL_EVALUATION_CACHE_STORAGE_KEY,
+  hasViewableLocalManualContent,
   loadManualEvaluationCache,
   persistManualEvaluationCache,
 } from "./manual-evaluation-cache.ts";
 import {
   assembleNativeManualPlanResult,
   assemblePaperManualPlanResult,
+  beginManualEvaluation,
   buildManualEvaluateRequest,
   buildManualEvaluationKey,
+  canCommitManualEvaluation,
+  createManualEvaluationGuard,
+  invalidateManualEvaluation,
   isManualResultOutdated,
   mapContractMaaToMaaJson,
   resolveManualMaaExport,
@@ -27,12 +40,19 @@ import {
   assignManualOperator,
   createManualScheduleDraft,
   createManualScheduleDraftFromCalculator,
+  loadManualScheduleDraft,
+  MANUAL_SCHEDULE_STORAGE_KEY,
+  manualScheduleDraftContentEqual,
   manualScheduleToMaa,
   parseMaaScheduleText,
+  persistManualScheduleDraft,
   reconcileManualScheduleDraft,
   setManualRoomSkillEfficiency,
   toggleDormOperatorLock,
 } from "./manual-schedule.ts";
+import { MOOD_STORAGE_KEY } from "./manual-schedule-config.ts";
+import { POSTER_HANDOFF_KEY, POSTER_STORAGE_KEY } from "./schedule-poster-storage.ts";
+import { createPosterDocument } from "./schedule-poster-document.ts";
 import { detailAt, pointAt, simulate } from "./mood-simulation/engine.ts";
 import { moodSummary, pointAt as presentationPointAt, shiftMoodSummaries } from "./mood-simulation/presentation.ts";
 import { defaultMoodSettings, type MoodSimulationInput, type MoodSimulationResult } from "./mood-simulation/types.ts";
@@ -879,4 +899,500 @@ test("mood scheduler surfaces terminal error on invalid input_version, adapts om
   };
   assert.deepEqual(presentationPointAt(emptyResult, 0), { 砾: 24 });
   assert.deepEqual(moodSummary(emptyResult, "砾"), { min: 24, max: 24, minTime: 0, maxTime: 0, red: [], end: 24 });
+});
+
+test("isManualResultOutdated catches non-empty local/result key mismatches, canonical evaluationKey survives draft reload, and viewable local content aligns with cachedEvaluation", async () => {
+  // 1. Non-empty local evaluatedKey === currentEvaluationKey must NOT mask resultA.evaluationKey === keyA !== keyB.
+  let draftA = reconcileManualScheduleDraft(createManualScheduleDraft([12, 12]), layout, operbox);
+  draftA = assignManualOperator({ draft: draftA, layout, shiftIndex: 0, roomId: "dorm_1", slotIndex: 0, operator: "夜莺" }).draft;
+  draftA = toggleDormOperatorLock(draftA, layout, 0, "夜莺");
+  const draftB = assignManualOperator({ draft: draftA, layout, shiftIndex: 0, roomId: "trade_1", slotIndex: 0, operator: "但书" }).draft;
+
+  const keyA = buildManualEvaluationKey({ layout, draft: draftA, operbox, mode: "native" });
+  const keyB = buildManualEvaluationKey({ layout, draft: draftB, operbox, mode: "native" });
+  assert.notEqual(keyA, keyB);
+
+  const resultA = await assembleNativeManualPlanResult({
+    draft: draftA,
+    layout,
+    operbox,
+    evaluationKey: keyA,
+    evaluator: async () => makeBackendResponse("schedule"),
+  });
+  assert.equal(isManualResultOutdated(resultA, keyB, keyB), true);
+  assert.equal(isManualResultOutdated(resultA, keyB, keyA), true);
+  assert.equal(isManualResultOutdated(resultA, keyA, keyA), false);
+
+  // 2. Canonical buildManualEvaluationKey must be invariant to property insertion order after persist -> load -> reconcile.
+  const store = new Map<string, string>();
+  const storage = {
+    getItem: (key: string) => store.get(key) ?? null,
+    setItem: (key: string, value: string) => { store.set(key, value); },
+    removeItem: (key: string) => { store.delete(key); },
+  };
+  persistManualScheduleDraft(storage, draftA);
+  const reloadedDraftA = reconcileManualScheduleDraft(loadManualScheduleDraft(storage)!, layout, operbox);
+  const reloadedKeyA = buildManualEvaluationKey({ layout, draft: reloadedDraftA, operbox, mode: "native" });
+  assert.equal(reloadedKeyA, keyA);
+  assert.equal(manualScheduleDraftContentEqual(draftA, reloadedDraftA), true);
+
+  // 3. Stale evaluation guard rejects late responses after draft edits or context switches.
+  const guard = createManualEvaluationGuard();
+  const req1 = beginManualEvaluation(guard);
+  assert.equal(canCommitManualEvaluation(guard, req1), true);
+  invalidateManualEvaluation(guard);
+  assert.equal(canCommitManualEvaluation(guard, req1), false);
+  const req2 = beginManualEvaluation(guard);
+  invalidateManualEvaluation(guard, { bumpContextRevision: true });
+  assert.equal(canCommitManualEvaluation(guard, req2), false);
+
+  // 4. hasViewableLocalManualContent returns true when only cachedEvaluation exists (no draft in storage).
+  store.clear();
+  assert.equal(hasViewableLocalManualContent(storage), false);
+  persistManualEvaluationCache(storage, resultA);
+  assert.equal(hasViewableLocalManualContent(storage), true);
+});
+
+test("ManualScheduleRoute & ManualSchedulePage isolate poster copies from personal storage/layout, block late responses, and gate authPending buttons", async () => {
+  const messages = await loadMessages("zh-CN");
+  const root = fileURLToPath(new URL("../", import.meta.url));
+  const tempDir = await mkdtemp(path.join(root, ".manual-ui-test-"));
+  const originalWindow = globalThis.window;
+  const originalLocalStorage = globalThis.localStorage;
+  (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+
+  try {
+    const entry = path.join(tempDir, "bundle.mjs");
+    await build({
+      stdin: {
+        contents: `
+          export { ManualScheduleRoute } from ${JSON.stringify(path.join(root, "src/components/workbench/ManualScheduleRoute.tsx"))};
+          export { ManualSchedulePage } from ${JSON.stringify(path.join(root, "src/components/pages/ManualSchedulePage.tsx"))};
+          export { WorkbenchContext } from ${JSON.stringify(path.join(root, "src/workbench-context.tsx"))};
+        `,
+        resolveDir: root,
+        loader: "ts",
+      },
+      outfile: entry,
+      bundle: true,
+      platform: "node",
+      format: "esm",
+      packages: "external",
+      jsx: "automatic",
+      plugins: [
+        {
+          name: "manual-ui-test-stubs",
+          setup(builder) {
+            builder.onResolve({ filter: /^react$/, namespace: "stub" }, (args) => ({ path: args.path, external: true }));
+            builder.onResolve({ filter: /^@\/(.*)$/ }, (args) => {
+              const sub = args.path.slice(2);
+              if (
+                sub === "manual-schedule"
+                || sub === "manual-schedule-config"
+                || sub === "manual-plan-result"
+                || sub === "manual-evaluation-cache"
+                || sub === "mood-view-store"
+                || sub === "workbench-context"
+                || sub === "schedule-poster-document"
+                || sub === "schedule-poster-operators"
+                || sub === "schedule-poster-storage"
+                || sub === "api"
+                || sub === "maa-import-export"
+                || sub === "mower-plan"
+                || sub === "recycling-room"
+                || sub === "schedule"
+                || sub === "schedule-presentation"
+                || sub === "agent-page-context"
+                || sub === "agent-page-context-shared"
+                || sub === "building-rooms"
+                || sub === "mood-simulation/presentation"
+                || sub === "mood-simulation/settings"
+                || sub === "mood-simulation/types"
+                || sub === "components/manual-mood/MoodSimulationPanel"
+                || sub === "components/pages/ManualSchedulePage"
+              ) {
+                const candidate = (
+                  sub === "components/manual-mood/MoodSimulationPanel"
+                  || sub === "components/pages/ManualSchedulePage"
+                  || sub === "workbench-context"
+                )
+                  ? path.join(root, "src", `${sub}.tsx`)
+                  : path.join(root, "src", `${sub}.ts`);
+                return { path: candidate };
+              }
+              return { path: args.path, namespace: "stub" };
+            });
+            builder.onResolve({ filter: /^(lucide-react|recharts|motion\/react)$/ }, (args) => ({ path: args.path, namespace: "stub" }));
+            builder.onLoad({ filter: /.*/, namespace: "stub" }, (args) => {
+              if (args.path === "@/i18n/features-client") {
+                return {
+                  contents: `
+                    import { lazy } from "react";
+                    export const lazyWithMessages = (loader) => lazy(loader);
+                  `,
+                };
+              }
+              if (args.path === "@/i18n/game-data-client") {
+                return { contents: `export const useGameCatalog = () => ({ operators: {}, buildingSkills: {}, rooms: {} });` };
+              }
+              if (args.path === "@/i18n/game-data") {
+                return {
+                  contents: `
+                    export const localizedOperatorName = (name) => name;
+                    export const localizedRoomTitle = (title) => title;
+                    export const localizedBuildingSkill = (_id, _locale, fallback) => fallback;
+                  `,
+                };
+              }
+              if (args.path === "@/operatorPortraits") {
+                return {
+                  contents: `
+                    export const BUILDING_SKILL_CATALOG = {};
+                    export const OPERATOR_CATALOG = [];
+                    export const operatorPortraitFor = () => null;
+                    export const operatorPresentationFor = () => ({ portrait: null, operator: null });
+                  `,
+                };
+              }
+              if (args.path === "@/hooks/use-mobile") {
+                return { contents: `export const useIsMobile = () => false;` };
+              }
+              if (args.path === "@/download") {
+                return { contents: `export const downloadJson = () => {};` };
+              }
+              return {
+                contents: `
+                  import { createElement } from "react";
+                  const passthrough = ({ children, ...props }) => createElement("div", props, typeof children === "function" ? null : (children ?? null));
+                  export default passthrough;
+                  export const Button = ({ children, ...props }) => createElement("button", props, children ?? null);
+                  export const Input = (props) => createElement("input", props);
+                  export const Label = ({ children, ...props }) => createElement("label", props, children ?? null);
+                  export const Switch = (props) => createElement("input", { type: "checkbox", ...props });
+                  export const Skeleton = () => null;
+                  export const SkeletonSuspense = ({ children }) => createElement("div", null, children ?? null);
+                  export const ScrollArea = passthrough;
+                  export const TooltipProvider = ({ children }) => createElement("div", null, children ?? null);
+                  export const Dialog = ({ open, children }) => open ? createElement("div", null, children ?? null) : null;
+                  export const DialogBody = passthrough;
+                  export const DialogContent = passthrough;
+                  export const DialogDescription = passthrough;
+                  export const DialogFooter = passthrough;
+                  export const DialogHeader = passthrough;
+                  export const DialogTitle = passthrough;
+                  export const Accordion = passthrough;
+                  export const AccordionItem = passthrough;
+                  export const AccordionPanel = passthrough;
+                  export const AccordionTrigger = passthrough;
+                  export const Combobox = passthrough;
+                  export const ComboboxContent = passthrough;
+                  export const ComboboxInput = (props) => createElement("input", props);
+                  export const ComboboxItem = passthrough;
+                  export const ComboboxList = passthrough;
+                  export const Tabs = passthrough;
+                  export const TabsList = passthrough;
+                  export const TabsTrigger = ({ children, ...props }) => createElement("button", props, children ?? null);
+                  export const ChartContainer = passthrough;
+                  export const ChartLegend = () => null;
+                  export const ChartLegendContent = () => null;
+                  export const ChartTooltip = () => null;
+                  export const ChartTooltipContent = () => null;
+                  export const CartesianGrid = () => null;
+                  export const Line = () => null;
+                  export const LineChart = passthrough;
+                  export const ReferenceArea = () => null;
+                  export const ReferenceLine = () => null;
+                  export const XAxis = () => null;
+                  export const YAxis = () => null;
+                  export const OperatorSlot = () => null;
+                  export const ScheduleBoard = ({ toolbarNoticeSlot }) => createElement("div", { "data-schedule-board": "true" }, toolbarNoticeSlot ?? null);
+                  export const ShiftTabs = () => null;
+                  export const FiammettaTargetChip = () => null;
+                  export const DroneTargetPicker = () => null;
+                  export const FileUploadDialog = ({ trigger }) => trigger ?? null;
+                  export const ManualProductionSummary = ({ result }) => createElement("div", { "data-manual-summary-mode": result?.mode ?? "none" });
+                  export const PlanSupportSummary = () => null;
+                  export const ManualScheduleRoomActions = () => null;
+                  export const OperatorRarityFilter = () => null;
+                  export const OperatorSearch = () => null;
+                  export const Pagination = () => null;
+                  export const SkillFilterRow = passthrough;
+                  export const SkillRoomTagBar = () => null;
+                  export const SkillTagBar = () => null;
+                  export const MaaImportDialog = () => null;
+                  export const Pause = () => null;
+                  export const Play = () => null;
+                  export const RotateCcw = () => null;
+                  export const ArrowLeft = () => null;
+                  export const Download = () => null;
+                  export const Ellipsis = () => null;
+                  export const Lock = () => null;
+                  export const LockOpen = () => null;
+                  export const Search = () => null;
+                  export const Settings2 = () => null;
+                  export const Sparkles = () => null;
+                  export const Trash2 = () => null;
+                  export const Upload = () => null;
+                  export const X = () => null;
+                `,
+              };
+            });
+          },
+        },
+      ],
+    });
+
+    const { ManualScheduleRoute, ManualSchedulePage, WorkbenchContext } = await import(pathToFileURL(entry).href);
+
+    const lsStore = new Map<string, string>();
+    const ssStore = new Map<string, string>();
+    const makeStorage = (map: Map<string, string>) => ({
+      getItem: (key: string) => map.get(key) ?? null,
+      setItem: (key: string, value: string) => { map.set(key, String(value)); },
+      removeItem: (key: string) => { map.delete(key); },
+      clear: () => { map.clear(); },
+    });
+    const localStorageMock = makeStorage(lsStore);
+    const sessionStorageMock = makeStorage(ssStore);
+    (globalThis as Record<string, unknown>).localStorage = localStorageMock;
+    (globalThis as Record<string, unknown>).window = {
+      location: { search: "", href: "/manual" },
+      localStorage: localStorageMock,
+      sessionStorage: sessionStorageMock,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      requestAnimationFrame: (cb: FrameRequestCallback) => { cb(0); return 1; },
+      matchMedia: () => ({ matches: false }),
+    };
+
+    const personalLayout: BaseBlueprint = {
+      ...layout,
+      template: "243",
+      rooms: [
+        ...layout.rooms,
+        { id: "trade_2", kind: "trade_post", level: 3, product: { trade: { order: "gold" } } },
+      ],
+    };
+    const posterLayoutB: BaseBlueprint = {
+      ...layout,
+      template: "153",
+      rooms: layout.rooms.filter((r) => r.id !== "trade_2"),
+    };
+
+    let personalDraft = reconcileManualScheduleDraft(createManualScheduleDraft([12, 12]), personalLayout, operbox);
+    personalDraft = assignManualOperator({ draft: personalDraft, layout: personalLayout, shiftIndex: 0, roomId: "trade_2", slotIndex: 0, operator: "但书" }).draft;
+    persistManualScheduleDraft(localStorageMock, personalDraft);
+    const personalDraftRawBefore = lsStore.get(MANUAL_SCHEDULE_STORAGE_KEY)!;
+    const personalPosterRawBefore = JSON.stringify(createPosterDocument(personalLayout, personalDraft, operbox));
+    const personalMoodRawBefore = JSON.stringify({
+      signature: JSON.stringify(personalDraft.shifts.map((s) => s.rooms)),
+      settings: { ...defaultMoodSettings(), cycles: 3 },
+    });
+    lsStore.set(POSTER_STORAGE_KEY, personalPosterRawBefore);
+    lsStore.set(MOOD_STORAGE_KEY, personalMoodRawBefore);
+
+    let posterDraftB = reconcileManualScheduleDraft(createManualScheduleDraft([12, 12]), posterLayoutB, operbox);
+    posterDraftB = assignManualOperator({ draft: posterDraftB, layout: posterLayoutB, shiftIndex: 0, roomId: "trade_1", slotIndex: 0, operator: "巫恋" }).draft;
+    const posterDocB = createPosterDocument(posterLayoutB, posterDraftB, operbox);
+    const posterDocC = createPosterDocument(posterLayoutB, assignManualOperator({ draft: posterDraftB, layout: posterLayoutB, shiftIndex: 1, roomId: "trade_1", slotIndex: 0, operator: "砾" }).draft, operbox);
+    posterDocC.meta.title = "Copy C";
+
+    let importedLayoutCalls = 0;
+    let shiftDurationsCalls = 0;
+    let shiftStartTimeCalls = 0;
+    let scheduleModeCalls = 0;
+    let fiammettaCalls = 0;
+    let draftChangeCalls = 0;
+    let evalCallCount = 0;
+    const pendingResolvers: Array<(res: Awaited<ReturnType<typeof assembleNativeManualPlanResult>>) => void> = [];
+
+    const makeWorkbenchValue = (overrides: Record<string, unknown> = {}) => ({
+      inventory: { identityKey: "u1", pending: false },
+      healthOperators: [],
+      calculator: {},
+      training: {},
+      trainingPlanner: { operbox, operators: [], identityKey: "u1" },
+      mastery: {},
+      recruitment: {},
+      account: { authenticated: true, pending: false },
+      settings: { value: {}, onChange: () => {} },
+      skland: null,
+      agent: { onPageContextChange: () => {} },
+      manual: {
+        layout: personalLayout,
+        operbox,
+        personalOperbox: operbox,
+        authenticated: true,
+        authPending: false,
+        sourceName: "Personal Box",
+        shiftDurations: [12, 12],
+        shiftStartTime: "08:00",
+        scheduleMode: "sequential",
+        fiammettaEnabled: false,
+        initialDraft: null,
+        restorationReady: true,
+        onInitialDraftConsumed: () => {},
+        result: null,
+        evaluationPending: false,
+        onEvaluate: () => {
+          evalCallCount += 1;
+          return new Promise((resolve) => { pendingResolvers.push(resolve); });
+        },
+        onPaperEvaluate: () => {
+          evalCallCount += 1;
+          return new Promise((resolve) => { pendingResolvers.push(resolve); });
+        },
+        onRestoreEvaluation: () => {},
+        onOpenCalculator: () => {},
+        onShiftDurationsChange: () => { shiftDurationsCalls += 1; },
+        onShiftStartTimeChange: () => { shiftStartTimeCalls += 1; },
+        onScheduleModeChange: () => { scheduleModeCalls += 1; },
+        onImportedLayoutChange: () => { importedLayoutCalls += 1; },
+        onFiammettaEnabledChange: () => { fiammettaCalls += 1; },
+        onOpenSetup: () => {},
+        onDraftChange: () => { draftChangeCalls += 1; },
+        strictMaaOperatorOrder: false,
+        allowReplacementOperatorSort: false,
+        ...overrides,
+      },
+    });
+
+    // Open poster B via sessionStorage handoff in ManualScheduleRoute.
+    ssStore.set(`${POSTER_HANDOFF_KEY}.manual`, JSON.stringify(posterDocB));
+    let routeRenderer!: ReturnType<typeof create>;
+    await act(async () => {
+      routeRenderer = create(
+        React.createElement(
+          IntlProvider,
+          {
+            locale: "zh-CN",
+            messages,
+            timeZone: "Asia/Shanghai",
+            children: React.createElement(
+              WorkbenchContext.Provider,
+              { value: makeWorkbenchValue() as never },
+              React.createElement(ManualScheduleRoute),
+            ),
+          },
+        ),
+      );
+      await new Promise((r) => setTimeout(r, 20));
+    });
+
+    // Personal layout, settings, draft storage, poster storage, and mood settings storage must ALL remain untouched!
+    assert.equal(importedLayoutCalls, 0);
+    assert.equal(shiftDurationsCalls, 0);
+    assert.equal(shiftStartTimeCalls, 0);
+    assert.equal(scheduleModeCalls, 0);
+    assert.equal(fiammettaCalls, 0);
+    assert.equal(draftChangeCalls, 0);
+    assert.equal(lsStore.get(MANUAL_SCHEDULE_STORAGE_KEY), personalDraftRawBefore);
+    assert.equal(lsStore.get(POSTER_STORAGE_KEY), personalPosterRawBefore);
+    assert.equal(lsStore.get(MOOD_STORAGE_KEY), personalMoodRawBefore);
+
+    // Trigger evaluation on poster B, then switch to poster C before poster B resolves.
+    const pageInstance = routeRenderer.root.findByType(ManualSchedulePage);
+    await act(async () => {
+      const calcBtn = routeRenderer.root.findAllByType("button").find((btn) => btn.children.some((c) => String(c).includes("根据排班计算")));
+      assert.ok(calcBtn);
+      calcBtn.props.onClick();
+      await Promise.resolve();
+    });
+    assert.equal(evalCallCount, 1);
+
+    await act(async () => {
+      pageInstance.props.onImportPoster(posterDocC);
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    const lateResultB = await assembleNativeManualPlanResult({
+      draft: posterDraftB,
+      layout: posterLayoutB,
+      operbox,
+      evaluationKey: "poster-b-key",
+      evaluator: async () => makeBackendResponse("schedule"),
+    });
+    await act(async () => {
+      pendingResolvers[0]!(lateResultB);
+      await Promise.resolve();
+    });
+    // Late response from poster B must NOT populate poster C's summary!
+    const summaryEl = routeRenderer.root.find((node) => node.props["data-manual-summary-mode"] !== undefined);
+    assert.equal(summaryEl.props["data-manual-summary-mode"], "none");
+
+    await act(async () => {
+      routeRenderer.unmount();
+    });
+
+    // Returning to personal draft with personalLayout restores trade_2 assignment intact.
+    let personalRenderer!: ReturnType<typeof create>;
+    const personalCapture: { draft: ReturnType<typeof createManualScheduleDraft> | null } = { draft: null };
+    await act(async () => {
+      personalRenderer = create(
+        React.createElement(
+          IntlProvider,
+          {
+            locale: "zh-CN",
+            messages,
+            timeZone: "Asia/Shanghai",
+            children: React.createElement(ManualSchedulePage as React.ComponentType<Record<string, unknown>>, {
+              ...(makeWorkbenchValue().manual as Record<string, unknown>),
+              onDraftChange: (d: ReturnType<typeof createManualScheduleDraft>) => { personalCapture.draft = d; },
+            }),
+          },
+        ),
+      );
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    assert.equal(personalCapture.draft?.shifts[0]?.rooms.trade_2?.operators[0], "但书");
+    assert.equal(lsStore.get(POSTER_STORAGE_KEY), personalPosterRawBefore);
+    assert.equal(lsStore.get(MOOD_STORAGE_KEY), personalMoodRawBefore);
+    await act(async () => {
+      personalRenderer.unmount();
+    });
+
+    // authPending=true / authenticated=undefined disables both calculate buttons and blocks POST submission.
+    let authPendingEvalCount = 0;
+    let authPendingRenderer!: ReturnType<typeof create>;
+    await act(async () => {
+      authPendingRenderer = create(
+        React.createElement(
+          IntlProvider,
+          {
+            locale: "zh-CN",
+            messages,
+            timeZone: "Asia/Shanghai",
+            children: React.createElement(ManualSchedulePage as React.ComponentType<Record<string, unknown>>, {
+              ...(makeWorkbenchValue({
+                authenticated: undefined,
+                authPending: true,
+                onEvaluate: async () => { authPendingEvalCount += 1; },
+                onPaperEvaluate: async () => { authPendingEvalCount += 1; },
+              }).manual as Record<string, unknown>),
+            }),
+          },
+        ),
+      );
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    const scheduleBtns = authPendingRenderer.root.findAllByType("button").filter((btn) =>
+      btn.children.some((c) => String(c).includes("根据排班计算") || String(c).includes("根据效率计算")),
+    );
+    assert.equal(scheduleBtns.length, 4); // desktop + mobile pairs
+    for (const btn of scheduleBtns) {
+      assert.equal(btn.props.disabled, true);
+    }
+    await act(async () => {
+      scheduleBtns[0]!.props.onClick();
+      scheduleBtns[1]!.props.onClick();
+      await Promise.resolve();
+    });
+    assert.equal(authPendingEvalCount, 0);
+    await act(async () => {
+      authPendingRenderer.unmount();
+    });
+  } finally {
+    globalThis.window = originalWindow;
+    globalThis.localStorage = originalLocalStorage;
+    await rm(tempDir, { recursive: true, force: true });
+  }
 });

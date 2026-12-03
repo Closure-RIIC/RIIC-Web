@@ -62,6 +62,7 @@ import { rememberMaaImport } from "@/maa-import-export";
 import { maaToMowerPlan, mowerPlanToMaa } from "@/mower-plan";
 import {
   assignManualOperator,
+  canonicalJsonStringify,
   clearManualRoom,
   clearManualShift,
   createManualScheduleDraft,
@@ -128,7 +129,9 @@ export interface ManualSchedulePageProps {
   persistDraft?: boolean;
   initialPosterDocument?: SchedulePosterDocument | null;
   onImportPoster?: (document: SchedulePosterDocument) => void;
-  onPosterWorkingBoxChange?: (operators: OperBoxEntry[]) => void;
+  onPosterWorkingBoxChange?: (operators: OperBoxEntry[] | null) => void;
+  posterWorkingLayout?: BaseBlueprint | null;
+  onPosterWorkingLayoutChange?: (layout: BaseBlueprint | null) => void;
   layout: BaseBlueprint;
   operbox: OperBoxEntry[] | null;
   /** R4.2 个人 Box 继承预留接入口（合流树负责最终连线）。 */
@@ -148,8 +151,8 @@ export interface ManualSchedulePageProps {
   result: ManualPlanResult | null;
   onAgentContextChange?: (context: AgentPageContext | null) => void;
   evaluationPending: boolean;
-  onEvaluate: (input: { draft: ManualScheduleDraft; operbox?: OperBoxEntry[]; evaluationKey?: string; persistCache?: boolean }) => Promise<ManualPlanResult | void>;
-  onPaperEvaluate: (input: { draft: ManualScheduleDraft; operbox?: OperBoxEntry[]; evaluationKey?: string; persistCache?: boolean }) => Promise<ManualPlanResult | void>;
+  onEvaluate: (input: { draft: ManualScheduleDraft; layout?: BaseBlueprint; operbox?: OperBoxEntry[]; evaluationKey?: string; persistCache?: boolean }) => Promise<ManualPlanResult | void>;
+  onPaperEvaluate: (input: { draft: ManualScheduleDraft; layout?: BaseBlueprint; operbox?: OperBoxEntry[]; evaluationKey?: string; persistCache?: boolean }) => Promise<ManualPlanResult | void>;
   onRestoreEvaluation: (result: ManualPlanResult) => void;
   onOpenCalculator: () => void;
   onShiftDurationsChange: (durations: number[]) => void;
@@ -402,17 +405,19 @@ export function ManualSchedulePage({
       posterInitialization.current = (async () => {
         const { createPosterDocument, readPosterFile } = await import("@/schedule-poster-document");
         let saved: SchedulePosterDocument | null = null;
-        try {
-          const value = window.localStorage.getItem(POSTER_STORAGE_KEY);
-          if (value) saved = readPosterFile(value);
-        } catch { /* Poster metadata must not prevent manual draft restoration. */ }
+        if (persistDraft) {
+          try {
+            const value = window.localStorage.getItem(POSTER_STORAGE_KEY);
+            if (value) saved = readPosterFile(value);
+          } catch { /* Poster metadata must not prevent manual draft restoration. */ }
+        }
         setPosterSettings(current => current ?? saved ?? createPosterDocument(layout, draft, sourceOperbox ?? []));
       })().catch(error => {
         setPosterLoadError(error instanceof Error ? error.message : String(error));
       }).finally(() => { posterInitialization.current = null; });
     }
     await posterInitialization.current;
-  }, [draft, layout, posterSettings, sourceOperbox]);
+  }, [draft, layout, persistDraft, posterSettings, sourceOperbox]);
 
   useEffect(() => {
     if (initialPosterDocument) {
@@ -482,7 +487,7 @@ export function ManualSchedulePage({
   useEffect(() => {
     if (restored || !restorationReady) return;
     try {
-      const saved = initialDraft ?? loadManualScheduleDraft(window.localStorage);
+      const saved = initialDraft ?? (persistDraft ? loadManualScheduleDraft(window.localStorage) : null);
       const cachedEvaluation = persistDraft ? loadManualEvaluationCache(window.localStorage) : null;
       if (!ownedOperators.length && !initialPosterDocument && !saved && !cachedEvaluation) return;
       if (saved) {
@@ -537,10 +542,10 @@ export function ManualSchedulePage({
   }, [canPersistDraft, draft, restored]);
 
   useEffect(() => {
-    if (!restored || !posterDocument) return;
+    if (!restored || !persistDraft || !posterDocument) return;
     try { window.localStorage.setItem(POSTER_STORAGE_KEY, JSON.stringify(posterDocument)); }
     catch { /* The user can still download the editable document. */ }
-  }, [restored, posterDocument]);
+  }, [persistDraft, restored, posterDocument]);
   const activeShift = Math.min(draft.activeShift, Math.max(0, draft.shifts.length - 1));
   const shiftRanges = manualShiftTimeRanges(draft.startTime, draft.shifts.map((shift) => shift.durationHours));
   const maaDraft = useMemo(() => ({
@@ -998,10 +1003,22 @@ export function ManualSchedulePage({
     setActiveShift(target.shift);
     setPicker({ kind: "slot", roomId: target.roomId, slotIndex: target.slot ?? 0 });
   }
+  const calculationAuthPending = Boolean(authPending || authenticated === undefined);
+  const evalSeqRef = useRef(0);
+  const draftInputKey = canonicalJsonStringify([layout, { ...draft, activeShift: 0 }, operbox]);
+  const latestDraftInputKeyRef = useRef(draftInputKey);
+  useEffect(() => {
+    latestDraftInputKeyRef.current = draftInputKey;
+  }, [draftInputKey]);
+
   async function calculateSchedule(mode: "native" | "manual") {
     if (evaluationPending) return;
     setCalculationError("");
     setCalculationAuthRequired(false);
+    if (calculationAuthPending) {
+      setCalculationError(intl("components_pages_ManualSchedulePage.authPendingForManualCalculation"));
+      return;
+    }
     if (authenticated === false) {
       setCalculationAuthRequired(true);
       setCalculationError(intl("components_pages_ManualSchedulePage.signInRequiredForManualCalculation"));
@@ -1012,20 +1029,31 @@ export function ManualSchedulePage({
       setCalculationError(intl("components_pages_ManualSchedulePage.offlineRequiredForManualCalculation"));
       return;
     }
+    const seq = ++evalSeqRef.current;
+    const startInputKey = latestDraftInputKeyRef.current;
     // posterSettings 为空时（海报尚未初始化）先把它建出来：否则 efficiencyMode 写不进去，
     // evaluationKey 末尾会一直停在 "native"，纸面模式算完的结果会被当作过期数据丢掉。
     if (!posterSettings) await ensurePosterReady();
+    if (evalSeqRef.current !== seq || latestDraftInputKeyRef.current !== startInputKey) return;
     setPosterSettings(current => current ? { ...current, efficiencyMode: mode } : current);
     const nextEvaluationKey = buildManualEvaluationKey({ layout, draft, operbox, mode });
     try {
-      await (mode === "native" ? onEvaluate : onPaperEvaluate)({
+      const response = await (mode === "native" ? onEvaluate : onPaperEvaluate)({
         draft,
+        layout,
         operbox,
         evaluationKey: nextEvaluationKey,
         persistCache: persistDraft,
       });
-      setEvaluatedKey(nextEvaluationKey);
+      if (
+        response !== undefined
+        && evalSeqRef.current === seq
+        && latestDraftInputKeyRef.current === startInputKey
+      ) {
+        setEvaluatedKey(nextEvaluationKey);
+      }
     } catch (error) {
+      if (evalSeqRef.current !== seq || latestDraftInputKeyRef.current !== startInputKey) return;
       if (error instanceof ApiClientError && error.code === "AIC-AUTH-2008") {
         setCalculationAuthRequired(true);
         setCalculationError(intl("components_pages_ManualSchedulePage.signInRequiredForManualCalculation"));
@@ -1322,8 +1350,8 @@ export function ManualSchedulePage({
     </Button> : null}
     <Button type="button" variant={mobile ? "ghost" : "outline"} size="sm" onClick={() => { closeMobileTools(); onOpenSetup(); }}><Settings2 />{intl("components_pages_ManualSchedulePage.configureBoxLayout")}</Button>
     <Button type="button" variant={mobile ? "ghost" : "outline"} size="sm" onClick={() => { closeMobileTools(); setMoodSettingsOpen(true); }}><Settings2 />{intl("MoodSimulation.settings")}</Button>
-    <Button type="button" variant={mobile ? "ghost" : "outline"} size="sm" onClick={runNativeEvaluation} disabled={evaluationPending}><Sparkles />{intl("components_pages_ManualSchedulePage.calculateBasedOnSchedule")}</Button>
-    <Button type="button" variant={mobile ? "ghost" : "outline"} size="sm" onClick={runPaperEvaluation} disabled={evaluationPending}><Sparkles />{intl("components_pages_ManualSchedulePage.calculateBasedOnEfficiency")}</Button>
+    <Button type="button" variant={mobile ? "ghost" : "outline"} size="sm" onClick={runNativeEvaluation} disabled={evaluationPending || calculationAuthPending} title={calculationAuthPending ? intl("components_pages_ManualSchedulePage.authPendingForManualCalculation") : undefined}><Sparkles />{intl("components_pages_ManualSchedulePage.calculateBasedOnSchedule")}</Button>
+    <Button type="button" variant={mobile ? "ghost" : "outline"} size="sm" onClick={runPaperEvaluation} disabled={evaluationPending || calculationAuthPending} title={calculationAuthPending ? intl("components_pages_ManualSchedulePage.authPendingForManualCalculation") : undefined}><Sparkles />{intl("components_pages_ManualSchedulePage.calculateBasedOnEfficiency")}</Button>
     {importFileButton(mobile)}
   </>;
 
@@ -1398,6 +1426,7 @@ export function ManualSchedulePage({
           authPending={authPending}
           onRequireWebsiteAccount={onRequireWebsiteAccount}
           isOffline={isOffline}
+          persistSettings={persistDraft}
           renderBoard={renderBoard}
           view={view} onViewChange={setView}
           posterContent={posterVisited ? posterSettings && posterDocument

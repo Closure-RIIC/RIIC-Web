@@ -825,3 +825,47 @@ test("dormLocks uses 0-based cycle:shift:operator contract across parse, prune, 
   const reconciled = reconcileManualScheduleDraft(locked, layout, missingBox);
   assert.deepEqual(reconciled.dormLocks, ["0:夜莺"]);
 });
+
+test("dormLocks cycle-prefixed entries respect single-cycle UI visibility and preserve other cycles on toggle", () => {
+  const expandedBox: OperBoxEntry[] = ["阿米娅", "夜莺"].map((name, index) => ({
+    id: String(index), name, own: true, elite: 2, level: 80, potential: 1, rarity: 6,
+  }));
+  let draft = reconcileManualScheduleDraft(createManualScheduleDraft([12, 12]), layout, expandedBox);
+  draft = assignManualOperator({ draft, layout, shiftIndex: 0, roomId: "dorm_1", slotIndex: 0, operator: "阿米娅" }).draft;
+  draft = assignManualOperator({ draft, layout, shiftIndex: 1, roomId: "dorm_1", slotIndex: 0, operator: "夜莺" }).draft;
+
+  // Cycle-1-only lock "1:0:阿米娅" must NOT appear locked in default/single-cycle (cycle 0) UI.
+  const cycle1Only = { ...draft, dormLocks: ["1:0:阿米娅"] };
+  assert.equal(isDormOperatorLocked(cycle1Only, 0, "阿米娅"), false);
+  assert.equal(isDormOperatorLocked(cycle1Only, 0, "阿米娅", 0), false);
+  assert.equal(isDormOperatorLocked(cycle1Only, 0, "阿米娅", 1), true);
+  assert.deepEqual(expandDormLocksForCycles(cycle1Only.dormLocks, 2, 1), []);
+  assert.deepEqual(expandDormLocksForCycles(cycle1Only.dormLocks, 2, 2), ["1:0:阿米娅"]);
+
+  // Toggling in default UI adds shift lock "0:阿米娅" without deleting "1:0:阿米娅"; toggling again restores ["1:0:阿米娅"].
+  const addedDefault = toggleDormOperatorLock(cycle1Only, layout, 0, "阿米娅");
+  assert.deepEqual(addedDefault.dormLocks, ["1:0:阿米娅", "0:阿米娅"]);
+  assert.equal(isDormOperatorLocked(addedDefault, 0, "阿米娅"), true);
+  const removedDefault = toggleDormOperatorLock(addedDefault, layout, 0, "阿米娅");
+  assert.deepEqual(removedDefault.dormLocks, ["1:0:阿米娅"]);
+  assert.equal(isDormOperatorLocked(removedDefault, 0, "阿米娅"), false);
+  assert.equal(isDormOperatorLocked(removedDefault, 0, "阿米娅", 1), true);
+
+  // Explicit cycle argument targets only that cycle without deleting locks for other cycles.
+  const bothCycles = { ...draft, dormLocks: ["0:0:阿米娅", "1:0:阿米娅"] };
+  assert.equal(isDormOperatorLocked(bothCycles, 0, "阿米娅", 0), true);
+  assert.equal(isDormOperatorLocked(bothCycles, 0, "阿米娅", 1), true);
+
+  const unlockedCycle0 = toggleDormOperatorLock(bothCycles, layout, 0, "阿米娅", 0);
+  assert.deepEqual(unlockedCycle0.dormLocks, ["1:0:阿米娅"]);
+  assert.equal(isDormOperatorLocked(unlockedCycle0, 0, "阿米娅", 0), false);
+  assert.equal(isDormOperatorLocked(unlockedCycle0, 0, "阿米娅", 1), true);
+
+  const unlockedCycle1 = toggleDormOperatorLock(bothCycles, layout, 0, "阿米娅", 1);
+  assert.deepEqual(unlockedCycle1.dormLocks, ["0:0:阿米娅"]);
+  assert.equal(isDormOperatorLocked(unlockedCycle1, 0, "阿米娅", 0), true);
+  assert.equal(isDormOperatorLocked(unlockedCycle1, 0, "阿米娅", 1), false);
+
+  const addedCycle1 = toggleDormOperatorLock(draft, layout, 0, "阿米娅", 1);
+  assert.deepEqual(addedCycle1.dormLocks, ["1:0:阿米娅"]);
+});

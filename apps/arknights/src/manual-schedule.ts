@@ -176,16 +176,53 @@ export function withPrunedDormLocks(draft: ManualScheduleDraft, layout?: BaseBlu
   return next;
 }
 
+export function canonicalJsonValue(value: unknown): unknown {
+  if (value === null || typeof value !== "object") return value;
+  if (typeof (value as { toJSON?: unknown }).toJSON === "function") {
+    return canonicalJsonValue((value as { toJSON: () => unknown }).toJSON());
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => (
+      item === undefined || typeof item === "function" || typeof item === "symbol"
+        ? null
+        : canonicalJsonValue(item)
+    ));
+  }
+  const result: Record<string, unknown> = {};
+  for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+    const entry = (value as Record<string, unknown>)[key];
+    if (entry === undefined || typeof entry === "function" || typeof entry === "symbol") continue;
+    result[key] = canonicalJsonValue(entry);
+  }
+  return result;
+}
+
+export function canonicalJsonStringify(value: unknown): string {
+  return JSON.stringify(canonicalJsonValue(value));
+}
+
+function dormLockMatches(
+  parsed: ParsedDormLock,
+  shiftIndex: number,
+  operator: string,
+  cycle = 0,
+): boolean {
+  if (parsed.operator !== operator) return false;
+  if (parsed.shiftIndex !== null && parsed.shiftIndex !== shiftIndex) return false;
+  if (parsed.cycle !== null && parsed.cycle !== cycle) return false;
+  return true;
+}
+
 export function isDormOperatorLocked(
   draft: ManualScheduleDraft,
   shiftIndex: number,
   operator: string,
+  cycle = 0,
 ): boolean {
   if (!operator || !draft.dormLocks?.length) return false;
   return draft.dormLocks.some((raw) => {
     const parsed = parseDormLock(raw);
-    if (!parsed || parsed.operator !== operator) return false;
-    return parsed.shiftIndex === null || parsed.shiftIndex === shiftIndex;
+    return Boolean(parsed && dormLockMatches(parsed, shiftIndex, operator, cycle));
   });
 }
 
@@ -194,23 +231,31 @@ export function toggleDormOperatorLock(
   layout: BaseBlueprint,
   shiftIndex: number,
   operator: string,
+  cycle?: number,
 ): ManualScheduleDraft {
   const shift = draft.shifts[shiftIndex];
   if (!shift || !operator || !dormOperatorsInShift(shift, layout).has(operator)) return draft;
-  const key = formatDormLock(shiftIndex, operator);
+  const targetCycle = cycle ?? 0;
+  const key = cycle !== undefined
+    ? `${cycle}:${shiftIndex}:${operator}`
+    : formatDormLock(shiftIndex, operator);
   const current = draft.dormLocks ?? [];
-  const hasShiftOrGlobal = current.some((raw) => {
+  const hasMatchingLock = current.some((raw) => {
     const parsed = parseDormLock(raw);
-    return parsed && parsed.operator === operator && (parsed.shiftIndex === shiftIndex || parsed.shiftIndex === null);
+    return Boolean(parsed && dormLockMatches(parsed, shiftIndex, operator, targetCycle));
   });
   let nextLocks: string[];
-  if (hasShiftOrGlobal) {
+  if (hasMatchingLock) {
     nextLocks = [];
     for (const raw of current) {
       const parsed = parseDormLock(raw);
       if (!parsed) continue;
-      if (parsed.operator === operator && parsed.shiftIndex === shiftIndex) continue;
-      if (parsed.operator === operator && parsed.shiftIndex === null) {
+      if (!dormLockMatches(parsed, shiftIndex, operator, targetCycle)) {
+        nextLocks.push(raw);
+        continue;
+      }
+      if (parsed.shiftIndex === shiftIndex) continue;
+      if (parsed.shiftIndex === null) {
         // 全局锁拆成其余班次的显式锁，避免误解锁其他班次。
         for (let idx = 0; idx < draft.shifts.length; idx++) {
           if (idx !== shiftIndex && dormOperatorsInShift(draft.shifts[idx]!, layout).has(operator)) {
@@ -1080,13 +1125,13 @@ export function manualScheduleDraftContentEqual(
   left: ManualScheduleDraft,
   right: ManualScheduleDraft,
 ): boolean {
-  return JSON.stringify({
+  return canonicalJsonStringify({
     scheduleMode: left.scheduleMode,
     startTime: left.startTime,
     fiammettaEnabled: left.fiammettaEnabled,
     dormLocks: left.dormLocks ?? [],
     shifts: left.shifts,
-  }) === JSON.stringify({
+  }) === canonicalJsonStringify({
     scheduleMode: right.scheduleMode,
     startTime: right.startTime,
     fiammettaEnabled: right.fiammettaEnabled,

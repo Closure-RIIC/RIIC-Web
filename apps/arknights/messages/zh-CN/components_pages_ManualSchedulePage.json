@@ -82,6 +82,7 @@
   "effectiveDormLocks": "已生效宿舍锁：{locks}",
   "maaLossyNotesTitle": "MAA 导出说明",
   "signInRequiredForManualCalculation": "请先登录后再计算",
+  "authPendingForManualCalculation": "正在确认登录状态，请稍候再计算。",
   "offlineRequiredForManualCalculation": "当前处于离线状态，无法发起新计算；仍可编辑草稿与查看已有结果。",
   "signInAction": "前往登录"
 }

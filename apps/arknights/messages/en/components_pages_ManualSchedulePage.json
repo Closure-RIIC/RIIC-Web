@@ -82,6 +82,7 @@
   "effectiveDormLocks": "Effective dorm locks: {locks}",
   "maaLossyNotesTitle": "MAA export notes",
   "signInRequiredForManualCalculation": "Please sign in before calculating.",
+  "authPendingForManualCalculation": "Checking sign-in status. Please try calculating again in a moment.",
   "offlineRequiredForManualCalculation": "You are offline and cannot start a new calculation. Editing drafts and viewing existing results remain available.",
   "signInAction": "Sign in"
 }
