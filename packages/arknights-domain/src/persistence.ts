@@ -52,7 +52,12 @@ export interface PersistedSessionV5 {
   rotationProfile: RotationProfile;
   /** 换班方式的字符串 key：named profile 或 custom_zb_16_8 一类的编码。 */
   rotationSelection?: string;
-  /** 历史会话缺失部分班次时长并由兼容逻辑补全时置为 true，防止二次读取把补全值误升级为显式 rotationSelection。 */
+  /**
+   * 班次时长来源标记（仅用于本地会话升级兼容，严禁进入 PublicPlanData）：
+   * - `true`: 已知由兼容逻辑补全了缺失的原始班次时长（禁止反推升格为显式 rotationSelection）
+   * - `false`: 确认原始结果的班次时长完整（即使恰好形如 [12, 12] / [18, 6]，仍允许恢复 rotationSelection）
+   * - `undefined`: 旧记录来源未知（无标记的历史 V5）
+   */
   inferredShiftDurations?: boolean;
   /** 自定义二/三班时长，仅当 rotationSelection 为 "custom" 时生效。 */
   customRotation?: CustomRotation;
@@ -363,22 +368,40 @@ function normalizeSession(value: unknown, now: number): PersistedSessionV5 | nul
     rawHours
     && isPositiveFiniteHours(rawHours, rawHours.length),
   );
+  const rawInferredFlag = typeof value.inferredShiftDurations === "boolean"
+    ? value.inferredShiftDurations
+    : undefined;
   const isAmbiguousLegacyV5GenericDurations = Boolean(
     value.version === 5
     && explicitSelection === undefined
+    && rawInferredFlag === undefined
     && result
     && (result.rotation.profile === "generic_main_backup" || result.rotation.profile === "generic_abc")
     && result.rotation.shifts.some((shift, index) => shift.duration_hours === (index === 0 ? 12 : 6)),
   );
-  const inferredShiftDurations = Boolean(
+  const isKnownInferred = Boolean(
     explicitSelection === undefined
     && result
-    && (value.inferredShiftDurations === true || !hasCompleteRawDurations || isAmbiguousLegacyV5GenericDurations),
+    && (rawInferredFlag === true || !hasCompleteRawDurations),
+  );
+  const canDeriveSelection = Boolean(
+    explicitSelection === undefined
+    && result
+    && !isKnownInferred
+    && (rawInferredFlag === false || !isAmbiguousLegacyV5GenericDurations),
   );
   const rotationSelection = explicitSelection
-    ?? (result && !inferredShiftDurations
-      ? deriveSelectionFromValidResult(result, rotationProfile, value.result)
+    ?? (canDeriveSelection
+      ? deriveSelectionFromValidResult(result!, rotationProfile, value.result)
       : undefined);
+  const inferredShiftDurations: boolean | undefined =
+    explicitSelection === undefined && result
+      ? isKnownInferred
+        ? true
+        : rawInferredFlag === false && rotationSelection === undefined
+          ? false
+          : undefined
+      : undefined;
   const layoutDirty = Boolean(value.layoutDirty);
   return {
     version: 5,
@@ -403,7 +426,7 @@ function normalizeSession(value: unknown, now: number): PersistedSessionV5 | nul
     localLayoutBackup: localLayoutBackup ? structuredClone(localLayoutBackup) : null,
     rotationProfile,
     ...(rotationSelection !== undefined ? { rotationSelection } : {}),
-    ...(inferredShiftDurations ? { inferredShiftDurations: true } : {}),
+    ...(inferredShiftDurations !== undefined ? { inferredShiftDurations } : {}),
     customRotation,
     fiammettaEnabled: Boolean(value.fiammettaEnabled),
     result,
@@ -481,11 +504,9 @@ export function persistSession(
     rawHours
     && isPositiveFiniteHours(rawHours, rawHours.length),
   );
-  const inferredShiftDurations = Boolean(
-    !hasExplicitSelection
-    && result
-    && (inputInferred === true || !hasCompleteRawDurations),
-  );
+  const inferredShiftDurations: boolean | undefined = !hasExplicitSelection && result
+    ? inputInferred === true || !hasCompleteRawDurations
+    : undefined;
   const value: PersistedSessionV5 = {
     ...restInput,
     localLayoutBackup: input.localLayoutBackup ? structuredClone(input.localLayoutBackup) : null,
@@ -493,7 +514,7 @@ export function persistSession(
     version: 5,
     savedAt: new Date(now).toISOString(),
     expiresAt: new Date(now + SESSION_TTL_MS).toISOString(),
-    ...(inferredShiftDurations ? { inferredShiftDurations: true } : {}),
+    ...(inferredShiftDurations !== undefined ? { inferredShiftDurations } : {}),
     result,
     activeShift: clampActiveShift(input.activeShift, result),
   };

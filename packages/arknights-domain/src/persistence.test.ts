@@ -814,11 +814,13 @@ test("legacy V4 sessions without rotationSelection migrate idempotently across t
     const first = loadPersistedSession(storage, now);
     assert.ok(first?.result);
     assert.equal(first.rotationSelection, undefined);
+    assert.equal(first.inferredShiftDurations, true);
     assert.equal("inferredShiftDurations" in first.result, false);
     assert.equal(first.result.diagnosticId, `legacy-${scenario.name}`);
     assert.deepEqual(first.result.rotation.shifts.map((shift) => shift.duration_hours), scenario.expectedDisplayDurations);
     const second = loadPersistedSession(storage, now);
     assert.equal(second?.rotationSelection, undefined);
+    assert.equal(second?.inferredShiftDurations, true);
     assert.deepEqual(second, first);
   }
 
@@ -877,24 +879,192 @@ test("legacy V4 sessions without rotationSelection migrate idempotently across t
     assert.equal(strictRestored?.result, null);
   }
 
-  // 3b-v5-91eb0cba. 上一版 91eb0cba 从 V4 [18, 缺失] / [缺失, 缺失] / [10, 缺失, 6] 迁移落盘的无标记 V5 记录
-  //                 （version: 5、无 rotationSelection、无 inferredShiftDurations、customRotation 为默认 [12, 12]、
-  //                 generic_* 班时已被补为 [18, 6] / [12, 6] / [10, 6, 6]），升级后保留展示结果且绝不误升格为显式 rotationSelection
+  // 3b-v5-roundtrip. 新版 persistSession -> loadPersistedSession 直接往返：
+  //                  无 rotationSelection 写入完整 [12, 12] / [18, 6] / [10, 6, 6] 时，
+  //                  写入端显式落盘 inferredShiftDurations: false（不进 PublicPlanData），
+  //                  读回后即使与旧补值形状重叠也能恢复对应选择键且连读两次幂等；
+  //                  若明确标记 inferredShiftDurations: true 或原始时长缺失，则写入 true 并禁止升格
+  for (const roundtripCase of [
+    {
+      name: "12-12-default-custom",
+      profile: "generic_main_backup" as const,
+      durations: [12, 12],
+      customRotation: { topology: "main_backup" as const, hours: [12, 12] },
+      expectedSelection: "custom_zb_12_12",
+    },
+    {
+      name: "18-6-default-custom",
+      profile: "generic_main_backup" as const,
+      durations: [18, 6],
+      customRotation: { topology: "main_backup" as const, hours: [12, 12] },
+      expectedSelection: "custom_zb_18_6",
+    },
+    {
+      name: "18-6-matching-custom",
+      profile: "generic_main_backup" as const,
+      durations: [18, 6],
+      customRotation: { topology: "main_backup" as const, hours: [18, 6] },
+      expectedSelection: "custom_zb_18_6",
+    },
+    {
+      name: "abc-10-6-6",
+      profile: "generic_abc" as const,
+      durations: [10, 6, 6],
+      customRotation: { topology: "abc" as const, hours: [10, 6, 6] },
+      expectedSelection: "custom_abc_10_6_6",
+    },
+  ]) {
+    const storage = new MemoryStorage();
+    const completeResult = structuredClone(resultWithShifts(roundtripCase.durations.length, roundtripCase.profile));
+    completeResult.diagnosticId = `roundtrip-${roundtripCase.name}`;
+    roundtripCase.durations.forEach((hour, index) => {
+      completeResult.rotation.shifts[index]!.duration_hours = hour;
+    });
+
+    const saved = persistSession(storage, {
+      presetLabel: "243",
+      layout,
+      operbox,
+      sourceName: "示例",
+      boxSource: "sample",
+      layoutDirty: false,
+      layoutSource: "local",
+      rotationProfile: "abc_12_6_6",
+      customRotation: roundtripCase.customRotation,
+      fiammettaEnabled: false,
+      result: completeResult,
+      activeShift: 0,
+    }, now);
+    assert.equal(saved.rotationSelection, undefined);
+    assert.equal(saved.inferredShiftDurations, false);
+    assert.equal("inferredShiftDurations" in saved.result!, false);
+
+    const first = loadPersistedSession(storage, now);
+    assert.ok(first?.result);
+    assert.equal(first.rotationSelection, roundtripCase.expectedSelection);
+    assert.equal(first.inferredShiftDurations, undefined);
+    assert.equal("inferredShiftDurations" in first.result, false);
+    assert.equal(first.result.diagnosticId, `roundtrip-${roundtripCase.name}`);
+    assert.deepEqual(first.result.rotation.shifts.map((shift) => shift.duration_hours), roundtripCase.durations);
+
+    const second = loadPersistedSession(storage, now);
+    assert.deepEqual(second, first);
+  }
+
+  {
+    const knownInferredStorage = new MemoryStorage();
+    const complete18_6 = structuredClone(resultWithShifts(2, "generic_main_backup"));
+    complete18_6.diagnosticId = "roundtrip-known-inferred-18-6";
+    complete18_6.rotation.shifts[0]!.duration_hours = 18;
+    complete18_6.rotation.shifts[1]!.duration_hours = 6;
+    const savedKnownInferred = persistSession(knownInferredStorage, {
+      presetLabel: "243",
+      layout,
+      operbox,
+      sourceName: "示例",
+      boxSource: "sample",
+      layoutDirty: false,
+      layoutSource: "local",
+      rotationProfile: "abc_12_6_6",
+      inferredShiftDurations: true,
+      customRotation: { topology: "main_backup", hours: [18, 6] },
+      fiammettaEnabled: false,
+      result: complete18_6,
+      activeShift: 0,
+    }, now);
+    assert.equal(savedKnownInferred.inferredShiftDurations, true);
+    assert.equal(savedKnownInferred.rotationSelection, undefined);
+    const firstKnownInferred = loadPersistedSession(knownInferredStorage, now);
+    assert.equal(firstKnownInferred?.rotationSelection, undefined);
+    assert.equal(firstKnownInferred?.inferredShiftDurations, true);
+    assert.equal(firstKnownInferred?.result?.diagnosticId, "roundtrip-known-inferred-18-6");
+    assert.deepEqual(loadPersistedSession(knownInferredStorage, now), firstKnownInferred);
+
+    const missingDurationStorage = new MemoryStorage();
+    const missingSecond = structuredClone(resultWithShifts(2, "generic_main_backup")) as unknown as Record<string, unknown>;
+    missingSecond.diagnosticId = "roundtrip-missing-duration-18";
+    const missingShifts = (missingSecond.rotation as Record<string, unknown>).shifts as Array<Record<string, unknown>>;
+    missingShifts[0]!.duration_hours = 18;
+    delete missingShifts[1]!.duration_hours;
+    const savedMissing = persistSession(missingDurationStorage, {
+      presetLabel: "243",
+      layout,
+      operbox,
+      sourceName: "示例",
+      boxSource: "sample",
+      layoutDirty: false,
+      layoutSource: "local",
+      rotationProfile: "abc_12_6_6",
+      inferredShiftDurations: false,
+      customRotation: { topology: "main_backup", hours: [18, 6] },
+      fiammettaEnabled: false,
+      result: missingSecond as unknown as PublicPlanData,
+      activeShift: 0,
+    }, now);
+    assert.equal(savedMissing.inferredShiftDurations, true);
+    const firstMissing = loadPersistedSession(missingDurationStorage, now);
+    assert.equal(firstMissing?.rotationSelection, undefined);
+    assert.equal(firstMissing?.inferredShiftDurations, true);
+    assert.deepEqual(firstMissing?.result?.rotation.shifts.map((shift) => shift.duration_hours), [18, 6]);
+    assert.deepEqual(loadPersistedSession(missingDurationStorage, now), firstMissing);
+
+    const partialMaaStorage = new MemoryStorage();
+    const partial18_6 = structuredClone(complete18_6);
+    partial18_6.diagnosticId = "roundtrip-partial-maa-18-6";
+    partial18_6.maa.plans = partial18_6.maa.plans.slice(0, 1);
+    const savedPartial = persistSession(partialMaaStorage, {
+      presetLabel: "243",
+      layout,
+      operbox,
+      sourceName: "示例",
+      boxSource: "sample",
+      layoutDirty: false,
+      layoutSource: "local",
+      rotationProfile: "abc_12_6_6",
+      result: partial18_6,
+      activeShift: 0,
+    }, now);
+    assert.equal(savedPartial.inferredShiftDurations, false);
+    const firstPartial = loadPersistedSession(partialMaaStorage, now);
+    assert.equal(firstPartial?.rotationSelection, undefined);
+    assert.equal(firstPartial?.inferredShiftDurations, false);
+    assert.deepEqual(loadPersistedSession(partialMaaStorage, now), firstPartial);
+  }
+
+  // 3b-v5-91eb0cba. 上一版 91eb0cba 实际落盘的无标记 V5 夹具（version: 5、无 rotationSelection、无 inferredShiftDurations、
+  //                 无论 customRotation 为默认 [12, 12] 还是保留了非默认配置，班时为 [12, 6] / [18, 6] / [12, 12] / [10, 6, 6]），
+  //                 因旧补值与原生班时无法无损区分，读取后必须保留展示结果、rotationSelection 保持 undefined、
+  //                 inferredShiftDurations 保持 undefined（不误升格也不误标成已确认补值），且连读两次幂等
   for (const migrated91eb of [
     {
       name: "both-missing-12-6",
       profile: "generic_main_backup" as const,
       durations: [12, 6],
+      customRotation: { topology: "main_backup" as const, hours: [12, 12] },
     },
     {
-      name: "second-missing-18-6",
+      name: "second-missing-18-6-default-custom",
       profile: "generic_main_backup" as const,
       durations: [18, 6],
+      customRotation: { topology: "main_backup" as const, hours: [12, 12] },
+    },
+    {
+      name: "second-missing-18-6-matching-custom",
+      profile: "generic_main_backup" as const,
+      durations: [18, 6],
+      customRotation: { topology: "main_backup" as const, hours: [18, 6] },
+    },
+    {
+      name: "ambiguous-12-12",
+      profile: "generic_main_backup" as const,
+      durations: [12, 12],
+      customRotation: { topology: "main_backup" as const, hours: [12, 12] },
     },
     {
       name: "abc-middle-missing-10-6-6",
       profile: "generic_abc" as const,
       durations: [10, 6, 6],
+      customRotation: { topology: "main_backup" as const, hours: [12, 12] },
     },
   ]) {
     const storage = new MemoryStorage();
@@ -918,7 +1088,7 @@ test("legacy V4 sessions without rotationSelection migrate idempotently across t
       layoutSource: "local",
       localLayoutBackup: null,
       rotationProfile: "abc_12_6_6",
-      customRotation: { topology: "main_backup", hours: [12, 12] },
+      customRotation: migrated91eb.customRotation,
       fiammettaEnabled: false,
       result: migratedResult,
       activeShift: 0,
@@ -927,19 +1097,24 @@ test("legacy V4 sessions without rotationSelection migrate idempotently across t
     const first = loadPersistedSession(storage, now);
     assert.ok(first?.result);
     assert.equal(first.rotationSelection, undefined);
-    assert.equal(first.inferredShiftDurations, true);
+    assert.equal(first.inferredShiftDurations, undefined);
+    assert.equal("inferredShiftDurations" in first, false);
     assert.equal("inferredShiftDurations" in first.result, false);
     assert.equal(first.result.diagnosticId, `migrated-91eb0cba-${migrated91eb.name}`);
     assert.deepEqual(first.result.rotation.shifts.map((shift) => shift.duration_hours), migrated91eb.durations);
+    const storedAfterFirst = JSON.parse(storage.getItem(SESSION_KEY_V5) ?? "{}") as Record<string, unknown>;
+    assert.equal("inferredShiftDurations" in storedAfterFirst, false);
 
     const second = loadPersistedSession(storage, now);
     assert.equal(second?.rotationSelection, undefined);
-    assert.equal(second?.inferredShiftDurations, true);
+    assert.equal(second?.inferredShiftDurations, undefined);
     assert.deepEqual(second, first);
   }
 
-  // 3b-v5-cross-version. 跨版本升级顺序：先从 V4 [18, 缺失] 经 91eb0cba 归一化落盘 V5（无标记 + 删除 V4），
-  //                       再由新版连续读取两次，保持保留展示、不生成 rotationSelection 且两次幂等
+  // 3b-v5-91eb0cba-shape-compat. 构造等效于 91eb0cba 迁移落盘 V5 输出形状的兼容夹具：
+  //                              以当前 normalizePersistedPlanData 将 V4 [18, 缺失] 归一化为 [18, 6]，
+  //                              再按 91eb0cba 落盘形状手工组装无标记 V5 JSON，验证新版连续读取两次
+  //                              保持保留展示、rotationSelection === undefined、inferredShiftDurations === undefined 且幂等
   {
     const storage = new MemoryStorage();
     const v4SecondMissing18 = structuredClone(resultWithShifts(2, "generic_main_backup")) as unknown as Record<string, unknown>;
@@ -948,9 +1123,9 @@ test("legacy V4 sessions without rotationSelection migrate idempotently across t
     v4Shifts[0]!.duration_hours = 18;
     delete v4Shifts[1]!.duration_hours;
 
-    const normalizedBy91eb0cba = normalizePersistedPlanData(v4SecondMissing18, "abc_12_6_6");
-    assert.ok(normalizedBy91eb0cba);
-    assert.deepEqual(normalizedBy91eb0cba.rotation.shifts.map((shift) => shift.duration_hours), [18, 6]);
+    const normalizedFixture = normalizePersistedPlanData(v4SecondMissing18, "abc_12_6_6");
+    assert.ok(normalizedFixture);
+    assert.deepEqual(normalizedFixture.rotation.shifts.map((shift) => shift.duration_hours), [18, 6]);
     storage.setItem(SESSION_KEY_V5, JSON.stringify({
       version: 5,
       savedAt: new Date(now).toISOString(),
@@ -966,14 +1141,14 @@ test("legacy V4 sessions without rotationSelection migrate idempotently across t
       rotationProfile: "abc_12_6_6",
       customRotation: { topology: "main_backup", hours: [12, 12] },
       fiammettaEnabled: false,
-      result: normalizedBy91eb0cba,
+      result: normalizedFixture,
       activeShift: 0,
     }));
 
     const firstUpgraded = loadPersistedSession(storage, now);
     assert.ok(firstUpgraded?.result);
     assert.equal(firstUpgraded.rotationSelection, undefined);
-    assert.equal(firstUpgraded.inferredShiftDurations, true);
+    assert.equal(firstUpgraded.inferredShiftDurations, undefined);
     assert.deepEqual(firstUpgraded.result.rotation.shifts.map((shift) => shift.duration_hours), [18, 6]);
     assert.deepEqual(loadPersistedSession(storage, now), firstUpgraded);
   }
