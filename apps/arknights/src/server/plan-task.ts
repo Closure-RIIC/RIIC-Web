@@ -27,9 +27,11 @@ import {
   doesSolverMatchCacheLease,
   evictPlanCacheKeysInTx,
   recordPlanCacheReferenceInTx,
+  recordPlanCacheReferenceWithStatusInTx,
   releasePlanCacheLeaseInTx,
   type PlanCacheSolverBinding,
 } from "@riic/platform-server/plan-cache";
+import { sanitizePublicPlanOutput } from "@riic/platform-server/public-plan";
 import {
   decryptPlanTaskPayload,
   encryptPlanTaskPayload,
@@ -129,7 +131,7 @@ function mapPlanTaskRow(row: PublicPlanTaskRecord): PlanTaskRow {
     id: row.id,
     userId: row.userId,
     status: row.status as PlanTaskStatus,
-    result: row.result as PublicPlanData | null,
+    result: row.result ? sanitizePublicPlanOutput(row.result) : null,
     error: row.error,
     attempts: row.attempts,
     createdAt: row.createdAt,
@@ -810,6 +812,12 @@ export type PlanTaskCacheCommitAction =
       fallbackUsed?: boolean;
     };
 
+class PlanTaskCacheInvalidatedRollbackError extends Error {
+  constructor() {
+    super("Plan cache invalidated during task finalization.");
+  }
+}
+
 export async function reconcilePlanTaskAttemptOutcome(input: {
   taskId: string;
   attempt: number;
@@ -818,12 +826,15 @@ export async function reconcilePlanTaskAttemptOutcome(input: {
   try {
     return await getDatabase().transaction(async (tx) => {
       // Wait for any in-flight finalizePlanTaskAttempt transaction on this task row to commit or roll back.
-      const [taskRow] = await tx
+      await tx
         .select({ status: planTask.status, attempts: planTask.attempts })
         .from(planTask)
         .where(eq(planTask.id, input.taskId))
         .for("update")
         .limit(1);
+      if (!input.diagnosticId || !input.diagnosticId.trim()) {
+        return "not_committed";
+      }
       const [runRow] = await tx
         .select({ status: planRun.status })
         .from(planRun)
@@ -831,12 +842,8 @@ export async function reconcilePlanTaskAttemptOutcome(input: {
         .limit(1);
       if (runRow?.status === "success") return "committed_done";
       if (runRow?.status === "failed") return "committed_failed";
-
-      if (!taskRow) return "not_committed";
-      if (taskRow.attempts === input.attempt) {
-        if (taskRow.status === "done") return "committed_done";
-        if (taskRow.status === "failed") return "committed_failed";
-      }
+      // 仅当存在匹配 diagnosticId 的 plan_run 行时才授权 committed_done / committed_failed；
+      // 绝不将租约恢复器写入的 task.status='failed' 误判为已提交诊断产物。
       return "not_committed";
     });
   } catch {
@@ -854,117 +861,127 @@ export async function finalizePlanTaskAttempt(input: {
   runRecord?: PlanRunSummaryInput | null;
   cacheAction?: PlanTaskCacheCommitAction | null;
 }): Promise<{ committed: boolean; runStored: boolean; referenceStored: boolean; cacheInvalidated?: boolean }> {
-  return getDatabase().transaction(async (tx) => {
-    const valid = await lockAndVerifyRunningLeaseInTx(tx, input.taskId, {
-      leaseOwner: input.leaseOwner,
-      attempts: input.attempts,
-    });
-    if (!valid) {
-      return { committed: false, runStored: false, referenceStored: false };
-    }
-
-    if (input.cacheAction?.kind === "hit") {
-      const hitUserId = input.cacheAction.cacheReferenceUserId;
-      if (hitUserId) {
-        await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${hitUserId}))`);
+  const sanitizedOutcomeResult = input.outcome.status === "done"
+    ? sanitizePublicPlanOutput(input.outcome.result)
+    : null;
+  if (input.outcome.status === "done" && !sanitizedOutcomeResult) {
+    throw new Error("Plan task result failed public whitelist sanitization.");
+  }
+  try {
+    return await getDatabase().transaction(async (tx) => {
+      const valid = await lockAndVerifyRunningLeaseInTx(tx, input.taskId, {
+        leaseOwner: input.leaseOwner,
+        attempts: input.attempts,
+      });
+      if (!valid) {
+        return { committed: false, runStored: false, referenceStored: false };
       }
-      const [lockedCache] = await tx
-        .select({
-          publicResult: planCache.publicResult,
-          createdAt: planCache.createdAt,
-          solverExecutableSha256: planCache.solverExecutableSha256,
-          protocolVersion: planCache.protocolVersion,
-          planSchemaVersion: planCache.planSchemaVersion,
-          notExpired: sql<boolean>`(${planCache.expiresAt} > clock_timestamp())`,
+
+      if (input.cacheAction?.kind === "hit") {
+        const hitUserId = input.cacheAction.cacheReferenceUserId;
+        if (hitUserId) {
+          await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${hitUserId}))`);
+        }
+        const [lockedCache] = await tx
+          .select({
+            publicResult: planCache.publicResult,
+            createdAt: planCache.createdAt,
+            solverExecutableSha256: planCache.solverExecutableSha256,
+            protocolVersion: planCache.protocolVersion,
+            planSchemaVersion: planCache.planSchemaVersion,
+            notExpired: sql<boolean>`(${planCache.expiresAt} > clock_timestamp())`,
+          })
+          .from(planCache)
+          .where(eq(planCache.keyHmac, input.cacheAction.cacheKeyHmac))
+          .for("update")
+          .limit(1);
+        if (
+          !lockedCache
+          || lockedCache.publicResult === null
+          || !lockedCache.notExpired
+          || (
+            input.cacheAction.expectedCacheVersion !== undefined
+            && computePlanCacheVersion(lockedCache) !== input.cacheAction.expectedCacheVersion
+          )
+        ) {
+          throw new PlanTaskCacheInvalidatedRollbackError();
+        }
+      }
+
+      const updated = await tx
+        .update(planTask)
+        .set({
+          status: input.outcome.status,
+          result: input.outcome.status === "done" ? sanitizedOutcomeResult : null,
+          error: input.outcome.status === "failed" ? input.outcome.error?.slice(0, 500) ?? null : null,
+          finishedAt: dbClockNow(),
+          leaseOwner: null,
+          leaseExpiresAt: null,
+          heartbeatAt: null,
+          ...clearedPayloadColumns(),
         })
-        .from(planCache)
-        .where(eq(planCache.keyHmac, input.cacheAction.cacheKeyHmac))
-        .for("update")
-        .limit(1);
-      if (
-        !lockedCache
-        || lockedCache.publicResult === null
-        || !lockedCache.notExpired
-        || (
-          input.cacheAction.expectedCacheVersion !== undefined
-          && computePlanCacheVersion(lockedCache) !== input.cacheAction.expectedCacheVersion
-        )
-      ) {
-        return { committed: false, runStored: false, referenceStored: false, cacheInvalidated: true };
+        .where(eq(planTask.id, input.taskId))
+        .returning({ id: planTask.id });
+
+      if (updated.length !== 1) {
+        return { committed: false, runStored: false, referenceStored: false };
       }
-    }
 
-    const updated = await tx
-      .update(planTask)
-      .set({
-        status: input.outcome.status,
-        result: input.outcome.status === "done" ? input.outcome.result : null,
-        error: input.outcome.status === "failed" ? input.outcome.error?.slice(0, 500) ?? null : null,
-        finishedAt: dbClockNow(),
-        leaseOwner: null,
-        leaseExpiresAt: null,
-        heartbeatAt: null,
-        ...clearedPayloadColumns(),
-      })
-      .where(eq(planTask.id, input.taskId))
-      .returning({ id: planTask.id });
+      let runStored = false;
+      if (input.runRecord) {
+        runStored = await recordPlanRunInTx(tx, input.runRecord);
+      }
 
-    if (updated.length !== 1) {
-      return { committed: false, runStored: false, referenceStored: false };
-    }
-
-    let runStored = false;
-    if (input.runRecord) {
-      runStored = await recordPlanRunInTx(tx, input.runRecord);
-    }
-
-    let referenceStored = false;
-    if (input.cacheAction) {
-      if (input.cacheAction.kind === "hit") {
-        referenceStored = runStored && await recordPlanCacheReferenceInTx(tx, {
-          cacheKeyHmac: input.cacheAction.cacheKeyHmac,
-          expectedCacheVersion: input.cacheAction.expectedCacheVersion,
-          diagnosticId: input.cacheAction.diagnosticId,
-          userId: input.cacheAction.cacheReferenceUserId,
-          requirePublished: true,
-        });
-        if (!referenceStored && runStored && input.cacheAction.cacheReferenceUserId) {
-          const [consent] = await tx.select({ revokedAt: policyConsent.revokedAt })
-            .from(policyConsent)
-            .where(and(
-              eq(policyConsent.userId, input.cacheAction.cacheReferenceUserId),
-              eq(policyConsent.termsVersion, TERMS_VERSION),
-              eq(policyConsent.privacyVersion, PRIVACY_VERSION),
-            ))
-            .limit(1);
-          if (consent?.revokedAt) {
-            await evictPlanCacheKeysInTx(tx, [input.cacheAction.cacheKeyHmac]);
-          }
-        }
-      } else {
-        const { lease, diagnosticId, cacheReferenceUserId, result, fallbackUsed } = input.cacheAction;
-        const solverMatches = doesSolverMatchCacheLease(lease, input.runRecord?.solver);
-        if (!runStored || fallbackUsed || !solverMatches) {
-          await releasePlanCacheLeaseInTx(tx, lease);
-        } else {
-          referenceStored = await recordPlanCacheReferenceInTx(tx, {
-            cacheKeyHmac: lease.keyHmac,
-            diagnosticId,
-            userId: cacheReferenceUserId,
-            expectedLeaseOwner: lease.leaseOwner,
+      let referenceStored = false;
+      if (input.cacheAction) {
+        if (input.cacheAction.kind === "hit") {
+          const refStatus = await recordPlanCacheReferenceWithStatusInTx(tx, {
+            cacheKeyHmac: input.cacheAction.cacheKeyHmac,
+            expectedCacheVersion: input.cacheAction.expectedCacheVersion,
+            diagnosticId: input.cacheAction.diagnosticId,
+            userId: input.cacheAction.cacheReferenceUserId,
+            requirePublished: true,
           });
-          if (referenceStored) {
-            await completePlanCacheInTx(tx, lease, result, input.runRecord?.solver);
+          if (refStatus === "stored") {
+            referenceStored = runStored;
+          } else if (refStatus === "consent_revoked") {
+            if (runStored && input.cacheAction.cacheReferenceUserId) {
+              await evictPlanCacheKeysInTx(tx, [input.cacheAction.cacheKeyHmac]);
+            }
           } else {
+            // 二次校验发现缓存已失效/过期/缺失：在事务内抛出触发整体回滚，不留孤立 plan_run / done 状态或通知。
+            throw new PlanTaskCacheInvalidatedRollbackError();
+          }
+        } else {
+          const { lease, diagnosticId, cacheReferenceUserId, result, fallbackUsed } = input.cacheAction;
+          const solverMatches = doesSolverMatchCacheLease(lease, input.runRecord?.solver);
+          if (!runStored || fallbackUsed || !solverMatches) {
             await releasePlanCacheLeaseInTx(tx, lease);
+          } else {
+            referenceStored = await recordPlanCacheReferenceInTx(tx, {
+              cacheKeyHmac: lease.keyHmac,
+              diagnosticId,
+              userId: cacheReferenceUserId,
+              expectedLeaseOwner: lease.leaseOwner,
+            });
+            if (referenceStored) {
+              await completePlanCacheInTx(tx, lease, result, input.runRecord?.solver);
+            } else {
+              await releasePlanCacheLeaseInTx(tx, lease);
+            }
           }
         }
       }
-    }
 
-    await tx.execute(sql`select pg_notify(${PLAN_TASK_NOTIFY_CHANNEL}, ${input.taskId})`);
-    return { committed: true, runStored, referenceStored };
-  });
+      await tx.execute(sql`select pg_notify(${PLAN_TASK_NOTIFY_CHANNEL}, ${input.taskId})`);
+      return { committed: true, runStored, referenceStored };
+    });
+  } catch (error) {
+    if (error instanceof PlanTaskCacheInvalidatedRollbackError) {
+      return { committed: false, runStored: false, referenceStored: false, cacheInvalidated: true };
+    }
+    throw error;
+  }
 }
 
 export async function completePlanTask(
@@ -976,6 +993,10 @@ export async function completePlanTask(
   if (!input.leaseOwner || !Number.isInteger(input.attempts)) {
     throw new Error("completePlanTask requires a valid lease fence.");
   }
+  const sanitizedResult = input.status === "done" ? sanitizePublicPlanOutput(input.result) : null;
+  if (input.status === "done" && !sanitizedResult) {
+    throw new Error("Plan task result failed public whitelist sanitization.");
+  }
   return getDatabase().transaction(async (tx) => {
     const valid = await lockAndVerifyRunningLeaseInTx(tx, id, {
       leaseOwner: input.leaseOwner,
@@ -986,7 +1007,7 @@ export async function completePlanTask(
       .update(planTask)
       .set({
         status: input.status,
-        result: input.status === "done" ? input.result : null,
+        result: input.status === "done" ? sanitizedResult : null,
         error: input.status === "failed" ? input.error?.slice(0, 500) ?? null : null,
         finishedAt: dbClockNow(),
         leaseOwner: null,

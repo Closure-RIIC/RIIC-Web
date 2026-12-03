@@ -14,6 +14,7 @@ import {
   isRotationProfile,
   isRotationTiming,
   isSubmittableRotationProfile,
+  isSubmittableRotationTiming,
   normalizeRotationProfile,
   rotationDescription,
   rotationDurations,
@@ -107,13 +108,31 @@ test("separates readable output-only generic profiles from submittable solver in
   assert.equal(isRotationTiming({ topology: "auto", shift_hours: [1e-7, 24] }), false);
   assert.equal(isRotationTiming({ topology: "main_backup", shift_hours: [1e-7, 24] }), false);
   assert.equal(isRotationTiming({ topology: "auto", shift_hours: [1e-6, 24] }), true);
-  for (const timing of [
+
+  // 通用可编码形状与 Rust 1 分钟四舍五入下界（>= 1 分钟）严格区分：
+  // 1e-6 小时 / 0.008 小时四舍五入均 < 1 分钟，允许编码往返但严禁进入求解器队列。
+  for (const subMinute of [
     { topology: "auto", shift_hours: [1e-6, 24] },
-    { topology: "auto", shift_hours: [0.25, 23.75] },
+    { topology: "main_backup", shift_hours: [1e-6, 24] },
+    { topology: "auto", shift_hours: [0.008, 24] },
+    { topology: "abc", shift_hours: [0.005, 12, 12] },
+  ] as const) {
+    assert.equal(isRotationTiming(subMinute), true);
+    assert.deepEqual(decodeRotationKey(encodeRotationKey(subMinute)), subMinute);
+    assert.equal(isSubmittableRotationTiming(subMinute), false);
+    assert.equal(decodeSubmittableRotationKey(encodeRotationKey(subMinute)), null);
+  }
+
+  for (const timing of [
+    { topology: "auto", shift_hours: [0.01, 23.99] },
+    { topology: "auto", shift_hours: [0.5, 23.5] },
+    { topology: "auto", shift_hours: [1.25, 22.75] },
+    { topology: "main_backup", shift_hours: [8, 16] },
     { topology: "main_backup", shift_hours: [12.5, 11.5] },
     { topology: "abc", shift_hours: [8.25, 7.5, 8.25] },
   ] as const) {
     assert.equal(isRotationTiming(timing), true);
+    assert.equal(isSubmittableRotationTiming(timing), true);
     assert.deepEqual(decodeSubmittableRotationKey(encodeRotationKey(timing)), timing);
   }
 });

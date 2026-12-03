@@ -578,6 +578,167 @@ test("plan-worker CLI process fails fast on invalid release sha and cleanly drai
   }
 });
 
+test("plan-worker awaits an in-flight artifact recovery scan on SIGTERM before draining finalizers and ending PG pool", async (t) => {
+  const pgDatabaseUrl = process.env.AUTH_INTEGRATION_DATABASE_URL?.trim();
+  if (!pgDatabaseUrl) {
+    t.skip("AUTH_INTEGRATION_DATABASE_URL not set");
+    return;
+  }
+  if (!/(?:test|integration)/i.test(new URL(pgDatabaseUrl).pathname)) {
+    throw new Error("AUTH_INTEGRATION_DATABASE_URL must point to a dedicated test/integration database.");
+  }
+
+  const { Buffer } = await import("node:buffer");
+  const { spawn } = await import("node:child_process");
+  const { createServer } = await import("node:http");
+  const { randomUUID } = await import("node:crypto");
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { Pool } = await import("pg");
+  const tempStorage = mkdtempSync(join(tmpdir(), "arkinfra-worker-inflight-scan-"));
+  const testMasterKey = Buffer.alloc(32, 33);
+  const testMasterKeysJson = JSON.stringify({ v1: `base64:${testMasterKey.toString("base64")}` });
+  const testCacheHmacKey = `base64:${Buffer.alloc(32, 34).toString("base64")}`;
+  const scanUserId = randomUUID();
+  const scanPendingRunId = randomUUID();
+  const scanPendingDir = join(tempStorage, "cli-runs", `pending-inflight-${scanPendingRunId}`);
+  const pool = new Pool({ connectionString: pgDatabaseUrl, max: 2 });
+
+  const server = createServer((req, res) => {
+    const url = req.url ?? "/";
+    if (req.method === "GET" && url === "/healthz") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, data_fingerprint: "fp-scan-test", solver_executable_sha256: "a".repeat(64) }));
+      return;
+    }
+    if (req.method === "GET" && url === "/v1/capabilities") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({
+        protocol_version: 1,
+        solver_executable_sha256: "a".repeat(64),
+        data_fingerprint: "fp-scan-test",
+        supported_plan_schema_versions: [7],
+      }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+
+  try {
+    await pool.query(
+      `INSERT INTO "user" (id, name, email, email_verified, created_at, updated_at)
+       VALUES ($1, 'Inflight Scan Test', $2, true, now(), now())`,
+      [scanUserId, `${scanUserId}@example.test`],
+    );
+    await pool.query(
+      `INSERT INTO app.plan_run
+       (diagnostic_id, user_id, source_type, status, layout_template, room_count, operator_count, rotation, fiammetta_enable, artifact_status, created_at, expires_at)
+       VALUES ($1, $2, 'maa', 'success', '243', 1, 1, 'abc_12_6_6', false, 'pending', now(), now() + interval '1 hour')`,
+      [scanPendingRunId, scanUserId],
+    );
+    await mkdir(scanPendingDir, { recursive: true });
+    await writeFile(
+      join(scanPendingDir, "run-envelope.json"),
+      JSON.stringify({
+        version: "plan-run-envelope-v1",
+        diagnosticId: scanPendingRunId,
+        dataOwnerTag: null,
+        result: { success: true, runId: scanPendingRunId, startedAt: new Date().toISOString(), durationMs: 10, solverDurationMs: 8 },
+      }),
+    );
+
+    const outcome = await new Promise((resolve, reject) => {
+      const commonEnv = {
+        ...process.env,
+        NODE_ENV: "development",
+        APP_RELEASE_SHA: "a".repeat(40),
+        BETA_BUSINESS_DB_ENABLED: "1",
+        BETA_BUSINESS_DB_READ_ENABLED: "1",
+        BETA_STORAGE_DIR: tempStorage,
+        BETA_CLI_RUN_DIR: join(tempStorage, "cli-runs"),
+        BETA_FEEDBACK_DIR: join(tempStorage, "feedback"),
+        WORKSPACE_ACTIVE_KEY_VERSION: "v1",
+        WORKSPACE_MASTER_KEYS: testMasterKeysJson,
+        PLAN_CACHE_HMAC_KEY: testCacheHmacKey,
+        PLAN_CACHE_ENABLED: "0",
+        INFRA_SOLVER_MODE: "http",
+        INFRA_SOLVER_URL: `http://127.0.0.1:${address.port}`,
+        INFRA_CLI_EXPECTED_SHA256: "a".repeat(64),
+        DATABASE_URL: pgDatabaseUrl,
+      };
+      const script = [
+        'import { resumePendingPlanArtifactFinalizations } from "@riic/platform-server/infra";',
+        'import { runPlanWorker } from "./scripts/plan-worker-runtime.mts";',
+        "await runPlanWorker({",
+        "  resumePendingArtifacts: async () => {",
+        '    console.log("[test] recovery-scan-started");',
+        "    setTimeout(() => process.emit(\"SIGTERM\"), 20);",
+        "    await new Promise((r) => setTimeout(r, 200));",
+        "    const count = await resumePendingPlanArtifactFinalizations();",
+        '    console.log("[test] recovery-scan-finished=" + count);',
+        "    return count;",
+        "  },",
+        "});",
+      ].join("\n");
+      const child = spawn(process.execPath, [
+        "--experimental-strip-types",
+        "--import",
+        "./scripts/register-hooks.mjs",
+        "--input-type=module",
+        "-e",
+        script,
+      ], {
+        cwd: repoRoot,
+        env: commonEnv,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      let stdout = "";
+      let stderr = "";
+      const timer = setTimeout(() => {
+        child.kill("SIGKILL");
+        reject(new Error(`in-flight recovery scan SIGTERM test timed out.\nstdout=${stdout}\nstderr=${stderr}`));
+      }, 15_000);
+      child.stdout.on("data", (chunk) => {
+        stdout += String(chunk);
+      });
+      child.stderr.on("data", (chunk) => {
+        stderr += String(chunk);
+      });
+      child.on("close", (code) => {
+        clearTimeout(timer);
+        resolve({ code, stdout, stderr });
+      });
+    });
+
+    assert.equal(outcome.code, 0, `stderr=${outcome.stderr}`);
+    const scanStartedAt = outcome.stdout.indexOf("[test] recovery-scan-started");
+    const shuttingDownAt = outcome.stdout.indexOf("[plan-worker] shutting down");
+    const scanFinishedAt = outcome.stdout.indexOf("[test] recovery-scan-finished=1");
+    const queuedAt = outcome.stdout.indexOf("[plan-worker] artifact recovery queued=1");
+    const stoppedAt = outcome.stdout.indexOf("[plan-worker] stopped");
+    assert.ok(scanStartedAt >= 0, outcome.stdout);
+    assert.ok(shuttingDownAt > scanStartedAt, outcome.stdout);
+    assert.ok(scanFinishedAt > shuttingDownAt, outcome.stdout);
+    assert.ok(queuedAt > scanFinishedAt, outcome.stdout);
+    assert.ok(stoppedAt > queuedAt, outcome.stdout);
+
+    const drainedRun = await pool.query("SELECT artifact_status FROM app.plan_run WHERE diagnostic_id = $1", [scanPendingRunId]);
+    assert.equal(drainedRun.rows[0]?.artifact_status, "complete", "in-flight scan must enqueue and finalize before PG pool closes");
+    assert.equal(existsSync(join(scanPendingDir, "artifact-finalized.json")), true);
+  } finally {
+    await pool.query("DELETE FROM app.plan_run WHERE user_id = $1", [scanUserId]).catch(() => undefined);
+    await pool.query('DELETE FROM "user" WHERE id = $1', [scanUserId]).catch(() => undefined);
+    await pool.end().catch(() => undefined);
+    server.closeAllConnections?.();
+    await new Promise((resolve) => server.close(resolve));
+    rmSync(tempStorage, { recursive: true, force: true });
+  }
+});
+
 test("database migrations build queue indexes online after additive schema changes", async () => {
   const [migration, migrateScript, schema] = await Promise.all([
     readRepoFile("drizzle/0012_public_cardiac.sql"),

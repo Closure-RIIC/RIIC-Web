@@ -12,7 +12,7 @@ const {
   runPlanWorkerDispatcher,
   waitForPlanExecutionUpdates,
 } = await import("./plan-worker-runtime.mts");
-const { toPublicPlanData } = await import("@riic/platform-server/public-plan");
+const { toPublicPlanData, sanitizePublicPlanOutput } = await import("@riic/platform-server/public-plan");
 
 function claimedTask(id = "11111111-1111-4111-8111-111111111111") {
   const now = new Date("2026-09-02T00:00:00.000Z");
@@ -107,6 +107,7 @@ function executionHarness(overrides = {}) {
     }),
     markSolverFinished: async () => { calls.push("solver-finished"); return true; },
     toPublicPlanData: () => result,
+    sanitizePublicPlanOutput: (value) => value,
     describeArtifact: async () => ({ key: "artifact", bytes: 1, sha256: "b".repeat(64) }),
     promoteStagedArtifact: async () => { calls.push("artifact-promote"); },
     discardStagedArtifact: async () => { calls.push("artifact-discard"); },
@@ -1027,4 +1028,81 @@ test("lease renewal timeout uses monotonic clock and aborts even if Date.now mov
 
   await assert.doesNotReject(() => executePlanTask(claimedTask("ffffffff-ffff-4fff-8fff-ffffffffffff"), 0, dependencies));
   assert.equal(aborted, true);
+});
+
+test("executePlanTask rejects sub-minute rotation keys (<1 min rounded) and sanitizes cached outputs", async () => {
+  const subMinuteTask = claimedTask("12121212-1212-4121-8121-121212121212");
+  subMinuteTask.payload.rotation = "auto_0.000001_24";
+  let ranSolver = false;
+  const subMinuteDeps = executionHarness({
+    runPlan: async () => { ranSolver = true; throw new Error("should not run"); },
+  });
+  await executePlanTask(subMinuteTask, 0, subMinuteDeps.dependencies);
+  assert.equal(ranSolver, false);
+  assert.equal(subMinuteDeps.recordedRuns[0]?.errorCode, "AIC-PLAN-3001");
+  assert.ok(subMinuteDeps.calls.includes("task:failed"));
+
+  const dirtyCacheResult = {
+    diagnosticId: "dirty-cache-diag",
+    durationMs: 7,
+    profile: {
+      schema_version: 4,
+      rotation_profile: "abc_12_6_6",
+      layout_label: "243",
+      operbox_label: "cached",
+      baseline_label: "产品推荐基准",
+      summary: { owned: 1, tier_up_owned: 1, trade_pool_ready: 1, backend_note: "leak-summary" },
+      domains: [],
+      rotation: {},
+      baseline_rotation: {},
+      actions: [],
+      flags: [],
+      narration_hints: [],
+      backend_note: "leak-profile",
+      nestedInternal: { cliPath: "/secret/cli" },
+    },
+    maa: {
+      title: "排班",
+      plans: [{ name: "B1", rooms: { control: [{ operators: ["阿米娅"], backend_note: "leak-room" }] } }],
+      nestedInternal: { solver: { secret: true } },
+    },
+    rotation: {
+      profile: "abc_12_6_6",
+      shifts: [{
+        index: 0,
+        duration_hours: 12,
+        active_teams: ["alpha"],
+        resting_team: "beta",
+        scores: { trade_score: 1, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] },
+        weighted_trade: 0.5,
+        weighted_manu: 0,
+        weighted_power: 0,
+      }],
+      daily: { trade: 1, manufacture: 0, power: 0 },
+      backend_note: "leak-rotation",
+    },
+  };
+  const cacheHitHarness = executionHarness({
+    getCacheSolverIdentity: async () => ({
+      protocol_version: 1,
+      plan_schema_version: 7,
+      solver_executable_sha256: "c".repeat(64),
+      data_fingerprint: "d".repeat(64),
+      observed_at: "2026-09-02T00:00:00.000Z",
+    }),
+    resolveCache: async () => ({
+      kind: "hit",
+      keyHmac: "dirty-cache-key",
+      cacheVersion: "v1",
+      result: dirtyCacheResult,
+      lookupDurationMs: 1,
+    }),
+    sanitizePublicPlanOutput,
+    runPlan: async () => assert.fail("cache hit must not invoke solver"),
+  });
+  await executePlanTask(claimedTask("34343434-3434-4343-8343-343434343434"), 0, cacheHitHarness.dependencies);
+  const committedResult = cacheHitHarness.finalizations[0]?.outcome?.result;
+  assert.ok(committedResult);
+  const serialized = JSON.stringify(committedResult);
+  assert.doesNotMatch(serialized, /nestedInternal|backend_note|cliPath/);
 });

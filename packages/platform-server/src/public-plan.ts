@@ -6,7 +6,11 @@ import type {
   MaaRoom,
   PlanApiResponse,
   PublicPlanData,
+  RoomEfficiency,
   RotationJson,
+  RotationProfile,
+  RotationRoomLine,
+  RotationShift,
   Severity,
   UserProfile,
   UserProfileAction,
@@ -16,6 +20,8 @@ import type {
   UserProfileSummary,
 } from "@riic/arknights-domain/types";
 import type {
+  ContractAutoRoomSummary,
+  ContractAutoRotationMetadata,
   ContractDailyTotals,
   ContractFacilityKind,
   ContractMaaDrones,
@@ -42,6 +48,7 @@ import type {
   MoodTimelineEvent,
   MoodTimelinePoint,
   MoodTimelineSegment,
+  SolverJsonValue,
 } from "@riic/contracts/solver-http";
 import { sanitizeMaaJson } from "@riic/arknights-domain/maa-safety";
 import { DEFAULT_ROTATION_PROFILE, decodeRotationKey, isRotationProfile } from "@riic/arknights-domain/rotation-settings";
@@ -227,7 +234,9 @@ function projectPublicMaaOperatorEntry(entry: unknown): string | MaaOperatorSlot
   };
 }
 
-function projectPublicMaaRoom(room: unknown): MaaRoom | null {
+type PublicMaaRoom = MaaRoom & { autofill_slots?: number[] };
+
+function projectPublicMaaRoom(room: unknown): PublicMaaRoom | null {
   if (!isObjectRecord(room)) return null;
   const operators: Array<string | MaaOperatorSlot | null> = Array.isArray(room.operators)
     ? room.operators
@@ -238,6 +247,9 @@ function projectPublicMaaRoom(room: unknown): MaaRoom | null {
   const skip = asBoolean(room.skip);
   const sort = asBoolean(room.sort);
   const autofill = asBoolean(room.autofill);
+  const autofillSlots = Array.isArray(room.autofill_slots)
+    ? room.autofill_slots.filter((index): index is number => typeof index === "number" && Number.isInteger(index) && index >= 0)
+    : undefined;
   const candidates = asStringArray(room.candidates);
   const useOperatorGroups = asBoolean(room.use_operator_groups);
   return {
@@ -246,6 +258,7 @@ function projectPublicMaaRoom(room: unknown): MaaRoom | null {
     ...(skip !== undefined ? { skip } : {}),
     ...(sort !== undefined ? { sort } : {}),
     ...(autofill !== undefined ? { autofill } : {}),
+    ...(autofillSlots !== undefined ? { autofill_slots: autofillSlots } : {}),
     ...(candidates !== undefined ? { candidates } : {}),
     ...(useOperatorGroups !== undefined ? { use_operator_groups: useOperatorGroups } : {}),
   };
@@ -345,10 +358,11 @@ function projectPublicMaaPlan(plan: unknown): MaaPlan | null {
   };
 }
 
-function sanitizeMaa(maa: MaaJson, layoutLabel: string): MaaJson {
+function sanitizeMaa(maa: MaaJson, layoutLabel?: string, fallbackLayoutLabel = "当前布局"): MaaJson {
   const sanitized = sanitizeMaaJson(maa);
   const source: Record<string, unknown> = isObjectRecord(sanitized) ? (sanitized as unknown as Record<string, unknown>) : {};
   const author = asString(source.author);
+  const buildingType = asFiniteNumber(source.buildingType);
   const id = asString(source.id) ?? asFiniteNumber(source.id);
   const description = asString(source.description);
   const planTimes = asString(source.planTimes) ?? asFiniteNumber(source.planTimes);
@@ -370,15 +384,20 @@ function sanitizeMaa(maa: MaaJson, layoutLabel: string): MaaJson {
   const plans = Array.isArray(source.plans)
     ? source.plans.map(projectPublicMaaPlan).filter((plan): plan is MaaPlan => plan !== null)
     : [];
-  return {
+  const title = layoutLabel !== undefined
+    ? `可露希尔基建终端 · ${safeDisplayName(layoutLabel, "当前布局")}`
+    : safeDisplayName(source.title, `可露希尔基建终端 · ${safeDisplayName(fallbackLayoutLabel, "当前布局")}`);
+  const projected: MaaJson & { buildingType?: number } = {
     ...(author !== undefined ? { author } : {}),
+    ...(buildingType !== undefined ? { buildingType } : {}),
     ...(id !== undefined ? { id } : {}),
-    title: `可露希尔基建终端 · ${safeDisplayName(layoutLabel, "当前布局")}`,
+    title,
     ...(description !== undefined ? { description } : {}),
     ...(planTimes !== undefined ? { planTimes } : {}),
     plans,
     ...(scheduleType !== undefined ? { scheduleType } : {}),
   };
+  return projected;
 }
 
 function sanitizePublicDebugSummary(
@@ -402,6 +421,730 @@ function sanitizePublicDebugSummary(
       layoutRooms: asFiniteNumber(bundle?.inputSummary?.layoutRooms) ?? null,
       operboxCount: asFiniteNumber(bundle?.inputSummary?.operboxCount) ?? null,
     },
+  };
+}
+
+const PUBLIC_ROOM_EFFICIENCY_FIELDS = [
+  "final_efficiency",
+  "total_efficiency",
+  "order_multiplier",
+  "base_efficiency",
+  "equivalent_efficiency",
+  "gold_equivalent_efficiency",
+  "gold_output_multiplier",
+  "global_efficiency",
+  "trade_equivalent_efficiency",
+  "trade_score",
+  "trade_pct",
+  "trade_skill_pct",
+  "trade_display_pct",
+  "trade_gold_pct",
+  "manu_score",
+  "manu_prod_total",
+  "manu_prod_skill",
+  "manu_display_pct",
+  "manu_storage_limit",
+  "power_score",
+  "power_skill_pct",
+  "power_display_pct",
+  "power_charge_speed_pct",
+] as const satisfies readonly (keyof RoomEfficiency)[];
+
+const AUTO_ROOM_EFFICIENCY_NUMERIC_FIELDS = [
+  "trade_base_efficiency",
+  "trade_paper_efficiency",
+  "trade_occupancy_efficiency",
+  "trade_control_efficiency",
+  "trade_total_efficiency",
+  "trade_unit_output_multiplier",
+  "trade_equivalent_skill_efficiency",
+  "trade_equivalent_trade_efficiency",
+  "trade_equivalent_gold_efficiency",
+  "trade_combined_output_value",
+  "trade_output_per_day",
+  "trade_skill_efficiency",
+  "trade_mechanic_equivalent_efficiency",
+  "manufacture_base_efficiency",
+  "manufacture_occupancy_efficiency",
+  "manufacture_global_efficiency",
+  "manufacture_skill_efficiency",
+  "manufacture_total_efficiency",
+  "manufacture_unit_output_per_day",
+  "manufacture_output_per_day",
+  "manufacture_storage_limit",
+] as const;
+
+function projectPublicRotationRoomLine(value: unknown): RotationRoomLine {
+  const source = isObjectRecord(value) ? value : {};
+  const line: RotationRoomLine = {
+    room_id: asString(source.room_id) ?? "",
+  };
+  for (const field of PUBLIC_ROOM_EFFICIENCY_FIELDS) {
+    const number = asFiniteNumber(source[field]);
+    if (number !== undefined) line[field] = number;
+  }
+  return line;
+}
+
+function projectPublicRotationShift(value: unknown, fallbackIndex: number): RotationShift {
+  const shift = isObjectRecord(value) ? value : {};
+  const scores = isObjectRecord(shift.scores) ? shift.scores : {};
+  const roomLines = Array.isArray(scores.room_lines) ? scores.room_lines : [];
+  return {
+    index: Number.isInteger(shift.index) && Number(shift.index) >= 0 ? Number(shift.index) : fallbackIndex,
+    duration_hours: asFiniteNumber(shift.duration_hours) ?? 0,
+    active_teams: asStringArray(shift.active_teams) ?? [],
+    resting_team: asString(shift.resting_team) ?? "",
+    scores: {
+      trade_score: asFiniteNumber(scores.trade_score) ?? 0,
+      manu_prod_sum: asFiniteNumber(scores.manu_prod_sum) ?? 0,
+      power_charge_sum: asFiniteNumber(scores.power_charge_sum) ?? 0,
+      room_lines: roomLines.map(projectPublicRotationRoomLine),
+    },
+    weighted_trade: asFiniteNumber(shift.weighted_trade) ?? 0,
+    weighted_manu: asFiniteNumber(shift.weighted_manu) ?? 0,
+    weighted_power: asFiniteNumber(shift.weighted_power) ?? 0,
+  };
+}
+
+function projectAutoAssignedOperator(entry: unknown): SolverJsonValue | undefined {
+  if (typeof entry === "string") return entry;
+  if (!isObjectRecord(entry)) return undefined;
+  const name = asString(entry.name);
+  if (name === undefined) return undefined;
+  const elite = asFiniteNumber(entry.elite);
+  const level = asFiniteNumber(entry.level);
+  const rarity = asFiniteNumber(entry.rarity);
+  const workMood = asFiniteNumber(entry.work_mood);
+  return {
+    name,
+    ...(elite !== undefined ? { elite } : {}),
+    ...(level !== undefined ? { level } : {}),
+    ...(rarity !== undefined ? { rarity } : {}),
+    ...(workMood !== undefined ? { work_mood: workMood } : {}),
+  };
+}
+
+function projectAutoRoomEfficiencySnapshot(value: unknown): SolverJsonValue | null {
+  if (value === null) return null;
+  if (!isObjectRecord(value)) return null;
+  const result: Record<string, SolverJsonValue> = {};
+  for (const field of AUTO_ROOM_EFFICIENCY_NUMERIC_FIELDS) {
+    const number = asFiniteNumber(value[field]);
+    if (number !== undefined) result[field] = number;
+  }
+  const tradeRuleId = asString(value.trade_rule_id);
+  if (tradeRuleId !== undefined) result.trade_rule_id = tradeRuleId;
+  return result;
+}
+
+function projectAutoRecycleEfficiency(value: unknown): SolverJsonValue | null {
+  if (value === null || !isObjectRecord(value)) return null;
+  return {
+    operator_count: asFiniteNumber(value.operator_count) ?? 0,
+    base_efficiency: asFiniteNumber(value.base_efficiency) ?? 0,
+    operator_efficiency: asFiniteNumber(value.operator_efficiency) ?? 0,
+    total_efficiency: asFiniteNumber(value.total_efficiency) ?? 0,
+  };
+}
+
+function projectAutoControlEffects(value: unknown): SolverJsonValue | null {
+  if (value === null || !isObjectRecord(value)) return null;
+  return {
+    trade_bonus_pct: asFiniteNumber(value.trade_bonus_pct) ?? 0,
+    manufacture_gold_bonus_pct: asFiniteNumber(value.manufacture_gold_bonus_pct) ?? 0,
+    manufacture_battle_record_bonus_pct: asFiniteNumber(value.manufacture_battle_record_bonus_pct) ?? 0,
+    manufacture_originium_bonus_pct: asFiniteNumber(value.manufacture_originium_bonus_pct) ?? 0,
+    office_speed_bonus_pct: asFiniteNumber(value.office_speed_bonus_pct) ?? 0,
+    meeting_speed_bonus_pct: asFiniteNumber(value.meeting_speed_bonus_pct) ?? 0,
+  };
+}
+
+function projectAutoRoomState(value: unknown): SolverJsonValue {
+  if (value === null || value === undefined || !isObjectRecord(value)) return null;
+  const operators = Array.isArray(value.operators)
+    ? value.operators.map(projectAutoAssignedOperator).filter((item): item is SolverJsonValue => item !== undefined)
+    : [];
+  const efficiency = value.efficiency !== undefined ? projectAutoRoomEfficiencySnapshot(value.efficiency) : undefined;
+  const powerCharge = value.power_charge_efficiency === null
+    ? null
+    : asFiniteNumber(value.power_charge_efficiency);
+  const supportBonus = value.support_speed_bonus_pct === null
+    ? null
+    : asFiniteNumber(value.support_speed_bonus_pct);
+  const recycleEfficiency = value.recycle_efficiency !== undefined
+    ? projectAutoRecycleEfficiency(value.recycle_efficiency)
+    : undefined;
+  const controlEffects = value.control_effects !== undefined
+    ? projectAutoControlEffects(value.control_effects)
+    : undefined;
+  const evaluationHours = asFiniteNumber(value.evaluation_hours);
+  const firstRedFace = value.first_red_face === null ? null : asString(value.first_red_face);
+  const missingSeats = asFiniteNumber(value.missing_seats);
+  const complete = asBoolean(value.complete);
+  return {
+    operators,
+    ...(efficiency !== undefined ? { efficiency } : {}),
+    ...(powerCharge !== undefined ? { power_charge_efficiency: powerCharge } : {}),
+    ...(supportBonus !== undefined ? { support_speed_bonus_pct: supportBonus } : {}),
+    ...(recycleEfficiency !== undefined ? { recycle_efficiency: recycleEfficiency } : {}),
+    ...(controlEffects !== undefined ? { control_effects: controlEffects } : {}),
+    ...(evaluationHours !== undefined ? { evaluation_hours: evaluationHours } : {}),
+    ...(firstRedFace !== undefined ? { first_red_face: firstRedFace } : {}),
+    ...(missingSeats !== undefined ? { missing_seats: missingSeats } : {}),
+    ...(complete !== undefined ? { complete } : {}),
+  };
+}
+
+function projectAutoSlotFill(slot: unknown): SolverJsonValue | null {
+  if (!isObjectRecord(slot)) return null;
+  const kind = asString(slot.kind);
+  const elite = asFiniteNumber(slot.elite);
+  const facility = asFacilityKind(slot.facility);
+  const roomId = slot.room_id === null ? null : asString(slot.room_id);
+  if (kind === "fixed") {
+    const operator = asString(slot.operator);
+    if (operator === undefined || elite === undefined || !facility) return null;
+    return { kind, operator, elite, facility, room_id: roomId ?? null };
+  }
+  if (kind === "pick_one") {
+    const candidates = asStringArray(slot.candidates);
+    if (!candidates || elite === undefined || !facility) return null;
+    return { kind, candidates, elite, facility, room_id: roomId ?? null };
+  }
+  if (kind === "optional_fixed") {
+    const operator = asString(slot.operator);
+    if (operator === undefined || elite === undefined || !facility) return null;
+    return { kind, operator, elite, facility };
+  }
+  return null;
+}
+
+function projectAutoAnchor(anchor: unknown): SolverJsonValue | null {
+  if (!isObjectRecord(anchor)) return null;
+  const systemId = asString(anchor.system_id);
+  const operator = asString(anchor.operator);
+  const elite = asFiniteNumber(anchor.elite);
+  const facility = asFacilityKind(anchor.facility);
+  if (systemId === undefined || operator === undefined || elite === undefined || !facility) return null;
+  const roomId = anchor.room_id === null ? null : asString(anchor.room_id);
+  const recipe = anchor.recipe === null ? null : asString(anchor.recipe);
+  const tradeOrder = anchor.trade_order === null ? null : asString(anchor.trade_order);
+  const workMood = asFiniteNumber(anchor.work_mood);
+  const restFacility = asFacilityKind(anchor.rest_facility);
+  let fillPolicy: SolverJsonValue = { kind: "plain" };
+  if (isObjectRecord(anchor.fill_policy)) {
+    const fpKind = asString(anchor.fill_policy.kind);
+    if (fpKind === "trade_role") {
+      const roleId = anchor.fill_policy.role_id === null ? null : asString(anchor.fill_policy.role_id);
+      fillPolicy = { kind: "trade_role", role_id: roleId ?? null };
+    } else if (fpKind === "manufacture_recipe") {
+      fillPolicy = { kind: "manufacture_recipe" };
+    }
+  }
+  return {
+    system_id: systemId,
+    operator,
+    elite,
+    facility,
+    room_id: roomId ?? null,
+    recipe: recipe ?? null,
+    trade_order: tradeOrder ?? null,
+    ...(workMood !== undefined ? { work_mood: workMood } : {}),
+    ...(restFacility !== undefined ? { rest_facility: restFacility } : {}),
+    fill_policy: fillPolicy,
+  };
+}
+
+function projectAutoConstraint(constraint: unknown): SolverJsonValue | null {
+  if (!isObjectRecord(constraint)) return null;
+  const kind = asString(constraint.kind);
+  if (kind === "forbid_same_room" || kind === "forbid_same_station") {
+    const a = asString(constraint.a);
+    const b = asString(constraint.b);
+    if (a === undefined || b === undefined) return null;
+    return { kind, a, b };
+  }
+  if (kind === "require_facility") {
+    const facility = asFacilityKind(constraint.facility);
+    if (!facility) return null;
+    return { kind, facility };
+  }
+  return null;
+}
+
+function projectAutoAssignmentPlan(plan: unknown): SolverJsonValue | null {
+  if (!isObjectRecord(plan)) return null;
+  const mode = asString(plan.mode);
+  const activated = Array.isArray(plan.activated)
+    ? plan.activated
+      .filter(isObjectRecord)
+      .map((item): SolverJsonValue | null => {
+        const systemId = asString(item.system_id);
+        const priority = asFiniteNumber(item.priority);
+        const tier = asString(item.tier) ?? asFiniteNumber(item.tier);
+        if (systemId === undefined || priority === undefined || tier === undefined) return null;
+        const slots = Array.isArray(item.slots)
+          ? item.slots.map(projectAutoSlotFill).filter((slot): slot is SolverJsonValue => slot !== null)
+          : [];
+        return { system_id: systemId, priority, tier, slots };
+      })
+      .filter((item): item is SolverJsonValue => item !== null)
+    : [];
+  const selectedRules = Array.isArray(plan.selected_rules)
+    ? plan.selected_rules
+      .filter(isObjectRecord)
+      .map((item): SolverJsonValue | null => {
+        const ruleId = asString(item.rule_id);
+        const alternativeId = asString(item.alternative_id);
+        const priority = asFiniteNumber(item.priority);
+        const operators = asStringArray(item.operators);
+        if (ruleId === undefined || alternativeId === undefined || priority === undefined || !operators) return null;
+        const conditionalPackId = asString(item.conditional_pack_id);
+        return {
+          rule_id: ruleId,
+          alternative_id: alternativeId,
+          ...(conditionalPackId !== undefined ? { conditional_pack_id: conditionalPackId } : {}),
+          priority,
+          operators,
+        };
+      })
+      .filter((item): item is SolverJsonValue => item !== null)
+    : undefined;
+  const anchors = Array.isArray(plan.anchors)
+    ? plan.anchors.map(projectAutoAnchor).filter((item): item is SolverJsonValue => item !== null)
+    : undefined;
+  const producers = Array.isArray(plan.producers)
+    ? plan.producers
+      .filter(isObjectRecord)
+      .map((item): SolverJsonValue | null => {
+        const systemId = asString(item.system_id);
+        const operator = asString(item.operator);
+        const elite = asFiniteNumber(item.elite);
+        const facility = asFacilityKind(item.facility);
+        if (systemId === undefined || operator === undefined || elite === undefined || !facility) return null;
+        return { system_id: systemId, operator, elite, facility, optional: Boolean(item.optional) };
+      })
+      .filter((item): item is SolverJsonValue => item !== null)
+    : undefined;
+  const constraints = Array.isArray(plan.constraints)
+    ? plan.constraints.map(projectAutoConstraint).filter((item): item is SolverJsonValue => item !== null)
+    : undefined;
+  const excludedOperators = asStringArray(plan.excluded_operators);
+  const controlExclusions = asStringArray(plan.control_exclusions);
+  const degradations = Array.isArray(plan.degradations)
+    ? plan.degradations
+      .filter(isObjectRecord)
+      .map((item): SolverJsonValue | null => {
+        const systemId = asString(item.system_id);
+        const tierLabel = asString(item.tier_label);
+        const priority = asFiniteNumber(item.priority);
+        if (systemId === undefined || tierLabel === undefined || priority === undefined) return null;
+        return {
+          system_id: systemId,
+          tier_label: tierLabel,
+          priority,
+          producers_present: asStringArray(item.producers_present) ?? [],
+          producers_missing: asStringArray(item.producers_missing) ?? [],
+        };
+      })
+      .filter((item): item is SolverJsonValue => item !== null)
+    : undefined;
+  const shiftBinds = Array.isArray(plan.shift_binds)
+    ? plan.shift_binds
+      .filter(isObjectRecord)
+      .map((item): SolverJsonValue | null => {
+        const operators = asStringArray(item.operators);
+        const onShifts = asFiniteNumber(item.on_shifts);
+        const offShifts = asFiniteNumber(item.off_shifts);
+        if (!operators || onShifts === undefined || offShifts === undefined) return null;
+        return { operators, on_shifts: onShifts, off_shifts: offShifts };
+      })
+      .filter((item): item is SolverJsonValue => item !== null)
+    : undefined;
+  const activeDependencies = Array.isArray(plan.active_dependencies)
+    ? plan.active_dependencies
+      .filter(isObjectRecord)
+      .map((item): SolverJsonValue | null => {
+        const consumers = asStringArray(item.consumers);
+        const required = asStringArray(item.required);
+        if (!consumers || !required) return null;
+        return { consumers, required };
+      })
+      .filter((item): item is SolverJsonValue => item !== null)
+    : undefined;
+  const resolvedProducerDependencies = Array.isArray(plan.resolved_producer_dependencies)
+    ? plan.resolved_producer_dependencies
+      .filter(isObjectRecord)
+      .map((item): SolverJsonValue | null => {
+        const ruleId = asString(item.rule_id);
+        const sourceBuffId = asString(item.source_buff_id);
+        const producersList = asStringArray(item.producers);
+        const consumersList = asStringArray(item.consumers);
+        const targetFacility = asString(item.target_facility);
+        const targetRooms = asStringArray(item.target_rooms);
+        const relation = asString(item.relation);
+        const onShifts = asFiniteNumber(item.on_shifts);
+        const offShifts = asFiniteNumber(item.off_shifts);
+        if (
+          ruleId === undefined
+          || sourceBuffId === undefined
+          || !producersList
+          || !consumersList
+          || targetFacility === undefined
+          || !targetRooms
+          || relation === undefined
+          || onShifts === undefined
+          || offShifts === undefined
+        ) return null;
+        const effectiveContribution = asFiniteNumber(item.effective_contribution);
+        return {
+          rule_id: ruleId,
+          source_buff_id: sourceBuffId,
+          producers: producersList,
+          consumers: consumersList,
+          target_facility: targetFacility,
+          target_rooms: targetRooms,
+          relation,
+          on_shifts: onShifts,
+          off_shifts: offShifts,
+          ...(effectiveContribution !== undefined ? { effective_contribution: effectiveContribution } : {}),
+        };
+      })
+      .filter((item): item is SolverJsonValue => item !== null)
+    : undefined;
+  const continuousRoles = Array.isArray(plan.continuous_roles)
+    ? plan.continuous_roles
+      .filter(isObjectRecord)
+      .map((item): SolverJsonValue | null => {
+        const operator = asString(item.operator);
+        const facility = asFacilityKind(item.facility);
+        const roomId = asString(item.room_id);
+        if (operator === undefined || !facility || roomId === undefined) return null;
+        return { operator, facility, room_id: roomId };
+      })
+      .filter((item): item is SolverJsonValue => item !== null)
+    : undefined;
+  const rotationReserves = Array.isArray(plan.rotation_reserves)
+    ? plan.rotation_reserves
+      .filter(isObjectRecord)
+      .map((item): SolverJsonValue | null => {
+        const systemId = asString(item.system_id);
+        const reserveId = asString(item.reserve_id);
+        const roleId = asString(item.role_id);
+        const facility = asFacilityKind(item.facility);
+        const operators = asStringArray(item.operators);
+        const eligibleRooms = asStringArray(item.eligible_rooms);
+        const reusePolicy = asString(item.reuse_policy);
+        if (
+          systemId === undefined
+          || reserveId === undefined
+          || roleId === undefined
+          || !facility
+          || !operators
+          || !eligibleRooms
+          || reusePolicy === undefined
+        ) return null;
+        return {
+          system_id: systemId,
+          reserve_id: reserveId,
+          role_id: roleId,
+          facility,
+          operators,
+          eligible_rooms: eligibleRooms,
+          reuse_policy: reusePolicy,
+          require_pre_split_halves: Boolean(item.require_pre_split_halves),
+        };
+      })
+      .filter((item): item is SolverJsonValue => item !== null)
+    : undefined;
+  const controlCandidateRequirements = Array.isArray(plan.control_candidate_requirements)
+    ? plan.control_candidate_requirements
+      .filter(isObjectRecord)
+      .map((item): SolverJsonValue | null => {
+        const candidates = asStringArray(item.candidates);
+        const minCount = asFiniteNumber(item.min_count);
+        if (!candidates || minCount === undefined) return null;
+        return { candidates, min_count: minCount };
+      })
+      .filter((item): item is SolverJsonValue => item !== null)
+    : undefined;
+
+  return {
+    ...(mode !== undefined ? { mode } : {}),
+    activated,
+    ...(selectedRules !== undefined ? { selected_rules: selectedRules } : {}),
+    ...(anchors !== undefined ? { anchors } : {}),
+    ...(producers !== undefined ? { producers } : {}),
+    ...(constraints !== undefined ? { constraints } : {}),
+    ...(excludedOperators !== undefined ? { excluded_operators: excludedOperators } : {}),
+    ...(controlExclusions !== undefined ? { control_exclusions: controlExclusions } : {}),
+    ...(degradations !== undefined ? { degradations } : {}),
+    ...(shiftBinds !== undefined ? { shift_binds: shiftBinds } : {}),
+    ...(activeDependencies !== undefined ? { active_dependencies: activeDependencies } : {}),
+    ...(resolvedProducerDependencies !== undefined ? { resolved_producer_dependencies: resolvedProducerDependencies } : {}),
+    ...(continuousRoles !== undefined ? { continuous_roles: continuousRoles } : {}),
+    ...(rotationReserves !== undefined ? { rotation_reserves: rotationReserves } : {}),
+    ...(controlCandidateRequirements !== undefined ? { control_candidate_requirements: controlCandidateRequirements } : {}),
+  };
+}
+
+function projectAutoFiammetta(value: unknown): SolverJsonValue {
+  if (value === null || value === undefined || !isObjectRecord(value)) return null;
+  if (typeof value.enabled === "boolean") {
+    const dormRoomId = value.dorm_room_id === null ? null : asString(value.dorm_room_id);
+    return {
+      enabled: value.enabled,
+      available: Boolean(value.available),
+      priority: asStringArray(value.priority) ?? [],
+      targets: Array.isArray(value.targets)
+        ? value.targets
+          .filter(isObjectRecord)
+          .map((item) => ({
+            target: asString(item.target) ?? "",
+            room_id: asString(item.room_id) ?? "",
+            state: asString(item.state) ?? "",
+          }))
+        : [],
+      dorm_room_id: dormRoomId ?? null,
+      service_period_hours: asFiniteNumber(value.service_period_hours) ?? 0,
+      recovery_per_hour: asFiniteNumber(value.recovery_per_hour) ?? 0,
+      exchanges: Array.isArray(value.exchanges)
+        ? value.exchanges
+          .filter(isObjectRecord)
+          .map((item) => ({
+            target: asString(item.target) ?? "",
+            at_hours: asFiniteNumber(item.at_hours) ?? 0,
+            target_mood_before: asFiniteNumber(item.target_mood_before) ?? 0,
+            target_mood_after: asFiniteNumber(item.target_mood_after) ?? 0,
+            fiammetta_mood_before: asFiniteNumber(item.fiammetta_mood_before) ?? 0,
+            fiammetta_mood_after: asFiniteNumber(item.fiammetta_mood_after) ?? 0,
+            ready_after_hours: asFiniteNumber(item.ready_after_hours) ?? 0,
+          }))
+        : [],
+    };
+  }
+  if (typeof value.enable === "boolean") {
+    const order = asString(value.order);
+    const target = asString(value.target);
+    return {
+      enable: value.enable,
+      ...(order !== undefined ? { order } : {}),
+      ...(target !== undefined ? { target } : {}),
+    };
+  }
+  return null;
+}
+
+function projectAutoRotation(
+  value: ContractAutoRotationMetadata | null | undefined,
+): ContractAutoRotationMetadata | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  if (!isObjectRecord(value)) return undefined;
+  const rawHours = isObjectRecord(value.timing) && Array.isArray(value.timing.shift_hours)
+    ? value.timing.shift_hours
+    : null;
+  const shiftHours: [number, number] = rawHours && rawHours.length === 2
+    && asFiniteNumber(rawHours[0]) !== undefined && asFiniteNumber(rawHours[1]) !== undefined
+    ? [Number(rawHours[0]), Number(rawHours[1])]
+    : [24, 24];
+  const constantDormSupport: [string, string[]][] = Array.isArray(value.constant_dorm_support)
+    ? (value.constant_dorm_support as unknown[])
+      .filter((entry): entry is [string, unknown[]] => Array.isArray(entry) && typeof entry[0] === "string" && Array.isArray(entry[1]))
+      .map(([roomId, ops]) => [roomId, ops.filter((op): op is string => typeof op === "string")])
+    : [];
+  const rooms: ContractAutoRoomSummary[] = Array.isArray(value.rooms)
+    ? value.rooms
+      .filter(isObjectRecord)
+      .flatMap((room): ContractAutoRoomSummary[] => {
+        const roomId = asString(room.room_id);
+        const facility = asFacilityKind(room.facility);
+        if (roomId === undefined || !facility) return [];
+        return [{
+          room_id: roomId,
+          facility,
+          main: projectAutoRoomState(room.main),
+          main_complete: Boolean(room.main_complete),
+          main_missing_seats: asFiniteNumber(room.main_missing_seats) ?? 0,
+          backup: projectAutoRoomState(room.backup),
+          backup_complete: Boolean(room.backup_complete),
+          backup_missing_seats: asFiniteNumber(room.backup_missing_seats) ?? 0,
+        }];
+      })
+    : [];
+  return {
+    assignment_plans: Array.isArray(value.assignment_plans)
+      ? value.assignment_plans.map(projectAutoAssignmentPlan).filter((plan): plan is SolverJsonValue => plan !== null)
+      : [],
+    complete: Boolean(value.complete),
+    constant_dorm_support: constantDormSupport,
+    fiammetta: projectAutoFiammetta(value.fiammetta),
+    maa_execution_complete: Boolean(value.maa_execution_complete),
+    mode: asString(value.mode) ?? "auto_rotation",
+    rooms,
+    timing: { shift_hours: shiftHours },
+  };
+}
+
+function projectPublicRotation(
+  rotation: RotationJson & { daily_is_estimate?: boolean; maa_execution_complete?: boolean },
+): RotationJson & { daily_is_estimate?: boolean; maa_execution_complete?: boolean } {
+  const autoRotation = projectAutoRotation(rotation.auto_rotation);
+  const rotationMode = rotation.rotation_mode === "auto_rotation" || rotation.rotation_mode === "timed"
+    ? rotation.rotation_mode
+    : undefined;
+  const warnings = asStringArray(rotation.warnings);
+  const dailyIsEstimate = asBoolean(rotation.daily_is_estimate);
+  const maaExecutionComplete = asBoolean(rotation.maa_execution_complete);
+  const rawDaily: Record<string, unknown> = isObjectRecord(rotation.daily)
+    ? (rotation.daily as unknown as Record<string, unknown>)
+    : {};
+  const rawProd = isObjectRecord(rawDaily.production) ? rawDaily.production : undefined;
+  const rawDroneProd = isObjectRecord(rawDaily.drone_production) ? rawDaily.drone_production : undefined;
+  const eqGold = rawProd ? asFiniteNumber(rawProd.equivalent_gold) : undefined;
+  const production = rawProd
+    && asFiniteNumber(rawProd.lmd) !== undefined
+    && asFiniteNumber(rawProd.pure_gold) !== undefined
+    && asFiniteNumber(rawProd.battle_records) !== undefined
+    && asFiniteNumber(rawProd.originium_shards) !== undefined
+    && asFiniteNumber(rawProd.orundum) !== undefined
+    ? {
+        lmd: Number(rawProd.lmd),
+        pure_gold: Number(rawProd.pure_gold),
+        battle_records: Number(rawProd.battle_records),
+        originium_shards: Number(rawProd.originium_shards),
+        orundum: Number(rawProd.orundum),
+        ...(eqGold !== undefined && eqGold >= 0 ? { equivalent_gold: eqGold } : {}),
+      }
+    : undefined;
+  const droneProduction = rawDroneProd
+    && asFiniteNumber(rawDroneProd.lmd) !== undefined
+    && asFiniteNumber(rawDroneProd.pure_gold) !== undefined
+    && asFiniteNumber(rawDroneProd.battle_records) !== undefined
+    ? {
+        lmd: Number(rawDroneProd.lmd),
+        pure_gold: Number(rawDroneProd.pure_gold),
+        battle_records: Number(rawDroneProd.battle_records),
+      }
+    : undefined;
+
+  return {
+    profile: isRotationProfile(rotation.profile) ? rotation.profile : DEFAULT_ROTATION_PROFILE,
+    ...(rotationMode !== undefined ? { rotation_mode: rotationMode } : {}),
+    ...(autoRotation !== undefined ? { auto_rotation: autoRotation } : {}),
+    ...(warnings !== undefined ? { warnings } : {}),
+    ...(dailyIsEstimate !== undefined ? { daily_is_estimate: dailyIsEstimate } : {}),
+    ...(maaExecutionComplete !== undefined ? { maa_execution_complete: maaExecutionComplete } : {}),
+    shifts: Array.isArray(rotation.shifts)
+      ? rotation.shifts.map((shift, index) => projectPublicRotationShift(shift, index))
+      : [],
+    daily: {
+      trade: asFiniteNumber(rawDaily.trade) ?? null,
+      manufacture: asFiniteNumber(rawDaily.manufacture) ?? null,
+      power: asFiniteNumber(rawDaily.power) ?? null,
+      ...(production ? { production } : {}),
+      ...(droneProduction ? { drone_production: droneProduction } : {}),
+    },
+  };
+}
+
+function resolveFallbackRotationForPublic(
+  rotationKey: string | undefined,
+  rotation: Record<string, unknown>,
+  profile: Record<string, unknown>,
+): { profile: RotationProfile; durations?: number[] } | null {
+  if (rotationKey && isRotationProfile(rotationKey)) {
+    return { profile: rotationKey };
+  }
+  const decoded = rotationKey ? decodeRotationKey(rotationKey) : null;
+  if (decoded && typeof decoded !== "string") {
+    if (decoded.topology === "auto") return { profile: "auto", durations: [...decoded.shift_hours] };
+    if (decoded.topology === "main_backup") return { profile: "generic_main_backup", durations: [...decoded.shift_hours] };
+    return { profile: "generic_abc", durations: [...decoded.shift_hours] };
+  }
+  if (isRotationProfile(rotation.profile)) return { profile: rotation.profile };
+  if (isRotationProfile(rotation.rotation)) return { profile: rotation.rotation };
+  if (isRotationProfile(profile.rotation_profile)) return { profile: profile.rotation_profile };
+  if (rotation.rotation_mode === "auto_rotation") return { profile: "auto" };
+  return null;
+}
+
+export function sanitizePublicPlanOutput(
+  value: unknown,
+  options: {
+    layoutLabel?: string;
+    sourceName?: string;
+    rotationKey?: string;
+    diagnosticId?: string;
+    durationMs?: number;
+  } = {},
+): PublicPlanData | null {
+  if (!isObjectRecord(value)) return null;
+  const rawProfile = isObjectRecord(value.profile)
+    ? value.profile
+    : isObjectRecord(value.profileJson)
+      ? value.profileJson
+      : null;
+  const rawMaa = isObjectRecord(value.maa)
+    ? value.maa
+    : isObjectRecord(value.maaJson)
+      ? value.maaJson
+      : null;
+  const rawRotation = isObjectRecord(value.rotation)
+    ? value.rotation
+    : isObjectRecord(value.rotationJson)
+      ? value.rotationJson
+      : null;
+  if (!rawProfile || !rawMaa || !rawRotation) return null;
+  if (!Array.isArray(rawMaa.plans) || !Array.isArray(rawRotation.shifts)) return null;
+
+  const resolvedFallback = resolveFallbackRotationForPublic(options.rotationKey, rawRotation, rawProfile);
+  if (!resolvedFallback) return null;
+
+  let trainingAdvice: PublicPlanData["trainingAdvice"];
+  const rawTrainingAdvice = value.trainingAdvice ?? value.trainingAdviceJson;
+  if (rawTrainingAdvice !== undefined) {
+    try {
+      trainingAdvice = parseTrainingAdviceReport(rawTrainingAdvice);
+    } catch {
+      trainingAdvice = undefined;
+    }
+  }
+
+  let trainingRoom: PublicPlanData["trainingRoom"];
+  const rawTrainingRoom = value.trainingRoom ?? value.trainingRoomJson;
+  if (rawTrainingRoom !== undefined) {
+    try {
+      trainingRoom = parseTrainingRoomSchedule(rawTrainingRoom, rawMaa as unknown as MaaJson);
+    } catch {
+      trainingRoom = undefined;
+    }
+  }
+
+  const normalizedRotation = normalizeRotationResult({
+    source: rawRotation,
+    profile: rawProfile,
+    fallbackProfile: resolvedFallback.profile,
+    fallbackDurations: resolvedFallback.durations,
+  });
+  const rotation = projectPublicRotation(normalizedRotation);
+  const layoutLabel = options.layoutLabel ?? asString(rawProfile.layout_label) ?? "当前布局";
+  const sourceName = options.sourceName ?? asString(rawProfile.operbox_label) ?? "已导入的干员数据";
+
+  return {
+    profile: sanitizeProfile(rawProfile as unknown as UserProfile, layoutLabel, sourceName, rotation.profile),
+    maa: sanitizeMaa(rawMaa as unknown as MaaJson, options.layoutLabel, layoutLabel),
+    ...(trainingRoom ? { trainingRoom } : {}),
+    ...(trainingAdvice ? { trainingAdvice } : {}),
+    rotation,
+    durationMs: safeDuration(options.durationMs ?? value.durationMs),
+    diagnosticId: (
+      asString(options.diagnosticId)
+      ?? asString(value.diagnosticId)
+      ?? asString(value.runId)
+      ?? "migrated-session"
+    ).slice(0, 80),
   };
 }
 
@@ -479,15 +1222,16 @@ export function toPublicPlanData(
       rotation: normalizedRotation,
     });
   }
+  const rotation = projectPublicRotation(normalizedRotation);
   const maaWithDrones = input.layout
-    ? applyDroneAllocationsToMaa({ layout: input.layout, maa: result.maaJson, rotation: normalizedRotation })
+    ? applyDroneAllocationsToMaa({ layout: input.layout, maa: result.maaJson, rotation })
     : result.maaJson;
   const data: PublicPlanData = {
-    profile: sanitizeProfile(result.profileJson, input.layoutLabel, input.sourceName, normalizedRotation.profile),
+    profile: sanitizeProfile(result.profileJson, input.layoutLabel, input.sourceName, rotation.profile),
     maa: sanitizeMaa(maaWithDrones, input.layoutLabel),
     ...(trainingRoom ? { trainingRoom } : {}),
     ...(trainingAdvice ? { trainingAdvice } : {}),
-    rotation: normalizedRotation,
+    rotation,
     durationMs: safeDuration(result.durationMs),
     diagnosticId: result.runId ?? requestId,
   };
@@ -563,6 +1307,15 @@ const MANUAL_OUTPUT_KINDS = new Set<ManualOutputKind>([
   "power",
 ]);
 
+const MOOD_EVENT_KINDS = new Set<MoodEventKind>([
+  "entry",
+  "idle",
+  "skipped",
+  "shift_change",
+  "mood_zero",
+  "mood_full",
+]);
+
 function asFacilityKind(value: unknown): ContractFacilityKind | undefined {
   return typeof value === "string" && FACILITY_KINDS.has(value as ContractFacilityKind)
     ? (value as ContractFacilityKind)
@@ -575,6 +1328,12 @@ function asManualOutputKind(value: unknown): ManualOutputKind | undefined {
     : undefined;
 }
 
+function asMoodEventKind(value: unknown): MoodEventKind | undefined {
+  return typeof value === "string" && MOOD_EVENT_KINDS.has(value as MoodEventKind)
+    ? (value as MoodEventKind)
+    : undefined;
+}
+
 function projectDroneAccounting(accounting: ManualDroneAccounting): ManualDroneAccounting {
   return {
     per_shift: Array.isArray(accounting.per_shift)
@@ -582,6 +1341,9 @@ function projectDroneAccounting(accounting: ManualDroneAccounting): ManualDroneA
         .filter(isObjectRecord)
         .map((item): ManualShiftDroneSummary => {
           const targetFacility = asFacilityKind(item.target_facility);
+          if (item.target_facility !== undefined && item.target_facility !== null && !targetFacility) {
+            throw new PublicApiError("AIC-PLAN-3004");
+          }
           const targetRoomId = asString(item.target_room_id);
           return {
             battle_records_per_day: asFiniteNumber(item.battle_records_per_day) ?? 0,
@@ -600,15 +1362,22 @@ function projectDroneAccounting(accounting: ManualDroneAccounting): ManualDroneA
 }
 
 function projectRoomEvaluation(room: ManualRoomEvaluation): ManualRoomEvaluation {
+  const facility = asFacilityKind(room.facility);
+  if (!facility) {
+    throw new PublicApiError("AIC-PLAN-3004");
+  }
   const dailyOutput = asFiniteNumber(room.daily_output);
   const goldOutputMultiplier = asFiniteNumber(room.gold_output_multiplier);
   const outputKind = asManualOutputKind(room.output_kind);
+  if (room.output_kind !== undefined && room.output_kind !== null && !outputKind) {
+    throw new PublicApiError("AIC-PLAN-3004");
+  }
   const ruleId = asString(room.rule_id);
   const tradeEquivalentEfficiency = asFiniteNumber(room.trade_equivalent_efficiency);
   return {
     base_efficiency: asFiniteNumber(room.base_efficiency) ?? 0,
     ...(dailyOutput !== undefined ? { daily_output: dailyOutput } : room.daily_output === null ? { daily_output: null } : {}),
-    facility: asFacilityKind(room.facility) ?? "control_center",
+    facility,
     final_efficiency: asFiniteNumber(room.final_efficiency) ?? 0,
     global_efficiency: asFiniteNumber(room.global_efficiency) ?? 0,
     gold_equivalent_efficiency: asFiniteNumber(room.gold_equivalent_efficiency) ?? 0,
@@ -660,16 +1429,21 @@ function projectMoodRateLedger(ledger: MoodOperatorRateLedger): MoodOperatorRate
     items: Array.isArray(ledger.items)
       ? ledger.items
         .filter(isObjectRecord)
-        .map((item): MoodRateItem => ({
-          applied: Boolean(item.applied),
-          delta: asFiniteNumber(item.delta) ?? 0,
-          label: asString(item.label) ?? "",
-          ...(asString(item.owner) !== undefined ? { owner: asString(item.owner) } : item.owner === null ? { owner: null } : {}),
-          rule_id: asString(item.rule_id) ?? "",
-          scope: asString(item.scope) ?? "",
-          side: item.side === "recover" ? "recover" : "consume",
-          ...(asString(item.skill) !== undefined ? { skill: asString(item.skill) } : item.skill === null ? { skill: null } : {}),
-        }))
+        .map((item): MoodRateItem => {
+          if (item.side !== "consume" && item.side !== "recover") {
+            throw new PublicApiError("AIC-PLAN-3004");
+          }
+          return {
+            applied: Boolean(item.applied),
+            delta: asFiniteNumber(item.delta) ?? 0,
+            label: asString(item.label) ?? "",
+            ...(asString(item.owner) !== undefined ? { owner: asString(item.owner) } : item.owner === null ? { owner: null } : {}),
+            rule_id: asString(item.rule_id) ?? "",
+            scope: asString(item.scope) ?? "",
+            side: item.side,
+            ...(asString(item.skill) !== undefined ? { skill: asString(item.skill) } : item.skill === null ? { skill: null } : {}),
+          };
+        })
       : [],
   };
 }
@@ -885,6 +1659,9 @@ function projectManualMaaPlan(maa: ManualEvaluateResponse["maa_plan"]): ManualEv
 }
 
 export function toPublicManualEvaluateData(response: ManualEvaluateResponse): ManualEvaluateResponse {
+  if (response.mode !== "schedule" && response.mode !== "efficiency") {
+    throw new PublicApiError("AIC-PLAN-3004");
+  }
   return {
     daily: projectDailyTotals(response.daily),
     drone_accounting: projectDroneAccounting(response.drone_accounting),
@@ -924,12 +1701,16 @@ export function toPublicMoodSimulateData(response: MoodSimulateResponse): MoodSi
       ? response.events
         .filter(isObjectRecord)
         .map((event): MoodTimelineEvent => {
+          const kind = asMoodEventKind(event.kind);
+          if (!kind) {
+            throw new PublicApiError("AIC-PLAN-3004");
+          }
           const reason = asString(event.reason);
           const room = asString(event.room);
           const target = asString(event.target);
           return {
             cycle: asFiniteNumber(event.cycle) ?? 0,
-            kind: (asString(event.kind) ?? "entry") as MoodEventKind,
+            kind,
             moods_after: projectNumberRecord(event.moods_after as Record<string, number> | undefined),
             moods_before: projectNumberRecord(event.moods_before as Record<string, number> | undefined),
             operator: asString(event.operator) ?? "",

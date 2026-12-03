@@ -45,7 +45,7 @@ import {
   PLAN_TASK_WORKER_CONCURRENCY,
   type ClaimedPlanTask,
 } from "../apps/arknights/src/server/plan-task.ts";
-import { toPublicPlanData } from "@riic/platform-server/public-plan";
+import { sanitizePublicPlanOutput, toPublicPlanData } from "@riic/platform-server/public-plan";
 
 const HEARTBEAT_INTERVAL_MS = 5_000;
 const CLEANUP_INTERVAL_MS = 60_000;
@@ -82,6 +82,7 @@ type PlanTaskExecutionDependencies = {
   runPlan: typeof runPlan;
   markSolverFinished: typeof markPlanTaskSolverFinished;
   toPublicPlanData: typeof toPublicPlanData;
+  sanitizePublicPlanOutput?: typeof sanitizePublicPlanOutput;
   describeArtifact: typeof describePlanArtifact;
   promoteStagedArtifact: typeof promoteStagedPlanArtifact;
   discardStagedArtifact: typeof discardStagedPlanArtifact;
@@ -107,6 +108,7 @@ const productionTaskExecutionDependencies: PlanTaskExecutionDependencies = {
   runPlan,
   markSolverFinished: markPlanTaskSolverFinished,
   toPublicPlanData,
+  sanitizePublicPlanOutput,
   describeArtifact: describePlanArtifact,
   promoteStagedArtifact: promoteStagedPlanArtifact,
   discardStagedArtifact: discardStagedPlanArtifact,
@@ -237,7 +239,10 @@ export async function executePlanTask(
         }
         if (cache.kind === "hit") {
           taskSource = "cache";
-          diagnosticId = cache.result.diagnosticId;
+          const sanitizeHit = dependencies.sanitizePublicPlanOutput ?? sanitizePublicPlanOutput;
+          const sanitizedCacheResult = sanitizeHit(cache.result, { rotationKey: payload.rotation });
+          if (!sanitizedCacheResult) throw new PublicApiError("AIC-SYS-5000");
+          diagnosticId = sanitizedCacheResult.diagnosticId;
           const started = await dependencies.markExecutionStarted(id, "cache", { leaseOwner, attempts });
           if (!started || leaseLost || abortController.signal.aborted) {
             leaseLost = true;
@@ -245,7 +250,7 @@ export async function executePlanTask(
             stopRenewLoop();
             return null;
           }
-          const persistedResult = dependencies.normalizePersisted(cache.result, payload.rotation);
+          const persistedResult = dependencies.normalizePersisted(sanitizedCacheResult, payload.rotation);
           if (!persistedResult) throw new PublicApiError("AIC-SYS-5000");
           const savedPlanContext = payload.operboxContentHmac && payload.operboxHmacKeyVersion
             ? dependencies.resolveCalculationContext(payload.calculationContext, persistedResult)
@@ -254,9 +259,9 @@ export async function executePlanTask(
             taskId: id,
             leaseOwner,
             attempts,
-            outcome: { status: "done", result: cache.result },
+            outcome: { status: "done", result: sanitizedCacheResult },
             runRecord: {
-              diagnosticId: cache.result.diagnosticId,
+              diagnosticId: sanitizedCacheResult.diagnosticId,
               userId: task.userId,
               dataOwnerTag: payload.dataOwnerTag,
               sourceType: payload.sourceType,
@@ -266,7 +271,7 @@ export async function executePlanTask(
               operatorCount: payload.operatorCount,
               rotation: payload.rotation,
               fiammettaEnable: payload.fiammettaEnable,
-              durationMs: cache.result.durationMs,
+              durationMs: sanitizedCacheResult.durationMs,
               workerDurationMs: Math.round(performance.now() - workerStartedAt),
               executionSource: "cache",
               solver: cacheSolver,
@@ -280,7 +285,7 @@ export async function executePlanTask(
               kind: "hit",
               cacheKeyHmac: cache.keyHmac,
               expectedCacheVersion: cache.cacheVersion,
-              diagnosticId: cache.result.diagnosticId,
+              diagnosticId: sanitizedCacheResult.diagnosticId,
               cacheReferenceUserId: payload.cacheReferenceUserId,
             },
           });
@@ -798,7 +803,14 @@ export async function runPlanWorkerDispatcher(input: {
   await Promise.allSettled(executions);
 }
 
-export async function runPlanWorker(): Promise<void> {
+export type RunPlanWorkerOptions = {
+  resumePendingArtifacts?: typeof resumePendingPlanArtifactFinalizations;
+  waitForArtifactFinalizers?: typeof waitForPlanArtifactFinalizers;
+};
+
+export async function runPlanWorker(options: RunPlanWorkerOptions = {}): Promise<void> {
+  const resumePendingArtifacts = options.resumePendingArtifacts ?? resumePendingPlanArtifactFinalizations;
+  const waitForFinalizers = options.waitForArtifactFinalizers ?? waitForPlanArtifactFinalizers;
   const releaseSha = process.env.APP_RELEASE_SHA?.trim() ?? "";
   if (!/^[0-9a-f]{40}$/.test(releaseSha)) throw new Error("APP_RELEASE_SHA must be a full lowercase Git commit SHA.");
   await assertPlanArtifactStorageReady();
@@ -824,14 +836,32 @@ export async function runPlanWorker(): Promise<void> {
   console.log(`[plan-worker] started worker=${workerId} release=${releaseSha} solverLanes=${PLAN_TASK_WORKER_CONCURRENCY} pipelineDepth=${PLAN_TASK_PIPELINE_DEPTH} capacity=${PLAN_TASK_WORKER_CONCURRENCY * PLAN_TASK_PIPELINE_DEPTH} recovered=${recovery.recovered} failed=${recovery.failed}`);
 
   let shuttingDown = false;
-  let heartbeatInFlight = false;
-  let cleanupInFlight = false;
-  let recoveryInFlight = false;
-  let artifactRecoveryInFlight = false;
+  let activeHeartbeat: Promise<void> | null = null;
+  let activeCleanup: Promise<void> | null = null;
+  let activeLeaseRecovery: Promise<void> | null = null;
+  let activeArtifactRecovery: Promise<void> | null = null;
+  const startArtifactRecoveryScan = (onResumed?: (resumedArtifacts: number) => void) => {
+    if (shuttingDown || activeArtifactRecovery) return activeArtifactRecovery;
+    const scan = Promise.resolve()
+      .then(() => resumePendingArtifacts())
+      .then((resumedArtifacts) => {
+        onResumed?.(resumedArtifacts);
+      })
+      .catch((error) => {
+        console.error(
+          onResumed ? "[plan-worker] artifact recovery scan failed:" : "[plan-worker] periodic artifact recovery failed:",
+          error,
+        );
+      })
+      .finally(() => {
+        if (activeArtifactRecovery === scan) activeArtifactRecovery = null;
+      });
+    activeArtifactRecovery = scan;
+    return scan;
+  };
   const heartbeatTimer = setInterval(() => {
-    if (heartbeatInFlight) return;
-    heartbeatInFlight = true;
-    void recordPlanWorkerHeartbeat({
+    if (shuttingDown || activeHeartbeat) return;
+    const task = recordPlanWorkerHeartbeat({
       workerId,
       releaseSha,
       startedAt,
@@ -841,40 +871,44 @@ export async function runPlanWorker(): Promise<void> {
       serviceTimeEwmaMs: dispatcherState.serviceTimeEwmaMs,
     })
       .catch((error) => console.error("[plan-worker] heartbeat failed:", error))
-      .finally(() => { heartbeatInFlight = false; });
+      .finally(() => {
+        if (activeHeartbeat === task) activeHeartbeat = null;
+      });
+    activeHeartbeat = task;
   }, HEARTBEAT_INTERVAL_MS);
   const cleanupTimer = setInterval(() => {
-    if (cleanupInFlight) return;
-    cleanupInFlight = true;
-    void cleanupExpiredPlanTasks()
+    if (shuttingDown || activeCleanup) return;
+    const task = cleanupExpiredPlanTasks()
+      .then(() => undefined)
       .catch((error) => console.error("[plan-worker] cleanup failed:", error))
-      .finally(() => { cleanupInFlight = false; });
+      .finally(() => {
+        if (activeCleanup === task) activeCleanup = null;
+      });
+    activeCleanup = task;
   }, CLEANUP_INTERVAL_MS);
   const recoveryTimer = setInterval(() => {
-    if (recoveryInFlight) return;
-    recoveryInFlight = true;
-    void recoverStaleRunningTasks()
+    if (shuttingDown || activeLeaseRecovery) return;
+    const task = recoverStaleRunningTasks()
       .then((res) => {
         if (res.recovered > 0) wake.notify();
       })
       .catch((error) => console.error("[plan-worker] lease recovery failed:", error))
-      .finally(() => { recoveryInFlight = false; });
+      .finally(() => {
+        if (activeLeaseRecovery === task) activeLeaseRecovery = null;
+      });
+    activeLeaseRecovery = task;
   }, LEASE_RECOVERY_INTERVAL_MS);
   const artifactRecoveryTimer = setInterval(() => {
-    if (artifactRecoveryInFlight) return;
-    artifactRecoveryInFlight = true;
-    void resumePendingPlanArtifactFinalizations()
-      .catch((error) => console.error("[plan-worker] periodic artifact recovery failed:", error))
-      .finally(() => { artifactRecoveryInFlight = false; });
+    void startArtifactRecoveryScan();
   }, CLEANUP_INTERVAL_MS);
   heartbeatTimer.unref();
   cleanupTimer.unref();
   recoveryTimer.unref();
   artifactRecoveryTimer.unref();
 
-  void resumePendingPlanArtifactFinalizations()
-    .then((resumedArtifacts) => console.log(`[plan-worker] artifact recovery queued=${resumedArtifacts}`))
-    .catch((error) => console.error("[plan-worker] artifact recovery scan failed:", error));
+  void startArtifactRecoveryScan((resumedArtifacts) => {
+    console.log(`[plan-worker] artifact recovery queued=${resumedArtifacts}`);
+  });
 
   const stopListening = await listenForPlanTaskAvailability(() => wake.notify()).catch((error) => {
     console.error("[plan-worker] LISTEN unavailable; using 2s fallback polling:", error);
@@ -906,10 +940,35 @@ export async function runPlanWorker(): Promise<void> {
   process.off("SIGINT", beginShutdown);
   process.off("SIGTERM", beginShutdown);
   console.log("[plan-worker] shutting down");
+  const shutdownBudgetMs = 30_000;
+  const shutdownStartedAt = Date.now();
+  // 先等待在途恢复扫描把恢复包推入队列，再排空 finalizer 与关闭 PG 连接池。
+  const backgroundCandidates: Array<Promise<void> | null> = [
+    activeArtifactRecovery,
+    activeHeartbeat,
+    activeCleanup,
+    activeLeaseRecovery,
+  ];
+  const backgroundTasks = backgroundCandidates.filter(
+    (task): task is Promise<void> => task !== null,
+  );
+  let backgroundDrained = true;
+  if (backgroundTasks.length > 0) {
+    let budgetTimer: ReturnType<typeof setTimeout> | undefined;
+    backgroundDrained = await Promise.race([
+      Promise.allSettled(backgroundTasks).then(() => true),
+      new Promise<false>((resolve) => {
+        budgetTimer = setTimeout(() => resolve(false), shutdownBudgetMs);
+      }),
+    ]);
+    if (budgetTimer) clearTimeout(budgetTimer);
+  }
+  const remainingBudgetMs = Math.max(0, shutdownBudgetMs - (Date.now() - shutdownStartedAt));
   const [executionUpdatesDrained, artifactsDrained] = await Promise.all([
-    waitForPlanExecutionUpdates(30_000),
-    waitForPlanArtifactFinalizers(30_000),
+    waitForPlanExecutionUpdates(remainingBudgetMs),
+    waitForFinalizers(remainingBudgetMs),
   ]);
+  if (!backgroundDrained) console.warn("[plan-worker] background recovery tasks exceeded the 30s shutdown budget");
   if (!executionUpdatesDrained) console.warn("[plan-worker] timing updates exceeded the 30s shutdown budget");
   if (!artifactsDrained) console.warn("[plan-worker] artifact finalizers exceeded the 30s shutdown budget; pending envelopes will resume on startup");
   stopInfraServeClients("计划任务 Worker 正在退出。");

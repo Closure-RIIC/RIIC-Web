@@ -5,6 +5,7 @@ import type { PlanApiResponse, UserProfile } from "@riic/arknights-domain/types"
 import { PublicApiError } from "./api-contract.ts";
 import {
   safeDisplayName,
+  sanitizePublicPlanOutput,
   toPublicManualEvaluateData,
   toPublicMoodSimulateData,
   toPublicPlanData,
@@ -493,4 +494,200 @@ test("toPublicManualEvaluateData and toPublicMoodSimulateData enforce field-leve
   assert.equal("extra_cand" in (mood.idle_candidates[0] as unknown as Record<string, unknown>), false);
   assert.equal("extra_opt" in (mood.idle_candidates[0]!.options[0] as unknown as Record<string, unknown>), false);
   assert.deepEqual(mood.idle_candidates[0]!.options[0]!.operators, [{ name: "芬", mood: 20 }]);
+});
+
+test("ordinary MAA preserves valid autofill_slots and buildingType while stripping unknown fields", () => {
+  const result = internalResult();
+  (result.maaJson as unknown as Record<string, unknown>).buildingType = 2;
+  (result.maaJson!.plans[0]!.rooms.trading![0] as unknown as Record<string, unknown>).autofill_slots = [0, 2, -1, 1.5, "bad"];
+  const data = toPublicPlanData(result, { layoutLabel: "243", sourceName: "示例" }, "req-maa-fields");
+  assert.equal((data.maa as unknown as Record<string, unknown>).buildingType, 2);
+  assert.deepEqual((data.maa.plans[0]!.rooms.trading![0] as unknown as Record<string, unknown>).autofill_slots, [0, 2]);
+  assert.equal("backend_note" in (data.maa.plans[0]!.rooms.trading![0] as unknown as Record<string, unknown>), false);
+});
+
+test("auto rotation projects rooms[].main/backup, assignment_plans, and fiammetta via strict whitelist and preserves warnings", () => {
+  const result = internalResult();
+  result.rotationJson = {
+    profile: "auto",
+    rotation_mode: "auto_rotation",
+    daily_is_estimate: true,
+    maa_execution_complete: true,
+    warnings: ["自动轮换估算告警", "宿舍未满"],
+    auto_rotation: {
+      mode: "auto_rotation",
+      timing: { shift_hours: [16, 8] },
+      complete: true,
+      maa_execution_complete: true,
+      constant_dorm_support: [["dorm_1", ["杜林"]]],
+      rooms: [{
+        room_id: "trade_1",
+        facility: "trade_post",
+        main: {
+          operators: [{ name: "龙舌兰", elite: 2, level: 80, rarity: 5, backend_note: "strip-op" }],
+          efficiency: { trade_total_efficiency: 1.8, trade_rule_id: "shamare_tailor", backend_note: "strip-eff" },
+          evaluation_hours: 16,
+          first_red_face: null,
+          missing_seats: 0,
+          complete: true,
+          backend_note: "strip-main",
+        },
+        main_complete: true,
+        main_missing_seats: 0,
+        backup: {
+          operators: [{ name: "巫恋", elite: 2, backend_note: "strip-backup-op" }],
+          evaluation_hours: 8,
+          missing_seats: 0,
+          complete: true,
+          backend_note: "strip-backup",
+        },
+        backup_complete: true,
+        backup_missing_seats: 0,
+        backend_note: "strip-room-meta",
+      }],
+      assignment_plans: [{
+        mode: "peak",
+        activated: [{
+          system_id: "shamare_tailor",
+          priority: 100,
+          tier: "core",
+          slots: [{ kind: "fixed", operator: "巫恋", elite: 2, facility: "trade_post", room_id: "trade_1", backend_note: "strip-slot" }],
+          backend_note: "strip-activated",
+        }],
+        excluded_operators: ["黑键"],
+        backend_note: "strip-assignment-plan",
+      }],
+      fiammetta: {
+        enabled: true,
+        available: true,
+        priority: ["巫恋"],
+        targets: [{ target: "巫恋", room_id: "trade_1", state: "continuous", backend_note: "strip-target" }],
+        dorm_room_id: "dorm_1",
+        service_period_hours: 16,
+        recovery_per_hour: 3.1,
+        exchanges: [{
+          target: "巫恋",
+          at_hours: 8,
+          target_mood_before: 12,
+          target_mood_after: 24,
+          fiammetta_mood_before: 24,
+          fiammetta_mood_after: 12,
+          ready_after_hours: 15.8,
+          backend_note: "strip-exchange",
+        }],
+        backend_note: "strip-fiammetta",
+      },
+      backend_note: "strip-auto-root",
+    },
+    shifts: [
+      { index: 0, duration_hours: 16, active_teams: [], resting_team: "", scores: { trade_score: 1.8, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 1.2, weighted_manu: 0, weighted_power: 0 },
+      { index: 1, duration_hours: 8, active_teams: [], resting_team: "", scores: { trade_score: 1.5, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 0.5, weighted_manu: 0, weighted_power: 0 },
+    ],
+    daily: { trade: 1.7, manufacture: 0, power: 0 },
+  } as never;
+
+  const data = toPublicPlanData(result, { layoutLabel: "243", sourceName: "示例", rotationKey: "auto_16_8" }, "req-auto");
+  const keys = keysDeep(data);
+  assert.equal(keys.has("backend_note"), false);
+  assert.deepEqual(data.rotation.warnings, ["自动轮换估算告警", "宿舍未满"]);
+  const room = data.rotation.auto_rotation!.rooms[0]!;
+  assert.equal(room.facility, "trade_post");
+  assert.deepEqual((room.main as Record<string, unknown>).operators, [{ name: "龙舌兰", elite: 2, level: 80, rarity: 5 }]);
+  assert.deepEqual((room.main as Record<string, unknown>).efficiency, { trade_total_efficiency: 1.8, trade_rule_id: "shamare_tailor" });
+  assert.deepEqual((room.backup as Record<string, unknown>).operators, [{ name: "巫恋", elite: 2 }]);
+  assert.equal(data.rotation.auto_rotation!.assignment_plans.length, 1);
+  assert.deepEqual((data.rotation.auto_rotation!.assignment_plans[0] as Record<string, unknown>).excluded_operators, ["黑键"]);
+  assert.equal((data.rotation.auto_rotation!.fiammetta as Record<string, unknown>).enabled, true);
+  assert.equal(((data.rotation.auto_rotation!.fiammetta as Record<string, unknown>).exchanges as unknown[]).length, 1);
+});
+
+test("sanitizePublicPlanOutput strips legacy nestedInternal/backend_note and is idempotent on toPublicPlanData", () => {
+  const fresh = toPublicPlanData(internalResult(), { layoutLabel: "243", sourceName: "示例" }, "req-idem");
+  assert.deepEqual(sanitizePublicPlanOutput(fresh), fresh);
+
+  const legacyPersisted = {
+    diagnosticId: "legacy-diag-1",
+    durationMs: 18,
+    profile: {
+      ...fresh.profile,
+      backend_note: "legacy-profile-leak",
+      nestedInternal: { cliPath: "/secret/cli" },
+    },
+    maa: {
+      ...fresh.maa,
+      backend_note: "legacy-maa-leak",
+      nestedInternal: { solver: { secret: true } },
+    },
+    rotation: {
+      ...fresh.rotation,
+      backend_note: "legacy-rotation-leak",
+    },
+  };
+  const sanitized = sanitizePublicPlanOutput(legacyPersisted);
+  assert.ok(sanitized);
+  const keys = keysDeep(sanitized);
+  assert.equal(keys.has("nestedInternal"), false);
+  assert.equal(keys.has("backend_note"), false);
+  assert.equal(keys.has("cliPath"), false);
+  assert.equal(sanitized.diagnosticId, "legacy-diag-1");
+});
+
+test("toPublicManualEvaluateData and toPublicMoodSimulateData fail closed on unknown facility or mood event kind", () => {
+  assert.throws(
+    () =>
+      toPublicManualEvaluateData({
+        mode: "schedule",
+        daily: { trade: 0, manufacture: 0, power: 0, production: { lmd: 0, pure_gold: 0, battle_records: 0, originium_shards: 0, orundum: 0 } },
+        drone_accounting: { per_shift: [], total_battle_records_per_day: 0, total_lmd_per_day: 0, total_pure_gold_per_day: 0 },
+        effective_dorm_locks: [],
+        elapsed_ms: 1,
+        maa_lossy_notes: [],
+        maa_plan: { plans: [{ name: "B1", rooms: {}, Fiammetta: { enable: false, order: "pre", target: "" } }] },
+        rooms_by_shift: [[{
+          room_id: "r1",
+          facility: "invalid_facility" as never,
+          members: [],
+          base_efficiency: 1,
+          final_efficiency: 1,
+          global_efficiency: 0,
+          gold_equivalent_efficiency: 0,
+          order_multiplier: 1,
+          skill_efficiency: 0,
+          total_efficiency: 1,
+        }]],
+        shifts: [{ index: 0, duration_hours: 24, manufacture_efficiency: 0, power_efficiency: 0, trade_efficiency: 0, weighted_manufacture: 0, weighted_power: 0, weighted_trade: 0 }],
+        warnings: [],
+      }),
+    (error: unknown) => error instanceof PublicApiError && error.code === "AIC-PLAN-3004",
+  );
+
+  assert.throws(
+    () =>
+      toPublicMoodSimulateData({
+        input_version: "v1",
+        total_hours: 24,
+        breakpoints: [0, 24],
+        names: ["阿米娅"],
+        points: [],
+        segments: [],
+        events: [{
+          cycle: 0,
+          shift: 0,
+          seq: 0,
+          time: 0,
+          kind: "unknown_mood_event" as never,
+          operator: "阿米娅",
+          moods_before: {},
+          moods_after: {},
+          rooms_before: {},
+          rooms_after: {},
+        }],
+        cycle_ends: [],
+        idle_candidates: [],
+        effective_dorm_locks: [],
+        warnings: [],
+        elapsed_ms: 1,
+      }),
+    (error: unknown) => error instanceof PublicApiError && error.code === "AIC-PLAN-3004",
+  );
 });

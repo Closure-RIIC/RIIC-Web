@@ -43,7 +43,7 @@ import {
   type PlanComputeCapability,
 } from "./plan-protocol";
 import { normalizeRotationResult } from "@riic/arknights-domain/rotation-result";
-import { decodeRotationKey, encodeRotationKey, isRotationTiming } from "@riic/arknights-domain/rotation-settings";
+import { decodeRotationKey, encodeRotationKey, isSubmittableRotationTiming } from "@riic/arknights-domain/rotation-settings";
 import {
   isLegacySklandRunDirectoryName,
   isPrivateStorageChild,
@@ -308,8 +308,8 @@ function assertPlanBody(body: unknown): asserts body is PlanRequestBody {
   if (!Array.isArray(body.operbox) || body.operbox.length === 0) {
     throw new Error("请求缺少非空 operbox 数组。");
   }
-  // named profile，或 v7/v8 的 { topology, shift_hours } 自定义/自动时长。
-  if (!isRotationTiming(body.rotation)) {
+  // named profile，或 v7/v8 的 { topology, shift_hours } 自定义/自动时长（须满足 Rust 1 分钟下界）。
+  if (!isSubmittableRotationTiming(body.rotation)) {
     throw new Error("请求缺少受支持的 rotation 参数。");
   }
   if (body.fiammettaEnable != null && typeof body.fiammettaEnable !== "boolean") {
@@ -2040,12 +2040,8 @@ export async function resumePendingPlanArtifactFinalizations(
               const promoted = await promoteStagedEnvelopeFile(stagedPath, targetPath);
               return promoted ? targetPath : null;
             }
-            if (committedRun === null) {
-              const details = await stat(stagedPath).catch(() => null);
-              if (details && dependencies.now() - details.mtimeMs >= stagedOrphanGraceMs) {
-                await rm(runDir, { recursive: true, force: true }).catch(() => undefined);
-              }
-            }
+            // 无任务标签且暂未查到 plan_run：不凭年龄直接删除，交由后续扫描或独立 30 天留存策略处理。
+            return null;
           }
           return null;
         } catch (error) {

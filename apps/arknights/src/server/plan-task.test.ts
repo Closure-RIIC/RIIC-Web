@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
@@ -8,8 +9,12 @@ import path from "node:path";
 import process from "node:process";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import { pathToFileURL } from "node:url";
+import { promisify } from "node:util";
 
 import type { BaseBlueprint, OperBoxEntry, PublicPlanData } from "@riic/arknights-domain/types";
+
+const execFileAsync = promisify(execFile);
 
 register("../../../../scripts/ts-path-loader.mjs", import.meta.url);
 
@@ -595,9 +600,11 @@ test(
     const pool = getDatabasePool();
     const winnerId = randomUUID();
     const orphanId = randomUUID();
+    const taggedOrphanId = randomUUID();
     const runsRoot = process.env.BETA_CLI_RUN_DIR!;
     const winnerDir = path.join(runsRoot, `2026-12-02T00-00-00-000Z_${winnerId}`);
     const orphanDir = path.join(runsRoot, `2026-12-02T00-00-00-000Z_${orphanId}`);
+    const taggedOrphanDir = path.join(runsRoot, `2026-12-02T00-00-00-000Z_${taggedOrphanId}`);
 
     try {
       await pool.query(
@@ -626,6 +633,7 @@ test(
           result: winnerPayload,
         }),
       );
+      await mkdir(taggedOrphanDir, { recursive: true });
       await writeFile(
         path.join(orphanDir, "run-envelope.staged.json"),
         JSON.stringify({
@@ -633,6 +641,17 @@ test(
           diagnosticId: orphanId,
           dataOwnerTag: null,
           result: { ...winnerPayload, runId: orphanId },
+        }),
+      );
+      await writeFile(
+        path.join(taggedOrphanDir, "run-envelope.staged.json"),
+        JSON.stringify({
+          version: "plan-run-envelope-v1",
+          diagnosticId: taggedOrphanId,
+          taskId: randomUUID(),
+          attempt: 1,
+          dataOwnerTag: null,
+          result: { ...winnerPayload, runId: taggedOrphanId },
         }),
       );
 
@@ -649,12 +668,15 @@ test(
       );
       assert.equal(runRow.rows[0]?.artifact_status, "complete");
 
-      // Orphan staged envelope without committed plan_run was removed cleanly
-      await assert.rejects(() => stat(orphanDir));
+      // Untagged staged envelope without plan_run is retained safely instead of being pruned by age;
+      // task-tagged orphan confirmed safe_to_prune is pruned.
+      await assert.doesNotReject(() => stat(orphanDir));
+      await assert.rejects(() => stat(taggedOrphanDir));
     } finally {
       await rm(winnerDir, { recursive: true, force: true }).catch(() => undefined);
       await rm(orphanDir, { recursive: true, force: true }).catch(() => undefined);
-      await cleanupTestArtifacts({ diagnosticIds: [winnerId, orphanId] });
+      await rm(taggedOrphanDir, { recursive: true, force: true }).catch(() => undefined);
+      await cleanupTestArtifacts({ diagnosticIds: [winnerId, orphanId, taggedOrphanId] });
     }
   },
 );
@@ -810,8 +832,26 @@ test(
       await lockClient.query("BEGIN");
       await lockClient.query("SELECT pg_advisory_xact_lock(hashtext('plan-task-admission-v1'))");
 
-      // While admission lock is held, claimNextPlanTask skips buffered promotion without blocking and claims pendingTask.
-      const claimed = await claimNextPlanTask(`worker-promo-${randomUUID()}`);
+      // While admission lock is held, claimNextPlanTask skips buffered promotion immediately (<500ms, no lock timeout error) and claims pendingTask.
+      const loggedErrors: string[] = [];
+      const origConsoleError = console.error;
+      console.error = (...args: unknown[]) => {
+        loggedErrors.push(args.map(String).join(" "));
+      };
+      let claimed;
+      const claimStartedAt = performance.now();
+      try {
+        claimed = await claimNextPlanTask(`worker-promo-${randomUUID()}`);
+      } finally {
+        console.error = origConsoleError;
+      }
+      const claimElapsedMs = performance.now() - claimStartedAt;
+      assert.ok(claimElapsedMs < 500, `expected non-blocking claimNextPlanTask < 500ms, got ${claimElapsedMs}ms`);
+      assert.equal(
+        loggedErrors.some((line) => line.includes("plan_task_buffer_promotion_failed")),
+        false,
+        `unexpected swallowed promotion lock error: ${loggedErrors.join("; ")}`,
+      );
       assert.equal(claimed?.id, pendingTask.id);
 
       const stillBuffered = await pool.query<{ status: string }>(
@@ -1198,13 +1238,15 @@ test(
     const winner1 = randomUUID();
     const winner2 = randomUUID();
     const freshOrphan = randomUUID();
-    const staleOrphan = randomUUID();
+    const staleUntaggedOrphan = randomUUID();
+    const staleTaggedOrphan = randomUUID();
     const runsRoot = process.env.BETA_CLI_RUN_DIR!;
     const dirs = {
       winner1: path.join(runsRoot, `2026-12-03T00-00-00-000Z_${winner1}`),
       winner2: path.join(runsRoot, `2026-12-03T00-00-00-000Z_${winner2}`),
       freshOrphan: path.join(runsRoot, `2026-12-03T00-00-00-000Z_${freshOrphan}`),
-      staleOrphan: path.join(runsRoot, `2026-12-03T00-00-00-000Z_${staleOrphan}`),
+      staleUntaggedOrphan: path.join(runsRoot, `2026-12-03T00-00-00-000Z_${staleUntaggedOrphan}`),
+      staleTaggedOrphan: path.join(runsRoot, `2026-12-03T00-00-00-000Z_${staleTaggedOrphan}`),
     };
 
     try {
@@ -1219,17 +1261,27 @@ test(
 
       for (const [key, dir] of Object.entries(dirs)) {
         await mkdir(dir, { recursive: true });
-        const id = key === "winner1" ? winner1 : key === "winner2" ? winner2 : key === "freshOrphan" ? freshOrphan : staleOrphan;
+        const id = key === "winner1"
+          ? winner1
+          : key === "winner2"
+            ? winner2
+            : key === "freshOrphan"
+              ? freshOrphan
+              : key === "staleUntaggedOrphan"
+                ? staleUntaggedOrphan
+                : staleTaggedOrphan;
         const stagedPath = path.join(dir, "run-envelope.staged.json");
         await writeFile(stagedPath, JSON.stringify({
           version: "plan-run-envelope-v1",
           diagnosticId: id,
+          ...(key === "staleTaggedOrphan" ? { taskId: randomUUID(), attempt: 1 } : {}),
           dataOwnerTag: null,
           result: { success: true, runId: id, startedAt: new Date().toISOString(), durationMs: 10, solverDurationMs: 8 },
         }));
       }
       const oneHourAgo = new Date(Date.now() - 3_600_000);
-      await utimes(path.join(dirs.staleOrphan, "run-envelope.staged.json"), oneHourAgo, oneHourAgo);
+      await utimes(path.join(dirs.staleUntaggedOrphan, "run-envelope.staged.json"), oneHourAgo, oneHourAgo);
+      await utimes(path.join(dirs.staleTaggedOrphan, "run-envelope.staged.json"), oneHourAgo, oneHourAgo);
 
       // Run two default-grace recoveries concurrently to exercise ENOENT tolerance during parallel promote/prune.
       await Promise.all([
@@ -1245,14 +1297,15 @@ test(
       assert.equal(rows.rows.length, 2);
       assert.ok(rows.rows.every((r) => r.artifact_status === "complete"));
 
-      // Fresh uncommitted staged run stays intact within default grace; stale >grace orphan is pruned.
+      // Untagged staged files > 60s are retained safely; task-tagged safe_to_prune > grace is pruned.
       await assert.doesNotReject(() => stat(dirs.freshOrphan));
-      await assert.rejects(() => stat(dirs.staleOrphan));
+      await assert.doesNotReject(() => stat(dirs.staleUntaggedOrphan));
+      await assert.rejects(() => stat(dirs.staleTaggedOrphan));
     } finally {
       for (const dir of Object.values(dirs)) {
         await rm(dir, { recursive: true, force: true }).catch(() => undefined);
       }
-      await cleanupTestArtifacts({ diagnosticIds: [winner1, winner2, freshOrphan, staleOrphan] });
+      await cleanupTestArtifacts({ diagnosticIds: [winner1, winner2, freshOrphan, staleUntaggedOrphan, staleTaggedOrphan] });
     }
   },
 );
@@ -1725,6 +1778,587 @@ test(
       await cleanupTestArtifacts({
         userIds: [failedUserId, lockUserId, cacheUserId],
         diagnosticIds: [lostAckRunId, lockedRunId, refilledHitRunId, refilledCommitHitRunId],
+        cacheKeys,
+      });
+    }
+  },
+);
+
+async function runPlanRouteProbe(scriptSource: string, extraEnv: Record<string, string | undefined>) {
+  const workDir = await mkdtemp(path.join(tmpdir(), "arkinfra-plan-route-probe-"));
+  const probeEntry = path.join(workDir, "entry.mts");
+  const probeBundle = path.join(workDir, "probe.mjs");
+  const arknightsSrcRoot = path.resolve(import.meta.dirname, "..");
+  const repoRoot = path.resolve(import.meta.dirname, "../../../..");
+  const env: Record<string, string | undefined> = {
+    ...process.env,
+    ...extraEnv,
+  };
+  for (const [k, v] of Object.entries(env)) {
+    if (v === undefined) delete env[k];
+  }
+  try {
+    await writeFile(probeEntry, scriptSource, "utf8");
+    const esbuild = await import("esbuild");
+    const repoPkgUrl = pathToFileURL(path.join(repoRoot, "package.json")).href;
+    await esbuild.build({
+      entryPoints: [probeEntry],
+      outfile: probeBundle,
+      bundle: true,
+      format: "esm",
+      platform: "node",
+      absWorkingDir: repoRoot,
+      nodePaths: [path.join(repoRoot, "node_modules")],
+      external: ["node:*", "pg-native", "@node-rs/*"],
+      banner: {
+        js: `import { createRequire as __createPlanProbeRequire } from "node:module";\nconst require = __createPlanProbeRequire(${JSON.stringify(repoPkgUrl)});\n`,
+      },
+      plugins: [{
+        name: "plan-route-probe-resolver",
+        setup(build) {
+          build.onResolve({ filter: /^@\// }, async (args) => {
+            const base = path.join(arknightsSrcRoot, args.path.slice(2));
+            for (const candidate of [`${base}.ts`, `${base}.tsx`, `${base}.mts`, `${base}.js`, path.join(base, "index.ts"), base]) {
+              if (await stat(candidate).then((s) => s.isFile()).catch(() => false)) {
+                return { path: candidate };
+              }
+            }
+            return undefined;
+          });
+        },
+      }],
+    });
+    const { stdout } = await execFileAsync(
+      process.execPath,
+      [probeBundle],
+      { cwd: repoRoot, env: env as NodeJS.ProcessEnv, timeout: 15_000 },
+    );
+    return JSON.parse(stdout.trim()) as Record<string, unknown>;
+  } finally {
+    await rm(workDir, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
+test(
+  "PG behavior: R4 legacy cache/task whitelist sanitization, mid-tx cache TTL rollback, lease-recovery reconcile guard, and runtime unavailable/sub-minute route guards",
+  { skip: !pgDatabaseUrl ? "AUTH_INTEGRATION_DATABASE_URL not set" : false },
+  async () => {
+    const { createServer } = await import("node:http");
+    const { getSampleOperbox } = await import("@riic/platform-server/infra");
+    const { createPlanCacheKey } = await import("@riic/platform-server/plan-cache");
+
+    const pool = getDatabasePool();
+    const [legacyUserId, ttlUserId, recoverUserId] = await seedTestUsers(3, "r4-guards");
+    const localTestUserId = "local-test-user";
+    const lockClient = await pool.connect();
+    const cacheKeys: string[] = [];
+    const diagnosticIds: string[] = [];
+    const createdTaskIds: string[] = [];
+    const createdUserIds = [legacyUserId, ttlUserId, recoverUserId];
+    let solveHits = 0;
+    const solverServer = createServer((req, res) => {
+      const url = req.url ?? "/";
+      if (req.method === "GET" && url === "/healthz") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: true, data_fingerprint: dummySolver.data_fingerprint, solver_executable_sha256: dummySolver.solver_executable_sha256 }));
+        return;
+      }
+      if (req.method === "GET" && url === "/v1/capabilities") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({
+          protocol_version: dummySolver.protocol_version,
+          solver_executable_sha256: dummySolver.solver_executable_sha256,
+          data_fingerprint: dummySolver.data_fingerprint,
+          supported_plan_schema_versions: [1, 2, 3, 4, 5, 6, 7],
+        }));
+        return;
+      }
+      if (req.method === "POST" && url === "/v1/solve") {
+        solveHits += 1;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise<void>((resolve) => solverServer.listen(0, "127.0.0.1", resolve));
+    const solverAddr = solverServer.address();
+    assert.ok(solverAddr && typeof solverAddr !== "string");
+
+    try {
+      // 1. Legacy plan_cache row & legacy plan_task row with nestedInternal/backend_note are stripped on read.
+      const legacySourceName = `legacy-cache-${randomUUID()}`;
+      const legacyKey = createPlanCacheKey({
+        layout: sampleLayout,
+        operbox: sampleOperbox,
+        sourceType: "maa",
+        sourceName: legacySourceName,
+        rotation: "abc_12_6_6",
+        fiammettaEnable: false,
+        supportCombinationsEnable: false,
+        solver: dummySolver,
+      });
+      assert.ok(legacyKey);
+      cacheKeys.push(legacyKey);
+
+      const dirtyPublicResult = makePublicPlanResult("legacy-cache-diag", legacySourceName) as unknown as Record<string, unknown>;
+      (dirtyPublicResult.profile as Record<string, unknown>).nestedInternal = { cliPath: "C:\\secret\\cli.exe" };
+      (dirtyPublicResult.profile as Record<string, unknown>).backend_note = "strip-legacy-profile";
+      (dirtyPublicResult.maa as Record<string, unknown>).nestedInternal = { solver: { secret: true } };
+      (((dirtyPublicResult.maa as Record<string, unknown>).plans as Array<Record<string, unknown>>)[0]!.rooms as Record<string, Array<Record<string, unknown>>>).control![0]!.backend_note = "strip-legacy-room";
+
+      await pool.query(
+        `INSERT INTO app.plan_cache
+          (key_hmac, solver_executable_sha256, protocol_version, plan_schema_version, public_result, created_at, updated_at, expires_at, hit_count)
+         VALUES ($1, $2, $3, $4, $5::jsonb, now(), now(), now() + interval '1 hour', 0)`,
+        [legacyKey, dummySolver.solver_executable_sha256, dummySolver.protocol_version, dummySolver.plan_schema_version, JSON.stringify(dirtyPublicResult)],
+      );
+
+      const legacyLookup = await lookupPlanCache({
+        layout: sampleLayout,
+        operbox: sampleOperbox,
+        sourceType: "maa",
+        sourceName: legacySourceName,
+        rotation: "abc_12_6_6",
+        fiammettaEnable: false,
+        supportCombinationsEnable: false,
+        solver: dummySolver,
+      });
+      assert.equal(legacyLookup.kind, "hit");
+      assert.doesNotMatch(JSON.stringify(legacyLookup.result), /nestedInternal|backend_note|secret\\cli/);
+
+      const legacyResolve = await resolvePlanCache({
+        layout: sampleLayout,
+        operbox: sampleOperbox,
+        sourceType: "maa",
+        sourceName: legacySourceName,
+        rotation: "abc_12_6_6",
+        fiammettaEnable: false,
+        supportCombinationsEnable: false,
+        solver: dummySolver,
+      });
+      assert.equal(legacyResolve.kind, "hit");
+      assert.doesNotMatch(JSON.stringify(legacyResolve.result), /nestedInternal|backend_note|secret\\cli/);
+
+      const legacyTaskId = randomUUID();
+      await pool.query(
+        `INSERT INTO app.plan_task
+          (id, user_id, account_class, request_ip_hmac, status, result, attempts, created_at, finished_at, expires_at)
+         VALUES ($1, $2, 'established', $3, 'done', $4::jsonb, 1, now(), now(), now() + interval '1 hour')`,
+        [legacyTaskId, legacyUserId, "f".repeat(64), JSON.stringify(dirtyPublicResult)],
+      );
+      const legacyTaskRow = await getPlanTask(legacyTaskId);
+      assert.ok(legacyTaskRow?.result);
+      assert.doesNotMatch(JSON.stringify(legacyTaskRow.result), /nestedInternal|backend_note/);
+
+      await pool.query(
+        `INSERT INTO "user" (id, name, email, email_verified, created_at, updated_at)
+         VALUES ($1, 'Local Test User', 'local-test-r4@example.test', true, now(), now())
+         ON CONFLICT (id) DO NOTHING`,
+        [localTestUserId],
+      );
+      const localLegacyTaskId = randomUUID();
+      createdTaskIds.push(localLegacyTaskId);
+      await pool.query(
+        `INSERT INTO app.plan_task
+          (id, user_id, account_class, request_ip_hmac, status, result, attempts, created_at, finished_at, expires_at)
+         VALUES ($1, $2, 'established', $3, 'done', $4::jsonb, 1, now(), now(), now() + interval '1 hour')`,
+        [localLegacyTaskId, localTestUserId, "f".repeat(64), JSON.stringify(dirtyPublicResult)],
+      );
+
+      // 2. Cache TTL expires mid-transaction between initial check and reference write -> full rollback with 0 orphaned plan_run.
+      const ttlSourceName = `mid-tx-ttl-${randomUUID()}`;
+      const ttlLease = await resolvePlanCache({
+        layout: sampleLayout,
+        operbox: sampleOperbox,
+        sourceType: "maa",
+        sourceName: ttlSourceName,
+        rotation: "abc_12_6_6",
+        fiammettaEnable: false,
+        supportCombinationsEnable: false,
+        solver: dummySolver,
+      });
+      assert.equal(ttlLease.kind, "lease");
+      cacheKeys.push(ttlLease.keyHmac);
+      assert.equal(await completePlanCache(ttlLease, makePublicPlanResult(randomUUID(), ttlSourceName), dummySolver), true);
+      const ttlHit = await lookupPlanCache({
+        layout: sampleLayout,
+        operbox: sampleOperbox,
+        sourceType: "maa",
+        sourceName: ttlSourceName,
+        rotation: "abc_12_6_6",
+        fiammettaEnable: false,
+        supportCombinationsEnable: false,
+        solver: dummySolver,
+      });
+      assert.equal(ttlHit.kind, "hit");
+
+      // 2a. commitPlanCacheHitBestEffort mid-tx expiry via PK lock on app.plan_run.
+      const apiMidTxRunId = randomUUID();
+      diagnosticIds.push(apiMidTxRunId);
+      await pool.query(
+        `UPDATE app.plan_cache SET expires_at = clock_timestamp() + interval '250 milliseconds' WHERE key_hmac = $1`,
+        [ttlHit.keyHmac],
+      );
+      const lockPid = (await lockClient.query<{ pid: number }>(`SELECT pg_backend_pid() AS pid`)).rows[0].pid;
+      await lockClient.query("BEGIN");
+      await lockClient.query(
+        `INSERT INTO app.plan_run
+          (diagnostic_id, user_id, source_type, status, layout_template, room_count, operator_count, rotation, fiammetta_enable, execution_source, expires_at)
+         VALUES ($1, $2, 'maa', 'success', '243', 1, 1, 'abc_12_6_6', false, 'cache', now() + interval '1 day')`,
+        [apiMidTxRunId, ttlUserId],
+      );
+      const apiCommitPromise = commitPlanCacheHitBestEffort({
+        cacheKeyHmac: ttlHit.keyHmac,
+        expectedCacheVersion: ttlHit.cacheVersion,
+        diagnosticId: apiMidTxRunId,
+        cacheReferenceUserId: ttlUserId,
+        runRecord: {
+          diagnosticId: apiMidTxRunId,
+          userId: ttlUserId,
+          sourceType: "maa",
+          status: "success",
+          layoutTemplate: "243",
+          roomCount: 1,
+          operatorCount: 1,
+          rotation: "abc_12_6_6",
+          fiammettaEnable: false,
+          executionSource: "cache",
+          solver: dummySolver,
+        },
+      });
+      let blockedOnRunInsert = 0;
+      for (let i = 0; i < 60; i += 1) {
+        const waiters = await pool.query<{ cnt: string }>(
+          `SELECT count(*)::text AS cnt FROM pg_stat_activity
+           WHERE datname = current_database() AND pid <> $1 AND wait_event_type = 'Lock' AND state = 'active' AND $1 = ANY(pg_blocking_pids(pid))`,
+          [lockPid],
+        );
+        blockedOnRunInsert = Number(waiters.rows[0]?.cnt ?? 0);
+        if (blockedOnRunInsert >= 1) break;
+        await delay(10);
+      }
+      assert.ok(blockedOnRunInsert >= 1, "commitPlanCacheHitBestEffort must block on plan_run insert after passing initial cache check");
+      while (true) {
+        const exp = await pool.query<{ past: boolean }>(
+          `SELECT (clock_timestamp() > expires_at) AS past FROM app.plan_cache WHERE key_hmac = $1`,
+          [ttlHit.keyHmac],
+        );
+        if (exp.rows[0]?.past) break;
+        await delay(20);
+      }
+      await lockClient.query("ROLLBACK");
+      assert.equal(await apiCommitPromise, "cache_invalidated");
+      assert.equal((await pool.query(`SELECT diagnostic_id FROM app.plan_run WHERE diagnostic_id = $1`, [apiMidTxRunId])).rowCount, 0);
+      assert.equal((await pool.query(`SELECT diagnostic_id FROM app.plan_cache_reference WHERE diagnostic_id = $1`, [apiMidTxRunId])).rowCount, 0);
+
+      // 2b. finalizePlanTaskAttempt mid-tx expiry rolls back task update, plan_run, and cache_reference.
+      const ttlTask = await createPlanTask(makeCreateTaskInput(ttlUserId, "198.51.100.111", ttlSourceName));
+      const ttlWorker = `worker-ttl-midtx-${randomUUID()}`;
+      const claimedTtl = await claimNextPlanTask(ttlWorker);
+      assert.equal(claimedTtl?.id, ttlTask.id);
+      const workerMidTxRunId = randomUUID();
+      diagnosticIds.push(workerMidTxRunId);
+      await pool.query(
+        `UPDATE app.plan_cache SET expires_at = clock_timestamp() + interval '250 milliseconds' WHERE key_hmac = $1`,
+        [ttlHit.keyHmac],
+      );
+      await lockClient.query("BEGIN");
+      await lockClient.query(
+        `INSERT INTO app.plan_run
+          (diagnostic_id, user_id, source_type, status, layout_template, room_count, operator_count, rotation, fiammetta_enable, execution_source, expires_at)
+         VALUES ($1, $2, 'maa', 'success', '243', 1, 1, 'abc_12_6_6', false, 'cache', now() + interval '1 day')`,
+        [workerMidTxRunId, ttlUserId],
+      );
+      const workerFinalizePromise = finalizePlanTaskAttempt({
+        taskId: ttlTask.id,
+        leaseOwner: ttlWorker,
+        attempts: 1,
+        outcome: { status: "done", result: ttlHit.result },
+        runRecord: {
+          diagnosticId: workerMidTxRunId,
+          userId: ttlUserId,
+          sourceType: "maa",
+          status: "success",
+          layoutTemplate: "243",
+          roomCount: 1,
+          operatorCount: 1,
+          rotation: "abc_12_6_6",
+          fiammettaEnable: false,
+          executionSource: "cache",
+          solver: dummySolver,
+        },
+        cacheAction: {
+          kind: "hit",
+          cacheKeyHmac: ttlHit.keyHmac,
+          expectedCacheVersion: ttlHit.cacheVersion,
+          diagnosticId: workerMidTxRunId,
+          cacheReferenceUserId: ttlUserId,
+        },
+      });
+      blockedOnRunInsert = 0;
+      for (let i = 0; i < 60; i += 1) {
+        const waiters = await pool.query<{ cnt: string }>(
+          `SELECT count(*)::text AS cnt FROM pg_stat_activity
+           WHERE datname = current_database() AND pid <> $1 AND wait_event_type = 'Lock' AND state = 'active' AND $1 = ANY(pg_blocking_pids(pid))`,
+          [lockPid],
+        );
+        blockedOnRunInsert = Number(waiters.rows[0]?.cnt ?? 0);
+        if (blockedOnRunInsert >= 1) break;
+        await delay(10);
+      }
+      assert.ok(blockedOnRunInsert >= 1, "finalizePlanTaskAttempt must block on plan_run insert after passing initial cache check");
+      while (true) {
+        const exp = await pool.query<{ past: boolean }>(
+          `SELECT (clock_timestamp() > expires_at) AS past FROM app.plan_cache WHERE key_hmac = $1`,
+          [ttlHit.keyHmac],
+        );
+        if (exp.rows[0]?.past) break;
+        await delay(20);
+      }
+      await lockClient.query("ROLLBACK");
+      const workerCommitOutcome = await workerFinalizePromise;
+      assert.equal(workerCommitOutcome.committed, false);
+      assert.equal(workerCommitOutcome.cacheInvalidated, true);
+      assert.equal((await pool.query(`SELECT diagnostic_id FROM app.plan_run WHERE diagnostic_id = $1`, [workerMidTxRunId])).rowCount, 0);
+      assert.equal((await pool.query(`SELECT diagnostic_id FROM app.plan_cache_reference WHERE diagnostic_id = $1`, [workerMidTxRunId])).rowCount, 0);
+      const ttlTaskAfterRollback = await pool.query<{ status: string; lease_owner: string | null }>(
+        `SELECT status, lease_owner FROM app.plan_task WHERE id = $1`,
+        [ttlTask.id],
+      );
+      assert.equal(ttlTaskAfterRollback.rows[0]?.status, "running");
+      assert.equal(ttlTaskAfterRollback.rows[0]?.lease_owner, ttlWorker);
+
+      // 3. Lease recovery marking plan_task='failed' without plan_run MUST NOT reconcile as committed_failed.
+      const recoverTask = await createPlanTask(makeCreateTaskInput(recoverUserId, "198.51.100.112", "recover-failed-no-run"));
+      const claimedRecover = await claimNextPlanTask(`worker-recover-${randomUUID()}`);
+      assert.equal(claimedRecover?.id, recoverTask.id);
+      await pool.query(
+        `UPDATE app.plan_task SET attempts = 3, lease_expires_at = clock_timestamp() - interval '1 second' WHERE id = $1`,
+        [recoverTask.id],
+      );
+      const recoveredSummary = await recoverStaleRunningTasks();
+      assert.ok(recoveredSummary.failed >= 1);
+      const orphanDiagId = randomUUID();
+      assert.equal(
+        await reconcilePlanTaskAttemptOutcome({ taskId: recoverTask.id, attempt: 3, diagnosticId: orphanDiagId }),
+        "not_committed",
+      );
+
+      // 4. Runtime /api/tasks/[id] legacy whitelist sanitization, /api/plan + /api/tasks handling of "unavailable" & <1min rotation rejection.
+      const routeLayout = JSON.parse(
+        await readFile(path.resolve(import.meta.dirname, "../../../../packages/arknights-domain/src/layouts/243.json"), "utf8"),
+      ) as BaseBlueprint;
+      const { assertOperbox } = await import("@riic/arknights-domain/operbox");
+      const sample = await getSampleOperbox();
+      const validatedSampleOperbox = assertOperbox(sample.operbox);
+      const validatedAuthOperbox = assertOperbox(sampleOperbox);
+      const sampleCacheInput = {
+        layout: routeLayout,
+        operbox: validatedSampleOperbox,
+        sourceType: "sample" as const,
+        sourceName: sample.sourceName,
+        rotation: "abc_12_6_6",
+        fiammettaEnable: false,
+        supportCombinationsEnable: false,
+        solver: dummySolver,
+      };
+      const sampleLease = await resolvePlanCache(sampleCacheInput);
+      assert.equal(sampleLease.kind, "lease");
+      cacheKeys.push(sampleLease.keyHmac);
+      assert.equal(await completePlanCache(sampleLease, makePublicPlanResult(randomUUID(), sample.sourceName), dummySolver), true);
+
+      const authSourceName = `unavail-fallback-${randomUUID()}`;
+      const authCacheInput = {
+        layout: routeLayout,
+        operbox: validatedAuthOperbox,
+        sourceType: "maa" as const,
+        sourceName: authSourceName,
+        rotation: "abc_12_6_6",
+        fiammettaEnable: false,
+        supportCombinationsEnable: false,
+        solver: dummySolver,
+      };
+      const authLease = await resolvePlanCache(authCacheInput);
+      assert.equal(authLease.kind, "lease");
+      cacheKeys.push(authLease.keyHmac);
+      assert.equal(await completePlanCache(authLease, makePublicPlanResult(randomUUID(), authSourceName), dummySolver), true);
+
+      const planRoutePath = path.resolve(import.meta.dirname, "../app/api/plan/route.ts");
+      const tasksRoutePath = path.resolve(import.meta.dirname, "../app/api/tasks/route.ts");
+      const tasksIdRoutePath = path.resolve(import.meta.dirname, "../app/api/tasks/[id]/route.ts");
+      const dbIndexPath = path.resolve(import.meta.dirname, "../../../../packages/platform-server/src/db/index.ts");
+      const probeOutcome = await runPlanRouteProbe(
+        `
+        import * as planRoute from ${JSON.stringify(planRoutePath)};
+        import * as tasksRoute from ${JSON.stringify(tasksRoutePath)};
+        import * as tasksIdRoute from ${JSON.stringify(tasksIdRoutePath)};
+        import { getDatabasePool } from ${JSON.stringify(dbIndexPath)};
+        const layout = ${JSON.stringify(routeLayout)};
+        const operbox = ${JSON.stringify(validatedAuthOperbox)};
+        const localLegacyTaskId = ${JSON.stringify(localLegacyTaskId)};
+        const authSourceName = ${JSON.stringify(authSourceName)};
+
+        const taskGetRes = await tasksIdRoute.GET(
+          new Request("http://127.0.0.1:5174/api/tasks/" + localLegacyTaskId, {
+            method: "GET",
+            headers: {
+              host: "127.0.0.1:5174",
+              origin: "http://127.0.0.1:5174",
+              cookie: "aic_local_test_account=enabled",
+            },
+          }),
+          { params: Promise.resolve({ id: localLegacyTaskId }) },
+        );
+        const taskGetJson = await taskGetRes.json();
+
+        const planSubMinRes = await planRoute.POST(new Request("http://127.0.0.1:5174/api/plan", {
+          method: "POST",
+          headers: { host: "127.0.0.1:5174", origin: "http://127.0.0.1:5174", "content-type": "application/json" },
+          body: JSON.stringify({ layout, boxSource: "sample", rotation: { topology: "auto", shift_hours: [1e-6, 24] } }),
+        }));
+        const planSubMinJson = await planSubMinRes.json();
+
+        const tasksSubMinRes = await tasksRoute.POST(new Request("http://127.0.0.1:5174/api/tasks", {
+          method: "POST",
+          headers: { host: "127.0.0.1:5174", origin: "http://127.0.0.1:5174", "content-type": "application/json" },
+          body: JSON.stringify({ layout, boxSource: "sample", rotation: { topology: "auto", shift_hours: [1e-6, 24] } }),
+        }));
+        const tasksSubMinJson = await tasksSubMinRes.json();
+
+        const probePool = getDatabasePool();
+        const origConnect = probePool.connect.bind(probePool);
+        const wrappedClients = new WeakSet();
+        let failPlanRunInsert = true;
+        const wrapClient = (client) => {
+          if (!client || wrappedClients.has(client)) return client;
+          wrappedClients.add(client);
+          const origQuery = client.query.bind(client);
+          client.query = (...qArgs) => {
+            const text = typeof qArgs[0] === "string"
+              ? qArgs[0]
+              : qArgs[0] && typeof qArgs[0] === "object" && "text" in qArgs[0]
+                ? String(qArgs[0].text ?? "")
+                : "";
+            if (failPlanRunInsert && /insert\\s+into\\s+"?app"?\\."?plan_run"?/i.test(text)) {
+              const err = new Error("simulated plan_run outage");
+              const maybeCb = qArgs[qArgs.length - 1];
+              if (typeof maybeCb === "function") {
+                queueMicrotask(() => maybeCb(err));
+                return undefined;
+              }
+              return Promise.reject(err);
+            }
+            return origQuery(...qArgs);
+          };
+          return client;
+        };
+        probePool.connect = (...cArgs) => {
+          if (typeof cArgs[0] === "function") {
+            const cb = cArgs[0];
+            return origConnect((err, client, done) => {
+              if (!err && client) wrapClient(client);
+              cb(err, client, done);
+            });
+          }
+          return origConnect(...cArgs).then((client) => wrapClient(client));
+        };
+
+        let planUnavailRes, planUnavailJson, anonTasksUnavailRes, authTasksFallbackRes, authTasksJson;
+        try {
+          planUnavailRes = await planRoute.POST(new Request("http://127.0.0.1:5174/api/plan", {
+            method: "POST",
+            headers: { host: "127.0.0.1:5174", origin: "http://127.0.0.1:5174", "content-type": "application/json" },
+            body: JSON.stringify({ layout, boxSource: "sample", rotation: "abc_12_6_6", fiammetta_enable: false }),
+          }));
+          planUnavailJson = await planUnavailRes.json();
+
+          anonTasksUnavailRes = await tasksRoute.POST(new Request("http://127.0.0.1:5174/api/tasks", {
+            method: "POST",
+            headers: { host: "127.0.0.1:5174", origin: "http://127.0.0.1:5174", "content-type": "application/json" },
+            body: JSON.stringify({ layout, boxSource: "sample", rotation: "abc_12_6_6", fiammetta_enable: false }),
+          }));
+
+          authTasksFallbackRes = await tasksRoute.POST(new Request("http://127.0.0.1:5174/api/tasks", {
+            method: "POST",
+            headers: {
+              host: "127.0.0.1:5174",
+              origin: "http://127.0.0.1:5174",
+              "content-type": "application/json",
+              cookie: "aic_local_test_account=enabled",
+            },
+            body: JSON.stringify({
+              layout,
+              operbox,
+              boxSource: "maa",
+              sourceName: authSourceName,
+              rotation: "abc_12_6_6",
+              fiammetta_enable: false,
+            }),
+          }));
+          authTasksJson = await authTasksFallbackRes.json();
+        } finally {
+          failPlanRunInsert = false;
+          probePool.connect = origConnect;
+        }
+        await probePool.end().catch(() => undefined);
+        console.log(JSON.stringify({
+          taskGetStatus: taskGetRes.status,
+          taskGetOk: taskGetJson?.success,
+          taskGetHasData: Boolean(taskGetJson?.data?.result),
+          taskGetSerialized: JSON.stringify(taskGetJson?.data?.result ?? null),
+          planSubMinStatus: planSubMinRes.status,
+          planSubMinCode: planSubMinJson?.error?.code,
+          tasksSubMinStatus: tasksSubMinRes.status,
+          tasksSubMinCode: tasksSubMinJson?.error?.code,
+          planUnavailStatus: planUnavailRes.status,
+          planUnavailCode: planUnavailJson?.error?.code,
+          anonTasksUnavailStatus: anonTasksUnavailRes.status,
+          authTasksFallbackStatus: authTasksFallbackRes.status,
+          authTasksFallbackOk: authTasksJson?.success,
+          authTasksFallbackTaskStatus: authTasksJson?.data?.status,
+          authTasksFallbackTaskId: authTasksJson?.data?.taskId,
+        }));
+        setTimeout(() => process.exit(0), 25).unref();
+        `,
+        {
+          INFRA_SOLVER_MODE: "http",
+          INFRA_SOLVER_URL: `http://127.0.0.1:${solverAddr.port}`,
+          INFRA_CLI_EXPECTED_SHA256: undefined,
+          APP_DEPLOYMENT_ENV: "local",
+          LOCAL_TEST_AUTO_SIGN_IN: "0",
+        },
+      );
+      if (typeof probeOutcome.authTasksFallbackTaskId === "string" && probeOutcome.authTasksFallbackTaskId.length > 0) {
+        createdTaskIds.push(probeOutcome.authTasksFallbackTaskId);
+      }
+
+      assert.equal(probeOutcome.taskGetStatus, 200);
+      assert.equal(probeOutcome.taskGetOk, true);
+      assert.equal(probeOutcome.taskGetHasData, true);
+      assert.doesNotMatch(String(probeOutcome.taskGetSerialized ?? ""), /nestedInternal|backend_note/);
+
+      assert.equal(probeOutcome.planSubMinStatus, 503);
+      assert.equal(probeOutcome.planSubMinCode, "AIC-PLAN-3001");
+      assert.equal(probeOutcome.tasksSubMinStatus, 503);
+      assert.equal(probeOutcome.tasksSubMinCode, "AIC-PLAN-3001");
+
+      assert.equal(probeOutcome.planUnavailStatus, 503);
+      assert.equal(probeOutcome.planUnavailCode, "AIC-PLAN-3001");
+      assert.equal(solveHits, 0);
+      assert.equal(probeOutcome.anonTasksUnavailStatus, 503);
+      assert.equal(probeOutcome.authTasksFallbackStatus, 200);
+      assert.equal(probeOutcome.authTasksFallbackOk, true);
+      assert.equal(probeOutcome.authTasksFallbackTaskStatus, "pending");
+      assert.ok(typeof probeOutcome.authTasksFallbackTaskId === "string" && probeOutcome.authTasksFallbackTaskId.length > 0);
+    } finally {
+      await lockClient.query("ROLLBACK").catch(() => undefined);
+      lockClient.release();
+      await new Promise<void>((resolve) => solverServer.close(() => resolve()));
+      if (createdTaskIds.length > 0) {
+        await pool.query(`DELETE FROM app.plan_task WHERE id = ANY($1::text[])`, [createdTaskIds]).catch(() => undefined);
+      }
+      await cleanupTestArtifacts({
+        userIds: createdUserIds,
+        diagnosticIds,
         cacheKeys,
       });
     }

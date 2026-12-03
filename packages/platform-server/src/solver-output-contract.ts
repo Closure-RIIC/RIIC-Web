@@ -1,6 +1,49 @@
-import type { ManualEvaluateMode, ManualEvaluateResponse, MoodSimulateResponse } from "@riic/contracts/solver-http";
+import type {
+  ContractFacilityKind,
+  ManualEvaluateMode,
+  ManualEvaluateResponse,
+  ManualOutputKind,
+  MoodEventKind,
+  MoodSimulateResponse,
+} from "@riic/contracts/solver-http";
 import { ROTATION_TOPOLOGY_SHIFTS, rotationDurations, rotationShiftCount } from "@riic/arknights-domain/rotation-settings";
 import type { RotationProfile, RotationTiming } from "@riic/arknights-domain/types";
+
+const FACILITY_KINDS = new Set<ContractFacilityKind>([
+  "control_center",
+  "trade_post",
+  "factory",
+  "power_plant",
+  "dormitory",
+  "office",
+  "meeting_room",
+  "training_room",
+  "workshop",
+  "recycle",
+]);
+const MANUAL_OUTPUT_KINDS = new Set<ManualOutputKind>([
+  "lmd",
+  "pure_gold",
+  "battle_records",
+  "originium_shards",
+  "power",
+]);
+const MOOD_EVENT_KINDS = new Set<MoodEventKind>([
+  "entry",
+  "idle",
+  "skipped",
+  "shift_change",
+  "mood_zero",
+  "mood_full",
+]);
+const isValidFacilityKind = (value: unknown): value is ContractFacilityKind =>
+  typeof value === "string" && FACILITY_KINDS.has(value as ContractFacilityKind);
+const isOptionalFacilityKind = (value: unknown): boolean =>
+  value === undefined || value === null || isValidFacilityKind(value);
+const isOptionalManualOutputKind = (value: unknown): boolean =>
+  value === undefined || value === null || (typeof value === "string" && MANUAL_OUTPUT_KINDS.has(value as ManualOutputKind));
+const isValidMoodEventKind = (value: unknown): value is MoodEventKind =>
+  typeof value === "string" && MOOD_EVENT_KINDS.has(value as MoodEventKind);
 
 const record=(value: unknown): value is Record<string,unknown> => value!==null && typeof value==="object" && !Array.isArray(value);
 const finiteNumber=(value: unknown): value is number => typeof value==="number" && Number.isFinite(value);
@@ -113,6 +156,15 @@ export function assertCompleteSolverOutput(payload: {
       throw new Error("Solver returned an incomplete or mismatched rotation.");
     }
   }
+  if (
+    record(rotation.auto_rotation)
+    && Array.isArray(rotation.auto_rotation.rooms)
+    && !rotation.auto_rotation.rooms.every((room) =>
+      record(room) && typeof room.room_id === "string" && isValidFacilityKind(room.facility),
+    )
+  ) {
+    throw new Error("Solver returned an incomplete or mismatched rotation.");
+  }
   if (typeof maa.title!=="string" || !maa.title.trim() || typeof maa.description!=="string"
     || (typeof maa.planTimes!=="string" && typeof maa.planTimes!=="number")
     || !Array.isArray(maa.plans) || maa.plans.length!==count) {
@@ -219,7 +271,7 @@ export function assertValidManualEvaluateResponse(
       && nonNegativeNumber(item.battle_records_per_day)
       && nonNegativeNumber(item.lmd_per_day)
       && nonNegativeNumber(item.pure_gold_per_day)
-      && optionalString(item.target_facility)
+      && isOptionalFacilityKind(item.target_facility)
       && optionalString(item.target_room_id),
     )
     || !nonNegativeNumber(value.drone_accounting.total_battle_records_per_day)
@@ -258,7 +310,7 @@ export function assertValidManualEvaluateResponse(
       if (
         !record(room)
         || typeof room.room_id !== "string"
-        || typeof room.facility !== "string"
+        || !isValidFacilityKind(room.facility)
         || !stringArray(room.members)
         || !finiteNumber(room.base_efficiency)
         || !finiteNumber(room.final_efficiency)
@@ -270,7 +322,7 @@ export function assertValidManualEvaluateResponse(
         || !optionalFiniteNumber(room.daily_output)
         || !optionalFiniteNumber(room.gold_output_multiplier)
         || !optionalFiniteNumber(room.trade_equivalent_efficiency)
-        || !optionalString(room.output_kind)
+        || !isOptionalManualOutputKind(room.output_kind)
         || !optionalString(room.rule_id)
       ) {
         throw new Error("Manual evaluate response room evaluation is invalid.");
@@ -373,7 +425,7 @@ export function assertValidMoodSimulateResponse(
       && Number.isInteger(event.cycle)
       && Number.isInteger(event.shift)
       && Number.isInteger(event.seq)
-      && typeof event.kind === "string"
+      && isValidMoodEventKind(event.kind)
       && typeof event.operator === "string"
       && optionalString(event.reason)
       && optionalString(event.room)

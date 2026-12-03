@@ -155,7 +155,8 @@ export function validateCustomRotation(value: CustomRotation): CustomRotationPro
   return null;
 }
 
-export const MIN_SUBMITTABLE_SHIFT_HOURS = 1e-6;
+export const MIN_ENCODABLE_SHIFT_HOURS = 1e-6;
+export const MIN_SUBMITTABLE_SHIFT_MINUTES = 1;
 export const MAX_SUBMITTABLE_SHIFT_HOURS = 1e6;
 
 function formatShiftHour(hour: number): string {
@@ -165,8 +166,8 @@ function formatShiftHour(hour: number): string {
 }
 
 /**
- * 校验可提交给求解器请求的 `options.rotation`：named profile（不含仅用于输出的 `generic_*`），
- * 或 `{ topology, shift_hours }`（含 `auto`）。
+ * 校验通用可编码的 `options.rotation` 形状（named profile，不含仅用于输出的 `generic_*`，
+ * 或 `{ topology, shift_hours }` 含 `auto`）。不包含 Rust 求解器 1 分钟下界。
  */
 export function isRotationTiming(value: unknown): value is ContractSolveRotationInput {
   if (typeof value === "string") return isSubmittableRotationProfile(value);
@@ -182,10 +183,20 @@ export function isRotationTiming(value: unknown): value is ContractSolveRotation
   return record.shift_hours.every((hour) =>
     typeof hour === "number"
     && Number.isFinite(hour)
-    && hour >= MIN_SUBMITTABLE_SHIFT_HOURS
+    && hour >= MIN_ENCODABLE_SHIFT_HOURS
     && hour <= MAX_SUBMITTABLE_SHIFT_HOURS
     && /^\d+(?:\.\d+)?$/.test(formatShiftHour(hour)),
   );
+}
+
+/**
+ * 校验可提交给 Rust 求解器的 `options.rotation`：除满足通用可编码形状外，
+ * 显式 `shift_hours` 每班换算并四舍五入后必须至少 1 分钟（对齐 `rotation_types.rs:165`）。
+ */
+export function isSubmittableRotationTiming(value: unknown): value is ContractSolveRotationInput {
+  if (!isRotationTiming(value)) return false;
+  if (typeof value === "string") return true;
+  return value.shift_hours.every((hour) => Math.round(hour * 60) >= MIN_SUBMITTABLE_SHIFT_MINUTES);
 }
 
 /** 自定义设置 → `plan.compute` 的 `options.rotation`。 */
@@ -258,10 +269,10 @@ export function decodeRotationKey(key: string): RotationTiming | null {
   return custom ? toRotationTiming(custom) : null;
 }
 
-/** 解码并校验可提交给求解器的换班键（拒绝 `generic_*` 等仅用于历史展示的 profile）。 */
+/** 解码并校验可提交给求解器的换班键（拒绝 `generic_*` 与小于 1 分钟的班次）。 */
 export function decodeSubmittableRotationKey(key: string): ContractSolveRotationInput | null {
   const decoded = decodeRotationKey(key);
-  return decoded && isRotationTiming(decoded) ? decoded : null;
+  return decoded && isSubmittableRotationTiming(decoded) ? decoded : null;
 }
 
 /** 把 `auto_{h1}_{h2}` 解析成自动轮换拓扑与时长；形状非法返回 null。 */

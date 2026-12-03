@@ -3,7 +3,6 @@ import { createHash, randomUUID } from "node:crypto";
 import { and, eq, gt, inArray, isNull, lte, or, sql } from "drizzle-orm";
 
 import { PRIVACY_VERSION, TERMS_VERSION } from "@riic/arknights-domain/legal-policy";
-import { normalizePersistedPlanData } from "@riic/arknights-domain/persistence";
 import type { BaseBlueprint, OperBoxEntry, PublicPlanData, SolverObservation } from "@riic/arknights-domain/types";
 import { isBusinessDatabaseEnabled, isPlanCacheEnabled, PLAN_CACHE_TTL_MS, planCacheHmacKey } from "./business-config";
 import { recordPlanRunInTx, type PlanRunSummaryInput } from "./business-records";
@@ -12,6 +11,7 @@ import { planCache, planCacheReference, planRun, policyConsent } from "./db/sche
 import { stablePlanCacheHmac } from "./plan-cache-key";
 import { normalizeSolverOperbox } from "./plan-solver-input";
 import { waitForPlanCache } from "./plan-cache-wait";
+import { sanitizePublicPlanOutput } from "./public-plan";
 import { planCacheLeaseDurationMs } from "./solver-timeout";
 
 export type PlanCacheKeyInput = {
@@ -163,8 +163,7 @@ export function createPlanCacheKey(input: PlanCacheKeyInput): string | null {
 }
 
 function cachedResult(value: unknown, diagnosticId: string, durationMs: number, rotationKey: string): PublicPlanData | null {
-  const normalized = normalizePersistedPlanData(value, rotationKey);
-  return normalized ? { ...normalized, diagnosticId, durationMs } : null;
+  return sanitizePublicPlanOutput(value, { rotationKey, diagnosticId, durationMs });
 }
 
 async function readCacheState(keyHmac: string, startedAt: number, rotationKey: string): Promise<{ hit: CacheHit | null; leased: boolean }> {
@@ -296,13 +295,17 @@ export async function completePlanCacheInTx(
     return false;
   }
   const rotationKey = lease.rotation || result.rotation?.profile || "";
-  const normalized = normalizePersistedPlanData(result, rotationKey);
-  if (!normalized) {
+  const sanitized = sanitizePublicPlanOutput(result, {
+    rotationKey,
+    diagnosticId: "cache-template",
+    durationMs: 0,
+  });
+  if (!sanitized) {
     await releasePlanCacheLeaseInTx(tx, lease);
     return false;
   }
   const updated = await tx.update(planCache).set({
-    publicResult: { ...normalized, diagnosticId: "cache-template", durationMs: 0, debug: undefined },
+    publicResult: sanitized,
     updatedAt: dbClockNow(),
     expiresAt: dbClockNowPlusMs(PLAN_CACHE_TTL_MS),
     leaseOwner: null,
@@ -451,6 +454,12 @@ export async function recordPlanCacheReferenceBestEffort(input: {
   return (await recordPlanCacheReferenceWithStatusBestEffort(input)) === "stored";
 }
 
+class PlanCacheInvalidatedRollbackError extends Error {
+  constructor() {
+    super("Plan cache invalidated during hit commit transaction.");
+  }
+}
+
 export async function commitPlanCacheHitBestEffort(input: {
   cacheKeyHmac: string;
   expectedCacheVersion?: string;
@@ -460,7 +469,7 @@ export async function commitPlanCacheHitBestEffort(input: {
 }): Promise<"committed" | "cache_invalidated" | "unavailable"> {
   if (!isBusinessDatabaseEnabled()) return "unavailable";
   try {
-    return await getDatabase().transaction(async (tx) => {
+    return await getDatabase().transaction(async (tx): Promise<"committed"> => {
       const lockUserId = input.cacheReferenceUserId ?? input.runRecord.userId ?? null;
       if (lockUserId) {
         await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${lockUserId}))`);
@@ -478,13 +487,13 @@ export async function commitPlanCacheHitBestEffort(input: {
         .for("update")
         .limit(1);
       if (!lockedCache || lockedCache.publicResult === null || !lockedCache.notExpired) {
-        return "cache_invalidated";
+        throw new PlanCacheInvalidatedRollbackError();
       }
       if (
         input.expectedCacheVersion !== undefined
         && computePlanCacheVersion(lockedCache) !== input.expectedCacheVersion
       ) {
-        return "cache_invalidated";
+        throw new PlanCacheInvalidatedRollbackError();
       }
       await recordPlanRunInTx(tx, input.runRecord);
       const refStatus = await recordPlanCacheReferenceWithStatusInTx(tx, {
@@ -497,11 +506,15 @@ export async function commitPlanCacheHitBestEffort(input: {
       if (refStatus === "consent_revoked") {
         await evictPlanCacheKeysInTx(tx, [input.cacheKeyHmac]);
       } else if (refStatus === "cache_missing" || refStatus === "cache_invalidated") {
-        return "cache_invalidated";
+        // 必须在事务内抛出触发回滚，避免已插入的 plan_run 变成孤立成功记录。
+        throw new PlanCacheInvalidatedRollbackError();
       }
       return "committed";
     });
-  } catch {
+  } catch (error) {
+    if (error instanceof PlanCacheInvalidatedRollbackError) {
+      return "cache_invalidated";
+    }
     console.error(JSON.stringify({ level: "error", event: "plan_cache_hit_commit_failed", diagnosticId: input.diagnosticId }));
     return "unavailable";
   }

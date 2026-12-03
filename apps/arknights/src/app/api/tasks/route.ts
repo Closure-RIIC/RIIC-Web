@@ -1,7 +1,7 @@
 import { validateLayoutJson } from "@riic/arknights-domain/layout-validation";
 import { assertOperbox } from "@riic/arknights-domain/operbox";
 import { normalizePersistedPlanData } from "@riic/arknights-domain/persistence";
-import { encodeRotationKey, isRotationTiming } from "@riic/arknights-domain/rotation-settings";
+import { encodeRotationKey, isSubmittableRotationTiming } from "@riic/arknights-domain/rotation-settings";
 import type { RotationTiming } from "@riic/arknights-domain/types";
 import {
   assertFiammettaEnableCompatible,
@@ -28,7 +28,7 @@ import {
 } from "@riic/platform-server/plan-cache";
 import { planAccessMode } from "@/server/plan-access";
 import { publicPlanSha256, resolveSavedPlanCalculationContext } from "@riic/platform-server/plan-result-binding";
-import { safeDisplayName } from "@riic/platform-server/public-plan";
+import { safeDisplayName, sanitizePublicPlanOutput } from "@riic/platform-server/public-plan";
 import { activeSklandAccount, readSklandAccountStore } from "@riic/platform-server/skland/http";
 import { sklandDataOwnerTag } from "@riic/platform-server/skland/session";
 import {
@@ -99,7 +99,7 @@ export async function POST(request: Request) {
 
     let rotation: RotationTiming = "abc_12_6_6";
     if (body.rotation !== undefined) {
-      if (!isRotationTiming(body.rotation)) {
+      if (!isSubmittableRotationTiming(body.rotation)) {
         throw new PublicApiError("AIC-PLAN-3001", {
           fieldErrors: [{
             path: "rotation",
@@ -191,18 +191,21 @@ export async function POST(request: Request) {
           solver: cacheSolver,
         });
         if (cache.kind !== "hit") break;
-        const persistedResult = normalizePersistedPlanData(cache.result, rotationKey);
-        if (!persistedResult) throw new PublicApiError("AIC-SYS-5000");
+        const sanitizedHit = sanitizePublicPlanOutput(cache.result, { rotationKey });
+        const persistedResult = sanitizedHit
+          ? normalizePersistedPlanData(sanitizedHit, rotationKey)
+          : null;
+        if (!sanitizedHit || !persistedResult) throw new PublicApiError("AIC-SYS-5000");
         const savedPlanContext = operboxContentHmac && operboxHmacKeyVersion
           ? resolveSavedPlanCalculationContext(calculationContext, persistedResult)
           : null;
         const hitStatus = await commitPlanCacheHitBestEffort({
           cacheKeyHmac: cache.keyHmac,
           expectedCacheVersion: cache.cacheVersion,
-          diagnosticId: cache.result.diagnosticId,
+          diagnosticId: sanitizedHit.diagnosticId,
           cacheReferenceUserId,
           runRecord: {
-            diagnosticId: cache.result.diagnosticId,
+            diagnosticId: sanitizedHit.diagnosticId,
             userId,
             dataOwnerTag,
             sourceType,
@@ -212,7 +215,7 @@ export async function POST(request: Request) {
             operatorCount: operbox.length,
             rotation: rotationKey,
             fiammettaEnable,
-            durationMs: cache.result.durationMs,
+            durationMs: sanitizedHit.durationMs,
             executionSource: "cache",
             solver: cacheSolver,
             artifact: null,
@@ -231,7 +234,7 @@ export async function POST(request: Request) {
           }
           throw new PublicApiError("AIC-PLAN-3001", { message: "排班缓存暂不可用，请稍后重试。" });
         }
-        return successResponse({ status: "done", result: cache.result }, requestId);
+        return successResponse({ status: "done", result: sanitizedHit }, requestId);
       }
     }
 

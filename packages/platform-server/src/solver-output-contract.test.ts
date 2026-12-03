@@ -508,3 +508,120 @@ test("named timed presets strictly validate per-shift duration_hours against pre
     /incomplete or mismatched rotation/,
   );
 });
+
+test("assertValidManualEvaluateResponse, assertValidMoodSimulateResponse, and assertCompleteSolverOutput fail closed on unknown facility or mood event enum", () => {
+  const validManualBase = {
+    mode: "efficiency",
+    daily: {
+      trade: 1,
+      manufacture: 2,
+      power: 1,
+      production: { lmd: 100, pure_gold: 10, battle_records: 5, originium_shards: 0, orundum: 0 },
+    },
+    shifts: [{
+      index: 0,
+      duration_hours: 12,
+      manufacture_efficiency: 2,
+      power_efficiency: 1,
+      trade_efficiency: 1,
+      weighted_manufacture: 2,
+      weighted_power: 1,
+      weighted_trade: 1,
+    }],
+    rooms_by_shift: [[{
+      room_id: "trade_1",
+      facility: "invalid_facility",
+      members: ["龙舌兰"],
+      base_efficiency: 1,
+      final_efficiency: 1,
+      global_efficiency: 0,
+      gold_equivalent_efficiency: 0,
+      order_multiplier: 1,
+      skill_efficiency: 0,
+      total_efficiency: 1,
+    }]],
+    maa_plan: { title: "manual", plans: [{ name: "B1", rooms: { control: [{ operators: ["阿米娅"] }] } }] },
+    maa_lossy_notes: [],
+    warnings: [],
+    effective_dorm_locks: [],
+    drone_accounting: { per_shift: [], total_battle_records_per_day: 0, total_lmd_per_day: 0, total_pure_gold_per_day: 0 },
+    elapsed_ms: 1,
+  };
+  assert.throws(() => assertValidManualEvaluateResponse(validManualBase), /room evaluation is invalid/);
+
+  assert.throws(
+    () =>
+      assertValidManualEvaluateResponse({
+        ...validManualBase,
+        rooms_by_shift: [[{ ...validManualBase.rooms_by_shift[0]![0]!, facility: "trade_post" }]],
+        drone_accounting: {
+          per_shift: [{
+            shift_index: 0,
+            battle_records_per_day: 0,
+            lmd_per_day: 0,
+            pure_gold_per_day: 0,
+            target_facility: "bad_facility",
+          }],
+          total_battle_records_per_day: 0,
+          total_lmd_per_day: 0,
+          total_pure_gold_per_day: 0,
+        },
+      }),
+    /drone_accounting is invalid/,
+  );
+
+  assert.throws(
+    () =>
+      assertValidMoodSimulateResponse({
+        input_version: "1",
+        total_hours: 24,
+        elapsed_ms: 1,
+        names: ["阿米娅"],
+        breakpoints: [0, 24],
+        cycle_ends: [{ 阿米娅: 24 }],
+        effective_dorm_locks: [],
+        warnings: [],
+        points: [],
+        segments: [],
+        events: [{
+          cycle: 0,
+          shift: 0,
+          seq: 0,
+          time: 12,
+          kind: "unknown_kind",
+          operator: "阿米娅",
+          moods_before: {},
+          moods_after: {},
+          rooms_before: {},
+          rooms_after: {},
+        }],
+        idle_candidates: [],
+      }),
+    /events are invalid/,
+  );
+
+  assert.throws(
+    () =>
+      assertCompleteSolverOutput(
+        makeValidPayload(
+          {
+            profile: "auto",
+            rotation_mode: "auto_rotation",
+            auto_rotation: {
+              mode: "auto_rotation",
+              timing: { shift_hours: [24, 24] },
+              rooms: [{ room_id: "trade_1", facility: "bad_facility" }],
+            },
+            shifts: [
+              { index: 0, duration_hours: 24 },
+              { index: 1, duration_hours: 24 },
+            ],
+          },
+          2,
+          { rotation_mode: "auto_rotation" },
+        ),
+        "auto",
+      ),
+    /incomplete or mismatched rotation/,
+  );
+});
