@@ -3,7 +3,7 @@
  *
  * 互斥与物理边界声明：
  * - 在正常存储与进程调度下，本模块通过原子 `mkdir` + `rename` 目录租约、独立 `owner-<id>.json`、
- *   `.reap` 守卫（`{ reaperId, expiresAt }`）与 `renew`/`.reap` 之间不低于 5 秒
+ *   `.reap` 目录锁守卫（`reaper-<id>.json`，`{ reaperId, expiresAt }`）与 `renew`/`.reap` 之间不低于 5 秒
  *   （默认 `safetyMarginMs = 2500` + `reapGraceMs = 2500`）的安全死区，以及写计数前的单调性校验与
  *   `.poster-count.dirty` 脏标保护，严守 `maxCount` 上限。
  * - 若单进程在系统调用间隙被 OS 冻结超过 `lockStaleMs + reapGraceMs`（默认 `15000 + 2500 = 17500 ms`），
@@ -22,7 +22,7 @@ import {
 
 export const POSTER_MAX_COUNT = 300_000;
 const POSTER_LOCK_DIR = ".poster-write.lock";
-const POSTER_LOCK_REAP_FILE = ".poster-write.lock.reap";
+const POSTER_LOCK_REAP_DIR = ".poster-write.lock.reap";
 const POSTER_COUNT_FILE = ".poster-count";
 const POSTER_COUNT_DIRTY_FILE = ".poster-count.dirty";
 const LOCK_STALE_MS = 15_000;
@@ -99,8 +99,21 @@ type DirectoryLockState =
   | { kind: "not-directory" }
   | { kind: "dir"; entries: LockEntryState[] };
 
+type ReapEntryState =
+  | { kind: "valid"; fileName: string; filePath: string; info: PosterReapInfo }
+  | { kind: "corrupt"; fileName: string; filePath: string };
+
+type DirectoryReapState =
+  | { kind: "missing" }
+  | { kind: "not-directory" }
+  | { kind: "dir"; entries: ReapEntryState[] };
+
 function ownerFileName(owner: string): string {
   return `owner-${owner}.json`;
+}
+
+function reaperFileName(reaperId: string): string {
+  return `reaper-${reaperId}.json`;
 }
 
 async function readLockInfo(lockPath: string): Promise<{ missing: true } | { missing: false; info: PosterLockInfo | null }> {
@@ -184,6 +197,35 @@ async function readDirectoryLockState(lockDir: string): Promise<DirectoryLockSta
   return { kind: "dir", entries };
 }
 
+async function readReapDirectoryState(reapDir: string): Promise<DirectoryReapState> {
+  let dirEntries;
+  try {
+    dirEntries = await readdir(reapDir, { withFileTypes: true });
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code;
+    if (code === "ENOENT") return { kind: "missing" };
+    if (code === "ENOTDIR") return { kind: "not-directory" };
+    throw error;
+  }
+
+  const entries: ReapEntryState[] = [];
+  for (const entry of dirEntries) {
+    if (!entry.isFile() || !entry.name.startsWith("reaper-") || !entry.name.endsWith(".json")) {
+      continue;
+    }
+    const filePath = path.join(reapDir, entry.name);
+    const readResult = await readReapInfo(filePath);
+    if (readResult.missing) continue;
+    if (readResult.info && entry.name === reaperFileName(readResult.info.reaperId)) {
+      entries.push({ kind: "valid", fileName: entry.name, filePath, info: readResult.info });
+    } else {
+      entries.push({ kind: "corrupt", fileName: entry.name, filePath });
+    }
+  }
+
+  return { kind: "dir", entries };
+}
+
 async function tryRemoveFile(targetPath: string): Promise<boolean> {
   try {
     await unlink(targetPath);
@@ -228,34 +270,93 @@ async function isDirectoryLockReapable(
 
 async function tryReapExpiredLock(
   lockDir: string,
-  reapPath: string,
+  reapDir: string,
   lockStaleMs: number,
   reapGraceMs: number,
 ): Promise<boolean> {
   const reaperId = `${process.pid}-${randomUUID()}`;
+  const reapLeaseName = reaperFileName(reaperId);
+  const reapLeasePath = path.join(reapDir, reapLeaseName);
   const reapExpiresAt = Date.now() + lockStaleMs;
+  let reapOccupied = false;
+
   try {
-    await writeFile(reapPath, JSON.stringify({ reaperId, expiresAt: reapExpiresAt }), { flag: "wx", mode: 0o600 });
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException)?.code !== "EEXIST") throw error;
-    const existingReap = await readReapInfo(reapPath);
-    if (existingReap.missing) return false;
-    if (existingReap.info) {
-      if (Date.now() > existingReap.info.expiresAt) {
-        await unlink(reapPath).catch(() => {});
+    await lstat(reapDir);
+    reapOccupied = true;
+  } catch (statError) {
+    if ((statError as NodeJS.ErrnoException)?.code !== "ENOENT") {
+      throw statError;
+    }
+  }
+
+  if (!reapOccupied) {
+    const stageDir = path.join(path.dirname(reapDir), `.poster-reap-stage-${reaperId}`);
+    try {
+      await mkdir(stageDir, { mode: 0o700 });
+      await writeFile(
+        path.join(stageDir, reapLeaseName),
+        JSON.stringify({ reaperId, expiresAt: reapExpiresAt }),
+        { flag: "wx", mode: 0o600 },
+      );
+      await rename(stageDir, reapDir);
+    } catch (error) {
+      await rm(stageDir, { recursive: true, force: true }).catch(() => {});
+      const code = (error as NodeJS.ErrnoException)?.code ?? "";
+      if (!RENAME_BUSY_CODES.has(code)) throw error;
+      reapOccupied = true;
+    }
+  }
+
+  if (reapOccupied) {
+    const reapState = await readReapDirectoryState(reapDir);
+    if (reapState.kind === "missing") return false;
+    if (reapState.kind === "not-directory") {
+      if (await isCorruptOrEmptyLockStale(reapDir, lockStaleMs)) {
+        await tryRemoveFile(reapDir);
       }
       return false;
     }
-    if (await isCorruptOrEmptyLockStale(reapPath, lockStaleMs)) {
-      await unlink(reapPath).catch(() => {});
+    if (reapState.entries.length === 0) {
+      if (await isCorruptOrEmptyLockStale(reapDir, lockStaleMs)) {
+        await tryRemoveEmptyDir(reapDir);
+      }
+      return false;
+    }
+    const now = Date.now();
+    let allReapable = true;
+    for (const entry of reapState.entries) {
+      if (entry.kind === "valid") {
+        if (now <= entry.info.expiresAt) {
+          allReapable = false;
+          break;
+        }
+      } else if (!(await isCorruptOrEmptyLockStale(entry.filePath, lockStaleMs))) {
+        allReapable = false;
+        break;
+      }
+    }
+    if (allReapable) {
+      for (const entry of reapState.entries) {
+        await tryRemoveFile(entry.filePath);
+      }
+      await tryRemoveEmptyDir(reapDir);
     }
     return false;
   }
 
   const ensureOwnReapLease = async (): Promise<boolean> => {
     if (Date.now() > reapExpiresAt) return false;
-    const current = await readReapInfo(reapPath);
-    return !current.missing && current.info?.reaperId === reaperId && Date.now() <= current.info.expiresAt;
+    const current = await readReapInfo(reapLeasePath);
+    if (current.missing || current.info?.reaperId !== reaperId || Date.now() > current.info.expiresAt) {
+      return false;
+    }
+    const dirState = await readReapDirectoryState(reapDir);
+    return (
+      dirState.kind === "dir"
+      && dirState.entries.length === 1
+      && dirState.entries[0]!.kind === "valid"
+      && dirState.entries[0]!.info.reaperId === reaperId
+    );
   };
 
   try {
@@ -291,17 +392,15 @@ async function tryReapExpiredLock(
     if (!(await ensureOwnReapLease())) return false;
     return tryRemoveEmptyDir(lockDir);
   } finally {
-    const current = await readReapInfo(reapPath);
-    if (!current.missing && current.info?.reaperId === reaperId) {
-      await unlink(reapPath).catch(() => {});
-    }
+    await unlink(reapLeasePath).catch(() => {});
+    await rmdir(reapDir).catch(() => {});
   }
 }
 
 async function withDirectoryLock<T>(dir: string, options: LockOptions, fn: (lease: LockLease) => Promise<T>): Promise<T> {
   await mkdir(dir, { recursive: true });
   const lockDir = path.join(dir, POSTER_LOCK_DIR);
-  const reapPath = path.join(dir, POSTER_LOCK_REAP_FILE);
+  const reapDir = path.join(dir, POSTER_LOCK_REAP_DIR);
   const owner = `${process.pid}-${randomUUID()}`;
   const ownerLeaseName = ownerFileName(owner);
   const ownerLeasePath = path.join(lockDir, ownerLeaseName);
@@ -350,7 +449,7 @@ async function withDirectoryLock<T>(dir: string, options: LockOptions, fn: (leas
     if (lockOccupied) {
       const state = await readDirectoryLockState(lockDir);
       if (state.kind !== "missing" && await isDirectoryLockReapable(state, lockDir, lockStaleMs, reapGraceMs)) {
-        if (await tryReapExpiredLock(lockDir, reapPath, lockStaleMs, reapGraceMs)) {
+        if (await tryReapExpiredLock(lockDir, reapDir, lockStaleMs, reapGraceMs)) {
           if (Date.now() >= deadline) {
             throw new Error("Poster storage lock timeout", { cause: acquireError ?? lastAcquireError ?? undefined });
           }

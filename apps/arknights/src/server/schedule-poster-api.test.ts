@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -502,17 +502,21 @@ test("poster store rejects at loop entry when backoff crosses deadline even if t
 
     let nowCalls = 0;
     let fakeNow = 1_000_000;
-    let rmPromise: Promise<void> | null = null;
+    let lockReleasedDuringDelay = false;
     Math.random = () => 0.99;
     Date.now = () => {
       nowCalls += 1;
       if (nowCalls === 1) return 1_000_000; // deadline = 1_000_050
-      if (nowCalls === 2) return 1_000_010; // isDirectoryLockReapable
-      if (nowCalls === 3) {
-        // Passes pre-delay deadline check (< 1_000_050), then releases lock while store sleeps in delay(19).
-        fakeNow = 1_000_100;
-        rmPromise = rm(lockDir, { recursive: true, force: true });
-        return 1_000_010;
+      if (nowCalls === 2) return 1_000_010; // attempt 0 loop entry (< deadline)
+      if (nowCalls === 3) return 1_000_010; // isDirectoryLockReapable
+      if (nowCalls === 4) {
+        // Passes pre-delay deadline check (< 1_000_050), then releases lock and crosses deadline during delay(19).
+        setImmediate(() => {
+          rmSync(lockDir, { recursive: true, force: true });
+          fakeNow = 1_000_050;
+          lockReleasedDuringDelay = true;
+        });
+        return 1_000_049;
       }
       return fakeNow;
     };
@@ -530,7 +534,8 @@ test("poster store rejects at loop entry when backoff crosses deadline even if t
     });
 
     await assert.rejects(() => store.savePosterSnapshot(document), /Poster storage lock timeout/);
-    if (rmPromise) await rmPromise;
+    assert.equal(lockReleasedDuringDelay, true);
+    assert.equal(nowCalls, 6);
     assert.equal(scanCalls, 0);
     assert.equal(await countPosterSnapshots(storage), 0);
     await assert.rejects(() => stat(lockDir), { code: "ENOENT" });
@@ -570,15 +575,18 @@ test("poster lock enforces renew/reap dead zone and expiresAt-only .reap guard",
       JSON.stringify({ owner: "stale", expiresAt: Date.now() - 60_000 }),
       "utf8",
     );
-    const reapPath = path.join(storage, ".poster-write.lock.reap");
+    const reapDir = path.join(storage, ".poster-write.lock.reap");
+    await mkdir(reapDir, { recursive: true });
+    const activeReapLeasePath = path.join(reapDir, "reaper-active-reaper.json");
     const activeReapExpiresAt = Date.now() + 60_000;
     await writeFile(
-      reapPath,
+      activeReapLeasePath,
       JSON.stringify({ reaperId: "active-reaper", expiresAt: activeReapExpiresAt }),
       "utf8",
     );
     const past = new Date(Date.now() - 3_600_000);
-    await utimes(reapPath, past, past);
+    await utimes(activeReapLeasePath, past, past);
+    await utimes(reapDir, past, past);
     const blockedByReapStore = createPosterStore({
       directory: () => storage,
       maxCount: 3,
@@ -587,13 +595,14 @@ test("poster lock enforces renew/reap dead zone and expiresAt-only .reap guard",
     });
     await assert.rejects(() => blockedByReapStore.savePosterSnapshot(document), /Poster storage lock timeout/);
     assert.deepEqual(
-      JSON.parse(await readFile(reapPath, "utf8")),
+      JSON.parse(await readFile(activeReapLeasePath, "utf8")),
       { reaperId: "active-reaper", expiresAt: activeReapExpiresAt },
     );
 
     // 3) Expired .reap guard (past expiresAt even with fresh mtime) IS cleaned up and reaping succeeds.
+    await rm(activeReapLeasePath, { force: true });
     await writeFile(
-      reapPath,
+      path.join(reapDir, "reaper-crashed-reaper.json"),
       JSON.stringify({ reaperId: "crashed-reaper", expiresAt: Date.now() - 50 }),
       "utf8",
     );
@@ -605,7 +614,7 @@ test("poster lock enforces renew/reap dead zone and expiresAt-only .reap guard",
     });
     const code = await takeOverStore.savePosterSnapshot(document);
     assert.match(code, /^[a-f0-9]{12}$/);
-    await assert.rejects(() => stat(reapPath), { code: "ENOENT" });
+    await assert.rejects(() => stat(reapDir), { code: "ENOENT" });
 
     // 4) renew refuses once inside safetyMarginMs and marks lockLost without extending lease.
     const renewGuardStore = createPosterStore({
@@ -674,6 +683,66 @@ test("poster store protects count monotonicity, preserves dirty flag, and never 
     assert.equal(await countPosterSnapshots(storage), 2);
     assert.equal(JSON.parse(await readFile(countPath, "utf8")).count, 2);
     await stat(path.join(storage, ".poster-count.dirty"));
+  } finally {
+    Date.now = origNow;
+    await rm(storage, { recursive: true, force: true });
+  }
+});
+
+test("poster lock expired .reap cleanup never unlinks a concurrent replacement .reap guard", async () => {
+  const storage = await mkdtemp(path.join(os.tmpdir(), "riic-poster-reap-race-"));
+  const document = sampleDocument();
+  const origNow = Date.now;
+  try {
+    const lockDir = path.join(storage, ".poster-write.lock");
+    await mkdir(lockDir, { recursive: true });
+    await writeFile(
+      path.join(lockDir, "owner-stale.json"),
+      JSON.stringify({ owner: "stale", expiresAt: 999_000 }),
+      "utf8",
+    );
+    const reapDir = path.join(storage, ".poster-write.lock.reap");
+    await mkdir(reapDir, { recursive: true });
+    await writeFile(
+      path.join(reapDir, "reaper-expired-reaper.json"),
+      JSON.stringify({ reaperId: "expired-reaper", expiresAt: 1_000_020 }),
+      "utf8",
+    );
+
+    let nowCalls = 0;
+    let fakeNow = 1_000_000;
+    Date.now = () => {
+      nowCalls += 1;
+      if (nowCalls <= 4) return fakeNow;
+      if (nowCalls === 5) {
+        // After reading expired-reaper, simulate another cleaner removing it and a 3rd reaper acquiring reapDir.
+        rmSync(reapDir, { recursive: true, force: true });
+        mkdirSync(reapDir, { recursive: true });
+        writeFileSync(
+          path.join(reapDir, "reaper-new-reaper.json"),
+          JSON.stringify({ reaperId: "new-reaper", expiresAt: 1_060_000 }),
+          "utf8",
+        );
+        fakeNow = 1_000_050;
+        return fakeNow;
+      }
+      return fakeNow;
+    };
+
+    const store = createPosterStore({
+      directory: () => storage,
+      maxCount: 3,
+      lockStaleMs: 120,
+      reapGraceMs: 10,
+      lockTimeoutMs: 30,
+    });
+    await assert.rejects(() => store.savePosterSnapshot(document), /Poster storage lock timeout/);
+    assert.equal(nowCalls, 6);
+    assert.deepEqual(await readdir(reapDir), ["reaper-new-reaper.json"]);
+    assert.deepEqual(
+      JSON.parse(await readFile(path.join(reapDir, "reaper-new-reaper.json"), "utf8")),
+      { reaperId: "new-reaper", expiresAt: 1_060_000 },
+    );
   } finally {
     Date.now = origNow;
     await rm(storage, { recursive: true, force: true });
