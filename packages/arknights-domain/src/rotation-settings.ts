@@ -1,4 +1,5 @@
 import type { AppLocale } from "@riic/contracts/locale";
+import type { ContractRotationPreset, ContractSolveRotationInput } from "@riic/contracts/solver-http";
 import { localize as rotationText } from "./i18n/helpers/RotationLabels.ts";
 import { localize as localize_rotation_settings } from "./i18n/helpers/rotation_settings.ts";
 import type { RotationProfile, RotationTiming, RotationTopology } from "./types";
@@ -45,11 +46,19 @@ export function genericShiftCount(profile: RotationProfile): number | null {
   return null;
 }
 
-const SUPPORTED_ROTATION_PROFILES: RotationProfile[] = [
-  ...ROTATION_OPTIONS.map(({ profile }) => profile),
-  ...GENERIC_ROTATION_PROFILES,
+const SUBMITTABLE_ROTATION_PROFILES: ContractRotationPreset[] = [
+  ...ROTATION_OPTIONS.map(({ profile }) => profile as ContractRotationPreset),
   "auto",
 ];
+
+const SUPPORTED_ROTATION_PROFILES: RotationProfile[] = [
+  ...SUBMITTABLE_ROTATION_PROFILES,
+  ...GENERIC_ROTATION_PROFILES,
+];
+
+export function isSubmittableRotationProfile(value: unknown): value is ContractRotationPreset {
+  return typeof value === "string" && SUBMITTABLE_ROTATION_PROFILES.includes(value as ContractRotationPreset);
+}
 
 export function isRotationProfile(value: unknown): value is RotationProfile {
   return typeof value === "string" && SUPPORTED_ROTATION_PROFILES.includes(value as RotationProfile);
@@ -147,10 +156,11 @@ export function validateCustomRotation(value: CustomRotation): CustomRotationPro
 }
 
 /**
- * 校验请求里的 `options.rotation`：named profile，或 `{ topology, shift_hours }`（含 `auto`）。
+ * 校验可提交给求解器请求的 `options.rotation`：named profile（不含仅用于输出的 `generic_*`），
+ * 或 `{ topology, shift_hours }`（含 `auto`）。
  */
-export function isRotationTiming(value: unknown): value is RotationTiming {
-  if (typeof value === "string") return isRotationProfile(value);
+export function isRotationTiming(value: unknown): value is ContractSolveRotationInput {
+  if (typeof value === "string") return isSubmittableRotationProfile(value);
   if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
   const record = value as { topology?: unknown; shift_hours?: unknown };
   const expected = record.topology === "main_backup" || record.topology === "auto"
@@ -232,6 +242,12 @@ export function decodeRotationKey(key: string): RotationTiming | null {
   return custom ? toRotationTiming(custom) : null;
 }
 
+/** 解码并校验可提交给求解器的换班键（拒绝 `generic_*` 等仅用于历史展示的 profile）。 */
+export function decodeSubmittableRotationKey(key: string): ContractSolveRotationInput | null {
+  const decoded = decodeRotationKey(key);
+  return decoded && isRotationTiming(decoded) ? decoded : null;
+}
+
 /** 把 `auto_{h1}_{h2}` 解析成自动轮换拓扑与时长；形状非法返回 null。 */
 function autoRotationFromKey(key: string): { topology: "auto"; shift_hours: [number, number] } | null {
   if (!key.startsWith(AUTO_ROTATION_PREFIX)) return null;
@@ -248,9 +264,9 @@ export function customRotationFromKey(key: string): CustomRotation | null {
   const parts = key.slice(CUSTOM_ROTATION_PREFIX.length).split("_");
   const topology = KEY_TOPOLOGIES[parts[0] ?? ""];
   if (!topology) return null;
-  const hours = parts.slice(1).map((part) => (/^\d+$/.test(part) ? Number(part) : Number.NaN));
+  const hours = parts.slice(1).map((part) => (/^\d+(?:\.\d+)?$/.test(part) ? Number(part) : Number.NaN));
   if (hours.length !== ROTATION_TOPOLOGY_SHIFTS[topology]) return null;
-  if (!hours.every((hour) => Number.isInteger(hour) && hour > 0)) return null;
+  if (!hours.every((hour) => Number.isFinite(hour) && hour > 0)) return null;
   return { topology, hours };
 }
 

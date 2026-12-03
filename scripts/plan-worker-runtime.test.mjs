@@ -97,6 +97,13 @@ function executionHarness(overrides = {}) {
       solverStartedAt: "2026-09-02T00:00:00.000Z",
       solverFinishedAt: "2026-09-02T00:00:00.025Z",
       artifactEnvelopePath: "private/run-envelope.json",
+      solver: {
+        protocol_version: 1,
+        plan_schema_version: 7,
+        solver_executable_sha256: "c".repeat(64),
+        data_fingerprint: "d".repeat(64),
+        observed_at: "2026-09-02T00:00:00.000Z",
+      },
     }),
     markSolverFinished: async () => { calls.push("solver-finished"); return true; },
     toPublicPlanData: () => result,
@@ -155,12 +162,23 @@ for (const sourceType of ["maa", "skland"]) test(`${sourceType}: a cache hit rec
 });
 
 test("a solver lease is cached and the artifact is promoted/queued only after atomic task publication", async () => {
-  const lease = { kind: "lease", keyHmac: "cache-key", leaseOwner: "lease-owner" };
+  const lease = {
+    kind: "lease",
+    keyHmac: "cache-key",
+    leaseOwner: "lease-owner",
+    expectedSolver: {
+      protocolVersion: 1,
+      planSchemaVersion: 7,
+      solverExecutableSha256: "c".repeat(64),
+      dataFingerprint: "d".repeat(64),
+    },
+  };
   const { calls, dependencies } = executionHarness({
     getCacheSolverIdentity: async () => ({
       protocol_version: 1,
-      plan_schema_version: 3,
+      plan_schema_version: 7,
       solver_executable_sha256: "c".repeat(64),
+      data_fingerprint: "d".repeat(64),
       observed_at: "2026-09-02T00:00:00.000Z",
     }),
     resolveCache: async () => lease,
@@ -181,10 +199,25 @@ test("a solver lease is cached and the artifact is promoted/queued only after at
 });
 
 test("a recovered fallback releases the primary cache lease without publishing into it", async () => {
-  const lease = { kind: "lease", keyHmac: "cache-key", leaseOwner: "lease-owner" };
+  const lease = {
+    kind: "lease",
+    keyHmac: "cache-key",
+    leaseOwner: "lease-owner",
+    expectedSolver: {
+      protocolVersion: 1,
+      planSchemaVersion: 7,
+      solverExecutableSha256: "c".repeat(64),
+      dataFingerprint: "d".repeat(64),
+    },
+  };
   const { calls, dependencies } = executionHarness({
-    getCacheSolverIdentity: async () => ({protocol_version:1,plan_schema_version:3,
-      solver_executable_sha256:"c".repeat(64),observed_at:"2026-09-02T00:00:00.000Z"}),
+    getCacheSolverIdentity: async () => ({
+      protocol_version: 1,
+      plan_schema_version: 7,
+      solver_executable_sha256: "c".repeat(64),
+      data_fingerprint: "d".repeat(64),
+      observed_at: "2026-09-02T00:00:00.000Z",
+    }),
     resolveCache: async () => lease,
   });
   const primaryRun=dependencies.runPlan;
@@ -740,4 +773,185 @@ test("attempt-scoped runId isolates failure/discard cleanup, skips switched solv
   await executePlanTask(claimedTask(), 0, promoteErrDeps);
   assert.equal(enqueueCalls.length, 1);
   assert.ok(logs.some((entry) => entry.event === "plan_artifact_promote_failed"));
+});
+
+test("lease renewal errors log and conservatively abort solver past safety deadline", async () => {
+  const logged = [];
+  let aborted = false;
+  const origConsoleError = console.error;
+  console.error = (...args) => logged.push(args.join(" "));
+  try {
+    const { dependencies } = executionHarness({
+      leaseTtlMs: 90,
+      leaseRenewIntervalMs: 15,
+      leaseRenewSafetyMarginMs: 30,
+      renewLease: async () => {
+        throw new Error("pg connection lost");
+      },
+      runPlan: async (_input, options) =>
+        new Promise((_resolve, reject) => {
+          options.signal?.addEventListener(
+            "abort",
+            () => {
+              aborted = true;
+              reject(new Error("aborted on lease renew failure"));
+            },
+            { once: true },
+          );
+        }),
+    });
+
+    await assert.doesNotReject(() => executePlanTask(claimedTask(), 0, dependencies));
+    assert.equal(aborted, true);
+    assert.ok(logged.some((entry) => entry.includes("plan_task_lease_renew_failed")));
+  } finally {
+    console.error = origConsoleError;
+  }
+});
+
+test("finalizeAttempt errors reconcile PG outcome: committed_done promotes staged, unknown preserves staged", async () => {
+  const promoted = [];
+  const enqueued = [];
+  const discarded = [];
+  const recordedFailures = [];
+
+  const { dependencies: committedDeps } = executionHarness({
+    runPlan: async (_input, options) => ({
+      success: true,
+      runId: options.runId,
+      durationMs: 12,
+      solverDurationMs: 10,
+      runPath: `/tmp/staged/${options.runId}`,
+      solver: {
+        protocol_version: 1,
+        plan_schema_version: 7,
+        solver_executable_sha256: "c".repeat(64),
+        data_fingerprint: "d".repeat(64),
+        observed_at: "2026-09-02T00:00:00.000Z",
+      },
+    }),
+    finalizeAttempt: async () => {
+      throw new Error("connection terminated unexpectedly during COMMIT");
+    },
+    reconcileAttemptOutcome: async () => "committed_done",
+    promoteStagedArtifact: async (input) => {
+      promoted.push(input.diagnosticId);
+    },
+    enqueueArtifact: (result) => {
+      enqueued.push(result.runId);
+    },
+    discardStagedArtifact: async (input) => {
+      discarded.push(input.diagnosticId);
+    },
+    recordRun: async (input) => {
+      if (input.status !== "success") recordedFailures.push(input.diagnosticId);
+    },
+  });
+
+  const duration = await executePlanTask(claimedTask("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"), 0, committedDeps);
+  assert.equal(duration, 10);
+  assert.equal(promoted.length, 1);
+  assert.equal(enqueued.length, 1);
+  assert.equal(discarded.length, 0);
+  assert.equal(recordedFailures.length, 0);
+
+  const unknownPromoted = [];
+  const unknownDiscarded = [];
+  const unknownFailures = [];
+  const { dependencies: unknownDeps } = executionHarness({
+    runPlan: async (_input, options) => ({
+      success: true,
+      runId: options.runId,
+      durationMs: 12,
+      solverDurationMs: 10,
+      runPath: `/tmp/staged/${options.runId}`,
+      solver: {
+        protocol_version: 1,
+        plan_schema_version: 7,
+        solver_executable_sha256: "c".repeat(64),
+        data_fingerprint: "d".repeat(64),
+        observed_at: "2026-09-02T00:00:00.000Z",
+      },
+    }),
+    finalizeAttempt: async () => {
+      throw new Error("socket closed");
+    },
+    reconcileAttemptOutcome: async () => "unknown",
+    promoteStagedArtifact: async (input) => {
+      unknownPromoted.push(input.diagnosticId);
+    },
+    discardStagedArtifact: async (input) => {
+      unknownDiscarded.push(input.diagnosticId);
+    },
+    recordRun: async (input) => {
+      if (input.status !== "success") unknownFailures.push(input.diagnosticId);
+    },
+  });
+
+  assert.equal(await executePlanTask(claimedTask("cccccccc-cccc-4ccc-8ccc-cccccccccccc"), 0, unknownDeps), null);
+  assert.equal(unknownPromoted.length, 0);
+  assert.equal(unknownDiscarded.length, 0);
+  assert.equal(unknownFailures.length, 0);
+});
+
+test("stale cache hit detected at finalizeAttempt falls through to fresh resolve/solve", async () => {
+  let resolveCount = 0;
+  let runPlanCalled = 0;
+  const { calls, dependencies } = executionHarness({
+    getCacheSolverIdentity: async () => ({
+      protocol_version: 1,
+      plan_schema_version: 7,
+      solver_executable_sha256: "c".repeat(64),
+      data_fingerprint: "d".repeat(64),
+      observed_at: "2026-09-02T00:00:00.000Z",
+    }),
+    resolveCache: async () => {
+      resolveCount += 1;
+      if (resolveCount === 1) {
+        return {
+          kind: "hit",
+          keyHmac: "stale-hit",
+          result: { maa: { plans: [] }, stats: {} },
+          solver: {
+            protocol_version: 1,
+            plan_schema_version: 7,
+            solver_executable_sha256: "c".repeat(64),
+            data_fingerprint: "d".repeat(64),
+            observed_at: "2026-09-02T00:00:00.000Z",
+          },
+          cacheReferenceUserId: "user-1",
+        };
+      }
+      return { kind: "bypass" };
+    },
+    finalizeAttempt: async (input) => {
+      if (input.cacheAction?.kind === "hit") {
+        return { committed: false, runStored: false, referenceStored: false, cacheInvalidated: true };
+      }
+      return { committed: true, runStored: true, referenceStored: false };
+    },
+    runPlan: async (_input, options) => {
+      runPlanCalled += 1;
+      return {
+        success: true,
+        runId: options.runId,
+        durationMs: 18,
+        solverDurationMs: 14,
+        runPath: `/tmp/staged/${options.runId}`,
+        solver: {
+          protocol_version: 1,
+          plan_schema_version: 7,
+          solver_executable_sha256: "c".repeat(64),
+          data_fingerprint: "d".repeat(64),
+          observed_at: "2026-09-02T00:00:00.000Z",
+        },
+      };
+    },
+  });
+
+  const duration = await executePlanTask(claimedTask("dddddddd-dddd-4ddd-8ddd-dddddddddddd"), 0, dependencies);
+  assert.equal(duration, 14);
+  assert.equal(resolveCount, 2);
+  assert.equal(runPlanCalled, 1);
+  assert.ok(calls.includes("solver-finished"));
 });

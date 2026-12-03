@@ -113,6 +113,36 @@ function planRunValues(input: PlanRunSummaryInput, allowSavedPlanBinding = true)
   };
 }
 
+export async function recordPlanRunInTx(
+  tx: Parameters<Parameters<ReturnType<typeof getDatabase>["transaction"]>[0]>[0],
+  input: PlanRunSummaryInput,
+): Promise<boolean> {
+  if (!hasSavedPlanBinding(input) || !input.userId) {
+    const inserted = await tx
+      .insert(planRun)
+      .values(planRunValues(input))
+      .onConflictDoNothing({ target: planRun.diagnosticId })
+      .returning({ diagnosticId: planRun.diagnosticId });
+    return inserted.length > 0;
+  }
+  const userId = input.userId;
+  await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${userId}))`);
+  const [consent] = await tx.select({ revokedAt: policyConsent.revokedAt })
+    .from(policyConsent)
+    .where(and(
+      eq(policyConsent.userId, userId),
+      eq(policyConsent.termsVersion, TERMS_VERSION),
+      eq(policyConsent.privacyVersion, PRIVACY_VERSION),
+    ))
+    .limit(1);
+  const inserted = await tx
+    .insert(planRun)
+    .values(planRunValues(input, Boolean(consent && !consent.revokedAt)))
+    .onConflictDoNothing({ target: planRun.diagnosticId })
+    .returning({ diagnosticId: planRun.diagnosticId });
+  return inserted.length > 0;
+}
+
 export async function recordPlanRunStrict(input: PlanRunSummaryInput): Promise<boolean> {
   const database = getDatabase();
   if (!hasSavedPlanBinding(input) || !input.userId) {
@@ -123,27 +153,7 @@ export async function recordPlanRunStrict(input: PlanRunSummaryInput): Promise<b
       .returning({ diagnosticId: planRun.diagnosticId });
     return inserted.length > 0;
   }
-  const userId = input.userId;
-
-  return database.transaction(async (tx) => {
-    // Consent revocation takes this same account lock. A solve that finishes after
-    // revocation may retain its minimal run summary, but cannot recreate cloud data.
-    await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${userId}))`);
-    const [consent] = await tx.select({ revokedAt: policyConsent.revokedAt })
-      .from(policyConsent)
-      .where(and(
-        eq(policyConsent.userId, userId),
-        eq(policyConsent.termsVersion, TERMS_VERSION),
-        eq(policyConsent.privacyVersion, PRIVACY_VERSION),
-      ))
-      .limit(1);
-    const inserted = await tx
-      .insert(planRun)
-      .values(planRunValues(input, Boolean(consent && !consent.revokedAt)))
-      .onConflictDoNothing({ target: planRun.diagnosticId })
-      .returning({ diagnosticId: planRun.diagnosticId });
-    return inserted.length > 0;
-  });
+  return database.transaction((tx) => recordPlanRunInTx(tx, input));
 }
 
 export async function recordPlanRunBestEffort(input: PlanRunSummaryInput): Promise<boolean> {
@@ -182,7 +192,7 @@ export async function updatePlanRunArtifactBestEffort(input: {
   status: "complete" | "failed";
   artifact?: PrivateArtifactDescriptor | null;
   finalizedAt?: Date;
-}): Promise<"updated" | "missing" | "unavailable"> {
+}): Promise<"updated" | "already_complete" | "missing" | "unavailable"> {
   if (!isBusinessDatabaseEnabled()) return "updated";
   try {
     const updated = await getDatabase().update(planRun).set({
@@ -191,12 +201,69 @@ export async function updatePlanRunArtifactBestEffort(input: {
       artifactSha256: input.artifact?.sha256 ?? null,
       artifactStatus: input.status,
       artifactFinalizedAt: input.status === "complete" ? input.finalizedAt ?? new Date() : null,
-    }).where(eq(planRun.diagnosticId, input.diagnosticId))
+    }).where(and(
+      eq(planRun.diagnosticId, input.diagnosticId),
+      sql`${planRun.artifactStatus} IS DISTINCT FROM 'complete'`,
+    ))
       .returning({ diagnosticId: planRun.diagnosticId });
-    return updated.length === 1 ? "updated" : "missing";
+    if (updated.length === 1) return "updated";
+    const [existing] = await getDatabase()
+      .select({ artifactStatus: planRun.artifactStatus })
+      .from(planRun)
+      .where(eq(planRun.diagnosticId, input.diagnosticId))
+      .limit(1);
+    if (!existing) return "missing";
+    return existing.artifactStatus === "complete" ? "already_complete" : "missing";
   } catch {
     console.error(JSON.stringify({ level: "error", event: "plan_run_artifact_update_failed", diagnosticId: input.diagnosticId }));
     return "unavailable";
+  }
+}
+
+export type PlanTaskAttemptCleanupSafety = "safe_to_prune" | "active_or_committed" | "unknown";
+
+export async function inspectPlanTaskAttemptForStagedCleanup(input: {
+  taskId?: string | null;
+  attempt?: number | null;
+}): Promise<PlanTaskAttemptCleanupSafety> {
+  if (!isBusinessDatabaseEnabled()) return "unknown";
+  if (
+    typeof input.taskId !== "string"
+    || !input.taskId.trim()
+    || typeof input.attempt !== "number"
+    || !Number.isInteger(input.attempt)
+  ) {
+    return "unknown";
+  }
+  try {
+    const [row] = await getDatabase()
+      .select({
+        status: planTask.status,
+        attempts: planTask.attempts,
+        leaseActive: sql<boolean>`(${planTask.leaseExpiresAt} is not null and ${planTask.leaseExpiresAt} > clock_timestamp())`,
+      })
+      .from(planTask)
+      .where(eq(planTask.id, input.taskId))
+      .limit(1);
+    if (!row) return "safe_to_prune";
+    if (row.attempts > input.attempt) return "safe_to_prune";
+    if (row.attempts === input.attempt) {
+      if (row.status === "done") return "active_or_committed";
+      if (row.status === "running" && row.leaseActive) return "active_or_committed";
+      if (
+        row.status === "running"
+        || row.status === "failed"
+        || row.status === "cancelled"
+        || row.status === "pending"
+        || row.status === "buffered"
+      ) {
+        return "safe_to_prune";
+      }
+      return "active_or_committed";
+    }
+    return "active_or_committed";
+  } catch {
+    return "unknown";
   }
 }
 
@@ -563,11 +630,13 @@ export async function deleteExpiredBusinessRecords(explicitCutoff?: Date): Promi
     : sql`clock_timestamp() - (${Math.trunc(BUSINESS_DATA_TTL_MS)}::bigint * interval '1 millisecond')`;
   await getDatabase().transaction(async (tx) => {
     await tx.delete(feedback).where(lt(feedback.expiresAt, cutoff));
-    await tx.delete(planRun).where(lt(planRun.expiresAt, cutoff));
+    // Match workspace.ts revocation lock order (plan_cache -> plan_cache_reference -> plan_run)
+    // to prevent FK cascade lock-order deadlocks on concurrent expiry cleanup & revocation.
     await tx.delete(planCache).where(and(
       lt(planCache.expiresAt, cutoff),
       or(isNull(planCache.leaseExpiresAt), lte(planCache.leaseExpiresAt, cutoff)),
     ));
+    await tx.delete(planRun).where(lt(planRun.expiresAt, cutoff));
     await tx.delete(workspaceRevision).where(lt(workspaceRevision.expiresAt, cutoff));
     await tx.delete(userWorkspace).where(lt(userWorkspace.syncedAt, workspaceCutoff));
     await tx.delete(savedPlan).where(and(

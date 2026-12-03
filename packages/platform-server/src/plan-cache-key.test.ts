@@ -81,3 +81,35 @@ test("solver-effective input removes unowned, duplicate, and unsupported Amiya v
   ] as OperBoxEntry[];
   assert.deepEqual(normalizeSolverOperbox(entries), operbox);
 });
+
+test("solver operbox projection strips skills/mainSkillLevel and keeps cache key unchanged", () => {
+  const withTrainingFields = [
+    {
+      ...operbox[0],
+      mainSkillLevel: 7,
+      skills: [{ index: 0, specializeLevel: 3 }, { index: 1, specializeLevel: 2 }],
+    },
+  ] as unknown as OperBoxEntry[];
+  const modifiedTrainingFields = [
+    {
+      ...operbox[0],
+      mainSkillLevel: 4,
+      skills: [{ index: 0, specializeLevel: 0 }],
+    },
+  ] as unknown as OperBoxEntry[];
+
+  const normalized = normalizeSolverOperbox(withTrainingFields);
+  assert.deepEqual(normalized, operbox);
+  assert.deepEqual(Object.keys(normalized[0]!).sort(), ["elite", "id", "level", "name", "own", "potential", "rarity"]);
+  assert.equal("skills" in (normalized[0] as unknown as Record<string, unknown>), false);
+  assert.equal("mainSkillLevel" in (normalized[0] as unknown as Record<string, unknown>), false);
+
+  assert.equal(
+    stablePlanCacheHmac(key, { ...base, operbox: normalizeSolverOperbox(withTrainingFields) }),
+    stablePlanCacheHmac(key, { ...base, operbox: normalizeSolverOperbox(modifiedTrainingFields) }),
+  );
+  assert.equal(
+    stablePlanCacheHmac(key, { ...base, operbox: normalizeSolverOperbox(withTrainingFields) }),
+    stablePlanCacheHmac(key, base),
+  );
+});

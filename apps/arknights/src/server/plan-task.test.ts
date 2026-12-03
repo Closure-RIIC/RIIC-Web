@@ -66,6 +66,7 @@ const {
   markPlanTaskSolverFinished,
   completePlanTask,
   finalizePlanTaskAttempt,
+  reconcilePlanTaskAttemptOutcome,
   cancelPlanTask,
   recoverStaleRunningTasks,
   cleanupExpiredPlanTasks,
@@ -75,7 +76,7 @@ const {
 } = planTaskModule;
 
 const { getDatabasePool } = await import("@riic/platform-server/db");
-const { releasePlanCacheLease, resolvePlanCache } = await import("@riic/platform-server/plan-cache");
+const { completePlanCache, releasePlanCacheLease, resolvePlanCache } = await import("@riic/platform-server/plan-cache");
 const { executePlanTask, waitForPlanExecutionUpdates } = await import("../../../../scripts/plan-worker-runtime.mts");
 const {
   promoteStagedPlanArtifact,
@@ -843,11 +844,13 @@ test(
       assert.equal(claimed?.id, created.id);
 
       await pool.query(
-        `UPDATE app.plan_task SET lease_expires_at = clock_timestamp() + interval '250 milliseconds' WHERE id = $1`,
+        `UPDATE app.plan_task SET lease_expires_at = clock_timestamp() + interval '400 milliseconds' WHERE id = $1`,
         [created.id],
       );
 
-      // Hold row lock across the exact expiry instant while renew + finalize start inside tx when now() < lease_expires_at.
+      // Hold row lock across the exact expiry instant while renew + finalize block on PG Lock.
+      const lockPidRow = await lockClient.query<{ pid: number }>(`SELECT pg_backend_pid() AS pid`);
+      const lockPid = lockPidRow.rows[0].pid;
       await lockClient.query("BEGIN");
       await lockClient.query(`SELECT id FROM app.plan_task WHERE id = $1 FOR UPDATE`, [created.id]);
 
@@ -859,7 +862,33 @@ test(
         outcome: { status: "done", result: makePublicPlanResult(diagnosticId, "clock-barrier") },
       });
 
-      await delay(400);
+      // Confirm both concurrent operations are actively blocked in PG Lock wait before the lease expires.
+      let lockWaiters = 0;
+      for (let i = 0; i < 40; i += 1) {
+        const waiters = await pool.query<{ cnt: string }>(
+          `SELECT count(*)::text AS cnt
+           FROM pg_stat_activity
+           WHERE datname = current_database()
+             AND pid <> $1
+             AND wait_event_type = 'Lock'
+             AND state = 'active'`,
+          [lockPid],
+        );
+        lockWaiters = Number(waiters.rows[0]?.cnt ?? 0);
+        if (lockWaiters >= 2) break;
+        await delay(10);
+      }
+      assert.ok(lockWaiters >= 2, `expected at least 2 PG Lock waiters, got ${lockWaiters}`);
+
+      // Wait until PG clock_timestamp() passes lease_expires_at before releasing lockClient.
+      while (true) {
+        const expired = await pool.query<{ past: boolean }>(
+          `SELECT clock_timestamp() > lease_expires_at AS past FROM app.plan_task WHERE id = $1`,
+          [created.id],
+        );
+        if (expired.rows[0]?.past) break;
+        await delay(20);
+      }
       await lockClient.query("ROLLBACK");
 
       const [renewResult, finalizeResult] = await Promise.all([renewPromise, finalizePromise]);
@@ -1029,6 +1058,10 @@ test(
     try {
       await listenerClient.query("LISTEN plan_task_available");
       const created = await createPlanTask(makeCreateTaskInput(userId, "198.51.100.71", sourceName));
+      // Drain creation notification before asserting terminal notification.
+      await delay(50);
+      notifyPayloads.length = 0;
+
       const workerId = `worker-evict-${randomUUID()}`;
       const claimed = await claimNextPlanTask(workerId);
       assert.ok(claimed);
@@ -1045,53 +1078,65 @@ test(
       });
       assert.equal(lease.kind, "lease");
 
-      // Concurrently delete plan_cache row before finalizePlanTaskAttempt runs!
-      await pool.query(`DELETE FROM app.plan_cache WHERE key_hmac = $1`, [lease.keyHmac]);
+      // Overlap an uncommitted DELETE on app.plan_cache (different lock session) with finalizePlanTaskAttempt.
+      const evictClient = await pool.connect();
+      let commit;
+      try {
+        await evictClient.query("BEGIN");
+        await evictClient.query(`DELETE FROM app.plan_cache WHERE key_hmac = $1`, [lease.keyHmac]);
 
-      const result = makePublicPlanResult(diagnosticId, "fk-safe");
-      const commit = await finalizePlanTaskAttempt({
-        taskId: created.id,
-        leaseOwner: workerId,
-        attempts: 1,
-        outcome: { status: "done", result },
-        runRecord: {
-          diagnosticId,
-          userId,
-          dataOwnerTag: null,
-          sourceType: "maa",
-          status: "success",
-          layoutTemplate: "243",
-          roomCount: 1,
-          operatorCount: 1,
-          rotation: "abc_12_6_6",
-          fiammettaEnable: false,
-          durationMs: 25,
-          executionSource: "solver",
-          solverDurationMs: 20,
-          workerDurationMs: 25,
-          errorCode: null,
-          solver: dummySolver,
-          artifact: null,
-          artifactStatus: "none",
-          calculationContext: {
-            presetLabel: "243",
-            layout: sampleLayout,
-            rotationProfile: "abc_12_6_6",
-            fiammettaEnabled: false,
+        const result = makePublicPlanResult(diagnosticId, "fk-safe");
+        const commitPromise = finalizePlanTaskAttempt({
+          taskId: created.id,
+          leaseOwner: workerId,
+          attempts: 1,
+          outcome: { status: "done", result },
+          runRecord: {
+            diagnosticId,
+            userId,
+            dataOwnerTag: null,
+            sourceType: "maa",
+            status: "success",
+            layoutTemplate: "243",
+            roomCount: 1,
+            operatorCount: 1,
+            rotation: "abc_12_6_6",
+            fiammettaEnable: false,
+            durationMs: 25,
+            executionSource: "solver",
+            solverDurationMs: 20,
+            workerDurationMs: 25,
+            errorCode: null,
+            solver: dummySolver,
+            artifact: null,
+            artifactStatus: "none",
+            calculationContext: {
+              presetLabel: "243",
+              layout: sampleLayout,
+              rotationProfile: "abc_12_6_6",
+              fiammettaEnabled: false,
+            },
+            publicResultSha256: "d".repeat(64),
+            operboxContentHmac: "e".repeat(64),
+            operboxHmacKeyVersion: "v1",
           },
-          publicResultSha256: "d".repeat(64),
-          operboxContentHmac: "e".repeat(64),
-          operboxHmacKeyVersion: "v1",
-        },
-        cacheAction: {
-          kind: "lease",
-          lease,
-          diagnosticId,
-          cacheReferenceUserId: userId,
-          result,
-          fallbackUsed: false,
-        },
-      });
+          cacheAction: {
+            kind: "lease",
+            lease,
+            diagnosticId,
+            cacheReferenceUserId: userId,
+            result,
+            fallbackUsed: false,
+          },
+        });
+
+        await delay(40);
+        await evictClient.query("COMMIT");
+        commit = await commitPromise;
+      } finally {
+        await evictClient.query("ROLLBACK").catch(() => undefined);
+        evictClient.release();
+      }
       assert.deepEqual(commit, { committed: true, runStored: true, referenceStored: false });
 
       const taskRow = await pool.query<{ status: string }>(`SELECT status FROM app.plan_task WHERE id = $1`, [created.id]);
@@ -1099,7 +1144,7 @@ test(
       assert.equal(taskRow.rows[0]?.status, "done");
       assert.equal(runRow.rows[0]?.status, "success");
       await delay(50);
-      assert.ok(notifyPayloads.includes(created.id));
+      assert.ok(notifyPayloads.includes(created.id), "expected terminal pg_notify payload after creation notify was drained");
     } finally {
       await listenerClient.query("UNLISTEN plan_task_available").catch(() => undefined);
       listenerClient.release();
@@ -1171,6 +1216,154 @@ test(
         await rm(dir, { recursive: true, force: true }).catch(() => undefined);
       }
       await cleanupTestArtifacts({ diagnosticIds: [winner1, winner2, freshOrphan, staleOrphan] });
+    }
+  },
+);
+
+test(
+  "PG behavior: staged recovery preserves aged running (taskId,attempt), detects stale hit invalidation, and reconciles commit outcome",
+  { skip: !pgDatabaseUrl ? "AUTH_INTEGRATION_DATABASE_URL not set" : false },
+  async () => {
+    const pool = getDatabasePool();
+    const [userId, failedUserId] = await seedTestUsers(2, "staged-guard-reconcile");
+    const sourceName = `staged-guard-${randomUUID()}`;
+    const runningRunId = randomUUID();
+    const failedRunId = randomUUID();
+    const hitRunId = randomUUID();
+    const runsRoot = process.env.BETA_CLI_RUN_DIR!;
+    const runningDir = path.join(runsRoot, `2026-12-03T00-00-00-000Z_${runningRunId}`);
+    const failedDir = path.join(runsRoot, `2026-12-03T00-00-00-000Z_${failedRunId}`);
+    const cacheKeys: string[] = [];
+
+    try {
+      const runningTask = await createPlanTask(makeCreateTaskInput(userId, "198.51.100.81", `${sourceName}-running`));
+      const workerId = `worker-guard-${randomUUID()}`;
+      const claimedRunning = await claimNextPlanTask(workerId);
+      assert.equal(claimedRunning?.id, runningTask.id);
+
+      const failedTask = await createPlanTask(makeCreateTaskInput(failedUserId, "198.51.100.82", `${sourceName}-failed`));
+      const claimedFailed = await claimNextPlanTask(workerId);
+      assert.equal(claimedFailed?.id, failedTask.id);
+      assert.equal(await reconcilePlanTaskAttemptOutcome({ taskId: failedTask.id, attempt: 1, diagnosticId: failedRunId }), "not_committed");
+      const failedDone = await finalizePlanTaskAttempt({
+        taskId: failedTask.id,
+        leaseOwner: workerId,
+        attempts: 1,
+        outcome: { status: "failed", error: "boom" },
+      });
+      assert.equal(failedDone.committed, true);
+
+      // Create aged (> 1h) staged envelopes tied to (taskId, attempt).
+      const oneHourAgo = new Date(Date.now() - 3_600_000);
+      for (const entry of [
+        { dir: runningDir, id: runningRunId, taskId: runningTask.id, attempt: 1 },
+        { dir: failedDir, id: failedRunId, taskId: failedTask.id, attempt: 1 },
+      ]) {
+        await mkdir(entry.dir, { recursive: true });
+        const stagedPath = path.join(entry.dir, "run-envelope.staged.json");
+        await writeFile(stagedPath, JSON.stringify({
+          version: "plan-run-envelope-v1",
+          diagnosticId: entry.id,
+          taskId: entry.taskId,
+          attempt: entry.attempt,
+          dataOwnerTag: null,
+          result: { success: true, runId: entry.id, startedAt: new Date().toISOString(), durationMs: 10, solverDurationMs: 8 },
+        }));
+        await utimes(stagedPath, oneHourAgo, oneHourAgo);
+      }
+
+      await resumePendingPlanArtifactFinalizations();
+      assert.equal(await waitForPlanArtifactFinalizers(5_000), true);
+
+      // Active running (taskId, attempt) must NOT be deleted despite mtime > 1h; failed (taskId, attempt) IS pruned.
+      await assert.doesNotReject(() => stat(runningDir));
+      await assert.rejects(() => stat(failedDir));
+
+      // Cache hit whose parent row disappears before commit returns cacheInvalidated: true without committing done.
+      const lease = await resolvePlanCache({
+        layout: sampleLayout,
+        operbox: sampleOperbox,
+        sourceType: "maa",
+        sourceName,
+        rotation: "abc_12_6_6",
+        fiammettaEnable: false,
+        supportCombinationsEnable: false,
+        solver: dummySolver,
+      });
+      assert.equal(lease.kind, "lease");
+      cacheKeys.push(lease.keyHmac);
+      const cachedResult = makePublicPlanResult(hitRunId, "hit-evict");
+      await completePlanCache(lease, cachedResult, dummySolver);
+      await pool.query(`DELETE FROM app.plan_cache WHERE key_hmac = $1`, [lease.keyHmac]);
+
+      const staleHitCommit = await finalizePlanTaskAttempt({
+        taskId: runningTask.id,
+        leaseOwner: workerId,
+        attempts: 1,
+        outcome: { status: "done", result: cachedResult },
+        cacheAction: {
+          kind: "hit",
+          cacheKeyHmac: lease.keyHmac,
+          diagnosticId: hitRunId,
+          cacheReferenceUserId: userId,
+        },
+      });
+      assert.equal(staleHitCommit.committed, false);
+      assert.equal(staleHitCommit.cacheInvalidated, true);
+
+      // Reconcile distinguishes uncommitted vs committed_done.
+      assert.equal(
+        await reconcilePlanTaskAttemptOutcome({ taskId: runningTask.id, attempt: 1, diagnosticId: runningRunId }),
+        "not_committed",
+      );
+      const finalCommit = await finalizePlanTaskAttempt({
+        taskId: runningTask.id,
+        leaseOwner: workerId,
+        attempts: 1,
+        outcome: { status: "done", result: makePublicPlanResult(runningRunId, "reconciled") },
+        runRecord: {
+          diagnosticId: runningRunId,
+          userId,
+          dataOwnerTag: null,
+          sourceType: "maa",
+          status: "success",
+          layoutTemplate: "243",
+          roomCount: 1,
+          operatorCount: 1,
+          rotation: "abc_12_6_6",
+          fiammettaEnable: false,
+          durationMs: 15,
+          executionSource: "solver",
+          solverDurationMs: 12,
+          workerDurationMs: 15,
+          errorCode: null,
+          solver: dummySolver,
+          artifact: null,
+          artifactStatus: "none",
+          calculationContext: {
+            presetLabel: "243",
+            layout: sampleLayout,
+            rotationProfile: "abc_12_6_6",
+            fiammettaEnabled: false,
+          },
+          publicResultSha256: "f".repeat(64),
+          operboxContentHmac: "e".repeat(64),
+          operboxHmacKeyVersion: "v1",
+        },
+      });
+      assert.equal(finalCommit.committed, true);
+      assert.equal(
+        await reconcilePlanTaskAttemptOutcome({ taskId: runningTask.id, attempt: 1, diagnosticId: runningRunId }),
+        "committed_done",
+      );
+    } finally {
+      await rm(runningDir, { recursive: true, force: true }).catch(() => undefined);
+      await rm(failedDir, { recursive: true, force: true }).catch(() => undefined);
+      await cleanupTestArtifacts({
+        userIds: [userId, failedUserId],
+        diagnosticIds: [runningRunId, failedRunId, hitRunId],
+        cacheKeys,
+      });
     }
   },
 );

@@ -1,5 +1,5 @@
-import type { ManualEvaluateResponse, MoodSimulateResponse } from "@riic/contracts/solver-http";
-import { ROTATION_TOPOLOGY_SHIFTS, rotationShiftCount } from "@riic/arknights-domain/rotation-settings";
+import type { ManualEvaluateMode, ManualEvaluateResponse, MoodSimulateResponse } from "@riic/contracts/solver-http";
+import { ROTATION_TOPOLOGY_SHIFTS, rotationDurations, rotationShiftCount } from "@riic/arknights-domain/rotation-settings";
 import type { RotationProfile, RotationTiming } from "@riic/arknights-domain/types";
 
 const record=(value: unknown): value is Record<string,unknown> => value!==null && typeof value==="object" && !Array.isArray(value);
@@ -7,6 +7,30 @@ const finiteNumber=(value: unknown): value is number => typeof value==="number" 
 const nonNegativeNumber=(value: unknown): value is number => finiteNumber(value) && value>=0;
 const positiveNumber=(value: unknown): value is number => finiteNumber(value) && value>0;
 const stringArray=(value: unknown): value is string[] => Array.isArray(value) && value.every(item=>typeof item==="string");
+const optionalString=(value: unknown): boolean => value === undefined || value === null || typeof value === "string";
+const optionalFiniteNumber=(value: unknown): boolean => value === undefined || value === null || finiteNumber(value);
+const isValidMoodRateLedger = (value: unknown): boolean => {
+  if (!record(value)) return false;
+  if (!finiteNumber(value.consume) || !finiteNumber(value.recover) || !finiteNumber(value.net)) return false;
+  if (!Array.isArray(value.items)) return false;
+  return value.items.every((item) =>
+    record(item)
+    && typeof item.applied === "boolean"
+    && finiteNumber(item.delta)
+    && typeof item.label === "string"
+    && typeof item.rule_id === "string"
+    && typeof item.scope === "string"
+    && (item.side === "consume" || item.side === "recover")
+    && optionalString(item.owner)
+    && optionalString(item.skill),
+  );
+};
+const isValidMoodRatesRecord = (value: unknown): boolean =>
+  record(value) && Object.values(value).every(isValidMoodRateLedger);
+const isValidStringArrayRecord = (value: unknown): boolean =>
+  record(value) && Object.values(value).every(stringArray);
+const isValidNumberRecord = (value: unknown): boolean =>
+  record(value) && Object.values(value).every(finiteNumber);
 
 function isAutoRequested(requested: RotationTiming): boolean {
   return requested === "auto" || (typeof requested === "object" && requested.topology === "auto");
@@ -53,10 +77,11 @@ export function assertCompleteSolverOutput(payload: {
     ? (custom.topology === "auto" ? custom.shift_hours.length : ROTATION_TOPOLOGY_SHIFTS[custom.topology])
     : rotationShiftCount(requested as RotationProfile);
   const expectedProfile = custom || autoRequested ? null : (requested as RotationProfile);
+  const namedDurations = custom ? null : rotationDurations(requested as RotationProfile);
   const expectedShiftHours = custom
     ? custom.shift_hours
-    : requested === "auto"
-      ? [24, 24]
+    : namedDurations && namedDurations.length > 0
+      ? namedDurations
       : null;
   const {maa,rotation}=payload;
   if (payload.profile.schema_version!==4 || !Array.isArray(payload.profile.domains) || payload.profile.domains.length===0
@@ -153,12 +178,18 @@ function isValidMaaPlanContainer(value: unknown): boolean {
   return true;
 }
 
-export function assertValidManualEvaluateResponse(value: unknown): asserts value is ManualEvaluateResponse {
+export function assertValidManualEvaluateResponse(
+  value: unknown,
+  expectedMode?: ManualEvaluateMode,
+): asserts value is ManualEvaluateResponse {
   if (!record(value)) {
     throw new Error("Manual evaluate response must be an object.");
   }
   if (value.mode !== "schedule" && value.mode !== "efficiency") {
     throw new Error("Manual evaluate response mode is invalid.");
+  }
+  if (expectedMode !== undefined && value.mode !== expectedMode) {
+    throw new Error(`Manual evaluate response mode ${value.mode} does not match requested mode ${expectedMode}.`);
   }
   if (!nonNegativeNumber(value.elapsed_ms) || !isValidDailyTotals(value.daily)) {
     throw new Error("Manual evaluate response daily summary is invalid.");
@@ -166,6 +197,15 @@ export function assertValidManualEvaluateResponse(value: unknown): asserts value
   if (
     !record(value.drone_accounting)
     || !Array.isArray(value.drone_accounting.per_shift)
+    || !value.drone_accounting.per_shift.every((item) =>
+      record(item)
+      && Number.isInteger(item.shift_index)
+      && nonNegativeNumber(item.battle_records_per_day)
+      && nonNegativeNumber(item.lmd_per_day)
+      && nonNegativeNumber(item.pure_gold_per_day)
+      && optionalString(item.target_facility)
+      && optionalString(item.target_room_id),
+    )
     || !nonNegativeNumber(value.drone_accounting.total_battle_records_per_day)
     || !nonNegativeNumber(value.drone_accounting.total_lmd_per_day)
     || !nonNegativeNumber(value.drone_accounting.total_pure_gold_per_day)
@@ -211,6 +251,11 @@ export function assertValidManualEvaluateResponse(value: unknown): asserts value
         || !finiteNumber(room.order_multiplier)
         || !finiteNumber(room.skill_efficiency)
         || !finiteNumber(room.total_efficiency)
+        || !optionalFiniteNumber(room.daily_output)
+        || !optionalFiniteNumber(room.gold_output_multiplier)
+        || !optionalFiniteNumber(room.trade_equivalent_efficiency)
+        || !optionalString(room.output_kind)
+        || !optionalString(room.rule_id)
       ) {
         throw new Error("Manual evaluate response room evaluation is invalid.");
       }
@@ -239,7 +284,15 @@ export function assertValidManualEvaluateResponse(value: unknown): asserts value
   }
   if (
     !Array.isArray(value.warnings)
-    || !value.warnings.every((warning) => record(warning) && typeof warning.code === "string" && typeof warning.message === "string")
+    || !value.warnings.every((warning) =>
+      record(warning)
+      && typeof warning.code === "string"
+      && typeof warning.message === "string"
+      && optionalString(warning.operator)
+      && (warning.operators === undefined || stringArray(warning.operators))
+      && optionalString(warning.room_id)
+      && (warning.shift_index === undefined || warning.shift_index === null || Number.isInteger(warning.shift_index)),
+    )
   ) {
     throw new Error("Manual evaluate response warnings are invalid.");
   }
@@ -277,9 +330,8 @@ export function assertValidMoodSimulateResponse(
     || !value.points.every((point) =>
       record(point)
       && finiteNumber(point.time)
-      && record(point.moods)
-      && Object.values(point.moods).every(finiteNumber)
-      && record(point.rates),
+      && isValidNumberRecord(point.moods)
+      && isValidMoodRatesRecord(point.rates),
     )
   ) {
     throw new Error("Mood simulate response points are invalid.");
@@ -292,8 +344,8 @@ export function assertValidMoodSimulateResponse(
       && Number.isInteger(segment.shift)
       && finiteNumber(segment.start)
       && finiteNumber(segment.end)
-      && record(segment.rooms)
-      && record(segment.rates),
+      && isValidStringArrayRecord(segment.rooms)
+      && isValidMoodRatesRecord(segment.rates),
     )
   ) {
     throw new Error("Mood simulate response segments are invalid.");
@@ -307,16 +359,41 @@ export function assertValidMoodSimulateResponse(
       && Number.isInteger(event.seq)
       && typeof event.kind === "string"
       && typeof event.operator === "string"
+      && optionalString(event.reason)
+      && optionalString(event.room)
+      && optionalString(event.target)
       && finiteNumber(event.time)
-      && record(event.moods_before)
-      && record(event.moods_after)
-      && record(event.rooms_before)
-      && record(event.rooms_after),
+      && isValidNumberRecord(event.moods_before)
+      && isValidNumberRecord(event.moods_after)
+      && isValidStringArrayRecord(event.rooms_before)
+      && isValidStringArrayRecord(event.rooms_after),
     )
   ) {
     throw new Error("Mood simulate response events are invalid.");
   }
-  if (!Array.isArray(value.idle_candidates) || !value.idle_candidates.every(record)) {
+  if (
+    !Array.isArray(value.idle_candidates)
+    || !value.idle_candidates.every((candidate) =>
+      record(candidate)
+      && Number.isInteger(candidate.cycle)
+      && Number.isInteger(candidate.shift)
+      && finiteNumber(candidate.mood)
+      && typeof candidate.operator === "string"
+      && optionalString(candidate.room)
+      && Array.isArray(candidate.options)
+      && candidate.options.every((option) =>
+        record(option)
+        && typeof option.free === "boolean"
+        && typeof option.room === "string"
+        && Array.isArray(option.operators)
+        && option.operators.every((op) =>
+          record(op)
+          && typeof op.name === "string"
+          && finiteNumber(op.mood),
+        ),
+      ),
+    )
+  ) {
     throw new Error("Mood simulate response idle_candidates is invalid.");
   }
 }

@@ -213,7 +213,40 @@ test("Skland shared cache reuses results across users, isolates diagnostics, and
     assert.equal(lease.kind, "lease");
     cacheKeys.push(lease.keyHmac);
     await reference(lease, users[0], "solver");
-    await completePlanCache(lease, result);
+    await completePlanCache(lease, result, input.solver);
+
+    // Missing/empty actualSolver or expired lease must never publish to cache.
+    const invalidSolverInput = {
+      ...input,
+      sourceName: `${input.sourceName}-invalid-solver`,
+    };
+    const invalidSolverLease = await resolvePlanCache(invalidSolverInput);
+    assert.equal(invalidSolverLease.kind, "lease");
+    cacheKeys.push(invalidSolverLease.keyHmac);
+    await completePlanCache(invalidSolverLease, result, {
+      ...input.solver,
+      data_fingerprint: "",
+    });
+    const invalidSolverHit = await resolvePlanCache(invalidSolverInput);
+    assert.equal(invalidSolverHit.kind, "lease");
+
+    const expiredLeaseInput = {
+      ...input,
+      sourceName: `${input.sourceName}-expired-lease`,
+    };
+    const expiredLease = await resolvePlanCache(expiredLeaseInput);
+    assert.equal(expiredLease.kind, "lease");
+    cacheKeys.push(expiredLease.keyHmac);
+    await pool.query(
+      "UPDATE app.plan_cache SET lease_expires_at = clock_timestamp() - interval '1 second' WHERE key_hmac = $1",
+      [expiredLease.keyHmac],
+    );
+    await completePlanCache(expiredLease, result, input.solver);
+    const expiredRow = await pool.query(
+      "SELECT public_result FROM app.plan_cache WHERE key_hmac = $1",
+      [expiredLease.keyHmac],
+    );
+    assert.equal(expiredRow.rows[0]?.public_result, null);
     const hit = await lookupPlanCache(globalThis.structuredClone(input));
     assert.equal(hit.kind, "hit");
     await reference(hit, users[1], "cache");
@@ -241,17 +274,17 @@ test("Skland shared cache reuses results across users, isolates diagnostics, and
     assert.equal(maaLease.kind, "lease");
     cacheKeys.push(maaLease.keyHmac);
     await reference(maaLease, users[0], "solver", "maa");
-    await completePlanCache(maaLease, result);
+    await completePlanCache(maaLease, result, input.solver);
     await evictSklandPlanCaches(users[0]);
     assert.equal((await lookupPlanCache(input)).kind, "bypass");
     assert.equal((await lookupPlanCache(maaInput)).kind, "hit");
     assert.equal((await pool.query("SELECT id FROM app.plan_cache_reference WHERE cache_key_hmac=$1", [key])).rowCount, 0);
-    await completePlanCache(lease, result); // A deleted lease cannot republish.
+    await completePlanCache(lease, result, input.solver); // A deleted lease cannot republish.
     assert.equal((await lookupPlanCache(input)).kind, "bypass");
 
     const replacement = await resolvePlanCache(input);
     assert.equal(replacement.kind, "lease");
-    await completePlanCache(replacement, result);
+    await completePlanCache(replacement, result, input.solver);
     await pool.query("UPDATE app.plan_cache SET expires_at=now()-interval '1 second' WHERE key_hmac=$1", [key]);
     assert.equal((await lookupPlanCache(input)).kind, "bypass");
     process.env.PLAN_CACHE_ENABLED = "0";
@@ -445,6 +478,24 @@ test("online queue indexes are valid and artifact finalization requires an exist
     assert.equal(Number(finalized.rows[0].artifact_bytes), 42);
     assert.equal(finalized.rows[0].artifact_sha256, "b".repeat(64));
     assert.ok(finalized.rows[0].artifact_finalized_at instanceof Date);
+
+    // Monotonic artifact state: once complete, failed/pending/overwrite updates are rejected.
+    assert.equal(
+      await updatePlanRunArtifactBestEffort({
+        diagnosticId,
+        status: "failed",
+        error: "late failure must not overwrite complete",
+      }),
+      "already_complete",
+    );
+    const afterRejectedOverwrite = await pool.query(
+      "SELECT artifact_status,artifact_bytes,artifact_sha256,artifact_finalized_at FROM app.plan_run WHERE diagnostic_id=$1",
+      [diagnosticId],
+    );
+    assert.equal(afterRejectedOverwrite.rows[0].artifact_status, "complete");
+    assert.equal(Number(afterRejectedOverwrite.rows[0].artifact_bytes), 42);
+    assert.equal(afterRejectedOverwrite.rows[0].artifact_sha256, "b".repeat(64));
+    assert.ok(afterRejectedOverwrite.rows[0].artifact_finalized_at instanceof Date);
   } finally {
     await pool.query("DELETE FROM app.plan_run WHERE diagnostic_id=$1", [diagnosticId]).catch(() => undefined);
     await pool.end();

@@ -35,9 +35,9 @@ import { validateSavedPlanCalculationContext } from "@riic/platform-server/works
 import { planOperboxContentHmac } from "@riic/platform-server/workspace-crypto";
 import type { AppErrorCode, PlanApiResponse } from "@riic/arknights-domain/types";
 import {
+  commitPlanCacheHitBestEffort,
   completePlanCache,
   doesSolverMatchCacheLease,
-  evictPlanCacheKeys,
   recordPlanCacheReferenceBestEffort,
   releasePlanCacheLease,
   resolvePlanCache,
@@ -241,45 +241,52 @@ export async function POST(request: Request) {
     if (!includeDebug) {
       expectedCacheSolver = await getPlanCacheSolverIdentity();
       if (expectedCacheSolver) {
-        const cache = await resolvePlanCache({
-          layout: body.layout,
-          operbox,
-          sourceType: recordContext.sourceType,
-          sourceName,
-          rotation: rotationKey,
-          fiammettaEnable,
-          supportCombinationsEnable,
-          solver: expectedCacheSolver,
-          signal: request.signal,
-        });
-        if (cache.kind === "hit") {
-          const persistedResult = normalizePersistedPlanData(cache.result, rotationKey);
-          if (!persistedResult) throw new PublicApiError("AIC-SYS-5000");
-          const savedPlanContext = recordContext.operboxContentHmac && recordContext.operboxHmacKeyVersion
-            ? resolveSavedPlanCalculationContext(recordContext.solverContext, persistedResult)
-            : null;
-          const runStored = await recordPlanRunBestEffort({
-            diagnosticId: cache.result.diagnosticId,
-            ...recordContext,
-            status: "success",
-            durationMs: cache.result.durationMs,
-            executionSource: "cache",
+        const currentRecordContext = recordContext;
+        for (let cacheAttempt = 0; cacheAttempt < 2; cacheAttempt += 1) {
+          const cache = await resolvePlanCache({
+            layout: body.layout,
+            operbox,
+            sourceType: currentRecordContext.sourceType,
+            sourceName,
+            rotation: rotationKey,
+            fiammettaEnable,
+            supportCombinationsEnable,
             solver: expectedCacheSolver,
-            artifact: null,
-            calculationContext: savedPlanContext,
-            publicResultSha256: savedPlanContext ? publicPlanSha256(persistedResult) : null,
-            operboxContentHmac: savedPlanContext ? recordContext.operboxContentHmac : null,
-            operboxHmacKeyVersion: savedPlanContext ? recordContext.operboxHmacKeyVersion : null,
+            signal: request.signal,
           });
-          const referenceStored = runStored && await recordPlanCacheReferenceBestEffort({
-            cacheKeyHmac: cache.keyHmac,
-            diagnosticId: cache.result.diagnosticId,
-            userId: cacheReferenceUserId,
-          });
-          if (!referenceStored) await evictPlanCacheKeys([cache.keyHmac]).catch(() => undefined);
-          return successResponse(cache.result, requestId);
+          if (cache.kind === "hit") {
+            const persistedResult = normalizePersistedPlanData(cache.result, rotationKey);
+            if (!persistedResult) throw new PublicApiError("AIC-SYS-5000");
+            const savedPlanContext = currentRecordContext.operboxContentHmac && currentRecordContext.operboxHmacKeyVersion
+              ? resolveSavedPlanCalculationContext(currentRecordContext.solverContext, persistedResult)
+              : null;
+            const hitStatus = await commitPlanCacheHitBestEffort({
+              cacheKeyHmac: cache.keyHmac,
+              diagnosticId: cache.result.diagnosticId,
+              cacheReferenceUserId,
+              runRecord: {
+                diagnosticId: cache.result.diagnosticId,
+                ...currentRecordContext,
+                status: "success",
+                durationMs: cache.result.durationMs,
+                executionSource: "cache",
+                solver: expectedCacheSolver,
+                artifact: null,
+                calculationContext: savedPlanContext,
+                publicResultSha256: savedPlanContext ? publicPlanSha256(persistedResult) : null,
+                operboxContentHmac: savedPlanContext ? currentRecordContext.operboxContentHmac : null,
+                operboxHmacKeyVersion: savedPlanContext ? currentRecordContext.operboxHmacKeyVersion : null,
+              },
+            });
+            if (hitStatus === "cache_invalidated") {
+              // Parent cache row was evicted/replaced before publish: re-resolve or fall back to solver.
+              continue;
+            }
+            return successResponse(cache.result, requestId);
+          }
+          if (cache.kind === "lease") cacheLease = cache;
+          break;
         }
-        if (cache.kind === "lease") cacheLease = cache;
       }
     }
     if (request.signal.aborted) {

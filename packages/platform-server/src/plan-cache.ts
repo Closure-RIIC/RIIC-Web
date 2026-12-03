@@ -6,6 +6,7 @@ import { PRIVACY_VERSION, TERMS_VERSION } from "@riic/arknights-domain/legal-pol
 import { normalizePersistedPlanData } from "@riic/arknights-domain/persistence";
 import type { BaseBlueprint, OperBoxEntry, PublicPlanData, SolverObservation } from "@riic/arknights-domain/types";
 import { isBusinessDatabaseEnabled, isPlanCacheEnabled, PLAN_CACHE_TTL_MS, planCacheHmacKey } from "./business-config";
+import { recordPlanRunInTx, type PlanRunSummaryInput } from "./business-records";
 import { getDatabase } from "./db";
 import { planCache, planCacheReference, planRun, policyConsent } from "./db/schema";
 import { stablePlanCacheHmac } from "./plan-cache-key";
@@ -53,12 +54,40 @@ function dbClockNowPlusMs(ms: number) {
   return sql`clock_timestamp() + (${safeMs}::bigint * interval '1 millisecond')`;
 }
 
+export function hasCompleteCacheSolverIdentity(
+  solver: (SolverObservation & { data_fingerprint?: string | null }) | null | undefined,
+): solver is SolverObservation & {
+  solver_executable_sha256: string;
+  protocol_version: number;
+  plan_schema_version: number;
+  data_fingerprint?: string | null;
+} {
+  if (!solver) return false;
+  if (typeof solver.solver_executable_sha256 !== "string" || !/^[0-9a-f]{64}$/.test(solver.solver_executable_sha256)) {
+    return false;
+  }
+  if (typeof solver.protocol_version !== "number" || !Number.isInteger(solver.protocol_version)) {
+    return false;
+  }
+  if (typeof solver.plan_schema_version !== "number" || !Number.isInteger(solver.plan_schema_version)) {
+    return false;
+  }
+  if (
+    solver.data_fingerprint !== undefined
+    && solver.data_fingerprint !== null
+    && solver.data_fingerprint.trim().length === 0
+  ) {
+    return false;
+  }
+  return true;
+}
+
 export function doesSolverMatchCacheLease(
   lease: Pick<CacheLease, "expectedSolver">,
   actualSolver: (SolverObservation & { data_fingerprint?: string | null }) | null | undefined,
 ): boolean {
+  if (!hasCompleteCacheSolverIdentity(actualSolver)) return false;
   if (!lease.expectedSolver) return true;
-  if (!actualSolver) return false;
   return (
     actualSolver.solver_executable_sha256 === lease.expectedSolver.solverExecutableSha256
     && actualSolver.protocol_version === lease.expectedSolver.protocolVersion
@@ -208,7 +237,7 @@ export async function completePlanCacheInTx(
   result: PublicPlanData,
   actualSolver?: (SolverObservation & { data_fingerprint?: string | null }) | null,
 ): Promise<boolean> {
-  if (actualSolver !== undefined && !doesSolverMatchCacheLease(lease, actualSolver)) {
+  if (!actualSolver || !doesSolverMatchCacheLease(lease, actualSolver)) {
     await releasePlanCacheLeaseInTx(tx, lease);
     return false;
   }
@@ -227,6 +256,8 @@ export async function completePlanCacheInTx(
   }).where(and(
     eq(planCache.keyHmac, lease.keyHmac),
     eq(planCache.leaseOwner, lease.leaseOwner),
+    isNull(planCache.publicResult),
+    gt(planCache.leaseExpiresAt, dbClockNow()),
   )).returning({ keyHmac: planCache.keyHmac });
   return updated.length === 1;
 }
@@ -254,7 +285,13 @@ export async function releasePlanCacheLease(lease: CacheLease): Promise<void> {
   await releasePlanCacheLeaseInTx(getDatabase() as unknown as DatabaseTransaction, lease).catch(() => undefined);
 }
 
-export async function recordPlanCacheReferenceInTx(
+export type PlanCacheReferenceWriteStatus =
+  | "stored"
+  | "consent_revoked"
+  | "cache_missing"
+  | "cache_invalidated";
+
+export async function recordPlanCacheReferenceWithStatusInTx(
   tx: DatabaseTransaction,
   input: {
     cacheKeyHmac: string;
@@ -263,7 +300,7 @@ export async function recordPlanCacheReferenceInTx(
     expectedLeaseOwner?: string;
     requirePublished?: boolean;
   },
-): Promise<boolean> {
+): Promise<PlanCacheReferenceWriteStatus> {
   const userId = input.userId ?? null;
   if (userId) {
     // Revocation takes the same account lock and evicts references inside its
@@ -277,26 +314,27 @@ export async function recordPlanCacheReferenceInTx(
         eq(policyConsent.privacyVersion, PRIVACY_VERSION),
       ))
       .limit(1);
-    if (consent?.revokedAt) return false;
+    if (consent?.revokedAt) return "consent_revoked";
   }
   const [lockedCache] = await tx.select({
     keyHmac: planCache.keyHmac,
     leaseOwner: planCache.leaseOwner,
     publicResult: planCache.publicResult,
+    notExpired: sql<boolean>`(${planCache.expiresAt} > clock_timestamp())`,
   })
     .from(planCache)
     .where(eq(planCache.keyHmac, input.cacheKeyHmac))
     .for("update")
     .limit(1);
-  if (!lockedCache) return false;
+  if (!lockedCache) return "cache_missing";
   if (
     input.expectedLeaseOwner !== undefined
     && (lockedCache.leaseOwner !== input.expectedLeaseOwner || lockedCache.publicResult !== null)
   ) {
-    return false;
+    return "cache_invalidated";
   }
-  if (input.requirePublished && lockedCache.publicResult === null) {
-    return false;
+  if (input.requirePublished && (lockedCache.publicResult === null || !lockedCache.notExpired)) {
+    return "cache_invalidated";
   }
   await tx.insert(planCacheReference).values({
     id: randomUUID(),
@@ -304,7 +342,35 @@ export async function recordPlanCacheReferenceInTx(
     diagnosticId: input.diagnosticId,
     userId,
   }).onConflictDoNothing({ target: [planCacheReference.cacheKeyHmac, planCacheReference.diagnosticId] });
-  return true;
+  return "stored";
+}
+
+export async function recordPlanCacheReferenceInTx(
+  tx: DatabaseTransaction,
+  input: {
+    cacheKeyHmac: string;
+    diagnosticId: string;
+    userId?: string | null;
+    expectedLeaseOwner?: string;
+    requirePublished?: boolean;
+  },
+): Promise<boolean> {
+  return (await recordPlanCacheReferenceWithStatusInTx(tx, input)) === "stored";
+}
+
+export async function recordPlanCacheReferenceWithStatusBestEffort(input: {
+  cacheKeyHmac: string;
+  diagnosticId: string;
+  userId?: string | null;
+  expectedLeaseOwner?: string;
+  requirePublished?: boolean;
+}): Promise<PlanCacheReferenceWriteStatus | "unavailable"> {
+  try {
+    return await getDatabase().transaction((tx) => recordPlanCacheReferenceWithStatusInTx(tx, input));
+  } catch {
+    console.error(JSON.stringify({ level: "error", event: "plan_cache_reference_write_failed", diagnosticId: input.diagnosticId }));
+    return "unavailable";
+  }
 }
 
 export async function recordPlanCacheReferenceBestEffort(input: {
@@ -314,11 +380,50 @@ export async function recordPlanCacheReferenceBestEffort(input: {
   expectedLeaseOwner?: string;
   requirePublished?: boolean;
 }): Promise<boolean> {
+  return (await recordPlanCacheReferenceWithStatusBestEffort(input)) === "stored";
+}
+
+export async function commitPlanCacheHitBestEffort(input: {
+  cacheKeyHmac: string;
+  diagnosticId: string;
+  cacheReferenceUserId: string | null;
+  runRecord: PlanRunSummaryInput;
+}): Promise<"committed" | "cache_invalidated" | "unavailable"> {
+  if (!isBusinessDatabaseEnabled()) return "unavailable";
   try {
-    return await getDatabase().transaction((tx) => recordPlanCacheReferenceInTx(tx, input));
+    return await getDatabase().transaction(async (tx) => {
+      const lockUserId = input.cacheReferenceUserId ?? input.runRecord.userId ?? null;
+      if (lockUserId) {
+        await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${lockUserId}))`);
+      }
+      const [lockedCache] = await tx.select({
+        publicResult: planCache.publicResult,
+        notExpired: sql<boolean>`(${planCache.expiresAt} > clock_timestamp())`,
+      })
+        .from(planCache)
+        .where(eq(planCache.keyHmac, input.cacheKeyHmac))
+        .for("update")
+        .limit(1);
+      if (!lockedCache || lockedCache.publicResult === null || !lockedCache.notExpired) {
+        return "cache_invalidated";
+      }
+      await recordPlanRunInTx(tx, input.runRecord);
+      const refStatus = await recordPlanCacheReferenceWithStatusInTx(tx, {
+        cacheKeyHmac: input.cacheKeyHmac,
+        diagnosticId: input.diagnosticId,
+        userId: input.cacheReferenceUserId,
+        requirePublished: true,
+      });
+      if (refStatus === "consent_revoked") {
+        await evictPlanCacheKeysInTx(tx, [input.cacheKeyHmac]);
+      } else if (refStatus === "cache_missing" || refStatus === "cache_invalidated") {
+        return "cache_invalidated";
+      }
+      return "committed";
+    });
   } catch {
-    console.error(JSON.stringify({ level: "error", event: "plan_cache_reference_write_failed", diagnosticId: input.diagnosticId }));
-    return false;
+    console.error(JSON.stringify({ level: "error", event: "plan_cache_hit_commit_failed", diagnosticId: input.diagnosticId }));
+    return "unavailable";
   }
 }
 

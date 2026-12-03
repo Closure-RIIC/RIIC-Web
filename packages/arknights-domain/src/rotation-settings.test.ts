@@ -9,8 +9,11 @@ import {
   DEFAULT_ROTATION_PROFILE,
   ROTATION_OPTIONS,
   decodeRotationKey,
+  decodeSubmittableRotationKey,
   encodeRotationKey,
   isRotationProfile,
+  isRotationTiming,
+  isSubmittableRotationProfile,
   normalizeRotationProfile,
   rotationDescription,
   rotationDurations,
@@ -81,4 +84,23 @@ test("invalid persisted values fall back to the existing default profile", () =>
   assert.equal(normalizeRotationProfile("fiammetta_8_8_4_4"), "fiammetta_8_8_4_4");
   assert.equal(normalizeRotationProfile("automatic"), DEFAULT_ROTATION_PROFILE);
   assert.equal(normalizeRotationProfile(null), DEFAULT_ROTATION_PROFILE);
+});
+
+test("separates readable output-only generic profiles from submittable solver inputs", () => {
+  assert.equal(isRotationProfile("generic_main_backup"), true);
+  assert.equal(isRotationProfile("generic_abc"), true);
+  assert.equal(decodeRotationKey("generic_main_backup"), "generic_main_backup");
+  assert.equal(decodeRotationKey("generic_abc"), "generic_abc");
+
+  assert.equal(isSubmittableRotationProfile("generic_main_backup"), false);
+  assert.equal(isSubmittableRotationProfile("generic_abc"), false);
+  assert.equal(isRotationTiming("generic_main_backup"), false);
+  assert.equal(isRotationTiming("generic_abc"), false);
+  assert.equal(decodeSubmittableRotationKey("generic_main_backup"), null);
+  assert.equal(decodeSubmittableRotationKey("generic_abc"), null);
+
+  assert.equal(isRotationTiming("main_backup_24_24"), true);
+  assert.equal(isRotationTiming("auto"), true);
+  assert.equal(isRotationTiming({ topology: "main_backup", shift_hours: [12.5, 11.5] }), true);
+  assert.equal(decodeSubmittableRotationKey("custom_zb_12.5_11.5") !== null, true);
 });

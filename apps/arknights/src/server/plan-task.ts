@@ -20,7 +20,7 @@ import {
 import { BUSINESS_DATA_TTL_MS, workspaceMasterKeys } from "@riic/platform-server/business-config";
 import type { PlanRunSummaryInput } from "@riic/platform-server/business-records";
 import { getDatabase, getDatabasePool } from "@riic/platform-server/db";
-import { planRun, planTask, planWorkerHeartbeat, policyConsent } from "@riic/platform-server/db/schema";
+import { planCache, planRun, planTask, planWorkerHeartbeat, policyConsent } from "@riic/platform-server/db/schema";
 import {
   completePlanCacheInTx,
   doesSolverMatchCacheLease,
@@ -563,14 +563,10 @@ export async function claimNextPlanTask(
   workerId = DEFAULT_WORKER_ID,
   options: { leaseTtlMs?: number } = {},
 ): Promise<ClaimedPlanTask | null> {
-  let row = await claimPendingPlanTask(workerId, options.leaseTtlMs);
-  if (row) {
-    // Claiming does not consume another admission slot. If a previous completion
-    // opened one, refill it from the randomized buffer without serializing the claim.
-    await promoteBufferedPlanTaskBestEffort();
-  } else if (await promoteBufferedPlanTaskBestEffort()) {
-    row = await claimPendingPlanTask(workerId, options.leaseTtlMs);
-  }
+  // Refill any open admission slot BEFORE acquiring a running lease so the claimed
+  // task starts its lease heartbeat immediately without blocking on admission locks.
+  await promoteBufferedPlanTaskBestEffort();
+  const row = await claimPendingPlanTask(workerId, options.leaseTtlMs);
   if (!row) return null;
   try {
     const { keys } = workspaceMasterKeys();
@@ -805,6 +801,34 @@ export type PlanTaskCacheCommitAction =
       fallbackUsed?: boolean;
     };
 
+export async function reconcilePlanTaskAttemptOutcome(input: {
+  taskId: string;
+  attempt: number;
+  diagnosticId: string;
+}): Promise<"committed_done" | "not_committed" | "unknown"> {
+  try {
+    const [runRow] = await getDatabase()
+      .select({ status: planRun.status })
+      .from(planRun)
+      .where(eq(planRun.diagnosticId, input.diagnosticId))
+      .limit(1);
+    if (runRow?.status === "success") return "committed_done";
+
+    const [taskRow] = await getDatabase()
+      .select({ status: planTask.status, attempts: planTask.attempts })
+      .from(planTask)
+      .where(eq(planTask.id, input.taskId))
+      .limit(1);
+    if (!taskRow) return "not_committed";
+    if (taskRow.attempts === input.attempt && taskRow.status === "done") {
+      return "committed_done";
+    }
+    return "not_committed";
+  } catch {
+    return "unknown";
+  }
+}
+
 export async function finalizePlanTaskAttempt(input: {
   taskId: string;
   leaseOwner: string;
@@ -814,7 +838,7 @@ export async function finalizePlanTaskAttempt(input: {
     | { status: "failed"; error?: string | null };
   runRecord?: PlanRunSummaryInput | null;
   cacheAction?: PlanTaskCacheCommitAction | null;
-}): Promise<{ committed: boolean; runStored: boolean; referenceStored: boolean }> {
+}): Promise<{ committed: boolean; runStored: boolean; referenceStored: boolean; cacheInvalidated?: boolean }> {
   return getDatabase().transaction(async (tx) => {
     const valid = await lockAndVerifyRunningLeaseInTx(tx, input.taskId, {
       leaseOwner: input.leaseOwner,
@@ -822,6 +846,25 @@ export async function finalizePlanTaskAttempt(input: {
     });
     if (!valid) {
       return { committed: false, runStored: false, referenceStored: false };
+    }
+
+    if (input.cacheAction?.kind === "hit") {
+      const hitUserId = input.cacheAction.cacheReferenceUserId;
+      if (hitUserId) {
+        await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${hitUserId}))`);
+      }
+      const [lockedCache] = await tx
+        .select({
+          publicResult: planCache.publicResult,
+          notExpired: sql<boolean>`(${planCache.expiresAt} > clock_timestamp())`,
+        })
+        .from(planCache)
+        .where(eq(planCache.keyHmac, input.cacheAction.cacheKeyHmac))
+        .for("update")
+        .limit(1);
+      if (!lockedCache || lockedCache.publicResult === null || !lockedCache.notExpired) {
+        return { committed: false, runStored: false, referenceStored: false, cacheInvalidated: true };
+      }
     }
 
     const updated = await tx

@@ -22,8 +22,12 @@ test("custom and explicit auto timings encode to compact keys and decode back", 
   assert.equal(encodeRotationKey({ topology: "auto", shift_hours: [24, 24] }), "auto_24_24");
   assert.equal(encodeRotationKey({ topology: "auto", shift_hours: [16, 8] }), "auto_16_8");
 
+  assert.equal(encodeRotationKey({ topology: "main_backup", shift_hours: [12.5, 11.5] }), "custom_zb_12.5_11.5");
+  assert.equal(encodeRotationKey({ topology: "abc", shift_hours: [8.5, 7.5, 8] }), "custom_abc_8.5_7.5_8");
   assert.deepEqual(decodeRotationKey("custom_zb_16_8"), { topology: "main_backup", shift_hours: [16, 8] });
+  assert.deepEqual(decodeRotationKey("custom_zb_12.5_11.5"), { topology: "main_backup", shift_hours: [12.5, 11.5] });
   assert.deepEqual(decodeRotationKey("custom_abc_6_12_6"), { topology: "abc", shift_hours: [6, 12, 6] });
+  assert.deepEqual(decodeRotationKey("custom_abc_8.5_7.5_8"), { topology: "abc", shift_hours: [8.5, 7.5, 8] });
   assert.deepEqual(decodeRotationKey("auto_24_24"), { topology: "auto", shift_hours: [24, 24] });
   assert.deepEqual(decodeRotationKey("auto_16_8"), { topology: "auto", shift_hours: [16, 8] });
   assert.deepEqual(decodeRotationKey("auto_12.5_11.5"), { topology: "auto", shift_hours: [12.5, 11.5] });

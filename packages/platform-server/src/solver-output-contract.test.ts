@@ -395,35 +395,94 @@ test("assertCompleteSolverOutput strictly checks positive numeric shift duration
 
   // 手排评估和心情模拟结构化校验
   assert.throws(() => assertValidManualEvaluateResponse({}), /mode/);
+  const validManual = {
+    mode: "efficiency",
+    daily: {
+      trade: 1,
+      manufacture: 2,
+      power: 1,
+      production: { lmd: 100, pure_gold: 10, battle_records: 5, originium_shards: 0, orundum: 0 },
+    },
+    shifts: [{
+      index: 0,
+      duration_hours: 12,
+      manufacture_efficiency: 2,
+      power_efficiency: 1,
+      trade_efficiency: 1,
+      weighted_manufacture: 2,
+      weighted_power: 1,
+      weighted_trade: 1,
+    }],
+    rooms_by_shift: [[]],
+    maa_plan: { title: "manual", plans: [{ name: "B1", rooms: { control: [{ operators: ["阿米娅"] }] } }] },
+    maa_lossy_notes: [],
+    warnings: [],
+    effective_dorm_locks: [],
+    drone_accounting: { per_shift: [], total_battle_records_per_day: 0, total_lmd_per_day: 0, total_pure_gold_per_day: 0 },
+    elapsed_ms: 1,
+  };
+  assert.doesNotThrow(() => assertValidManualEvaluateResponse(validManual, "efficiency"));
+  assert.throws(() => assertValidManualEvaluateResponse(validManual, "schedule"), /does not match requested mode/);
   assert.throws(
     () =>
       assertValidManualEvaluateResponse({
-        mode: "efficiency",
-        daily: {
-          trade: 1,
-          manufacture: 2,
-          power: 1,
-          production: { lmd: 100, pure_gold: 10, battle_records: 5, originium_shards: 0, orundum: 0 },
-        },
-        shifts: [{
-          index: 0,
-          duration_hours: 12,
-          manufacture_efficiency: 2,
-          power_efficiency: 1,
-          trade_efficiency: 1,
-          weighted_manufacture: 2,
-          weighted_power: 1,
-          weighted_trade: 1,
-        }],
-        rooms_by_shift: [[]],
+        ...validManual,
         maa_plan: { title: "manual", plans: [] },
-        maa_lossy_notes: [],
-        warnings: [],
-        effective_dorm_locks: [],
-        drone_accounting: { per_shift: [], total_battle_records_per_day: 0, total_lmd_per_day: 0, total_pure_gold_per_day: 0 },
-        elapsed_ms: 1,
       }),
     /maa_plan/,
   );
   assert.throws(() => assertValidMoodSimulateResponse({}), /input_version/);
+  assert.throws(
+    () =>
+      assertValidMoodSimulateResponse({
+        input_version: "1",
+        total_hours: 24,
+        elapsed_ms: 1,
+        names: ["阿米娅"],
+        breakpoints: [0, 24],
+        cycle_ends: [{ 阿米娅: 24 }],
+        effective_dorm_locks: [],
+        warnings: [],
+        points: [],
+        segments: [],
+        events: [],
+        idle_candidates: [{ cycle: 0, shift: 0, mood: { leak: 1 }, operator: "阿米娅", options: [] }],
+      }),
+    /idle_candidates/,
+  );
+});
+
+test("named timed presets strictly validate per-shift duration_hours against preset table", () => {
+  assert.throws(
+    () =>
+      assertCompleteSolverOutput(
+        makeValidPayload({
+          profile: "main_backup_24_24",
+          shifts: [
+            { index: 0, duration_hours: 16 },
+            { index: 1, duration_hours: 8 },
+          ],
+        }),
+        "main_backup_24_24",
+      ),
+    /incomplete or mismatched rotation/,
+  );
+  assert.throws(
+    () =>
+      assertCompleteSolverOutput(
+        makeValidPayload(
+          {
+            profile: "abc_12_6_6",
+            shifts: [
+              { index: 0, duration_hours: 12 },
+              { index: 1, duration_hours: 12 },
+              { index: 2, duration_hours: 12 },
+            ],
+          },
+          3,
+        ),
+        "abc_12_6_6",
+      ),
+    /incomplete or mismatched rotation/,
+  );
 });

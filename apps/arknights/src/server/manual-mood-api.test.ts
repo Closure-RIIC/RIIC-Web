@@ -172,14 +172,19 @@ test("/api/manual/evaluate and /api/mood/simulate validate payloads, forward aut
           time: 6,
           moods_before: { 阿米娅: 24 },
           moods_after: { 阿米娅: 20 },
-          rooms_before: { 阿米娅: "control" },
-          rooms_after: { 阿米娅: "dorm_1" },
+          rooms_before: { control: ["阿米娅"] },
+          rooms_after: { dorm_1: ["阿米娅"] },
           private_trace: "strip-me",
         }],
         idle_candidates: [],
         input_version: "1",
         names: ["阿米娅"],
-        points: [{ time: 0, moods: { 阿米娅: 24 }, rates: { 阿米娅: -0.5 }, internal_secret: "/secret/mood/point" }],
+        points: [{
+          time: 0,
+          moods: { 阿米娅: 24 },
+          rates: { 阿米娅: { consume: 0.5, recover: 0, net: -0.5, items: [] } },
+          internal_secret: "/secret/mood/point",
+        }],
         segments: [],
         total_hours: 12,
         warnings: ["simulate-warning"],
@@ -259,7 +264,7 @@ test("/api/manual/evaluate and /api/mood/simulate validate payloads, forward aut
     assert.equal("private_trace" in events[0], false);
     assert.equal(received[1]?.url, "/v1/mood/simulate");
 
-    // Incomplete 200 responses must be rejected as 502 AIC-PLAN-3002
+    // Incomplete 200 responses must be rejected as 502 AIC-PLAN-3004
     scenario = "bad_manual_empty";
     const emptyManualRes = await manualRoute.POST(authedRequest("http://127.0.0.1:5174/api/manual/evaluate", {
       layout: sample.layout,

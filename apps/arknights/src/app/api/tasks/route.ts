@@ -19,19 +19,12 @@ import {
 } from "@riic/platform-server/api-contract";
 import { websiteSession as readWebsiteSession } from "@riic/platform-server/auth";
 import { requireWebsiteSession } from "@riic/platform-server/auth/authorization";
-import {
-  isAccountCloudSyncEnabled,
-  isPlanTaskQueueEnabled,
-  planCacheHmacKey,
-  workspaceMasterKeys,
-} from "@riic/platform-server/business-config";
-import { recordPlanRunBestEffort } from "@riic/platform-server/business-records";
+import { isAccountCloudSyncEnabled, isPlanTaskQueueEnabled, planCacheHmacKey, workspaceMasterKeys } from "@riic/platform-server/business-config";
 import { accountDataConsent } from "@riic/platform-server/data-consent";
 import { getPlanCacheSolverIdentity, getSampleOperbox } from "@riic/platform-server/infra";
 import {
-  evictPlanCacheKeys,
+  commitPlanCacheHitBestEffort,
   lookupPlanCache,
-  recordPlanCacheReferenceBestEffort,
 } from "@riic/platform-server/plan-cache";
 import { planAccessMode } from "@/server/plan-access";
 import { publicPlanSha256, resolveSavedPlanCalculationContext } from "@riic/platform-server/plan-result-binding";
@@ -186,48 +179,51 @@ export async function POST(request: Request) {
 
     const cacheSolver = await getPlanCacheSolverIdentity();
     if (cacheSolver) {
-      const cache = await lookupPlanCache({
-        layout: body.layout,
-        operbox,
-        sourceType,
-        sourceName,
-        rotation: rotationKey,
-        fiammettaEnable,
-        supportCombinationsEnable,
-        solver: cacheSolver,
-      });
-      if (cache.kind === "hit") {
+      for (let cacheAttempt = 0; cacheAttempt < 2; cacheAttempt += 1) {
+        const cache = await lookupPlanCache({
+          layout: body.layout,
+          operbox,
+          sourceType,
+          sourceName,
+          rotation: rotationKey,
+          fiammettaEnable,
+          supportCombinationsEnable,
+          solver: cacheSolver,
+        });
+        if (cache.kind !== "hit") break;
         const persistedResult = normalizePersistedPlanData(cache.result, rotationKey);
         if (!persistedResult) throw new PublicApiError("AIC-SYS-5000");
         const savedPlanContext = operboxContentHmac && operboxHmacKeyVersion
           ? resolveSavedPlanCalculationContext(calculationContext, persistedResult)
           : null;
-        const runStored = await recordPlanRunBestEffort({
-          diagnosticId: cache.result.diagnosticId,
-          userId,
-          dataOwnerTag,
-          sourceType,
-          status: "success",
-          layoutTemplate: body.layout.template,
-          roomCount: body.layout.rooms.length,
-          operatorCount: operbox.length,
-          rotation: rotationKey,
-          fiammettaEnable,
-          durationMs: cache.result.durationMs,
-          executionSource: "cache",
-          solver: cacheSolver,
-          artifact: null,
-          calculationContext: savedPlanContext,
-          publicResultSha256: savedPlanContext ? publicPlanSha256(persistedResult) : null,
-          operboxContentHmac: savedPlanContext ? operboxContentHmac : null,
-          operboxHmacKeyVersion: savedPlanContext ? operboxHmacKeyVersion : null,
-        });
-        const referenceStored = runStored && await recordPlanCacheReferenceBestEffort({
+        const hitStatus = await commitPlanCacheHitBestEffort({
           cacheKeyHmac: cache.keyHmac,
           diagnosticId: cache.result.diagnosticId,
-          userId: cacheReferenceUserId,
+          cacheReferenceUserId,
+          runRecord: {
+            diagnosticId: cache.result.diagnosticId,
+            userId,
+            dataOwnerTag,
+            sourceType,
+            status: "success",
+            layoutTemplate: body.layout.template,
+            roomCount: body.layout.rooms.length,
+            operatorCount: operbox.length,
+            rotation: rotationKey,
+            fiammettaEnable,
+            durationMs: cache.result.durationMs,
+            executionSource: "cache",
+            solver: cacheSolver,
+            artifact: null,
+            calculationContext: savedPlanContext,
+            publicResultSha256: savedPlanContext ? publicPlanSha256(persistedResult) : null,
+            operboxContentHmac: savedPlanContext ? operboxContentHmac : null,
+            operboxHmacKeyVersion: savedPlanContext ? operboxHmacKeyVersion : null,
+          },
         });
-        if (!referenceStored) await evictPlanCacheKeys([cache.keyHmac]).catch(() => undefined);
+        if (hitStatus === "cache_invalidated") {
+          continue;
+        }
         return successResponse({ status: "done", result: cache.result }, requestId);
       }
     }

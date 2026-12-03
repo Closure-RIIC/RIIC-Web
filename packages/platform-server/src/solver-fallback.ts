@@ -85,6 +85,7 @@ export async function runWithSolverFallback<T>(options:{
   primary:(budgetMs:number)=>Promise<T>;
   fallback?:(budgetMs:number)=>Promise<T>;
   budgetMs:number;
+  signal?:AbortSignal;
   onPrimaryFailure?:(error:unknown)=>Promise<void>;
   now?:()=>number;
 }):Promise<{value:T;fallbackUsed:boolean}> {
@@ -93,11 +94,16 @@ export async function runWithSolverFallback<T>(options:{
   try {
     return {value:await options.primary(options.fallback ? Math.max(1,Math.floor(options.budgetMs*0.75)) : options.budgetMs),fallbackUsed:false};
   } catch(primaryError) {
+    if (options.signal?.aborted || (primaryError instanceof Error && primaryError.name === "AbortError")) throw primaryError;
     if (!options.fallback) throw primaryError;
     await options.onPrimaryFailure?.(primaryError);
+    if (options.signal?.aborted) throw primaryError;
     const remaining=Math.floor(options.budgetMs-(now()-started));
     if (remaining<=0) throw new SolverFallbackFailure(primaryError,new Error("Total solver timeout budget exhausted."));
     try {return {value:await options.fallback(remaining),fallbackUsed:true};}
-    catch(fallbackError) {throw new SolverFallbackFailure(primaryError,fallbackError);}
+    catch(fallbackError) {
+      if (options.signal?.aborted || (fallbackError instanceof Error && fallbackError.name === "AbortError")) throw fallbackError;
+      throw new SolverFallbackFailure(primaryError,fallbackError);
+    }
   }
 }

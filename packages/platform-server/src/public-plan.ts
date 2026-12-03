@@ -1,5 +1,4 @@
 import type {
-  DebugBundle,
   BaseBlueprint,
   MaaJson,
   PlanApiResponse,
@@ -9,6 +8,15 @@ import type {
 } from "@riic/arknights-domain/types";
 import type {
   ContractDailyTotals,
+  ContractMaaDrones,
+  ContractMaaFiammetta,
+  ContractMaaOperatorEntry,
+  ContractMaaPlan,
+  ContractMaaRecycleSlot,
+  ContractMaaRoomSlot,
+  ContractMaaRooms,
+  ContractMaaSchedule,
+  ContractMaaTrainingSlot,
   ManualDroneAccounting,
   ManualEvaluateResponse,
   ManualEvaluationWarning,
@@ -34,15 +42,31 @@ import { parseTrainingRoomSchedule } from "@riic/arknights-domain/training-room-
 import { applyDroneAllocationsToMaa, droneProductionForRotation, equivalentGoldForRotation } from "./drone-production.ts";
 
 const PATH_SEPARATOR = /[/\\]+/g;
-const SOLVER_DIAGNOSTIC_FIELDS = new Set([
-  "solver",
-  "plan_contract_sha256",
-  "solver_executable_sha256",
-]);
 
 type PublicPlanOptions = {
   includeDebug?: boolean;
 };
+
+function isObjectRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function asString(value: unknown): string | undefined {
+  return typeof value === "string" ? value : undefined;
+}
+
+function asFiniteNumber(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+function asBoolean(value: unknown): boolean | undefined {
+  return typeof value === "boolean" ? value : undefined;
+}
+
+function asStringArray(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  return value.filter((item): item is string => typeof item === "string");
+}
 
 function safeDuration(value: unknown): number {
   const duration = Number(value);
@@ -92,20 +116,6 @@ function sanitizePublicCommand(command: string | undefined): string | undefined 
     .replace(/\/(?:home|root|srv|opt|var|usr|etc|mnt|Users|Project)[^\s]*/g, "[path]");
 }
 
-function stripSolverDiagnostics<T>(value: T): T {
-  if (Array.isArray(value)) {
-    return value.map((item) => stripSolverDiagnostics(item)) as T;
-  }
-  if (value && typeof value === "object") {
-    return Object.fromEntries(
-      Object.entries(value)
-        .filter(([key]) => !SOLVER_DIAGNOSTIC_FIELDS.has(key.toLowerCase()))
-        .map(([key, child]) => [key, stripSolverDiagnostics(child)])
-    ) as T;
-  }
-  return value;
-}
-
 function sanitizeMaa(maa: MaaJson, layoutLabel: string): MaaJson {
   return {
     ...sanitizeMaaJson(maa),
@@ -113,11 +123,28 @@ function sanitizeMaa(maa: MaaJson, layoutLabel: string): MaaJson {
   };
 }
 
-function sanitizePublicDebugBundle(
-  debugBundle: DebugBundle | undefined
-): Omit<DebugBundle, "solver"> | undefined {
-  if (!debugBundle) return undefined;
-  return stripSolverDiagnostics(structuredClone(debugBundle)) as Omit<DebugBundle, "solver">;
+function sanitizePublicDebugSummary(
+  result: PlanApiResponse,
+  requestId: string,
+) {
+  const bundle = result.debugBundle;
+  const solverDuration = asFiniteNumber(bundle?.solverDurationMs ?? result.solverDurationMs);
+  const exitCode = asFiniteNumber(bundle?.exitCode ?? result.exitCode);
+  return {
+    diagnosticId: result.runId ?? requestId,
+    command: sanitizePublicCommand(result.command),
+    summary: {
+      version: asString(bundle?.version) ?? "beta-test-bundle-v2-next-serve",
+      ...(asString(bundle?.startedAt ?? result.startedAt) !== undefined
+        ? { startedAt: asString(bundle?.startedAt ?? result.startedAt) }
+        : {}),
+      durationMs: safeDuration(bundle?.durationMs ?? result.durationMs),
+      ...(solverDuration !== undefined ? { solverDurationMs: safeDuration(solverDuration) } : {}),
+      exitCode: exitCode ?? null,
+      layoutRooms: asFiniteNumber(bundle?.inputSummary?.layoutRooms) ?? null,
+      operboxCount: asFiniteNumber(bundle?.inputSummary?.operboxCount) ?? null,
+    },
+  };
 }
 
 export function toPublicPlanData(
@@ -208,12 +235,7 @@ export function toPublicPlanData(
   };
 
   if (options.includeDebug && isDebugToolsEnabled()) {
-    data.debug = {
-      command: sanitizePublicCommand(result.command),
-      stdout: result.stdout,
-      stderr: result.stderr,
-      debugBundle: sanitizePublicDebugBundle(result.debugBundle),
-    };
+    data.debug = sanitizePublicDebugSummary(result, requestId) as unknown as PublicPlanData["debug"];
   }
   return data;
 }
@@ -325,65 +347,234 @@ function projectManualWarning(warning: ManualEvaluationWarning): ManualEvaluatio
 
 function projectMoodRateLedger(ledger: MoodOperatorRateLedger): MoodOperatorRateLedger {
   return {
-    consume: ledger.consume,
-    net: ledger.net,
-    recover: ledger.recover,
+    consume: asFiniteNumber(ledger.consume) ?? 0,
+    net: asFiniteNumber(ledger.net) ?? 0,
+    recover: asFiniteNumber(ledger.recover) ?? 0,
     items: Array.isArray(ledger.items)
-      ? ledger.items.map((item): MoodRateItem => ({
+      ? ledger.items
+        .filter(isObjectRecord)
+        .map((item): MoodRateItem => ({
           applied: Boolean(item.applied),
-          delta: item.delta,
-          label: item.label,
-          ...(item.owner !== undefined ? { owner: item.owner } : {}),
-          rule_id: item.rule_id,
-          scope: item.scope,
-          side: item.side,
-          ...(item.skill !== undefined ? { skill: item.skill } : {}),
+          delta: asFiniteNumber(item.delta) ?? 0,
+          label: asString(item.label) ?? "",
+          ...(asString(item.owner) !== undefined ? { owner: asString(item.owner) } : item.owner === null ? { owner: null } : {}),
+          rule_id: asString(item.rule_id) ?? "",
+          scope: asString(item.scope) ?? "",
+          side: item.side === "recover" ? "recover" : "consume",
+          ...(asString(item.skill) !== undefined ? { skill: asString(item.skill) } : item.skill === null ? { skill: null } : {}),
         }))
       : [],
   };
 }
 
 function projectMoodRatesRecord(value: Record<string, MoodOperatorRateLedger> | undefined): Record<string, MoodOperatorRateLedger> {
-  if (!value || typeof value !== "object") return {};
+  if (!isObjectRecord(value)) return {};
   return Object.fromEntries(
     Object.entries(value)
-      .filter(([, ledger]) => ledger && typeof ledger === "object")
-      .map(([operator, ledger]) => [operator, projectMoodRateLedger(ledger)]),
+      .filter(([, ledger]) => isObjectRecord(ledger))
+      .map(([operator, ledger]) => [operator, projectMoodRateLedger(ledger as unknown as MoodOperatorRateLedger)]),
   );
 }
 
-function projectManualMaaPlan(maa: ManualEvaluateResponse["maa_plan"]): ManualEvaluateResponse["maa_plan"] {
-  const sanitized = sanitizeMaaJson(maa as unknown as MaaJson);
+function projectContractMaaOperatorEntry(entry: unknown): ContractMaaOperatorEntry | null | undefined {
+  if (entry === null) return null;
+  if (typeof entry === "string") return entry;
+  if (isObjectRecord(entry) && typeof entry.name === "string") {
+    const skill = asFiniteNumber(entry.skill);
+    return {
+      name: entry.name,
+      ...(skill !== undefined ? { skill } : entry.skill === null ? { skill: null } : {}),
+    };
+  }
+  return undefined;
+}
+
+function projectContractMaaOperators(operators: unknown): Array<ContractMaaOperatorEntry | null> {
+  if (!Array.isArray(operators)) return [];
+  const projected: Array<ContractMaaOperatorEntry | null> = [];
+  for (const entry of operators) {
+    const item = projectContractMaaOperatorEntry(entry);
+    if (item !== undefined) projected.push(item);
+  }
+  return projected;
+}
+
+function projectContractMaaRoomSlot(slot: unknown): ContractMaaRoomSlot | null {
+  if (!isObjectRecord(slot)) return null;
+  const autofillSlots = Array.isArray(slot.autofill_slots)
+    ? slot.autofill_slots.filter((index): index is number => typeof index === "number" && Number.isInteger(index) && index >= 0)
+    : undefined;
+  const candidates = asStringArray(slot.candidates);
+  const product = asString(slot.product);
+  const useOperatorGroups = asBoolean(slot.use_operator_groups);
   return {
-    ...(sanitized.author !== undefined ? { author: sanitized.author } : {}),
-    ...(sanitized.id !== undefined ? { id: sanitized.id } : {}),
-    title: sanitized.title,
-    ...(sanitized.description !== undefined ? { description: sanitized.description } : {}),
-    ...(sanitized.planTimes !== undefined ? { planTimes: sanitized.planTimes } : {}),
-    ...(sanitized.scheduleType !== undefined ? { scheduleType: sanitized.scheduleType } : {}),
-    plans: sanitized.plans.map((plan) => ({
-      name: plan.name,
-      ...(plan.description !== undefined ? { description: plan.description } : {}),
-      ...(plan.description_post !== undefined ? { description_post: plan.description_post } : {}),
-      ...(plan.period !== undefined ? { period: plan.period } : {}),
-      ...(plan.duration !== undefined ? { duration: plan.duration } : {}),
-      ...(plan.groups !== undefined ? { groups: plan.groups } : {}),
-      rooms: {
-        ...(plan.rooms.trading !== undefined ? { trading: plan.rooms.trading } : {}),
-        ...(plan.rooms.manufacture !== undefined ? { manufacture: plan.rooms.manufacture } : {}),
-        ...(plan.rooms.power !== undefined ? { power: plan.rooms.power } : {}),
-        ...(plan.rooms.control !== undefined ? { control: plan.rooms.control } : {}),
-        ...(plan.rooms.dormitory !== undefined ? { dormitory: plan.rooms.dormitory } : {}),
-        ...(plan.rooms.meeting !== undefined ? { meeting: plan.rooms.meeting } : {}),
-        ...(plan.rooms.hire !== undefined ? { hire: plan.rooms.hire } : {}),
-        ...(plan.rooms.processing !== undefined ? { processing: plan.rooms.processing } : {}),
-        ...(plan.rooms.recycle !== undefined ? { recycle: plan.rooms.recycle } : {}),
-        ...(plan.rooms.training !== undefined ? { training: plan.rooms.training } : {}),
-      },
-      ...(plan.Fiammetta !== undefined ? { Fiammetta: plan.Fiammetta } : {}),
-      ...(plan.drones !== undefined ? { drones: plan.drones } : {}),
-    })),
-  } as unknown as ManualEvaluateResponse["maa_plan"];
+    autofill: Boolean(slot.autofill),
+    ...(autofillSlots !== undefined ? { autofill_slots: autofillSlots } : {}),
+    ...(candidates !== undefined ? { candidates } : {}),
+    operators: projectContractMaaOperators(slot.operators),
+    ...(product !== undefined ? { product } : slot.product === null ? { product: null } : {}),
+    skip: Boolean(slot.skip),
+    sort: Boolean(slot.sort),
+    ...(useOperatorGroups !== undefined
+      ? { use_operator_groups: useOperatorGroups }
+      : slot.use_operator_groups === null ? { use_operator_groups: null } : {}),
+  };
+}
+
+function projectContractMaaRecycleSlot(slot: unknown): ContractMaaRecycleSlot | null {
+  if (!isObjectRecord(slot)) return null;
+  const candidates = asStringArray(slot.candidates);
+  const skip = asBoolean(slot.skip);
+  const sort = asBoolean(slot.sort);
+  const useOperatorGroups = asBoolean(slot.use_operator_groups);
+  return {
+    autofill: Boolean(slot.autofill),
+    ...(candidates !== undefined ? { candidates } : {}),
+    operators: projectContractMaaOperators(slot.operators),
+    ...(skip !== undefined ? { skip } : slot.skip === null ? { skip: null } : {}),
+    ...(sort !== undefined ? { sort } : slot.sort === null ? { sort: null } : {}),
+    ...(useOperatorGroups !== undefined
+      ? { use_operator_groups: useOperatorGroups }
+      : slot.use_operator_groups === null ? { use_operator_groups: null } : {}),
+  };
+}
+
+function projectContractMaaTrainingSlot(slot: unknown): ContractMaaTrainingSlot | null {
+  if (!isObjectRecord(slot)) return null;
+  const operatorsA = asStringArray(slot.operatorsA);
+  const operatorsB = asStringArray(slot.operatorsB);
+  const skip = asBoolean(slot.skip);
+  return {
+    ...(operatorsA !== undefined ? { operatorsA } : {}),
+    ...(operatorsB !== undefined ? { operatorsB } : {}),
+    ...(skip !== undefined ? { skip } : slot.skip === null ? { skip: null } : {}),
+  };
+}
+
+function projectContractMaaRooms(rooms: unknown): ContractMaaRooms {
+  if (!isObjectRecord(rooms)) return {};
+  const mapStandard = (value: unknown): ContractMaaRoomSlot[] | undefined => (
+    Array.isArray(value)
+      ? value.map(projectContractMaaRoomSlot).filter((item): item is ContractMaaRoomSlot => item !== null)
+      : undefined
+  );
+  const control = mapStandard(rooms.control);
+  const dormitory = mapStandard(rooms.dormitory);
+  const hire = mapStandard(rooms.hire);
+  const manufacture = mapStandard(rooms.manufacture);
+  const meeting = mapStandard(rooms.meeting);
+  const power = mapStandard(rooms.power);
+  const processing = mapStandard(rooms.processing);
+  const trading = mapStandard(rooms.trading);
+  const recycle = Array.isArray(rooms.recycle)
+    ? rooms.recycle.map(projectContractMaaRecycleSlot).filter((item): item is ContractMaaRecycleSlot => item !== null)
+    : undefined;
+  const training = Array.isArray(rooms.training)
+    ? rooms.training.map(projectContractMaaTrainingSlot).filter((item): item is ContractMaaTrainingSlot => item !== null)
+    : undefined;
+  return {
+    ...(control !== undefined ? { control } : {}),
+    ...(dormitory !== undefined ? { dormitory } : {}),
+    ...(hire !== undefined ? { hire } : {}),
+    ...(manufacture !== undefined ? { manufacture } : {}),
+    ...(meeting !== undefined ? { meeting } : {}),
+    ...(power !== undefined ? { power } : {}),
+    ...(processing !== undefined ? { processing } : {}),
+    ...(recycle !== undefined ? { recycle } : {}),
+    ...(trading !== undefined ? { trading } : {}),
+    ...(training !== undefined ? { training } : {}),
+  };
+}
+
+function projectContractMaaPeriod(period: unknown): [string, string][] | undefined {
+  if (!Array.isArray(period)) return undefined;
+  return period
+    .filter((pair): pair is [string, string] =>
+      Array.isArray(pair) && pair.length === 2 && typeof pair[0] === "string" && typeof pair[1] === "string",
+    )
+    .map(([start, end]) => [start, end]);
+}
+
+function projectContractMaaGroups(groups: unknown): Array<{ name: string; operators: string[] }> | undefined {
+  if (!Array.isArray(groups)) return undefined;
+  return groups
+    .filter(isObjectRecord)
+    .filter((group) => typeof group.name === "string" && Array.isArray(group.operators))
+    .map((group) => ({
+      name: group.name as string,
+      operators: (group.operators as unknown[]).filter((op): op is string => typeof op === "string"),
+    }));
+}
+
+function projectContractMaaFiammetta(value: unknown): ContractMaaFiammetta {
+  if (!isObjectRecord(value)) {
+    return { enable: false, order: "pre", target: "" };
+  }
+  return {
+    enable: Boolean(value.enable),
+    order: asString(value.order) ?? "pre",
+    target: asString(value.target) ?? "",
+  };
+}
+
+function projectContractMaaDrones(value: unknown): ContractMaaDrones | null | undefined {
+  if (value === null) return null;
+  if (!isObjectRecord(value)) return undefined;
+  const index = asFiniteNumber(value.index);
+  const order = asString(value.order);
+  const room = asString(value.room);
+  if (index === undefined || order === undefined || room === undefined) return undefined;
+  const rule = asString(value.rule);
+  return {
+    enable: Boolean(value.enable),
+    index,
+    order,
+    room,
+    ...(rule !== undefined ? { rule } : value.rule === null ? { rule: null } : {}),
+  };
+}
+
+function projectManualMaaPlan(maa: ManualEvaluateResponse["maa_plan"]): ManualEvaluateResponse["maa_plan"] {
+  const source: Record<string, unknown> = isObjectRecord(maa) ? maa : {};
+  const author = asString(source.author);
+  const buildingType = asFiniteNumber(source.buildingType);
+  const description = asString(source.description);
+  const id = asFiniteNumber(source.id);
+  const planTimes = asString(source.planTimes) ?? (asFiniteNumber(source.planTimes) !== undefined ? String(source.planTimes) : undefined);
+  const title = asString(source.title);
+  const plans = Array.isArray(source.plans)
+    ? source.plans
+      .filter(isObjectRecord)
+      .map((plan): ContractMaaPlan & { description_post?: string } => {
+        const planDescription = asString(plan.description);
+        const descriptionPost = asString(plan.description_post);
+        const period = projectContractMaaPeriod(plan.period);
+        const duration = asFiniteNumber(plan.duration);
+        const groups = projectContractMaaGroups(plan.groups);
+        const drones = projectContractMaaDrones(plan.drones);
+        return {
+          name: asString(plan.name) ?? "",
+          ...(planDescription !== undefined ? { description: planDescription } : plan.description === null ? { description: null } : {}),
+          ...(descriptionPost !== undefined ? { description_post: descriptionPost } : {}),
+          ...(period !== undefined ? { period } : {}),
+          ...(duration !== undefined ? { duration } : plan.duration === null ? { duration: null } : {}),
+          ...(groups !== undefined ? { groups } : {}),
+          rooms: projectContractMaaRooms(plan.rooms),
+          Fiammetta: projectContractMaaFiammetta(plan.Fiammetta),
+          ...(drones !== undefined ? { drones } : {}),
+        };
+      })
+    : [];
+  const projected: ContractMaaSchedule = {
+    ...(author !== undefined ? { author } : source.author === null ? { author: null } : {}),
+    ...(buildingType !== undefined ? { buildingType } : source.buildingType === null ? { buildingType: null } : {}),
+    ...(description !== undefined ? { description } : source.description === null ? { description: null } : {}),
+    ...(id !== undefined ? { id } : source.id === null ? { id: null } : {}),
+    ...(planTimes !== undefined ? { planTimes } : source.planTimes === null ? { planTimes: null } : {}),
+    ...(title !== undefined ? { title } : source.title === null ? { title: null } : {}),
+    plans,
+  };
+  return projected;
 }
 
 export function toPublicManualEvaluateData(response: ManualEvaluateResponse): ManualEvaluateResponse {
@@ -423,62 +614,90 @@ export function toPublicMoodSimulateData(response: MoodSimulateResponse): MoodSi
       : [],
     elapsed_ms: safeDuration(response.elapsed_ms),
     events: Array.isArray(response.events)
-      ? response.events.map((event): MoodTimelineEvent => ({
-          cycle: event.cycle,
-          kind: event.kind as MoodEventKind,
-          moods_after: projectNumberRecord(event.moods_after),
-          moods_before: projectNumberRecord(event.moods_before),
-          operator: event.operator,
-          ...(event.reason !== undefined ? { reason: event.reason } : {}),
-          ...(event.room !== undefined ? { room: event.room } : {}),
-          rooms_after: projectStringArrayRecord(event.rooms_after),
-          rooms_before: projectStringArrayRecord(event.rooms_before),
-          seq: event.seq,
-          shift: event.shift,
-          ...(event.target !== undefined ? { target: event.target } : {}),
-          time: event.time,
-        }))
+      ? response.events
+        .filter(isObjectRecord)
+        .map((event): MoodTimelineEvent => {
+          const reason = asString(event.reason);
+          const room = asString(event.room);
+          const target = asString(event.target);
+          return {
+            cycle: asFiniteNumber(event.cycle) ?? 0,
+            kind: (asString(event.kind) ?? "entry") as MoodEventKind,
+            moods_after: projectNumberRecord(event.moods_after as Record<string, number> | undefined),
+            moods_before: projectNumberRecord(event.moods_before as Record<string, number> | undefined),
+            operator: asString(event.operator) ?? "",
+            ...(reason !== undefined ? { reason } : event.reason === null ? { reason: null } : {}),
+            ...(room !== undefined ? { room } : event.room === null ? { room: null } : {}),
+            rooms_after: projectStringArrayRecord(event.rooms_after as Record<string, string[]> | undefined),
+            rooms_before: projectStringArrayRecord(event.rooms_before as Record<string, string[]> | undefined),
+            seq: asFiniteNumber(event.seq) ?? 0,
+            shift: asFiniteNumber(event.shift) ?? 0,
+            ...(target !== undefined ? { target } : event.target === null ? { target: null } : {}),
+            time: asFiniteNumber(event.time) ?? 0,
+          };
+        })
       : [],
     idle_candidates: Array.isArray(response.idle_candidates)
-      ? response.idle_candidates.map((candidate): MoodIdleCandidate => ({
-          cycle: candidate.cycle,
-          mood: candidate.mood,
-          operator: candidate.operator,
-          options: Array.isArray(candidate.options)
-            ? candidate.options.map((option) => ({
-                free: Boolean(option.free),
-                room: option.room,
-                operators: Array.isArray(option.operators)
-                  ? option.operators.map((op) => ({ mood: op.mood, name: op.name }))
-                  : [],
-              }))
-            : [],
-          ...(candidate.room !== undefined ? { room: candidate.room } : {}),
-          shift: candidate.shift,
-        }))
+      ? response.idle_candidates
+        .filter(isObjectRecord)
+        .filter((candidate) =>
+          Number.isInteger(candidate.cycle)
+          && Number.isInteger(candidate.shift)
+          && asFiniteNumber(candidate.mood) !== undefined
+          && typeof candidate.operator === "string",
+        )
+        .map((candidate): MoodIdleCandidate => {
+          const room = asString(candidate.room);
+          return {
+            cycle: candidate.cycle as number,
+            mood: candidate.mood as number,
+            operator: candidate.operator as string,
+            options: Array.isArray(candidate.options)
+              ? candidate.options
+                .filter(isObjectRecord)
+                .filter((option) => typeof option.room === "string")
+                .map((option) => ({
+                  free: Boolean(option.free),
+                  room: option.room as string,
+                  operators: Array.isArray(option.operators)
+                    ? option.operators
+                      .filter(isObjectRecord)
+                      .filter((op) => typeof op.name === "string" && asFiniteNumber(op.mood) !== undefined)
+                      .map((op) => ({ mood: op.mood as number, name: op.name as string }))
+                    : [],
+                }))
+              : [],
+            ...(room !== undefined ? { room } : candidate.room === null ? { room: null } : {}),
+            shift: candidate.shift as number,
+          };
+        })
       : [],
-    input_version: response.input_version,
+    input_version: asString(response.input_version) ?? "",
     names: Array.isArray(response.names)
       ? response.names.filter((item): item is string => typeof item === "string")
       : [],
     points: Array.isArray(response.points)
-      ? response.points.map((point): MoodTimelinePoint => ({
-          moods: projectNumberRecord(point.moods),
-          rates: projectMoodRatesRecord(point.rates),
-          time: point.time,
+      ? response.points
+        .filter(isObjectRecord)
+        .map((point): MoodTimelinePoint => ({
+          moods: projectNumberRecord(point.moods as Record<string, number> | undefined),
+          rates: projectMoodRatesRecord(point.rates as Record<string, MoodOperatorRateLedger> | undefined),
+          time: asFiniteNumber(point.time) ?? 0,
         }))
       : [],
     segments: Array.isArray(response.segments)
-      ? response.segments.map((segment): MoodTimelineSegment => ({
-          cycle: segment.cycle,
-          end: segment.end,
-          rates: projectMoodRatesRecord(segment.rates),
-          rooms: projectStringArrayRecord(segment.rooms),
-          shift: segment.shift,
-          start: segment.start,
+      ? response.segments
+        .filter(isObjectRecord)
+        .map((segment): MoodTimelineSegment => ({
+          cycle: asFiniteNumber(segment.cycle) ?? 0,
+          end: asFiniteNumber(segment.end) ?? 0,
+          rates: projectMoodRatesRecord(segment.rates as Record<string, MoodOperatorRateLedger> | undefined),
+          rooms: projectStringArrayRecord(segment.rooms as Record<string, string[]> | undefined),
+          shift: asFiniteNumber(segment.shift) ?? 0,
+          start: asFiniteNumber(segment.start) ?? 0,
         }))
       : [],
-    total_hours: response.total_hours,
+    total_hours: asFiniteNumber(response.total_hours) ?? 0,
     warnings: Array.isArray(response.warnings)
       ? response.warnings.filter((item): item is string => typeof item === "string")
       : [],

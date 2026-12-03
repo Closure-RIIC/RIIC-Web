@@ -289,8 +289,19 @@ test("debug fields require both the server switch and request opt-in", () => {
       { includeDebug: true }
     );
     assert.equal(data.debug?.command, "infra-cli serve");
-    assert.equal(data.debug?.stdout, "secret stdout");
-    const keys = keysDeep(data.debug?.debugBundle);
+    assert.equal(data.debug?.stdout, undefined);
+    assert.equal(data.debug?.stderr, undefined);
+    assert.equal(data.debug?.debugBundle, undefined);
+    const debugRecord = data.debug as unknown as Record<string, unknown>;
+    assert.equal(debugRecord.diagnosticId, "diagnostic-1");
+    assert.equal((debugRecord.summary as Record<string, unknown>)?.durationMs, 42);
+    const keys = keysDeep(data.debug);
+    assert.equal(keys.has("stdout"), false);
+    assert.equal(keys.has("stderr"), false);
+    assert.equal(keys.has("debugBundle"), false);
+    assert.equal(keys.has("serveRequest"), false);
+    assert.equal(keys.has("serveResponse"), false);
+    assert.equal(keys.has("cliPath"), false);
     assert.equal(keys.has("solver"), false);
     assert.equal(keys.has("plan_contract_sha256"), false);
     assert.equal(keys.has("solver_executable_sha256"), false);
@@ -371,12 +382,32 @@ test("toPublicManualEvaluateData and toPublicMoodSimulateData enforce field-leve
       trade: 2,
       manufacture: 4,
       power: 2,
-      production: { total_lmd: 100, pure_gold: 10, battle_records: 5, hidden_metric: 99 },
+      production: { lmd: 100, pure_gold: 10, battle_records: 5, originium_shards: 0, orundum: 0, hidden_metric: 99 },
       internal_daily: true,
     },
-    shifts: [{ index: 0, duration_hours: 24, scores: { trade: 2, manufacture: 4, power: 2 }, secret: 1 }],
+    shifts: [{ index: 0, duration_hours: 24, manufacture_efficiency: 4, power_efficiency: 2, trade_efficiency: 2, weighted_manufacture: 4, weighted_power: 2, weighted_trade: 2, secret: 1 }],
     rooms_by_shift: [[]],
-    maa_plan: { title: "t", plans: [{ name: "B1", rooms: {} }], private_meta: "strip" },
+    maa_plan: {
+      title: "t",
+      id: 42,
+      buildingType: 1,
+      planTimes: "2",
+      private_meta: "strip",
+      plans: [{
+        name: "B1",
+        Fiammetta: { enable: false, order: "pre", target: "", leaked: true },
+        rooms: {
+          control: [{
+            autofill: false,
+            skip: false,
+            sort: true,
+            operators: ["阿米娅", { name: "能天使", skill: 1, secret_op: "drop-me" }, null],
+            unknown_room_field: "drop-room-field",
+          }],
+        },
+        unknown_plan_field: "drop-plan-field",
+      }],
+    },
     maa_lossy_notes: ["n1"],
     warnings: [{ code: "W1", message: "ok", secret_trace: "strip" }],
     drone_accounting: { per_shift: [], total_battle_records_per_day: 0, total_lmd_per_day: 0, total_pure_gold_per_day: 0 },
@@ -388,6 +419,15 @@ test("toPublicManualEvaluateData and toPublicMoodSimulateData enforce field-leve
   assert.equal("secret" in (manual.shifts[0] as unknown as Record<string, unknown>), false);
   assert.equal("secret_trace" in (manual.warnings[0] as unknown as Record<string, unknown>), false);
   assert.equal("private_meta" in (manual.maa_plan as unknown as Record<string, unknown>), false);
+  assert.equal(manual.maa_plan.buildingType, 1);
+  assert.equal(manual.maa_plan.id, 42);
+  assert.equal(manual.maa_plan.planTimes, "2");
+  assert.equal("unknown_plan_field" in (manual.maa_plan.plans[0] as unknown as Record<string, unknown>), false);
+  assert.equal("leaked" in (manual.maa_plan.plans[0].Fiammetta as unknown as Record<string, unknown>), false);
+  const controlRoom = manual.maa_plan.plans[0].rooms.control?.[0] as unknown as Record<string, unknown>;
+  assert.equal("unknown_room_field" in controlRoom, false);
+  const opObj = (controlRoom.operators as unknown[])[1] as Record<string, unknown>;
+  assert.deepEqual(opObj, { name: "能天使", skill: 1 });
   assert.equal("internal_daily" in (manual.daily as unknown as Record<string, unknown>), false);
   assert.equal("hidden_metric" in (manual.daily.production as unknown as Record<string, unknown>), false);
 
@@ -396,11 +436,28 @@ test("toPublicManualEvaluateData and toPublicMoodSimulateData enforce field-leve
     total_hours: 24,
     breakpoints: [0, 24],
     names: ["阿米娅"],
-    points: [{ hour: 0, moods: { 阿米娅: 24 }, raw_path: "/secret" }],
-    segments: [{ start: 0, end: 24, secret_seg: true }],
-    events: [{ hour: 12, kind: "shift", secret_evt: true }],
+    points: [{ time: 0, moods: { 阿米娅: 24 }, rates: {}, raw_path: "/secret" }],
+    segments: [{ cycle: 0, shift: 0, start: 0, end: 24, rooms: {}, rates: {}, secret_seg: true }],
+    events: [{ cycle: 0, shift: 0, seq: 0, time: 12, kind: "entry", operator: "阿米娅", moods_before: {}, moods_after: {}, rooms_before: {}, rooms_after: {}, secret_evt: true }],
     cycle_ends: [{ 阿米娅: 24 }],
-    idle_candidates: ["空弦"],
+    idle_candidates: [
+      {
+        cycle: 0,
+        shift: 0,
+        mood: 12,
+        operator: "空弦",
+        room: "dorm_1",
+        extra_cand: "drop",
+        options: [{ free: true, room: "dorm_1", extra_opt: "drop", operators: [{ name: "芬", mood: 20, extra_op: "drop" }] }],
+      },
+      {
+        cycle: 0,
+        shift: 0,
+        mood: { object_leak: 1 },
+        operator: { object_leak: 2 },
+        options: [],
+      },
+    ],
     effective_dorm_locks: [],
     warnings: ["w"],
     elapsed_ms: 3,
@@ -410,4 +467,8 @@ test("toPublicManualEvaluateData and toPublicMoodSimulateData enforce field-leve
   assert.equal("raw_path" in (mood.points[0] as unknown as Record<string, unknown>), false);
   assert.equal("secret_seg" in (mood.segments[0] as unknown as Record<string, unknown>), false);
   assert.equal("secret_evt" in (mood.events[0] as unknown as Record<string, unknown>), false);
+  assert.equal(mood.idle_candidates.length, 1);
+  assert.equal("extra_cand" in (mood.idle_candidates[0] as unknown as Record<string, unknown>), false);
+  assert.equal("extra_opt" in (mood.idle_candidates[0]!.options[0] as unknown as Record<string, unknown>), false);
+  assert.deepEqual(mood.idle_candidates[0]!.options[0]!.operators, [{ name: "芬", mood: 20 }]);
 });

@@ -6,6 +6,7 @@ import { resolve, join } from "node:path";
 import { tmpdir } from "node:os";
 import process from "node:process";
 import test from "node:test";
+import { setTimeout, clearTimeout } from "node:timers";
 import { URL } from "node:url";
 
 const repoRoot = new URL("../", import.meta.url);
@@ -207,44 +208,194 @@ test("production builds prepare a solver-free standalone runtime with static ass
   assert.match(stage, /release staging output must not already exist/);
 });
 
-test("the plan worker centrally dispatches an eight-task pipeline across four isolated solver lanes", async () => {
-  const [workerRuntime, planTask, infra] = await Promise.all([
-    readRepoFile("scripts/plan-worker-runtime.mts"),
-    readRepoFile("apps/arknights/src/server/plan-task.ts"),
-    readRepoFile("packages/platform-server/src/infra.ts"),
-  ]);
+test("plan-worker CLI process fails fast on invalid release sha and cleanly drains on SIGTERM", async () => {
+  const { spawn } = await import("node:child_process");
+  const badEnvResult = await new Promise((resolve) => {
+    const child = spawn(
+      process.execPath,
+      ["--experimental-strip-types", "--import", "./scripts/register-hooks.mjs", "scripts/plan-worker.mts"],
+      {
+        cwd: repoRoot,
+        env: {
+          ...process.env,
+          APP_RELEASE_SHA: "not-a-sha",
+        },
+        stdio: ["ignore", "pipe", "pipe"],
+      },
+    );
+    let stderr = "";
+    child.stderr.on("data", (chunk) => {
+      stderr += String(chunk);
+    });
+    child.on("close", (code) => resolve({ code, stderr }));
+  });
+  assert.notEqual(badEnvResult.code, 0);
+  assert.match(badEnvResult.stderr, /\[plan-worker\] fatal:/);
 
-  assert.match(planTask, /PLAN_TASK_WORKER_CONCURRENCY = 4/);
-  assert.match(workerRuntime, /PLAN_TASK_PIPELINE_DEPTH = 2/);
-  assert.match(infra, /export async function warmPlanServeLane[\s\S]+getPlanServeClient\(serveLane\)[\s\S]+await serveClient\.ping\(\)[\s\S]+inspectSolverDeploymentReadiness/);
-  assert.match(workerRuntime, /warmPlanServeLane[\s\S]+length: PLAN_TASK_WORKER_CONCURRENCY[\s\S]+warmPlanServeLane\(serveLane\)[\s\S]+recoverStaleRunningTasks[\s\S]+recordPlanWorkerHeartbeat/);
-  const startup = workerRuntime.slice(workerRuntime.indexOf("export async function runPlanWorker"));
-  const firstHeartbeat = startup.indexOf("await recordPlanWorkerHeartbeat");
-  const storageProbe = startup.indexOf("await assertPlanArtifactStorageReady()");
-  assert.ok(storageProbe >= 0 && storageProbe < startup.indexOf("warmPlanServeLane(serveLane)"));
-  assert.ok(storageProbe < firstHeartbeat);
-  const heartbeatTimer = startup.indexOf("const heartbeatTimer = setInterval");
-  const artifactRecovery = startup.indexOf("void resumePendingPlanArtifactFinalizations");
-  assert.ok(firstHeartbeat >= 0 && firstHeartbeat < heartbeatTimer);
-  assert.ok(heartbeatTimer < artifactRecovery);
-  const artifactResume = infra.slice(
-    infra.indexOf("export async function resumePendingPlanArtifactFinalizations"),
-    infra.indexOf("export async function waitForPlanArtifactFinalizers"),
-  );
-  assert.match(artifactResume, /batchSize = 64[\s\S]+await Promise\.all[\s\S]+await readdir\(runDir\)/);
-  assert.doesNotMatch(artifactResume, /existsSync/);
-  assert.match(workerRuntime, /capacity = PLAN_TASK_WORKER_CONCURRENCY \* PLAN_TASK_PIPELINE_DEPTH/);
-  assert.match(workerRuntime, /runPlanWorkerDispatcher[\s\S]+Math\.min\(\.\.\.laneLoads\)[\s\S]+laneLoads\.findIndex[\s\S]+dependencies\.claim[\s\S]+dependencies\.execute\(task, serveLane\)/);
-  assert.match(workerRuntime, /listenForPlanTaskAvailability[\s\S]+using 2s fallback polling/);
-  assert.match(workerRuntime, /event: "plan_task_timing"[\s\S]+solverDurationMs[\s\S]+workerDurationMs[\s\S]+workerOutsideSolverMs/);
-  assert.match(workerRuntime, /runPlan\([\s\S]+\{ serveLane, deferArtifacts: true \}/);
-  assert.match(workerRuntime, /resumePendingPlanArtifactFinalizations[\s\S]+waitForPlanArtifactFinalizers\(30_000\)/);
-  assert.match(infra, /deferArtifacts = Boolean\(options\.deferArtifacts && !ephemeralRunDir\)/);
-  assert.match(infra, /updatePlanRunArtifactBestEffort[\s\S]+artifact-finalized\.json/);
-  assert.match(infra, /__infraCliPlanServeClients\?: Map<number, InfraCliServeClient>/);
-  assert.match(workerRuntime, /stopInfraServeClients\("计划任务 Worker 正在退出。"\)/);
-  assert.match(workerRuntime, /stopInfraServeClients[\s\S]+(?:getDatabase\(\)\.\$client|getDatabasePool\(\))[\s\S]+\[plan-worker\] stopped/);
-  assert.match(infra, /for \(const client of globalForInfra\.__infraCliPlanServeClients\?\.values\(\) \?\? \[\]\) client\.stop\(reason\)/);
+  if (!process.env.AUTH_INTEGRATION_DATABASE_URL) {
+    return;
+  }
+
+  const { createServer } = await import("node:http");
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const tempStorage = mkdtempSync(join(tmpdir(), "arkinfra-worker-proc-"));
+  const server = createServer((req, res) => {
+    const url = req.url ?? "/";
+    if (req.method === "GET" && url === "/healthz") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          ok: true,
+          data_fingerprint: "fp-proc-test",
+          solver_executable_sha256: "a".repeat(64),
+          lanes: { fast: { busy: 0, total: 1 }, slow: { busy: 0, total: 1 } },
+        }),
+      );
+      return;
+    }
+    if (req.method === "GET" && url === "/v1/capabilities") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          protocol_version: 1,
+          solver_executable_sha256: "a".repeat(64),
+          data_fingerprint: "fp-proc-test",
+          supported_plan_schema_versions: [7],
+        }),
+      );
+      return;
+    }
+    res.writeHead(404, { "content-type": "application/json" });
+    res.end(JSON.stringify({ code: "NOT_FOUND", message: "not found", retryable: false }));
+  });
+
+  try {
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    assert.ok(address && typeof address !== "string");
+
+    const workerExit = await new Promise((resolve, reject) => {
+      const child = spawn(
+        process.execPath,
+        ["--experimental-strip-types", "--import", "./scripts/register-hooks.mjs", "scripts/plan-worker.mts"],
+        {
+          cwd: repoRoot,
+          env: {
+            ...process.env,
+            NODE_ENV: "development",
+            APP_RELEASE_SHA: "a".repeat(40),
+            BETA_STORAGE_DIR: tempStorage,
+            BETA_CLI_RUN_DIR: join(tempStorage, "cli-runs"),
+            INFRA_SOLVER_MODE: "http",
+            INFRA_SOLVER_URL: `http://127.0.0.1:${address.port}`,
+            INFRA_CLI_EXPECTED_SHA256: "a".repeat(64),
+            DATABASE_URL: process.env.AUTH_INTEGRATION_DATABASE_URL,
+          },
+          stdio: ["ignore", "pipe", "pipe"],
+        },
+      );
+      let stdout = "";
+      let stderr = "";
+      let signaled = false;
+      const timer = setTimeout(() => {
+        child.kill("SIGKILL");
+        reject(new Error(`plan-worker startup/shutdown test timed out.\nstdout=${stdout}\nstderr=${stderr}`));
+      }, 15_000);
+      child.stdout.on("data", (chunk) => {
+        stdout += String(chunk);
+        if (
+          !signaled
+          && stdout.includes("[plan-worker] started")
+          && stdout.includes("[plan-worker] artifact recovery queued=")
+        ) {
+          signaled = true;
+          if (process.platform === "win32") {
+            child.kill();
+          } else {
+            child.kill("SIGTERM");
+          }
+        }
+      });
+      child.stderr.on("data", (chunk) => {
+        stderr += String(chunk);
+      });
+      child.on("close", (code, signal) => {
+        clearTimeout(timer);
+        resolve({ code, signal, stdout, stderr });
+      });
+    });
+
+    assert.match(workerExit.stdout, /\[plan-worker\] started/);
+    if (process.platform !== "win32") {
+      assert.equal(workerExit.code, 0, `stderr=${workerExit.stderr}`);
+      assert.match(workerExit.stdout, /\[plan-worker\] stopped/);
+    }
+
+    // Also verify the graceful SIGTERM drain path (timers, LISTEN, execution updates, artifacts, PG pool -> [plan-worker] stopped) cross-platform.
+    const gracefulDrain = await new Promise((resolve, reject) => {
+      const commonEnv = {
+        ...process.env,
+        NODE_ENV: "development",
+        APP_RELEASE_SHA: "a".repeat(40),
+        BETA_STORAGE_DIR: tempStorage,
+        BETA_CLI_RUN_DIR: join(tempStorage, "cli-runs"),
+        INFRA_SOLVER_MODE: "http",
+        INFRA_SOLVER_URL: `http://127.0.0.1:${address.port}`,
+        INFRA_CLI_EXPECTED_SHA256: "a".repeat(64),
+        DATABASE_URL: process.env.AUTH_INTEGRATION_DATABASE_URL,
+      };
+      const args = process.platform === "win32"
+        ? [
+            "--experimental-strip-types",
+            "--import",
+            "./scripts/register-hooks.mjs",
+            "--input-type=module",
+            "-e",
+            'import { runPlanWorker } from "./scripts/plan-worker-runtime.mts"; const origLog = console.log; console.log = (...a) => { origLog(...a); if (String(a[0] ?? "").includes("[plan-worker] started")) { setTimeout(() => process.emit("SIGTERM"), 20); } }; await runPlanWorker();',
+          ]
+        : [
+            "--experimental-strip-types",
+            "--import",
+            "./scripts/register-hooks.mjs",
+            "scripts/plan-worker.mts",
+          ];
+      const child = spawn(process.execPath, args, {
+        cwd: repoRoot,
+        env: commonEnv,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      let stdout = "";
+      let stderr = "";
+      let triggered = false;
+      const timer = setTimeout(() => {
+        child.kill("SIGKILL");
+        reject(new Error(`graceful SIGTERM drain test timed out.\nstdout=${stdout}\nstderr=${stderr}`));
+      }, 15_000);
+      child.stdout.on("data", (chunk) => {
+        stdout += String(chunk);
+        if (process.platform !== "win32" && !triggered && stdout.includes("[plan-worker] started")) {
+          triggered = true;
+          child.kill("SIGTERM");
+        }
+      });
+      child.stderr.on("data", (chunk) => {
+        stderr += String(chunk);
+      });
+      child.on("close", (code) => {
+        clearTimeout(timer);
+        resolve({ code, stdout, stderr });
+      });
+    });
+
+    assert.equal(gracefulDrain.code, 0, `stderr=${gracefulDrain.stderr}`);
+    assert.match(gracefulDrain.stdout, /\[plan-worker\] shutting down/);
+    assert.match(gracefulDrain.stdout, /\[plan-worker\] stopped/);
+  } finally {
+    server.closeAllConnections?.();
+    await new Promise((resolve) => server.close(resolve));
+    rmSync(tempStorage, { recursive: true, force: true });
+  }
 });
 
 test("database migrations build queue indexes online after additive schema changes", async () => {

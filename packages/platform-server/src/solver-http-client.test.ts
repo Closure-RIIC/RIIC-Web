@@ -21,7 +21,7 @@ const originalEnv = {
   INFRA_SOLVER_URL: process.env.INFRA_SOLVER_URL,
   INFRA_CLI_PATH: process.env.INFRA_CLI_PATH,
   ARKNIGHTS_INFRA_DATA_DIR: process.env.ARKNIGHTS_INFRA_DATA_DIR,
-  EXPECTED_SOLVER_EXECUTABLE_SHA256: process.env.EXPECTED_SOLVER_EXECUTABLE_SHA256,
+  INFRA_CLI_EXPECTED_SHA256: process.env.INFRA_CLI_EXPECTED_SHA256,
 };
 process.env.BETA_STORAGE_DIR = tempStorage;
 process.env.BETA_CLI_RUN_DIR = path.join(tempStorage, "cli-runs");
@@ -35,7 +35,7 @@ test.after(async () => {
   process.env.INFRA_SOLVER_URL = originalEnv.INFRA_SOLVER_URL;
   process.env.INFRA_CLI_PATH = originalEnv.INFRA_CLI_PATH;
   process.env.ARKNIGHTS_INFRA_DATA_DIR = originalEnv.ARKNIGHTS_INFRA_DATA_DIR;
-  process.env.EXPECTED_SOLVER_EXECUTABLE_SHA256 = originalEnv.EXPECTED_SOLVER_EXECUTABLE_SHA256;
+  process.env.INFRA_CLI_EXPECTED_SHA256 = originalEnv.INFRA_CLI_EXPECTED_SHA256;
   await rm(tempStorage, { recursive: true, force: true }).catch(() => undefined);
 });
 
@@ -91,7 +91,7 @@ function validSolveResponse(overrides: {
     },
   }));
   return {
-    schema_version: 4,
+    schema_version: 7,
     rotation_mode: rotationMode,
     daily_is_estimate: rotationMode === "auto_rotation",
     maa_execution_complete: true,
@@ -142,14 +142,14 @@ function validSolveResponse(overrides: {
 }
 
 test("SolverHttpClient handles /healthz, /v1/capabilities, /v1/solve, /v1/jobs, cancel on abort, and manual/mood endpoints", async () => {
-  const calls: Array<{ method: string; url: string; body?: Record<string, unknown> }> = [];
+  const calls: Array<{ method: string; url: string; headers: IncomingMessage["headers"]; body?: Record<string, unknown> }> = [];
   let jobGetCount = 0;
 
   const server = createServer(async (req, res) => {
     const method = req.method ?? "GET";
     const url = req.url ?? "/";
     const body = method === "POST" ? await readJsonBody(req) : undefined;
-    calls.push({ method, url, body });
+    calls.push({ method, url, headers: req.headers, body });
 
     if (method === "GET" && url === "/healthz") {
       return sendJson(res, 200, {
@@ -178,18 +178,18 @@ test("SolverHttpClient handles /healthz, /v1/capabilities, /v1/solve, /v1/jobs, 
       const clientJobKey = String(body?.client_job_key ?? "");
       const isAbort = clientJobKey === "task:abort-case:attempt:1";
       return sendJson(res, 202, {
-        job_id: isAbort ? "job-abort" : "job-ok",
+        job_id: isAbort ? "job-000000000001-2" : "job-000000000001-1",
         client_job_key: clientJobKey,
         task_id: isAbort ? "abort-case" : "ok-case",
         attempt: 1,
         status: "pending",
       });
     }
-    if (method === "GET" && url === "/v1/jobs/job-ok") {
+    if (method === "GET" && url === "/v1/jobs/job-000000000001-1") {
       jobGetCount += 1;
       if (jobGetCount === 1) {
         return sendJson(res, 200, {
-          job_id: "job-ok",
+          job_id: "job-000000000001-1",
           client_job_key: "task:ok-case:attempt:1",
           task_id: "ok-case",
           attempt: 1,
@@ -197,7 +197,7 @@ test("SolverHttpClient handles /healthz, /v1/capabilities, /v1/solve, /v1/jobs, 
         });
       }
       return sendJson(res, 200, {
-        job_id: "job-ok",
+        job_id: "job-000000000001-1",
         client_job_key: "task:ok-case:attempt:1",
         task_id: "ok-case",
         attempt: 1,
@@ -206,18 +206,18 @@ test("SolverHttpClient handles /healthz, /v1/capabilities, /v1/solve, /v1/jobs, 
         result: validSolveResponse({ rotationMode: "auto_rotation", shiftHours: [16, 8] }),
       });
     }
-    if (method === "GET" && url === "/v1/jobs/job-abort") {
+    if (method === "GET" && url === "/v1/jobs/job-000000000001-2") {
       return sendJson(res, 200, {
-        job_id: "job-abort",
+        job_id: "job-000000000001-2",
         client_job_key: "task:abort-case:attempt:1",
         task_id: "abort-case",
         attempt: 1,
         status: "running",
       });
     }
-    if (method === "DELETE" && url === "/v1/jobs/job-abort") {
+    if (method === "DELETE" && url === "/v1/jobs/job-000000000001-2") {
       return sendJson(res, 200, {
-        job_id: "job-abort",
+        job_id: "job-000000000001-2",
         client_job_key: "task:abort-case:attempt:1",
         task_id: "abort-case",
         attempt: 1,
@@ -326,7 +326,14 @@ test("SolverHttpClient handles /healthz, /v1/capabilities, /v1/solve, /v1/jobs, 
         }),
       (error: unknown) => error instanceof SolverHttpError && error.code === "ABORTED",
     );
-    assert.ok(calls.some((call) => call.method === "DELETE" && call.url === "/v1/jobs/job-abort"));
+    assert.ok(
+      calls.some(
+        (call) =>
+          call.method === "DELETE"
+          && call.url === "/v1/jobs/job-000000000001-2"
+          && call.headers["x-expected-client-job-key"] === "task:abort-case:attempt:1",
+      ),
+    );
 
     const manual = await client.evaluateManual({
       layout: layout as never,
@@ -470,7 +477,7 @@ test("runJobAndWait rejects POST/GET identity mismatches without issuing DELETE 
     if (method === "POST" && url === "/v1/jobs") {
       if (mode === "submit-mismatch") {
         return sendJson(res, 202, {
-          job_id: "job-foreign-1",
+          job_id: "job-000000000002-1",
           client_job_key: "task:other-task:attempt:9",
           task_id: "other-task",
           attempt: 9,
@@ -478,16 +485,16 @@ test("runJobAndWait rejects POST/GET identity mismatches without issuing DELETE 
         });
       }
       return sendJson(res, 202, {
-        job_id: "job-collide-1",
+        job_id: "job-000000000002-2",
         client_job_key: "task:my-task:attempt:2",
         task_id: "my-task",
         attempt: 2,
         status: "pending",
       });
     }
-    if (method === "GET" && url === "/v1/jobs/job-collide-1") {
+    if (method === "GET" && url === "/v1/jobs/job-000000000002-2") {
       return sendJson(res, 200, {
-        job_id: "job-collide-1",
+        job_id: "job-000000000002-2",
         client_job_key: "task:other-task:attempt:1",
         task_id: "other-task",
         attempt: 1,
@@ -591,7 +598,7 @@ test("HTTP backend maps timeouts to AIC-PLAN-3003, preserves CANCELLED/ABORTED, 
 
   const savedMode = process.env.INFRA_SOLVER_MODE;
   const savedUrl = process.env.INFRA_SOLVER_URL;
-  const savedExpectedSha = process.env.EXPECTED_SOLVER_EXECUTABLE_SHA256;
+  const savedExpectedSha = process.env.INFRA_CLI_EXPECTED_SHA256;
 
   try {
     process.env.INFRA_SOLVER_MODE = "http";
@@ -604,7 +611,7 @@ test("HTTP backend maps timeouts to AIC-PLAN-3003, preserves CANCELLED/ABORTED, 
     );
 
     process.env.INFRA_SOLVER_URL = baseUrl;
-    delete process.env.EXPECTED_SOLVER_EXECUTABLE_SHA256;
+    delete process.env.INFRA_CLI_EXPECTED_SHA256;
 
     scenario = "fast_timeout";
     await assert.rejects(
@@ -668,7 +675,8 @@ test("HTTP backend maps timeouts to AIC-PLAN-3003, preserves CANCELLED/ABORTED, 
   } finally {
     process.env.INFRA_SOLVER_MODE = savedMode;
     process.env.INFRA_SOLVER_URL = savedUrl;
-    process.env.EXPECTED_SOLVER_EXECUTABLE_SHA256 = savedExpectedSha;
+    process.env.INFRA_CLI_EXPECTED_SHA256 = savedExpectedSha;
+    server.closeAllConnections?.();
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
@@ -684,11 +692,11 @@ test("POST /v1/jobs timeout reconciles by client_job_key and transient poll erro
       const body = await readJsonBody(req);
       seenKeys.push(String(body.client_job_key ?? ""));
       postCount += 1;
-      const delayMs = postCount === 1 ? 80 : 0;
+      const delayMs = postCount === 1 ? 350 : 0;
       setTimeout(() => {
         if (!res.writableEnded) {
           sendJson(res, 202, {
-            job_id: "job-reconcile-1",
+            job_id: "job-000000000003-1",
             client_job_key: "task:recon:attempt:1",
             task_id: "recon",
             attempt: 1,
@@ -698,13 +706,13 @@ test("POST /v1/jobs timeout reconciles by client_job_key and transient poll erro
       }, delayMs);
       return;
     }
-    if (method === "GET" && url === "/v1/jobs/job-reconcile-1") {
+    if (method === "GET" && url === "/v1/jobs/job-000000000003-1") {
       getCount += 1;
       if (getCount === 1) {
         return sendJson(res, 502, { code: "TEMPORARY_BAD_GATEWAY", message: "retry", retryable: true });
       }
       return sendJson(res, 200, {
-        job_id: "job-reconcile-1",
+        job_id: "job-000000000003-1",
         client_job_key: "task:recon:attempt:1",
         task_id: "recon",
         attempt: 1,
@@ -722,7 +730,7 @@ test("POST /v1/jobs timeout reconciles by client_job_key and transient poll erro
   const client = new SolverHttpClient({
     baseUrl: `http://127.0.0.1:${address.port}`,
     jobPollIntervalMs: 5,
-    defaultTimeoutMs: 25,
+    defaultTimeoutMs: 120,
   });
 
   try {
@@ -734,12 +742,303 @@ test("POST /v1/jobs timeout reconciles by client_job_key and transient poll erro
       timeoutMs: 2_000,
       request: { layout: layout as never, operbox: operbox as never },
     });
-    assert.equal(result.job.job_id, "job-reconcile-1");
+    assert.equal(result.job.job_id, "job-000000000003-1");
     assert.equal(result.elapsedMs, 19);
     assert.equal(postCount, 2);
     assert.deepEqual(seenKeys, ["task:recon:attempt:1", "task:recon:attempt:1"]);
     assert.equal(getCount, 2);
   } finally {
+    server.closeAllConnections?.();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test("DELETE enforces cross-process job_id + x-expected-client-job-key, and maps 409 JOB_IDENTITY_MISMATCH", async () => {
+  const seenDeleteHeaders: Array<{ url: string; expectedKey: string | string[] | undefined }> = [];
+  const server = createServer((req, res) => {
+    const method = req.method ?? "GET";
+    const url = req.url ?? "/";
+    if (method === "GET" && url === "/v1/jobs/job-000000000009-1") {
+      return sendJson(res, 200, {
+        job_id: "job-000000000009-1",
+        client_job_key: "task:t1:attempt:1",
+        task_id: "t1",
+        attempt: 1,
+        status: "running",
+      });
+    }
+    if (method === "DELETE") {
+      seenDeleteHeaders.push({
+        url,
+        expectedKey: req.headers["x-expected-client-job-key"],
+      });
+      return sendJson(res, 409, {
+        code: "JOB_IDENTITY_MISMATCH",
+        message: "client_job_key mismatch",
+        retryable: false,
+      });
+    }
+    return sendJson(res, 404, { code: "NOT_FOUND", message: "not found", retryable: false });
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const client = new SolverHttpClient({ baseUrl: `http://127.0.0.1:${address.port}` });
+
+  try {
+    // Non-cross-process-unique legacy job IDs (e.g., job-1) must refuse DELETE and return null.
+    const legacyCancel = await client.cancelJob("job-1", {
+      expectedIdentity: {
+        clientJobKey: "task:t1:attempt:1",
+        taskId: "t1",
+        attempt: 1,
+      },
+    });
+    assert.equal(legacyCancel, null);
+    assert.equal(seenDeleteHeaders.length, 0);
+
+    // 409 JOB_IDENTITY_MISMATCH from server is preserved and header is attached.
+    await assert.rejects(
+      () =>
+        client.cancelJob("job-000000000009-1", {
+          expectedIdentity: {
+            clientJobKey: "task:t1:attempt:1",
+            taskId: "t1",
+            attempt: 1,
+          },
+        }),
+      (error: unknown) =>
+        error instanceof SolverHttpError && error.code === "JOB_IDENTITY_MISMATCH" && error.status === 409,
+    );
+    assert.deepEqual(seenDeleteHeaders, [
+      {
+        url: "/v1/jobs/job-000000000009-1",
+        expectedKey: "task:t1:attempt:1",
+      },
+    ]);
+  } finally {
+    server.closeAllConnections?.();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test("HTTP execution binds solver identity from response headers, bypasses cache on empty data_fingerprint, and enforces schema_version === 7", async () => {
+  let scenario: "complete_headers" | "empty_fingerprint_header" | "schema_v6" | "manual_mode_mismatch" =
+    "complete_headers";
+  const server = createServer(async (req, res) => {
+    const method = req.method ?? "GET";
+    const url = req.url ?? "/";
+    if (method === "GET" && url === "/healthz") {
+      return sendJson(res, 200, {
+        ok: true,
+        data_fingerprint: "fp-caps",
+        solver_executable_sha256: "a".repeat(64),
+      });
+    }
+    if (method === "GET" && url === "/v1/capabilities") {
+      return sendJson(res, 200, {
+        protocol_version: 1,
+        solver_executable_sha256: "a".repeat(64),
+        data_fingerprint: "fp-caps",
+        supported_plan_schema_versions: [7],
+      });
+    }
+    if (method === "POST" && url === "/v1/solve") {
+      await readJsonBody(req);
+      const execSha = "b".repeat(64);
+      const fpHeader = scenario === "empty_fingerprint_header" ? "" : "fp-exec-header";
+      res.writeHead(200, {
+        "content-type": "application/json",
+        "x-solver-executable-sha256": execSha,
+        "x-solver-data-fingerprint": fpHeader,
+        "x-solver-git-commit": "deadbeef",
+      });
+      const payload = validSolveResponse({ rotationMode: "timed", shiftHours: [24, 24] });
+      if (scenario === "schema_v6") {
+        payload.schema_version = 6;
+      }
+      res.end(JSON.stringify(payload));
+      return;
+    }
+    if (method === "POST" && url === "/v1/manual/evaluate") {
+      return sendJson(res, 200, {
+        daily: {
+          trade: 1,
+          manufacture: 1,
+          power: 1,
+          production: { lmd: 0, pure_gold: 0, battle_records: 0, originium_shards: 0, orundum: 0 },
+        },
+        drone_accounting: { per_shift: [], total_battle_records_per_day: 0, total_lmd_per_day: 0, total_pure_gold_per_day: 0 },
+        effective_dorm_locks: [],
+        elapsed_ms: 1,
+        maa_lossy_notes: [],
+        maa_plan: { title: "manual", plans: [] },
+        mode: scenario === "manual_mode_mismatch" ? "yield" : "efficiency",
+        rooms_by_shift: [],
+        warnings: [],
+      });
+    }
+    return sendJson(res, 404, { code: "NOT_FOUND", message: "not found", retryable: false });
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const baseUrl = `http://127.0.0.1:${address.port}`;
+
+  const savedMode = process.env.INFRA_SOLVER_MODE;
+  const savedUrl = process.env.INFRA_SOLVER_URL;
+  const savedExpectedSha = process.env.INFRA_CLI_EXPECTED_SHA256;
+
+  try {
+    process.env.INFRA_SOLVER_MODE = "http";
+    process.env.INFRA_SOLVER_URL = baseUrl;
+    delete process.env.INFRA_CLI_EXPECTED_SHA256;
+
+    const { layout, operbox } = await loadNativeSample();
+
+    scenario = "complete_headers";
+    const bound = await infra.runPlan({ layout, operbox, sourceName: "exec-header-bind", rotation: "main_backup_24_24" });
+    assert.equal(bound.success, true);
+    assert.equal(bound.solver?.solver_executable_sha256, "b".repeat(64));
+    assert.equal(bound.solver?.data_fingerprint, "fp-exec-header");
+    assert.equal(bound.solver?.plan_schema_version, 7);
+
+    scenario = "empty_fingerprint_header";
+    const bypass = await infra.runPlan({ layout, operbox, sourceName: "empty-fp-bypass", rotation: "main_backup_24_24" });
+    assert.equal(bypass.success, true);
+    assert.equal(bypass.solver, undefined);
+
+    scenario = "schema_v6";
+    const schemaV6Run = await infra.runPlan({ layout, operbox, sourceName: "schema-v6", rotation: "main_backup_24_24" });
+    assert.equal(schemaV6Run.success, false);
+    assert.match(String(schemaV6Run.error ?? ""), /unexpected schema_version 6/);
+
+    scenario = "manual_mode_mismatch";
+    await assert.rejects(
+      () =>
+        infra.evaluateManualScheduleWithBackend({
+          layout,
+          operbox,
+          mode: "efficiency",
+          shifts: [{ duration_hours: 12 }],
+        }),
+      (error: unknown) => error instanceof Error && "status" in error && (error as { status?: unknown }).status === 502,
+    );
+
+    delete process.env.INFRA_SOLVER_URL;
+    await assert.rejects(
+      () =>
+        infra.evaluateManualScheduleWithBackend({
+          layout,
+          operbox,
+          mode: "efficiency",
+          shifts: [{ duration_hours: 12 }],
+        }),
+      (error: unknown) => error instanceof Error && "code" in error && (error as { code?: unknown }).code === "AIC-PLAN-3001",
+    );
+    await assert.rejects(
+      () =>
+        infra.simulateMoodWithBackend({
+          input_version: "1",
+          layout,
+          operbox,
+          shifts: [{ duration_hours: 12 }],
+        }),
+      (error: unknown) => error instanceof Error && "code" in error && (error as { code?: unknown }).code === "AIC-PLAN-3001",
+    );
+  } finally {
+    process.env.INFRA_SOLVER_MODE = savedMode;
+    process.env.INFRA_SOLVER_URL = savedUrl;
+    process.env.INFRA_CLI_EXPECTED_SHA256 = savedExpectedSha;
+    server.closeAllConnections?.();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test("POST /v1/jobs BACKEND_UNAVAILABLE reconciles by client_job_key and abort beats 408 during body read", async () => {
+  let postCount = 0;
+  let deleteCalled = false;
+  const server = createServer(async (req, res) => {
+    const method = req.method ?? "GET";
+    const url = req.url ?? "/";
+    if (method === "POST" && url === "/v1/jobs") {
+      postCount += 1;
+      if (postCount === 1) {
+        return sendJson(res, 503, { code: "BACKEND_UNAVAILABLE", message: "transient 503", retryable: true });
+      }
+      return sendJson(res, 202, {
+        job_id: "job-000000000004-1",
+        client_job_key: "task:unavail:attempt:1",
+        task_id: "unavail",
+        attempt: 1,
+        status: "pending",
+      });
+    }
+    if (method === "GET" && url === "/v1/jobs/job-000000000004-1") {
+      return sendJson(res, 200, {
+        job_id: "job-000000000004-1",
+        client_job_key: "task:unavail:attempt:1",
+        task_id: "unavail",
+        attempt: 1,
+        status: "succeeded",
+        elapsed_ms: 9,
+        result: validSolveResponse({ rotationMode: "timed", shiftHours: [24, 24] }),
+      });
+    }
+    if (method === "DELETE") {
+      deleteCalled = true;
+      return sendJson(res, 200, { status: "cancelled" });
+    }
+    if (method === "POST" && url === "/v1/solve") {
+      res.writeHead(408, { "content-type": "application/json" });
+      res.write('{"code":"SOLVE_TIMEOUT"');
+      // Keep body open briefly so client abort fires mid-body-read.
+      setTimeout(() => {
+        if (!res.writableEnded) {
+          res.end(',"message":"slow 408","retryable":true}');
+        }
+      }, 200);
+      return;
+    }
+    return sendJson(res, 404, { code: "NOT_FOUND", message: "not found", retryable: false });
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const client = new SolverHttpClient({
+    baseUrl: `http://127.0.0.1:${address.port}`,
+    jobPollIntervalMs: 5,
+    defaultTimeoutMs: 500,
+  });
+
+  try {
+    const { layout, operbox } = await loadNativeSample();
+    const result = await client.runJobAndWait({
+      clientJobKey: "task:unavail:attempt:1",
+      expectedTaskId: "unavail",
+      expectedAttempt: 1,
+      timeoutMs: 2_000,
+      request: { layout: layout as never, operbox: operbox as never },
+    });
+    assert.equal(result.job.job_id, "job-000000000004-1");
+    assert.equal(postCount, 2);
+    assert.equal(deleteCalled, false);
+
+    const abortController = new AbortController();
+    setTimeout(() => abortController.abort(), 30);
+    await assert.rejects(
+      () =>
+        client.solve(
+          { layout: layout as never, operbox: operbox as never },
+          { signal: abortController.signal, timeoutMs: 2_000 },
+        ),
+      (error: unknown) => error instanceof SolverHttpError && error.code === "ABORTED",
+    );
+  } finally {
+    server.closeAllConnections?.();
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
