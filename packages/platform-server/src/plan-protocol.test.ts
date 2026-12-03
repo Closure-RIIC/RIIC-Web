@@ -199,8 +199,19 @@ test("deployment readiness requires current versions and the configured artifact
   assert.equal(inspectSolverDeploymentReadiness(capability, "invalid").ready, false);
 
   const legacy = inspectPlanComputeCapability({ ok: true, result: { pong: true } });
-  assert.deepEqual(inspectSolverDeploymentReadiness(legacy, undefined), { ready: true, reason: null });
+  assert.equal(inspectSolverDeploymentReadiness(legacy, undefined).ready, false);
   assert.equal(inspectSolverDeploymentReadiness(legacy, executableHash).ready, false);
+
+  const missingSchema7 = inspectPlanComputeCapability({
+    ok: true,
+    result: {
+      protocol_version: 1,
+      plan_schema_version: 1,
+      supported_plan_schema_versions: [1, 2, 3, 4, 5, 6],
+      solver_executable_sha256: executableHash,
+    },
+  });
+  assert.equal(inspectSolverDeploymentReadiness(missingSchema7, undefined).ready, false);
 });
 
 test("feedback metadata reuses the matching private run observation and tolerates old records", () => {

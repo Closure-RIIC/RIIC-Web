@@ -131,7 +131,7 @@ for (const sourceType of ["sample", "skland"]) test(`${sourceType}: an expired c
     const input = {
       layout: { template: "243", rooms: [] }, operbox: [],
       sourceType, sourceName: randomUUID(), rotation: "abc_12_6_6", fiammettaEnable: false,
-      solver: { solver_executable_sha256: "a".repeat(64), protocol_version: 1, plan_schema_version: 3 },
+      solver: { solver_executable_sha256: "a".repeat(64), protocol_version: 1, plan_schema_version: 3, data_fingerprint: "fp-integration-v1" },
     };
     const first = await resolvePlanCache(input);
     assert.equal(first.kind, "lease");
@@ -171,7 +171,7 @@ test("Skland shared cache reuses results across users, isolates diagnostics, and
       operbox: [{ id: "char_1", name: "测试干员", own: true, elite: 2, level: 90, potential: 1, rarity: 6 }],
       sourceType: "skland", sourceName: `森空岛同步-${randomUUID()}`,
       rotation: "abc_12_6_6", fiammettaEnable: false,
-      solver: { solver_executable_sha256: "a".repeat(64), protocol_version: 1, plan_schema_version: 3 },
+      solver: { solver_executable_sha256: "a".repeat(64), protocol_version: 1, plan_schema_version: 3, data_fingerprint: "fp-integration-v1" },
     };
     const key = createPlanCacheKey(input);
     assert.match(key, /^[a-f0-9]{64}$/);
@@ -184,16 +184,37 @@ test("Skland shared cache reuses results across users, isolates diagnostics, and
       { ...input, solver: { ...input.solver, solver_executable_sha256: "b".repeat(64) } },
       { ...input, solver: { ...input.solver, protocol_version: 2 } },
       { ...input, solver: { ...input.solver, plan_schema_version: 4 } },
+      { ...input, solver: { ...input.solver, data_fingerprint: "fp-integration-v2" } },
     ]) assert.notEqual(createPlanCacheKey(changed), key);
     assert.equal(createPlanCacheKey({ ...input, solver: {} }), null);
+    assert.equal(createPlanCacheKey({ ...input, solver: { ...input.solver, data_fingerprint: undefined } }), null);
+    assert.equal(createPlanCacheKey({ ...input, solver: { ...input.solver, data_fingerprint: null } }), null);
+    assert.equal(createPlanCacheKey({ ...input, solver: { ...input.solver, data_fingerprint: "   " } }), null);
+    assert.equal((await resolvePlanCache({ ...input, solver: { ...input.solver, data_fingerprint: undefined } })).kind, "bypass");
+    assert.equal((await lookupPlanCache({ ...input, solver: { ...input.solver, data_fingerprint: null } })).kind, "bypass");
 
     const result = {
       profile: { schema_version: 4, rotation_profile: input.rotation, layout_label: "243",
         operbox_label: input.sourceName, baseline_label: "产品推荐基准",
         summary: { owned: 1, tier_up_owned: 1, trade_pool_ready: 1 },
         domains: [], rotation: {}, baseline_rotation: {}, actions: [], flags: [], narration_hints: [] },
-      maa: { title: "排班", plans: [] },
-      rotation: { profile: input.rotation, shifts: [], daily: { trade: null, manufacture: null, power: null } },
+      maa: {
+        title: "排班",
+        plans: [
+          { name: "班次 1", rooms: { control: [{ operators: ["阿米娅"] }] } },
+          { name: "班次 2", rooms: { control: [{ operators: ["阿米娅"] }] } },
+          { name: "班次 3", rooms: { control: [{ operators: ["阿米娅"] }] } },
+        ],
+      },
+      rotation: {
+        profile: input.rotation,
+        shifts: [
+          { index: 0, duration_hours: 12, active_teams: ["alpha"], resting_team: "beta", scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 0, weighted_manu: 0, weighted_power: 0 },
+          { index: 1, duration_hours: 6, active_teams: ["beta"], resting_team: "gamma", scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 0, weighted_manu: 0, weighted_power: 0 },
+          { index: 2, duration_hours: 6, active_teams: ["gamma"], resting_team: "alpha", scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 0, weighted_manu: 0, weighted_power: 0 },
+        ],
+        daily: { trade: null, manufacture: null, power: null },
+      },
       diagnosticId: randomUUID(), durationMs: 700,
       debug: { command: "private-command", stdout: "private-token" },
       userId: users[0], dataOwnerTag: "private-owner-tag", credential: "private-credential",
@@ -213,7 +234,40 @@ test("Skland shared cache reuses results across users, isolates diagnostics, and
     assert.equal(lease.kind, "lease");
     cacheKeys.push(lease.keyHmac);
     await reference(lease, users[0], "solver");
-    await completePlanCache(lease, result);
+    await completePlanCache(lease, result, input.solver);
+
+    // Missing/empty actualSolver or expired lease must never publish to cache.
+    const invalidSolverInput = {
+      ...input,
+      sourceName: `${input.sourceName}-invalid-solver`,
+    };
+    const invalidSolverLease = await resolvePlanCache(invalidSolverInput);
+    assert.equal(invalidSolverLease.kind, "lease");
+    cacheKeys.push(invalidSolverLease.keyHmac);
+    await completePlanCache(invalidSolverLease, result, {
+      ...input.solver,
+      data_fingerprint: "",
+    });
+    const invalidSolverHit = await resolvePlanCache(invalidSolverInput);
+    assert.equal(invalidSolverHit.kind, "lease");
+
+    const expiredLeaseInput = {
+      ...input,
+      sourceName: `${input.sourceName}-expired-lease`,
+    };
+    const expiredLease = await resolvePlanCache(expiredLeaseInput);
+    assert.equal(expiredLease.kind, "lease");
+    cacheKeys.push(expiredLease.keyHmac);
+    await pool.query(
+      "UPDATE app.plan_cache SET lease_expires_at = clock_timestamp() - interval '1 second' WHERE key_hmac = $1",
+      [expiredLease.keyHmac],
+    );
+    await completePlanCache(expiredLease, result, input.solver);
+    const expiredRow = await pool.query(
+      "SELECT public_result FROM app.plan_cache WHERE key_hmac = $1",
+      [expiredLease.keyHmac],
+    );
+    assert.equal(expiredRow.rows[0]?.public_result, null);
     const hit = await lookupPlanCache(globalThis.structuredClone(input));
     assert.equal(hit.kind, "hit");
     await reference(hit, users[1], "cache");
@@ -241,19 +295,125 @@ test("Skland shared cache reuses results across users, isolates diagnostics, and
     assert.equal(maaLease.kind, "lease");
     cacheKeys.push(maaLease.keyHmac);
     await reference(maaLease, users[0], "solver", "maa");
-    await completePlanCache(maaLease, result);
+    await completePlanCache(maaLease, result, input.solver);
     await evictSklandPlanCaches(users[0]);
     assert.equal((await lookupPlanCache(input)).kind, "bypass");
     assert.equal((await lookupPlanCache(maaInput)).kind, "hit");
     assert.equal((await pool.query("SELECT id FROM app.plan_cache_reference WHERE cache_key_hmac=$1", [key])).rowCount, 0);
-    await completePlanCache(lease, result); // A deleted lease cannot republish.
+    await completePlanCache(lease, result, input.solver); // A deleted lease cannot republish.
     assert.equal((await lookupPlanCache(input)).kind, "bypass");
 
     const replacement = await resolvePlanCache(input);
     assert.equal(replacement.kind, "lease");
-    await completePlanCache(replacement, result);
+    await completePlanCache(replacement, result, input.solver);
     await pool.query("UPDATE app.plan_cache SET expires_at=now()-interval '1 second' WHERE key_hmac=$1", [key]);
     assert.equal((await lookupPlanCache(input)).kind, "bypass");
+
+    // 错时长（auto_16_8 下存 [24, 24]）与缺班（shifts: []）均禁止发布且读取时驱逐并重获同 HMAC 租约
+    const auto168Input = {
+      ...input,
+      sourceType: "maa",
+      sourceName: `auto-16-8-evict-${randomUUID()}`,
+      rotation: "auto_16_8",
+    };
+    const auto168Key = createPlanCacheKey(auto168Input);
+    assert.match(auto168Key, /^[a-f0-9]{64}$/);
+    cacheKeys.push(auto168Key);
+    const makeAutoResult = (hours, shifts, diagId = randomUUID()) => ({
+      profile: {
+        schema_version: 4,
+        rotation_profile: "auto",
+        layout_label: "243",
+        operbox_label: auto168Input.sourceName,
+        baseline_label: "产品推荐基准",
+        summary: { owned: 1, tier_up_owned: 1, trade_pool_ready: 1 },
+        domains: [],
+        rotation: {},
+        baseline_rotation: {},
+        actions: [],
+        flags: [],
+        narration_hints: [],
+      },
+      maa: {
+        title: "排班",
+        plans: [
+          { name: "班次 1", rooms: { control: [{ operators: ["阿米娅"] }] } },
+          { name: "班次 2", rooms: { control: [{ operators: ["阿米娅"] }] } },
+        ],
+      },
+      rotation: {
+        profile: "auto",
+        rotation_mode: "auto_rotation",
+        auto_rotation: { mode: "auto_rotation", timing: { shift_hours: hours }, rooms: [] },
+        shifts,
+        daily: { trade: 1, manufacture: 2, power: 1 },
+      },
+      diagnosticId: diagId,
+      durationMs: 120,
+    });
+    const badAuto24 = makeAutoResult([24, 24], [
+      { index: 0, duration_hours: 24, active_teams: [], resting_team: "", scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 0, weighted_manu: 0, weighted_power: 0 },
+      { index: 1, duration_hours: 24, active_teams: [], resting_team: "", scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 0, weighted_manu: 0, weighted_power: 0 },
+    ]);
+    const badAutoEmptyShifts = makeAutoResult([16, 8], []);
+
+    for (const badPayload of [badAuto24, badAutoEmptyShifts]) {
+      const writeLease = await resolvePlanCache(auto168Input);
+      assert.equal(writeLease.kind, "lease");
+      assert.equal(writeLease.keyHmac, auto168Key);
+      assert.equal(await completePlanCache(writeLease, badPayload, auto168Input.solver), false);
+      assert.equal((await pool.query("SELECT key_hmac FROM app.plan_cache WHERE key_hmac=$1", [auto168Key])).rowCount, 0);
+
+      await pool.query(
+        `INSERT INTO app.plan_cache
+          (key_hmac, solver_executable_sha256, protocol_version, plan_schema_version, public_result, created_at, updated_at, expires_at, hit_count)
+         VALUES ($1, $2, $3, $4, $5::jsonb, clock_timestamp(), clock_timestamp(), clock_timestamp() + interval '1 hour', 0)`,
+        [
+          auto168Key,
+          auto168Input.solver.solver_executable_sha256,
+          auto168Input.solver.protocol_version,
+          auto168Input.solver.plan_schema_version,
+          JSON.stringify(badPayload),
+        ],
+      );
+      assert.equal((await lookupPlanCache(auto168Input)).kind, "bypass");
+      assert.equal((await pool.query("SELECT key_hmac FROM app.plan_cache WHERE key_hmac=$1", [auto168Key])).rowCount, 0);
+
+      await pool.query(
+        `INSERT INTO app.plan_cache
+          (key_hmac, solver_executable_sha256, protocol_version, plan_schema_version, public_result, created_at, updated_at, expires_at, hit_count)
+         VALUES ($1, $2, $3, $4, $5::jsonb, clock_timestamp(), clock_timestamp(), clock_timestamp() + interval '1 hour', 0)`,
+        [
+          auto168Key,
+          auto168Input.solver.solver_executable_sha256,
+          auto168Input.solver.protocol_version,
+          auto168Input.solver.plan_schema_version,
+          JSON.stringify(badPayload),
+        ],
+      );
+      const evictedLease = await resolvePlanCache(auto168Input);
+      assert.equal(evictedLease.kind, "lease");
+      assert.equal(evictedLease.keyHmac, auto168Key);
+      const evictedRow = await pool.query(
+        "SELECT public_result, lease_owner FROM app.plan_cache WHERE key_hmac=$1",
+        [auto168Key],
+      );
+      assert.equal(evictedRow.rows[0]?.public_result, null);
+      assert.equal(evictedRow.rows[0]?.lease_owner, evictedLease.leaseOwner);
+      await releasePlanCacheLease(evictedLease);
+    }
+
+    const validAuto168 = makeAutoResult([16, 8], [
+      { index: 0, duration_hours: 16, active_teams: [], resting_team: "", scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 0, weighted_manu: 0, weighted_power: 0 },
+      { index: 1, duration_hours: 8, active_teams: [], resting_team: "", scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 0, weighted_manu: 0, weighted_power: 0 },
+    ]);
+    const validLease = await resolvePlanCache(auto168Input);
+    assert.equal(validLease.kind, "lease");
+    assert.equal(await completePlanCache(validLease, validAuto168, auto168Input.solver), true);
+    const validHit = await lookupPlanCache(auto168Input);
+    assert.equal(validHit.kind, "hit");
+    assert.deepEqual(validHit.result.rotation.auto_rotation?.timing.shift_hours, [16, 8]);
+
     process.env.PLAN_CACHE_ENABLED = "0";
     assert.equal(createPlanCacheKey(input), null);
     assert.equal((await resolvePlanCache(input)).kind, "bypass");
@@ -445,6 +605,24 @@ test("online queue indexes are valid and artifact finalization requires an exist
     assert.equal(Number(finalized.rows[0].artifact_bytes), 42);
     assert.equal(finalized.rows[0].artifact_sha256, "b".repeat(64));
     assert.ok(finalized.rows[0].artifact_finalized_at instanceof Date);
+
+    // Monotonic artifact state: once complete, failed/pending/overwrite updates are rejected.
+    assert.equal(
+      await updatePlanRunArtifactBestEffort({
+        diagnosticId,
+        status: "failed",
+        error: "late failure must not overwrite complete",
+      }),
+      "already_complete",
+    );
+    const afterRejectedOverwrite = await pool.query(
+      "SELECT artifact_status,artifact_bytes,artifact_sha256,artifact_finalized_at FROM app.plan_run WHERE diagnostic_id=$1",
+      [diagnosticId],
+    );
+    assert.equal(afterRejectedOverwrite.rows[0].artifact_status, "complete");
+    assert.equal(Number(afterRejectedOverwrite.rows[0].artifact_bytes), 42);
+    assert.equal(afterRejectedOverwrite.rows[0].artifact_sha256, "b".repeat(64));
+    assert.ok(afterRejectedOverwrite.rows[0].artifact_finalized_at instanceof Date);
   } finally {
     await pool.query("DELETE FROM app.plan_run WHERE diagnostic_id=$1", [diagnosticId]).catch(() => undefined);
     await pool.end();

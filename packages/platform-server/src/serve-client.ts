@@ -31,6 +31,7 @@ type PendingServeRequest = {
   resendCount: number;
   state: "queued" | "active";
   capture: ServeRequestCapture;
+  cleanupAbort?: () => void;
 };
 
 export type InfraCliServeClientOptions = {
@@ -300,7 +301,10 @@ export class InfraCliServeClient {
     return this.starting;
   }
 
-  send(method: string, params: object, options: { timeoutMs?: number } = {}) {
+  send(method: string, params: object, options: { timeoutMs?: number; signal?: AbortSignal } = {}) {
+    if (options.signal?.aborted) {
+      return Promise.reject(new DOMException("Solver request was aborted.", "AbortError"));
+    }
     const id = this.nextId++;
     const request = { id, method, params };
     const line = JSON.stringify(request);
@@ -320,20 +324,38 @@ export class InfraCliServeClient {
         state: "queued",
         capture: new ServeRequestCapture(),
       };
+      if (options.signal) {
+        const onAbort = () => {
+          if (this.pending.get(key) !== pending) return;
+          if (pending.timer) clearTimeout(pending.timer);
+          pending.timer = null;
+          pending.cleanupAbort?.();
+          this.pending.delete(key);
+          const wasActive = this.activeKey === key;
+          if (wasActive) this.activeKey = null;
+          pending.reject(new DOMException("Solver request was aborted.", "AbortError"));
+          if (wasActive && this.child) {
+            this.replaceChild(this.child);
+          }
+        };
+        options.signal.addEventListener("abort", onAbort, { once: true });
+        pending.cleanupAbort = () => options.signal?.removeEventListener("abort", onAbort);
+      }
       this.pending.set(key, pending);
 
       this.ensureStarted()
         .then(() => this.dispatchNext())
         .catch((error) => {
           if (this.pending.delete(key)) {
+            pending.cleanupAbort?.();
             reject(error);
           }
         });
     });
   }
 
-  ping() {
-    return this.send("ping", {}, { timeoutMs: 10_000 });
+  ping(options: { signal?: AbortSignal } = {}) {
+    return this.send("ping", {}, { timeoutMs: 10_000, signal: options.signal });
   }
 
   stop(reason = "infra-cli serve 已停止。") {
@@ -398,6 +420,7 @@ export class InfraCliServeClient {
       this.pending.delete(pending.key);
       this.activeKey = null;
       pending.timer = null;
+      pending.cleanupAbort?.();
       pending.reject(new Error(`infra-cli serve 请求超时（${pending.timeoutMs}ms）。`));
       this.replaceChild(child);
     }, pending.timeoutMs);
@@ -414,6 +437,7 @@ export class InfraCliServeClient {
 
   private failPendingWrite(pending: PendingServeRequest, child: ReturnType<typeof spawn>, error: unknown) {
     if (pending.timer) clearTimeout(pending.timer);
+    pending.cleanupAbort?.();
     this.pending.delete(pending.key);
     if (this.activeKey === pending.key) this.activeKey = null;
     pending.reject(error);
@@ -448,6 +472,7 @@ export class InfraCliServeClient {
   private finishPending(pending: PendingServeRequest, response: JsonRecord) {
     if (pending.timer) clearTimeout(pending.timer);
     pending.timer = null;
+    pending.cleanupAbort?.();
     this.pending.delete(pending.key);
     if (this.activeKey === pending.key) this.activeKey = null;
     pending.resolve({
@@ -479,6 +504,7 @@ export class InfraCliServeClient {
       if (active.timer) clearTimeout(active.timer);
       active.timer = null;
       if (active.resendCount >= 1) {
+        active.cleanupAbort?.();
         this.pending.delete(active.key);
         active.reject(new Error(this.closeErrorMessage(active, code, signal)));
       } else {
@@ -511,6 +537,7 @@ export class InfraCliServeClient {
   private rejectPending(message: string) {
     for (const pending of this.pending.values()) {
       if (pending.timer) clearTimeout(pending.timer);
+      pending.cleanupAbort?.();
       pending.reject(new Error(message));
     }
     this.pending.clear();

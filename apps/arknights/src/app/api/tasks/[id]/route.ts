@@ -6,6 +6,7 @@ import {
   successResponse,
 } from "@riic/platform-server/api-contract";
 import { requireWebsiteSession } from "@riic/platform-server/auth/authorization";
+import { sanitizePublicPlanOutput } from "@riic/platform-server/public-plan";
 import {
   cancelPlanTask,
   currentPlanTaskEtaSeconds,
@@ -57,8 +58,9 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
       }, requestId);
     }
     if (task.status === "done") {
-      if (!task.result) throw new PublicApiError("AIC-SYS-5000");
-      return successResponse({ taskId, status: "done", result: task.result }, requestId);
+      const publicResult = task.result ? sanitizePublicPlanOutput(task.result) : null;
+      if (!publicResult) throw new PublicApiError("AIC-SYS-5000");
+      return successResponse({ taskId, status: "done", result: publicResult }, requestId);
     }
     return successResponse({
       taskId,

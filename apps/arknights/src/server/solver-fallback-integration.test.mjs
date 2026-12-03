@@ -29,7 +29,7 @@ test("runPlan keeps both attempts, validates fallback output, and leaves input r
   const calls=[];
   const valid=()=>({schema_version:7,
     profile:{schema_version:4,domains:[{label:"test"}],summary:{owned:1},rotation:{},baseline_rotation:{},actions:[],flags:[],narration_hints:[]},
-    rotation:{profile:"abc_12_6_6",daily:{},shifts:[{},{},{}]},
+    rotation:{profile:"abc_12_6_6",daily:{},shifts:[{duration_hours:12},{duration_hours:6},{duration_hours:6}]},
     maa:{title:"fixture",description:"fixture",planTimes:3,plans:[1,2,3].map(index=>({name:`Shift ${index}`,rooms:{control:[{operators:["Amiya"]}]}}))},
     training_advice:{schema_version:2,context:{},newbie_section_status:"complete",incomplete_newbie:[],combinations:[],recommendations:[]}});
   context.mock.method(InfraCliServeClient.prototype,"send",async function(method,params){

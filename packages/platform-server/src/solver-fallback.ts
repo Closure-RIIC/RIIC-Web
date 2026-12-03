@@ -49,12 +49,37 @@ export function verifySolverFallbackConfig(): SolverFallbackConfig | null {
 
 /** Serialize the whole primary/fallback pair, not just each individual process. */
 const laneTails=new Map<number,Promise<void>>();
-export async function withSolverLane<T>(lane:number,run:()=>Promise<T>):Promise<T> {
+function abortErrorFromSignal(signal:AbortSignal):Error {
+  return signal.reason instanceof Error ? signal.reason : new DOMException("Aborted","AbortError");
+}
+function waitForLaneTurn(previous:Promise<void>,signal?:AbortSignal):Promise<void> {
+  if(!signal) return previous;
+  if(signal.aborted) return Promise.reject(abortErrorFromSignal(signal));
+  return new Promise<void>((resolve,reject)=>{
+    const onAbort=()=>reject(abortErrorFromSignal(signal));
+    signal.addEventListener("abort",onAbort,{once:true});
+    previous.then(()=>{
+      signal.removeEventListener("abort",onAbort);
+      resolve();
+    },error=>{
+      signal.removeEventListener("abort",onAbort);
+      reject(error);
+    });
+  });
+}
+export async function withSolverLane<T>(lane:number,run:()=>Promise<T>,signal?:AbortSignal):Promise<T> {
+  if(signal?.aborted) throw abortErrorFromSignal(signal);
   const previous=laneTails.get(lane) ?? Promise.resolve();
   let unlock!:()=>void;
   const tail=new Promise<void>(resolve=>{unlock=resolve;});
   laneTails.set(lane,tail);
-  await previous;
+  try {
+    await waitForLaneTurn(previous,signal);
+  } catch(error) {
+    // Release our queue slot only after the active predecessor finishes, so an aborted waiter never lets a later task overlap.
+    void previous.finally(()=>{unlock();if(laneTails.get(lane)===tail)laneTails.delete(lane);});
+    throw error;
+  }
   try {return await run();}
   finally {unlock();if(laneTails.get(lane)===tail)laneTails.delete(lane);}
 }
@@ -85,6 +110,7 @@ export async function runWithSolverFallback<T>(options:{
   primary:(budgetMs:number)=>Promise<T>;
   fallback?:(budgetMs:number)=>Promise<T>;
   budgetMs:number;
+  signal?:AbortSignal;
   onPrimaryFailure?:(error:unknown)=>Promise<void>;
   now?:()=>number;
 }):Promise<{value:T;fallbackUsed:boolean}> {
@@ -93,11 +119,16 @@ export async function runWithSolverFallback<T>(options:{
   try {
     return {value:await options.primary(options.fallback ? Math.max(1,Math.floor(options.budgetMs*0.75)) : options.budgetMs),fallbackUsed:false};
   } catch(primaryError) {
+    if (options.signal?.aborted || (primaryError instanceof Error && primaryError.name === "AbortError")) throw primaryError;
     if (!options.fallback) throw primaryError;
     await options.onPrimaryFailure?.(primaryError);
+    if (options.signal?.aborted) throw primaryError;
     const remaining=Math.floor(options.budgetMs-(now()-started));
     if (remaining<=0) throw new SolverFallbackFailure(primaryError,new Error("Total solver timeout budget exhausted."));
     try {return {value:await options.fallback(remaining),fallbackUsed:true};}
-    catch(fallbackError) {throw new SolverFallbackFailure(primaryError,fallbackError);}
+    catch(fallbackError) {
+      if (options.signal?.aborted || (fallbackError instanceof Error && fallbackError.name === "AbortError")) throw fallbackError;
+      throw new SolverFallbackFailure(primaryError,fallbackError);
+    }
   }
 }

@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
+import type { PoolClient } from "pg";
 import { PublicApiError } from "./api-contract";
 import { feedbackOperators } from "@riic/arknights-domain/feedback-similarity";
 
-import { and, desc, eq, gt, gte, inArray, lte, lt, notInArray, or, sql, type SQL } from "drizzle-orm";
+import { and, desc, eq, gt, gte, inArray, isNull, lte, lt, notInArray, or, sql, type SQL } from "drizzle-orm";
 
 import { PRIVACY_VERSION, TERMS_VERSION } from "@riic/arknights-domain/legal-policy";
 import {
@@ -14,7 +15,7 @@ import { buildAdminSolverMetricsData } from "@riic/arknights-domain/solver-metri
 import type { AdminFeedbackFacility, AdminFeedbackStatus, AppErrorCode, FeedbackRequest, SavedPlanCalculationContext, SolverObservation } from "@riic/arknights-domain/types";
 import { buildAdminSolverTrendQuery } from "./admin-solver-metrics-trend";
 import { BUSINESS_DATA_TTL_MS, isBusinessDatabaseEnabled, isPlanCacheEnabled } from "./business-config";
-import { getDatabase } from "./db";
+import { getDatabase, getDatabasePool } from "./db";
 import {
   feedback,
   feedbackEvent,
@@ -113,6 +114,36 @@ function planRunValues(input: PlanRunSummaryInput, allowSavedPlanBinding = true)
   };
 }
 
+export async function recordPlanRunInTx(
+  tx: Parameters<Parameters<ReturnType<typeof getDatabase>["transaction"]>[0]>[0],
+  input: PlanRunSummaryInput,
+): Promise<boolean> {
+  if (!hasSavedPlanBinding(input) || !input.userId) {
+    const inserted = await tx
+      .insert(planRun)
+      .values(planRunValues(input))
+      .onConflictDoNothing({ target: planRun.diagnosticId })
+      .returning({ diagnosticId: planRun.diagnosticId });
+    return inserted.length > 0;
+  }
+  const userId = input.userId;
+  await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${userId}))`);
+  const [consent] = await tx.select({ revokedAt: policyConsent.revokedAt })
+    .from(policyConsent)
+    .where(and(
+      eq(policyConsent.userId, userId),
+      eq(policyConsent.termsVersion, TERMS_VERSION),
+      eq(policyConsent.privacyVersion, PRIVACY_VERSION),
+    ))
+    .limit(1);
+  const inserted = await tx
+    .insert(planRun)
+    .values(planRunValues(input, Boolean(consent && !consent.revokedAt)))
+    .onConflictDoNothing({ target: planRun.diagnosticId })
+    .returning({ diagnosticId: planRun.diagnosticId });
+  return inserted.length > 0;
+}
+
 export async function recordPlanRunStrict(input: PlanRunSummaryInput): Promise<boolean> {
   const database = getDatabase();
   if (!hasSavedPlanBinding(input) || !input.userId) {
@@ -123,27 +154,7 @@ export async function recordPlanRunStrict(input: PlanRunSummaryInput): Promise<b
       .returning({ diagnosticId: planRun.diagnosticId });
     return inserted.length > 0;
   }
-  const userId = input.userId;
-
-  return database.transaction(async (tx) => {
-    // Consent revocation takes this same account lock. A solve that finishes after
-    // revocation may retain its minimal run summary, but cannot recreate cloud data.
-    await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${userId}))`);
-    const [consent] = await tx.select({ revokedAt: policyConsent.revokedAt })
-      .from(policyConsent)
-      .where(and(
-        eq(policyConsent.userId, userId),
-        eq(policyConsent.termsVersion, TERMS_VERSION),
-        eq(policyConsent.privacyVersion, PRIVACY_VERSION),
-      ))
-      .limit(1);
-    const inserted = await tx
-      .insert(planRun)
-      .values(planRunValues(input, Boolean(consent && !consent.revokedAt)))
-      .onConflictDoNothing({ target: planRun.diagnosticId })
-      .returning({ diagnosticId: planRun.diagnosticId });
-    return inserted.length > 0;
-  });
+  return database.transaction((tx) => recordPlanRunInTx(tx, input));
 }
 
 export async function recordPlanRunBestEffort(input: PlanRunSummaryInput): Promise<boolean> {
@@ -182,7 +193,7 @@ export async function updatePlanRunArtifactBestEffort(input: {
   status: "complete" | "failed";
   artifact?: PrivateArtifactDescriptor | null;
   finalizedAt?: Date;
-}): Promise<"updated" | "missing" | "unavailable"> {
+}): Promise<"updated" | "already_complete" | "missing" | "unavailable"> {
   if (!isBusinessDatabaseEnabled()) return "updated";
   try {
     const updated = await getDatabase().update(planRun).set({
@@ -191,12 +202,238 @@ export async function updatePlanRunArtifactBestEffort(input: {
       artifactSha256: input.artifact?.sha256 ?? null,
       artifactStatus: input.status,
       artifactFinalizedAt: input.status === "complete" ? input.finalizedAt ?? new Date() : null,
-    }).where(eq(planRun.diagnosticId, input.diagnosticId))
+    }).where(and(
+      eq(planRun.diagnosticId, input.diagnosticId),
+      sql`${planRun.artifactStatus} IS DISTINCT FROM 'complete'`,
+    ))
       .returning({ diagnosticId: planRun.diagnosticId });
-    return updated.length === 1 ? "updated" : "missing";
+    if (updated.length === 1) return "updated";
+    const [existing] = await getDatabase()
+      .select({ artifactStatus: planRun.artifactStatus })
+      .from(planRun)
+      .where(eq(planRun.diagnosticId, input.diagnosticId))
+      .limit(1);
+    if (!existing) return "missing";
+    return existing.artifactStatus === "complete" ? "already_complete" : "missing";
   } catch {
     console.error(JSON.stringify({ level: "error", event: "plan_run_artifact_update_failed", diagnosticId: input.diagnosticId }));
     return "unavailable";
+  }
+}
+
+export type PlanTaskAttemptCleanupSafety = "safe_to_prune" | "active_or_committed" | "committed_run" | "unknown";
+
+class AbortBusinessRecordLookupError extends Error {
+  constructor() {
+    super("Business record lookup aborted.");
+  }
+}
+
+function raceWithAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) {
+    void promise.catch(() => undefined);
+    return Promise.reject(new AbortBusinessRecordLookupError());
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      signal.removeEventListener("abort", onAbort);
+      void promise.catch(() => undefined);
+      reject(new AbortBusinessRecordLookupError());
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
+export async function inspectPlanTaskAttemptForStagedCleanup(input: {
+  taskId?: string | null;
+  attempt?: number | null;
+  diagnosticId?: string | null;
+  signal?: AbortSignal;
+}): Promise<PlanTaskAttemptCleanupSafety> {
+  const signal = input.signal;
+  if (!isBusinessDatabaseEnabled() || signal?.aborted) return "unknown";
+  if (
+    typeof input.taskId !== "string"
+    || !input.taskId.trim()
+    || typeof input.attempt !== "number"
+    || !Number.isInteger(input.attempt)
+  ) {
+    return "unknown";
+  }
+  let client: PoolClient | null = null;
+  let txStarted = false;
+  let txSettled = false;
+  let destroyClient = false;
+  const commitTransaction = async (): Promise<boolean> => {
+    if (signal?.aborted) {
+      destroyClient = true;
+      return false;
+    }
+    try {
+      await raceWithAbort(client!.query("COMMIT"), signal);
+      txSettled = true;
+    } catch {
+      destroyClient = true;
+      return false;
+    }
+    if (signal?.aborted) {
+      destroyClient = true;
+      return false;
+    }
+    return true;
+  };
+  try {
+    if (signal?.aborted) return "unknown";
+    const connectPromise = getDatabasePool().connect();
+    void connectPromise.then(
+      (connected) => {
+        if (signal?.aborted && !client) {
+          try {
+            connected.release(true);
+          } catch {
+            // ignore
+          }
+        }
+      },
+      () => undefined,
+    );
+    client = await raceWithAbort(connectPromise, signal);
+    if (signal?.aborted) {
+      destroyClient = true;
+      return "unknown";
+    }
+
+    try {
+      await raceWithAbort(client.query("BEGIN"), signal);
+      txStarted = true;
+    } catch {
+      destroyClient = true;
+      return "unknown";
+    }
+    if (signal?.aborted) {
+      destroyClient = true;
+      return "unknown";
+    }
+
+    const locked = await raceWithAbort(
+      client.query<{
+        status: string;
+        attempts: number;
+        lease_active: boolean;
+      }>(
+        `SELECT
+           status,
+           attempts,
+           (lease_expires_at IS NOT NULL AND lease_expires_at > clock_timestamp()) AS lease_active
+         FROM app.plan_task
+         WHERE id = $1
+         FOR UPDATE SKIP LOCKED`,
+        [input.taskId],
+      ),
+      signal,
+    );
+    if (signal?.aborted) {
+      destroyClient = true;
+      return "unknown";
+    }
+    const row = locked.rows[0];
+    if (!row) {
+      if (signal?.aborted) {
+        destroyClient = true;
+        return "unknown";
+      }
+      const existsResult = await raceWithAbort(
+        client.query<{ id: string }>(
+          `SELECT id FROM app.plan_task WHERE id = $1 LIMIT 1`,
+          [input.taskId],
+        ),
+        signal,
+      );
+      if (signal?.aborted) {
+        destroyClient = true;
+        return "unknown";
+      }
+      if (existsResult.rows[0]) {
+        if (!(await commitTransaction())) return "unknown";
+        // Another transaction holds the task row lock (e.g. finalizing): skip cleanup this round.
+        return "active_or_committed";
+      }
+    }
+    if (typeof input.diagnosticId === "string" && input.diagnosticId.trim()) {
+      if (signal?.aborted) {
+        destroyClient = true;
+        return "unknown";
+      }
+      const runResult = await raceWithAbort(
+        client.query<{ status: string }>(
+          `SELECT status FROM app.plan_run WHERE diagnostic_id = $1 LIMIT 1`,
+          [input.diagnosticId],
+        ),
+        signal,
+      );
+      if (signal?.aborted) {
+        destroyClient = true;
+        return "unknown";
+      }
+      if (runResult.rows[0]) {
+        if (!(await commitTransaction())) return "unknown";
+        return "committed_run";
+      }
+    }
+    if (!(await commitTransaction())) return "unknown";
+
+    if (!row) return "safe_to_prune";
+    if (row.attempts > input.attempt) return "safe_to_prune";
+    if (row.attempts === input.attempt) {
+      if (row.status === "done") return "active_or_committed";
+      if (row.status === "running" && row.lease_active) return "active_or_committed";
+      if (
+        row.status === "running"
+        || row.status === "failed"
+        || row.status === "cancelled"
+        || row.status === "pending"
+        || row.status === "buffered"
+      ) {
+        return "safe_to_prune";
+      }
+      return "active_or_committed";
+    }
+    return "active_or_committed";
+  } catch (error) {
+    if (error instanceof AbortBusinessRecordLookupError || signal?.aborted) {
+      destroyClient = true;
+    }
+    return "unknown";
+  } finally {
+    if (client) {
+      if (txStarted && !txSettled && !destroyClient) {
+        try {
+          await raceWithAbort(client.query("ROLLBACK"), signal);
+          txSettled = true;
+        } catch {
+          destroyClient = true;
+        }
+      }
+      if (signal?.aborted || (txStarted && !txSettled)) {
+        destroyClient = true;
+      }
+      try {
+        client.release(destroyClient);
+      } catch {
+        // ignore
+      }
+    }
   }
 }
 
@@ -501,28 +738,97 @@ export async function findFeedbackRecord(feedbackId: string) {
   return item ?? null;
 }
 
-export async function findPlanRunRecord(diagnosticId: string) {
-  const [item] = await getDatabase().select({
-    diagnosticId: planRun.diagnosticId,
-    sourceType: planRun.sourceType,
-    status: planRun.status,
-    layoutTemplate: planRun.layoutTemplate,
-    roomCount: planRun.roomCount,
-    operatorCount: planRun.operatorCount,
-    rotation: planRun.rotation,
-    fiammettaEnable: planRun.fiammettaEnable,
-    durationMs: planRun.durationMs,
-    errorCode: planRun.errorCode,
-    solverExecutableSha256: planRun.solverExecutableSha256,
-    protocolVersion: planRun.protocolVersion,
-    planSchemaVersion: planRun.planSchemaVersion,
-    artifactKey: planRun.artifactKey,
-    artifactStatus: planRun.artifactStatus,
-    executionSource: planRun.executionSource,
-    createdAt: planRun.createdAt,
-    expiresAt: planRun.expiresAt,
-  }).from(planRun).where(eq(planRun.diagnosticId, diagnosticId)).limit(1);
-  return item ?? null;
+export async function findPlanRunRecord(diagnosticId: string, options?: { signal?: AbortSignal }) {
+  const signal = options?.signal;
+  if (signal?.aborted) return null;
+  let client: PoolClient | null = null;
+  let destroyClient = false;
+  try {
+    const connectPromise = getDatabasePool().connect();
+    void connectPromise.then(
+      (connected) => {
+        if (signal?.aborted && !client) {
+          try {
+            connected.release(true);
+          } catch {
+            // ignore
+          }
+        }
+      },
+      () => undefined,
+    );
+    client = await raceWithAbort(connectPromise, signal);
+    if (signal?.aborted) {
+      destroyClient = true;
+      return null;
+    }
+    const result = await raceWithAbort(
+      client.query<{
+        diagnosticId: string;
+        sourceType: string;
+        status: string;
+        layoutTemplate: string;
+        roomCount: number;
+        operatorCount: number;
+        rotation: string;
+        fiammettaEnable: boolean;
+        durationMs: number | null;
+        errorCode: string | null;
+        solverExecutableSha256: string | null;
+        protocolVersion: number | null;
+        planSchemaVersion: number | null;
+        artifactKey: string | null;
+        artifactStatus: string | null;
+        executionSource: string | null;
+        createdAt: Date;
+        expiresAt: Date;
+      }>(
+        `SELECT
+           diagnostic_id AS "diagnosticId",
+           source_type AS "sourceType",
+           status,
+           layout_template AS "layoutTemplate",
+           room_count AS "roomCount",
+           operator_count AS "operatorCount",
+           rotation,
+           fiammetta_enable AS "fiammettaEnable",
+           duration_ms AS "durationMs",
+           error_code AS "errorCode",
+           solver_executable_sha256 AS "solverExecutableSha256",
+           protocol_version AS "protocolVersion",
+           plan_schema_version AS "planSchemaVersion",
+           artifact_key AS "artifactKey",
+           artifact_status AS "artifactStatus",
+           execution_source AS "executionSource",
+           created_at AS "createdAt",
+           expires_at AS "expiresAt"
+         FROM app.plan_run
+         WHERE diagnostic_id = $1
+         LIMIT 1`,
+        [diagnosticId],
+      ),
+      signal,
+    );
+    if (signal?.aborted) {
+      destroyClient = true;
+      return null;
+    }
+    return result.rows[0] ?? null;
+  } catch (error) {
+    destroyClient = true;
+    if (error instanceof AbortBusinessRecordLookupError || signal?.aborted) {
+      return null;
+    }
+    throw error;
+  } finally {
+    if (client) {
+      try {
+        client.release(destroyClient);
+      } catch {
+        // ignore
+      }
+    }
+  }
 }
 
 export async function accountPrivateArtifactReferences(userId: string): Promise<{
@@ -554,20 +860,29 @@ export async function deleteFeedbackRecords(feedbackIds: string[]): Promise<stri
   return feedbackIds.filter((id) => deletedSet.has(id));
 }
 
-export async function deleteExpiredBusinessRecords(now = new Date()): Promise<void> {
+export async function deleteExpiredBusinessRecords(explicitCutoff?: Date): Promise<void> {
   if (!isBusinessDatabaseEnabled()) return;
-  const workspaceCutoff = new Date(now.getTime() - BUSINESS_DATA_TTL_MS);
+  const dbNow = sql`clock_timestamp()`;
+  const cutoff = explicitCutoff ?? dbNow;
+  const workspaceCutoff = explicitCutoff
+    ? new Date(explicitCutoff.getTime() - BUSINESS_DATA_TTL_MS)
+    : sql`clock_timestamp() - (${Math.trunc(BUSINESS_DATA_TTL_MS)}::bigint * interval '1 millisecond')`;
   await getDatabase().transaction(async (tx) => {
-    await tx.delete(feedback).where(lt(feedback.expiresAt, now));
-    await tx.delete(planRun).where(lt(planRun.expiresAt, now));
-    await tx.delete(planCache).where(lt(planCache.expiresAt, now));
-    await tx.delete(workspaceRevision).where(lt(workspaceRevision.expiresAt, now));
+    await tx.delete(feedback).where(lt(feedback.expiresAt, cutoff));
+    // Match workspace.ts revocation lock order (plan_cache -> plan_cache_reference -> plan_run)
+    // to prevent FK cascade lock-order deadlocks on concurrent expiry cleanup & revocation.
+    await tx.delete(planCache).where(and(
+      lt(planCache.expiresAt, cutoff),
+      or(isNull(planCache.leaseExpiresAt), lte(planCache.leaseExpiresAt, cutoff)),
+    ));
+    await tx.delete(planRun).where(lt(planRun.expiresAt, cutoff));
+    await tx.delete(workspaceRevision).where(lt(workspaceRevision.expiresAt, cutoff));
     await tx.delete(userWorkspace).where(lt(userWorkspace.syncedAt, workspaceCutoff));
     await tx.delete(savedPlan).where(and(
       eq(savedPlan.pinned, false),
-      lt(savedPlan.expiresAt, now),
+      lt(savedPlan.expiresAt, cutoff),
     ));
-    await tx.delete(operboxSnapshot).where(lt(operboxSnapshot.expiresAt, now));
+    await tx.delete(operboxSnapshot).where(lt(operboxSnapshot.expiresAt, cutoff));
   });
   // Separate transactions bound lock duration and avoid making other retention
   // work wait for the full telemetry backlog. The cutoff is fixed for this run.
@@ -576,7 +891,7 @@ export async function deleteExpiredBusinessRecords(now = new Date()): Promise<vo
       DELETE FROM ${telemetryEvent}
       WHERE ${telemetryEvent.id} IN (
         SELECT ${telemetryEvent.id} FROM ${telemetryEvent}
-        WHERE ${telemetryEvent.expiresAt} < ${now}
+        WHERE ${telemetryEvent.expiresAt} < ${cutoff}
         ORDER BY ${telemetryEvent.expiresAt}, ${telemetryEvent.id}
         LIMIT 1000
         FOR UPDATE SKIP LOCKED

@@ -6,6 +6,7 @@ import { resolve, join } from "node:path";
 import { tmpdir } from "node:os";
 import process from "node:process";
 import test from "node:test";
+import { setTimeout, clearTimeout } from "node:timers";
 import { URL } from "node:url";
 
 const repoRoot = new URL("../", import.meta.url);
@@ -207,44 +208,1368 @@ test("production builds prepare a solver-free standalone runtime with static ass
   assert.match(stage, /release staging output must not already exist/);
 });
 
-test("the plan worker centrally dispatches an eight-task pipeline across four isolated solver lanes", async () => {
-  const [workerRuntime, planTask, infra] = await Promise.all([
-    readRepoFile("scripts/plan-worker-runtime.mts"),
-    readRepoFile("apps/arknights/src/server/plan-task.ts"),
-    readRepoFile("packages/platform-server/src/infra.ts"),
-  ]);
+test("plan-worker CLI process fails fast on invalid release sha and cleanly drains in-flight task & artifacts on SIGTERM", async () => {
+  const { spawn } = await import("node:child_process");
+  const badEnvResult = await new Promise((resolve) => {
+    const child = spawn(
+      process.execPath,
+      ["--experimental-strip-types", "--import", "./scripts/register-hooks.mjs", "scripts/plan-worker.mts"],
+      {
+        cwd: repoRoot,
+        env: {
+          ...process.env,
+          DATABASE_URL: "",
+          APP_RELEASE_SHA: "not-a-sha",
+        },
+        stdio: ["ignore", "pipe", "pipe"],
+      },
+    );
+    let stderr = "";
+    child.stderr.on("data", (chunk) => {
+      stderr += String(chunk);
+    });
+    child.on("close", (code) => resolve({ code, stderr }));
+  });
+  assert.notEqual(badEnvResult.code, 0);
+  assert.match(badEnvResult.stderr, /\[plan-worker\] fatal:/);
 
-  assert.match(planTask, /PLAN_TASK_WORKER_CONCURRENCY = 4/);
-  assert.match(workerRuntime, /PLAN_TASK_PIPELINE_DEPTH = 2/);
-  assert.match(infra, /export async function warmPlanServeLane[\s\S]+getPlanServeClient\(serveLane\)[\s\S]+await serveClient\.ping\(\)[\s\S]+inspectSolverDeploymentReadiness/);
-  assert.match(workerRuntime, /warmPlanServeLane[\s\S]+length: PLAN_TASK_WORKER_CONCURRENCY[\s\S]+warmPlanServeLane\(serveLane\)[\s\S]+recoverStaleRunningTasks[\s\S]+recordPlanWorkerHeartbeat/);
-  const startup = workerRuntime.slice(workerRuntime.indexOf("export async function runPlanWorker"));
-  const firstHeartbeat = startup.indexOf("await recordPlanWorkerHeartbeat");
-  const storageProbe = startup.indexOf("await assertPlanArtifactStorageReady()");
-  assert.ok(storageProbe >= 0 && storageProbe < startup.indexOf("warmPlanServeLane(serveLane)"));
-  assert.ok(storageProbe < firstHeartbeat);
-  const heartbeatTimer = startup.indexOf("const heartbeatTimer = setInterval");
-  const artifactRecovery = startup.indexOf("void resumePendingPlanArtifactFinalizations");
-  assert.ok(firstHeartbeat >= 0 && firstHeartbeat < heartbeatTimer);
-  assert.ok(heartbeatTimer < artifactRecovery);
-  const artifactResume = infra.slice(
-    infra.indexOf("export async function resumePendingPlanArtifactFinalizations"),
-    infra.indexOf("export async function waitForPlanArtifactFinalizers"),
-  );
-  assert.match(artifactResume, /batchSize = 64[\s\S]+await Promise\.all[\s\S]+await readdir\(runDir\)/);
-  assert.doesNotMatch(artifactResume, /existsSync/);
-  assert.match(workerRuntime, /capacity = PLAN_TASK_WORKER_CONCURRENCY \* PLAN_TASK_PIPELINE_DEPTH/);
-  assert.match(workerRuntime, /runPlanWorkerDispatcher[\s\S]+Math\.min\(\.\.\.laneLoads\)[\s\S]+laneLoads\.findIndex[\s\S]+dependencies\.claim[\s\S]+dependencies\.execute\(task, serveLane\)/);
-  assert.match(workerRuntime, /listenForPlanTaskAvailability[\s\S]+using 2s fallback polling/);
-  assert.match(workerRuntime, /event: "plan_task_timing"[\s\S]+solverDurationMs[\s\S]+workerDurationMs[\s\S]+workerOutsideSolverMs/);
-  assert.match(workerRuntime, /runPlan\([\s\S]+\{ serveLane, deferArtifacts: true \}/);
-  assert.match(workerRuntime, /resumePendingPlanArtifactFinalizations[\s\S]+waitForPlanArtifactFinalizers\(30_000\)/);
-  assert.match(infra, /deferArtifacts = Boolean\(options\.deferArtifacts && !ephemeralRunDir\)/);
-  assert.match(infra, /updatePlanRunArtifactBestEffort[\s\S]+artifact-finalized\.json/);
-  assert.match(infra, /__infraCliPlanServeClients\?: Map<number, InfraCliServeClient>/);
-  assert.match(workerRuntime, /stopInfraServeClients\("计划任务 Worker 正在退出。"\)/);
-  assert.match(workerRuntime, /stopInfraServeClients[\s\S]+getDatabase\(\)\.\$client[\s\S]+\[plan-worker\] stopped/);
-  assert.match(infra, /for \(const client of globalForInfra\.__infraCliPlanServeClients\?\.values\(\) \?\? \[\]\) client\.stop\(reason\)/);
+  const pgDatabaseUrl = process.env.AUTH_INTEGRATION_DATABASE_URL?.trim();
+  if (!pgDatabaseUrl) {
+    return;
+  }
+  if (!/(?:test|integration)/i.test(new URL(pgDatabaseUrl).pathname)) {
+    throw new Error("AUTH_INTEGRATION_DATABASE_URL must point to a dedicated test/integration database.");
+  }
+
+  const { Buffer } = await import("node:buffer");
+  const { createServer } = await import("node:http");
+  const { randomUUID } = await import("node:crypto");
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { Pool } = await import("pg");
+  const { encryptPlanTaskPayload } = await import("@riic/platform-server/workspace-crypto");
+  const tempStorage = mkdtempSync(join(tmpdir(), "arkinfra-worker-proc-"));
+  const testMasterKey = Buffer.alloc(32, 31);
+  const testMasterKeysJson = JSON.stringify({ v1: `base64:${testMasterKey.toString("base64")}` });
+  const testCacheHmacKey = `base64:${Buffer.alloc(32, 32).toString("base64")}`;
+  const drainUserId = randomUUID();
+  const drainTaskId = randomUUID();
+  const drainPendingRunId = randomUUID();
+  const drainPendingDir = join(tempStorage, "cli-runs", `pending-${drainPendingRunId}`);
+  const pool = new Pool({ connectionString: pgDatabaseUrl, max: 2 });
+
+  const solveResultPayload = {
+    schema_version: 7,
+    rotation_mode: "timed",
+    daily_is_estimate: false,
+    maa_execution_complete: true,
+    profile: {
+      schema_version: 4,
+      rotation_profile: "abc_12_6_6",
+      layout_label: "243",
+      operbox_label: "drain-test",
+      baseline_label: "baseline",
+      summary: { owned: 1, tier_up_owned: 1, trade_pool_ready: 1 },
+      domains: [{
+        id: "trade",
+        label: "贸易",
+        current: { operators: ["阿米娅"] },
+        baseline: { operators: ["阿米娅"] },
+        gap_ratio: 0,
+        severity: "ok",
+      }],
+      rotation: {},
+      baseline_rotation: {},
+      actions: [],
+      flags: [],
+      narration_hints: [],
+    },
+    rotation: {
+      profile: "abc_12_6_6",
+      rotation_mode: "timed",
+      auto_rotation: null,
+      shifts: [
+        { index: 0, duration_hours: 12, active_teams: [], resting_team: "", scores: { trade_score: 1, manu_prod_sum: 100, power_charge_sum: 100, room_lines: [] }, weighted_trade: 0.5, weighted_manu: 0.5, weighted_power: 0.5 },
+        { index: 1, duration_hours: 6, active_teams: [], resting_team: "", scores: { trade_score: 1, manu_prod_sum: 100, power_charge_sum: 100, room_lines: [] }, weighted_trade: 0.25, weighted_manu: 0.25, weighted_power: 0.25 },
+        { index: 2, duration_hours: 6, active_teams: [], resting_team: "", scores: { trade_score: 1, manu_prod_sum: 100, power_charge_sum: 100, room_lines: [] }, weighted_trade: 0.25, weighted_manu: 0.25, weighted_power: 0.25 },
+      ],
+      daily: { trade: 1, manufacture: 1, power: 1, production: { lmd: 100, pure_gold: 10, battle_records: 10, originium_shards: 0, orundum: 0 } },
+    },
+    maa: {
+      title: "drain-test",
+      description: "d",
+      planTimes: 3,
+      plans: [
+        { name: "B1", rooms: { control: [{ operators: ["阿米娅"] }] } },
+        { name: "B2", rooms: { control: [{ operators: ["阿米娅"] }] } },
+        { name: "B3", rooms: { control: [{ operators: ["阿米娅"] }] } },
+      ],
+    },
+    training_advice: { schema_version: 2, context: {}, newbie_section_status: "complete", incomplete_newbie: [], combinations: [], recommendations: [] },
+  };
+
+  let jobPollCount = 0;
+  const server = createServer((req, res) => {
+    const url = req.url ?? "/";
+    if (req.method === "GET" && url === "/healthz") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          ok: true,
+          data_fingerprint: "fp-proc-test",
+          solver_executable_sha256: "a".repeat(64),
+          lanes: { fast: { busy: 0, total: 1 }, slow: { busy: 0, total: 1 } },
+        }),
+      );
+      return;
+    }
+    if (req.method === "GET" && url === "/v1/capabilities") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          protocol_version: 1,
+          solver_executable_sha256: "a".repeat(64),
+          data_fingerprint: "fp-proc-test",
+          supported_plan_schema_versions: [7],
+        }),
+      );
+      return;
+    }
+    if (req.method === "POST" && url === "/v1/jobs") {
+      req.resume();
+      req.on("end", () => {
+        res.writeHead(202, { "content-type": "application/json" });
+        res.end(JSON.stringify({
+          job_id: "job-000000000001-1",
+          client_job_key: `task:${drainTaskId}:attempt:1`,
+          task_id: drainTaskId,
+          attempt: 1,
+          status: "pending",
+        }));
+      });
+      return;
+    }
+    if (req.method === "GET" && url === "/v1/jobs/job-000000000001-1") {
+      jobPollCount += 1;
+      const delayMs = jobPollCount === 1 ? 150 : 0;
+      setTimeout(() => {
+        res.writeHead(200, {
+          "content-type": "application/json",
+          "x-solver-executable-sha256": "a".repeat(64),
+          "x-solver-data-fingerprint": "fp-proc-test",
+        });
+        res.end(JSON.stringify({
+          job_id: "job-000000000001-1",
+          client_job_key: `task:${drainTaskId}:attempt:1`,
+          task_id: drainTaskId,
+          attempt: 1,
+          status: "succeeded",
+          elapsed_ms: 15,
+          result: solveResultPayload,
+        }));
+      }, delayMs);
+      return;
+    }
+    res.writeHead(404, { "content-type": "application/json" });
+    res.end(JSON.stringify({ code: "NOT_FOUND", message: "not found", retryable: false }));
+  });
+
+  try {
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    assert.ok(address && typeof address !== "string");
+
+    const workerExit = await new Promise((resolve, reject) => {
+      const child = spawn(
+        process.execPath,
+        ["--experimental-strip-types", "--import", "./scripts/register-hooks.mjs", "scripts/plan-worker.mts"],
+        {
+          cwd: repoRoot,
+          env: {
+            ...process.env,
+            NODE_ENV: "development",
+            APP_RELEASE_SHA: "a".repeat(40),
+            BETA_STORAGE_DIR: tempStorage,
+            BETA_CLI_RUN_DIR: join(tempStorage, "cli-runs"),
+            INFRA_SOLVER_MODE: "http",
+            INFRA_SOLVER_URL: `http://127.0.0.1:${address.port}`,
+            INFRA_CLI_EXPECTED_SHA256: "a".repeat(64),
+            DATABASE_URL: pgDatabaseUrl,
+          },
+          stdio: ["ignore", "pipe", "pipe"],
+        },
+      );
+      let stdout = "";
+      let stderr = "";
+      let signaled = false;
+      const timer = setTimeout(() => {
+        child.kill("SIGKILL");
+        reject(new Error(`plan-worker startup/shutdown test timed out.\nstdout=${stdout}\nstderr=${stderr}`));
+      }, 15_000);
+      child.stdout.on("data", (chunk) => {
+        stdout += String(chunk);
+        if (
+          !signaled
+          && stdout.includes("[plan-worker] started")
+          && stdout.includes("[plan-worker] artifact recovery queued=")
+        ) {
+          signaled = true;
+          if (process.platform === "win32") {
+            child.kill();
+          } else {
+            child.kill("SIGTERM");
+          }
+        }
+      });
+      child.stderr.on("data", (chunk) => {
+        stderr += String(chunk);
+      });
+      child.on("close", (code, signal) => {
+        clearTimeout(timer);
+        resolve({ code, signal, stdout, stderr });
+      });
+    });
+
+    assert.match(workerExit.stdout, /\[plan-worker\] started/);
+    if (process.platform !== "win32") {
+      assert.equal(workerExit.code, 0, `stderr=${workerExit.stderr}`);
+      assert.match(workerExit.stdout, /\[plan-worker\] stopped/);
+    }
+
+    // Seed an active pending task AND a pending artifact envelope so SIGTERM drains real in-flight execution & artifact finalization.
+    const layout = { template: "243", drone_cap: 0, scenario: {}, rooms: [{ id: "control_center", kind: "control_center", level: 5 }] };
+    const operbox = [{ id: "char_002_amiya", name: "阿米娅", own: true, elite: 2, level: 80, potential: 6, rarity: 5 }];
+    const taskPayload = {
+      layout,
+      operbox,
+      sourceName: "drain-test",
+      sourceType: "maa",
+      rotation: "abc_12_6_6",
+      fiammettaEnable: false,
+      supportCombinationsEnable: false,
+      layoutTemplate: "243",
+      roomCount: 1,
+      operatorCount: 1,
+      dataOwnerTag: null,
+      calculationContext: { presetLabel: "243", layout, rotationProfile: "abc_12_6_6", fiammettaEnabled: false },
+      operboxContentHmac: null,
+      operboxHmacKeyVersion: null,
+      cacheReferenceUserId: drainUserId,
+    };
+    const envelope = encryptPlanTaskPayload({
+      userId: drainUserId,
+      taskId: drainTaskId,
+      plaintext: JSON.stringify(taskPayload),
+      activeVersion: "v1",
+      masterKey: testMasterKey,
+    });
+    await pool.query(
+      `INSERT INTO "user" (id, name, email, email_verified, created_at, updated_at)
+       VALUES ($1, 'Worker Drain Test', $2, true, now(), now())`,
+      [drainUserId, `${drainUserId}@example.test`],
+    );
+    await pool.query(
+      `INSERT INTO app.plan_task
+       (id, user_id, account_class, request_ip_hmac, status, encrypted_payload, payload_iv, wrapped_data_key, wrapped_key_iv, key_version, schema_version, expires_at)
+       VALUES ($1, $2, 'established', $3, 'pending', $4, $5, $6, $7, $8, $9, now() + interval '1 hour')`,
+      [drainTaskId, drainUserId, "e".repeat(64), envelope.encryptedPayload, envelope.payloadIv, envelope.wrappedDataKey, envelope.wrappedKeyIv, envelope.keyVersion, envelope.schemaVersion],
+    );
+    await pool.query(
+      `INSERT INTO app.plan_run
+       (diagnostic_id, user_id, source_type, status, layout_template, room_count, operator_count, rotation, fiammetta_enable, artifact_status, created_at, expires_at)
+       VALUES ($1, $2, 'maa', 'success', '243', 1, 1, 'abc_12_6_6', false, 'pending', now(), now() + interval '1 hour')`,
+      [drainPendingRunId, drainUserId],
+    );
+    await mkdir(drainPendingDir, { recursive: true });
+    await writeFile(
+      join(drainPendingDir, "run-envelope.json"),
+      JSON.stringify({
+        version: "plan-run-envelope-v1",
+        diagnosticId: drainPendingRunId,
+        dataOwnerTag: null,
+        result: { success: true, runId: drainPendingRunId, startedAt: new Date().toISOString(), durationMs: 10, solverDurationMs: 8 },
+      }),
+    );
+
+    const gracefulDrain = await new Promise((resolve, reject) => {
+      const commonEnv = {
+        ...process.env,
+        NODE_ENV: "development",
+        APP_RELEASE_SHA: "a".repeat(40),
+        BETA_BUSINESS_DB_ENABLED: "1",
+        BETA_BUSINESS_DB_READ_ENABLED: "1",
+        BETA_STORAGE_DIR: tempStorage,
+        BETA_CLI_RUN_DIR: join(tempStorage, "cli-runs"),
+        BETA_FEEDBACK_DIR: join(tempStorage, "feedback"),
+        WORKSPACE_ACTIVE_KEY_VERSION: "v1",
+        WORKSPACE_MASTER_KEYS: testMasterKeysJson,
+        PLAN_CACHE_HMAC_KEY: testCacheHmacKey,
+        PLAN_CACHE_ENABLED: "0",
+        INFRA_SOLVER_MODE: "http",
+        INFRA_SOLVER_URL: `http://127.0.0.1:${address.port}`,
+        INFRA_CLI_EXPECTED_SHA256: "a".repeat(64),
+        DATABASE_URL: pgDatabaseUrl,
+      };
+      const args = process.platform === "win32"
+        ? [
+            "--experimental-strip-types",
+            "--import",
+            "./scripts/register-hooks.mjs",
+            "--input-type=module",
+            "-e",
+            `import { runPlanWorker } from "./scripts/plan-worker-runtime.mts"; let buf = ""; let emitted = false; const origLog = console.log; console.log = (...a) => { origLog(...a); buf += String(a[0] ?? "") + "\\n"; if (!emitted && buf.includes("executing task ${drainTaskId}") && buf.includes("[plan-worker] artifact recovery queued=")) { emitted = true; setTimeout(() => process.emit("SIGTERM"), 20); } }; await runPlanWorker();`,
+          ]
+        : [
+            "--experimental-strip-types",
+            "--import",
+            "./scripts/register-hooks.mjs",
+            "scripts/plan-worker.mts",
+          ];
+      const child = spawn(process.execPath, args, {
+        cwd: repoRoot,
+        env: commonEnv,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      let stdout = "";
+      let stderr = "";
+      let triggered = false;
+      const timer = setTimeout(() => {
+        child.kill("SIGKILL");
+        reject(new Error(`graceful SIGTERM drain test timed out.\nstdout=${stdout}\nstderr=${stderr}`));
+      }, 15_000);
+      child.stdout.on("data", (chunk) => {
+        stdout += String(chunk);
+        if (
+          process.platform !== "win32"
+          && !triggered
+          && stdout.includes(`executing task ${drainTaskId}`)
+          && stdout.includes("[plan-worker] artifact recovery queued=")
+        ) {
+          triggered = true;
+          child.kill("SIGTERM");
+        }
+      });
+      child.stderr.on("data", (chunk) => {
+        stderr += String(chunk);
+      });
+      child.on("close", (code) => {
+        clearTimeout(timer);
+        resolve({ code, stdout, stderr });
+      });
+    });
+
+    assert.equal(gracefulDrain.code, 0, `stderr=${gracefulDrain.stderr}`);
+    assert.match(gracefulDrain.stdout, /\[plan-worker\] executing task|executing task/);
+    assert.match(gracefulDrain.stdout, /\[plan-worker\] shutting down/);
+    assert.match(gracefulDrain.stdout, /\[plan-worker\] stopped/);
+
+    const drainedTask = await pool.query("SELECT status FROM app.plan_task WHERE id = $1", [drainTaskId]);
+    assert.equal(drainedTask.rows[0]?.status, "done", "in-flight task must finish before SIGTERM exit");
+    const drainedRun = await pool.query("SELECT artifact_status FROM app.plan_run WHERE diagnostic_id = $1", [drainPendingRunId]);
+    assert.equal(drainedRun.rows[0]?.artifact_status, "complete", "pending artifact must finalize before SIGTERM exit");
+    assert.equal(existsSync(join(drainPendingDir, "artifact-finalized.json")), true);
+  } finally {
+    await pool.query("DELETE FROM app.plan_run WHERE user_id = $1", [drainUserId]).catch(() => undefined);
+    await pool.query('DELETE FROM "user" WHERE id = $1', [drainUserId]).catch(() => undefined);
+    await pool.end().catch(() => undefined);
+    server.closeAllConnections?.();
+    await new Promise((resolve) => server.close(resolve));
+    rmSync(tempStorage, { recursive: true, force: true });
+  }
+});
+
+test("plan-worker awaits an in-flight artifact recovery scan on SIGTERM before draining finalizers and ending PG pool", async (t) => {
+  const pgDatabaseUrl = process.env.AUTH_INTEGRATION_DATABASE_URL?.trim();
+  if (!pgDatabaseUrl) {
+    t.skip("AUTH_INTEGRATION_DATABASE_URL not set");
+    return;
+  }
+  if (!/(?:test|integration)/i.test(new URL(pgDatabaseUrl).pathname)) {
+    throw new Error("AUTH_INTEGRATION_DATABASE_URL must point to a dedicated test/integration database.");
+  }
+
+  const { Buffer } = await import("node:buffer");
+  const { spawn } = await import("node:child_process");
+  const { createServer } = await import("node:http");
+  const { randomUUID } = await import("node:crypto");
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { Pool } = await import("pg");
+  const tempStorage = mkdtempSync(join(tmpdir(), "arkinfra-worker-inflight-scan-"));
+  const testMasterKey = Buffer.alloc(32, 33);
+  const testMasterKeysJson = JSON.stringify({ v1: `base64:${testMasterKey.toString("base64")}` });
+  const testCacheHmacKey = `base64:${Buffer.alloc(32, 34).toString("base64")}`;
+  const scanUserId = randomUUID();
+  const scanPendingRunId = randomUUID();
+  const scanPendingDir = join(tempStorage, "cli-runs", `pending-inflight-${scanPendingRunId}`);
+  const pool = new Pool({ connectionString: pgDatabaseUrl, max: 2 });
+
+  const server = createServer((req, res) => {
+    const url = req.url ?? "/";
+    if (req.method === "GET" && url === "/healthz") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, data_fingerprint: "fp-scan-test", solver_executable_sha256: "a".repeat(64) }));
+      return;
+    }
+    if (req.method === "GET" && url === "/v1/capabilities") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({
+        protocol_version: 1,
+        solver_executable_sha256: "a".repeat(64),
+        data_fingerprint: "fp-scan-test",
+        supported_plan_schema_versions: [7],
+      }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+
+  try {
+    await pool.query(
+      `INSERT INTO "user" (id, name, email, email_verified, created_at, updated_at)
+       VALUES ($1, 'Inflight Scan Test', $2, true, now(), now())`,
+      [scanUserId, `${scanUserId}@example.test`],
+    );
+    await pool.query(
+      `INSERT INTO app.plan_run
+       (diagnostic_id, user_id, source_type, status, layout_template, room_count, operator_count, rotation, fiammetta_enable, artifact_status, created_at, expires_at)
+       VALUES ($1, $2, 'maa', 'success', '243', 1, 1, 'abc_12_6_6', false, 'pending', now(), now() + interval '1 hour')`,
+      [scanPendingRunId, scanUserId],
+    );
+    await mkdir(scanPendingDir, { recursive: true });
+    await writeFile(
+      join(scanPendingDir, "run-envelope.json"),
+      JSON.stringify({
+        version: "plan-run-envelope-v1",
+        diagnosticId: scanPendingRunId,
+        dataOwnerTag: null,
+        result: { success: true, runId: scanPendingRunId, startedAt: new Date().toISOString(), durationMs: 10, solverDurationMs: 8 },
+      }),
+    );
+
+    const outcome = await new Promise((resolve, reject) => {
+      const commonEnv = {
+        ...process.env,
+        NODE_ENV: "development",
+        APP_RELEASE_SHA: "a".repeat(40),
+        BETA_BUSINESS_DB_ENABLED: "1",
+        BETA_BUSINESS_DB_READ_ENABLED: "1",
+        BETA_STORAGE_DIR: tempStorage,
+        BETA_CLI_RUN_DIR: join(tempStorage, "cli-runs"),
+        BETA_FEEDBACK_DIR: join(tempStorage, "feedback"),
+        WORKSPACE_ACTIVE_KEY_VERSION: "v1",
+        WORKSPACE_MASTER_KEYS: testMasterKeysJson,
+        PLAN_CACHE_HMAC_KEY: testCacheHmacKey,
+        PLAN_CACHE_ENABLED: "0",
+        INFRA_SOLVER_MODE: "http",
+        INFRA_SOLVER_URL: `http://127.0.0.1:${address.port}`,
+        INFRA_CLI_EXPECTED_SHA256: "a".repeat(64),
+        DATABASE_URL: pgDatabaseUrl,
+      };
+      const script = [
+        'import { resumePendingPlanArtifactFinalizations } from "@riic/platform-server/infra";',
+        'import { runPlanWorker } from "./scripts/plan-worker-runtime.mts";',
+        "await runPlanWorker({",
+        "  resumePendingArtifacts: async (opts) => {",
+        '    console.log("[test] recovery-scan-started");',
+        "    setTimeout(() => process.emit(\"SIGTERM\"), 20);",
+        "    await new Promise((r) => setTimeout(r, 200));",
+        "    const count = await resumePendingPlanArtifactFinalizations(opts);",
+        '    console.log("[test] recovery-scan-finished=" + count);',
+        "    return count;",
+        "  },",
+        "});",
+      ].join("\n");
+      const child = spawn(process.execPath, [
+        "--experimental-strip-types",
+        "--import",
+        "./scripts/register-hooks.mjs",
+        "--input-type=module",
+        "-e",
+        script,
+      ], {
+        cwd: repoRoot,
+        env: commonEnv,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      let stdout = "";
+      let stderr = "";
+      const timer = setTimeout(() => {
+        child.kill("SIGKILL");
+        reject(new Error(`in-flight recovery scan SIGTERM test timed out.\nstdout=${stdout}\nstderr=${stderr}`));
+      }, 15_000);
+      child.stdout.on("data", (chunk) => {
+        stdout += String(chunk);
+      });
+      child.stderr.on("data", (chunk) => {
+        stderr += String(chunk);
+      });
+      child.on("close", (code) => {
+        clearTimeout(timer);
+        resolve({ code, stdout, stderr });
+      });
+    });
+
+    assert.equal(outcome.code, 0, `stderr=${outcome.stderr}`);
+    const scanStartedAt = outcome.stdout.indexOf("[test] recovery-scan-started");
+    const shuttingDownAt = outcome.stdout.indexOf("[plan-worker] shutting down");
+    const scanFinishedAt = outcome.stdout.indexOf("[test] recovery-scan-finished=1");
+    const queuedAt = outcome.stdout.indexOf("[plan-worker] artifact recovery queued=1");
+    const stoppedAt = outcome.stdout.indexOf("[plan-worker] stopped");
+    assert.ok(scanStartedAt >= 0, outcome.stdout);
+    assert.ok(shuttingDownAt > scanStartedAt, outcome.stdout);
+    assert.ok(scanFinishedAt > shuttingDownAt, outcome.stdout);
+    assert.ok(queuedAt > scanFinishedAt, outcome.stdout);
+    assert.ok(stoppedAt > queuedAt, outcome.stdout);
+
+    const drainedRun = await pool.query("SELECT artifact_status FROM app.plan_run WHERE diagnostic_id = $1", [scanPendingRunId]);
+    assert.equal(drainedRun.rows[0]?.artifact_status, "complete", "in-flight scan must enqueue and finalize before PG pool closes");
+    assert.equal(existsSync(join(scanPendingDir, "artifact-finalized.json")), true);
+  } finally {
+    await pool.query("DELETE FROM app.plan_run WHERE user_id = $1", [scanUserId]).catch(() => undefined);
+    await pool.query('DELETE FROM "user" WHERE id = $1', [scanUserId]).catch(() => undefined);
+    await pool.end().catch(() => undefined);
+    server.closeAllConnections?.();
+    await new Promise((resolve) => server.close(resolve));
+    rmSync(tempStorage, { recursive: true, force: true });
+  }
+});
+
+test("plan-worker registers SIGTERM before recovery/LISTEN and cancels overdue recovery scan when shutdown budget expires", async (t) => {
+  const pgDatabaseUrl = process.env.AUTH_INTEGRATION_DATABASE_URL?.trim();
+  if (!pgDatabaseUrl) {
+    t.skip("AUTH_INTEGRATION_DATABASE_URL not set");
+    return;
+  }
+  if (!/(?:test|integration)/i.test(new URL(pgDatabaseUrl).pathname)) {
+    throw new Error("AUTH_INTEGRATION_DATABASE_URL must point to a dedicated test/integration database.");
+  }
+
+  const { Buffer } = await import("node:buffer");
+  const { spawn } = await import("node:child_process");
+  const { createServer } = await import("node:http");
+  const { randomUUID } = await import("node:crypto");
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { Pool } = await import("pg");
+  const tempStorage = mkdtempSync(join(tmpdir(), "arkinfra-worker-budget-cancel-"));
+  const testMasterKey = Buffer.alloc(32, 35);
+  const testMasterKeysJson = JSON.stringify({ v1: `base64:${testMasterKey.toString("base64")}` });
+  const testCacheHmacKey = `base64:${Buffer.alloc(32, 36).toString("base64")}`;
+  const scanUserId = randomUUID();
+  const stagedRunId = randomUUID();
+  const stagedTaskId = randomUUID();
+  const stagedDir = join(tempStorage, "cli-runs", `staged-budget-${stagedRunId}`);
+  const pool = new Pool({ connectionString: pgDatabaseUrl, max: 2 });
+
+  const server = createServer((req, res) => {
+    const url = req.url ?? "/";
+    if (req.method === "GET" && url === "/healthz") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, data_fingerprint: "fp-budget-test", solver_executable_sha256: "a".repeat(64) }));
+      return;
+    }
+    if (req.method === "GET" && url === "/v1/capabilities") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({
+        protocol_version: 1,
+        solver_executable_sha256: "a".repeat(64),
+        data_fingerprint: "fp-budget-test",
+        supported_plan_schema_versions: [7],
+      }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+
+  try {
+    await pool.query(
+      `INSERT INTO "user" (id, name, email, email_verified, created_at, updated_at)
+       VALUES ($1, 'Budget Cancel Test', $2, true, now(), now())`,
+      [scanUserId, `${scanUserId}@example.test`],
+    );
+    await pool.query(
+      `INSERT INTO app.plan_run
+       (diagnostic_id, user_id, source_type, status, layout_template, room_count, operator_count, rotation, fiammetta_enable, artifact_status, created_at, expires_at)
+       VALUES ($1, $2, 'maa', 'success', '243', 1, 1, 'abc_12_6_6', false, 'pending', now(), now() + interval '1 hour')`,
+      [stagedRunId, scanUserId],
+    );
+    await mkdir(stagedDir, { recursive: true });
+    await writeFile(
+      join(stagedDir, "run-envelope.staged.json"),
+      JSON.stringify({
+        version: "plan-run-envelope-v1",
+        diagnosticId: stagedRunId,
+        taskId: stagedTaskId,
+        attempt: 1,
+        dataOwnerTag: null,
+        result: { success: true, runId: stagedRunId, startedAt: new Date().toISOString(), durationMs: 10, solverDurationMs: 8 },
+      }),
+    );
+
+    const outcome = await new Promise((resolve, reject) => {
+      const commonEnv = {
+        ...process.env,
+        NODE_ENV: "development",
+        APP_RELEASE_SHA: "a".repeat(40),
+        BETA_BUSINESS_DB_ENABLED: "1",
+        BETA_BUSINESS_DB_READ_ENABLED: "1",
+        BETA_STORAGE_DIR: tempStorage,
+        BETA_CLI_RUN_DIR: join(tempStorage, "cli-runs"),
+        BETA_FEEDBACK_DIR: join(tempStorage, "feedback"),
+        WORKSPACE_ACTIVE_KEY_VERSION: "v1",
+        WORKSPACE_MASTER_KEYS: testMasterKeysJson,
+        PLAN_CACHE_HMAC_KEY: testCacheHmacKey,
+        PLAN_CACHE_ENABLED: "0",
+        INFRA_SOLVER_MODE: "http",
+        INFRA_SOLVER_URL: `http://127.0.0.1:${address.port}`,
+        INFRA_CLI_EXPECTED_SHA256: "a".repeat(64),
+        DATABASE_URL: pgDatabaseUrl,
+      };
+      const script = [
+        'import { resumePendingPlanArtifactFinalizations } from "@riic/platform-server/infra";',
+        'import { runPlanWorker } from "./scripts/plan-worker-runtime.mts";',
+        "let unblockAfterBudget;",
+        "const lateResolution = new Promise((resolve) => { unblockAfterBudget = resolve; });",
+        "await runPlanWorker({",
+        "  shutdownBudgetMs: 80,",
+        "  resumePendingArtifacts: async (opts) => {",
+        '    console.log("[test] immediate-sigterm-at-scan-start");',
+        '    process.emit("SIGTERM");',
+        "    return await resumePendingPlanArtifactFinalizations({",
+        "      ...opts,",
+        "      inspectTaskAttempt: async () => {",
+        "        await new Promise((r) => setTimeout(r, 250));",
+        '        console.log("[test] inspect-settled-aborted=" + Boolean(opts?.signal?.aborted));',
+        "        setTimeout(unblockAfterBudget, 30);",
+        '        return "committed_run";',
+        "      },",
+        "    });",
+        "  },",
+        "});",
+        "await lateResolution;",
+      ].join("\n");
+      const child = spawn(process.execPath, [
+        "--experimental-strip-types",
+        "--import",
+        "./scripts/register-hooks.mjs",
+        "--input-type=module",
+        "-e",
+        script,
+      ], {
+        cwd: repoRoot,
+        env: commonEnv,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      let stdout = "";
+      let stderr = "";
+      const timer = setTimeout(() => {
+        child.kill("SIGKILL");
+        reject(new Error(`budget-cancel SIGTERM test timed out.\nstdout=${stdout}\nstderr=${stderr}`));
+      }, 15_000);
+      child.stdout.on("data", (chunk) => {
+        stdout += String(chunk);
+      });
+      child.stderr.on("data", (chunk) => {
+        stderr += String(chunk);
+      });
+      child.on("close", (code) => {
+        clearTimeout(timer);
+        resolve({ code, stdout, stderr });
+      });
+    });
+
+    assert.equal(outcome.code, 0, `stderr=${outcome.stderr}`);
+    assert.ok(outcome.stdout.includes("[test] immediate-sigterm-at-scan-start"), outcome.stdout);
+    assert.ok(outcome.stdout.includes("[plan-worker] shutting down"), outcome.stdout);
+    assert.ok(outcome.stdout.includes("[plan-worker] stopped"), outcome.stdout);
+    assert.ok(outcome.stderr.includes("exceeded the 30s shutdown budget"), outcome.stderr);
+    assert.ok(outcome.stdout.includes("[test] inspect-settled-aborted=true"), outcome.stdout);
+    assert.equal(outcome.stdout.includes("[plan-worker] artifact recovery queued="), false, outcome.stdout);
+    assert.equal(existsSync(join(stagedDir, "run-envelope.staged.json")), true, "cancelled scan must not promote staged envelope");
+    assert.equal(existsSync(join(stagedDir, "run-envelope.json")), false, "cancelled scan must not promote staged envelope");
+    assert.equal(existsSync(join(stagedDir, "artifact-finalized.json")), false, "cancelled scan must not enqueue finalizer");
+    const runAfterCancel = await pool.query("SELECT artifact_status FROM app.plan_run WHERE diagnostic_id = $1", [stagedRunId]);
+    assert.equal(runAfterCancel.rows[0]?.artifact_status, "pending");
+  } finally {
+    await pool.query("DELETE FROM app.plan_run WHERE user_id = $1", [scanUserId]).catch(() => undefined);
+    await pool.query('DELETE FROM "user" WHERE id = $1', [scanUserId]).catch(() => undefined);
+    await pool.end().catch(() => undefined);
+    server.closeAllConnections?.();
+    await new Promise((resolve) => server.close(resolve));
+    rmSync(tempStorage, { recursive: true, force: true });
+  }
+});
+
+test("plan-worker starts recovery shutdown budget on first SIGTERM even while LISTEN is still pending", async (t) => {
+  const pgDatabaseUrl = process.env.AUTH_INTEGRATION_DATABASE_URL?.trim();
+  if (!pgDatabaseUrl) {
+    t.skip("AUTH_INTEGRATION_DATABASE_URL not set");
+    return;
+  }
+  if (!/(?:test|integration)/i.test(new URL(pgDatabaseUrl).pathname)) {
+    throw new Error("AUTH_INTEGRATION_DATABASE_URL must point to a dedicated test/integration database.");
+  }
+
+  const { Buffer } = await import("node:buffer");
+  const { spawn } = await import("node:child_process");
+  const { createServer } = await import("node:http");
+  const { randomUUID } = await import("node:crypto");
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { Pool } = await import("pg");
+  const tempStorage = mkdtempSync(join(tmpdir(), "arkinfra-worker-slow-listen-"));
+  const testMasterKey = Buffer.alloc(32, 37);
+  const testMasterKeysJson = JSON.stringify({ v1: `base64:${testMasterKey.toString("base64")}` });
+  const testCacheHmacKey = `base64:${Buffer.alloc(32, 38).toString("base64")}`;
+  const scanUserId = randomUUID();
+  const stagedRunId = randomUUID();
+  const stagedTaskId = randomUUID();
+  const stagedDir = join(tempStorage, "cli-runs", `slow-listen-${stagedRunId}`);
+  const pool = new Pool({ connectionString: pgDatabaseUrl, max: 2 });
+
+  const server = createServer((req, res) => {
+    const url = req.url ?? "/";
+    if (req.method === "GET" && url === "/healthz") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, data_fingerprint: "fp-slow-listen", solver_executable_sha256: "a".repeat(64) }));
+      return;
+    }
+    if (req.method === "GET" && url === "/v1/capabilities") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({
+        protocol_version: 1,
+        solver_executable_sha256: "a".repeat(64),
+        data_fingerprint: "fp-slow-listen",
+        supported_plan_schema_versions: [7],
+      }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+
+  try {
+    await pool.query(
+      `INSERT INTO "user" (id, name, email, email_verified, created_at, updated_at)
+       VALUES ($1, 'Slow Listen Budget Test', $2, true, now(), now())`,
+      [scanUserId, `${scanUserId}@example.test`],
+    );
+    await pool.query(
+      `INSERT INTO app.plan_run
+       (diagnostic_id, user_id, source_type, status, layout_template, room_count, operator_count, rotation, fiammetta_enable, artifact_status, created_at, expires_at)
+       VALUES ($1, $2, 'maa', 'success', '243', 1, 1, 'abc_12_6_6', false, 'pending', now(), now() + interval '1 hour')`,
+      [stagedRunId, scanUserId],
+    );
+    await mkdir(stagedDir, { recursive: true });
+    await writeFile(
+      join(stagedDir, "run-envelope.staged.json"),
+      JSON.stringify({
+        version: "plan-run-envelope-v1",
+        diagnosticId: stagedRunId,
+        taskId: stagedTaskId,
+        attempt: 1,
+        dataOwnerTag: null,
+        result: { success: true, runId: stagedRunId, startedAt: new Date().toISOString(), durationMs: 10, solverDurationMs: 8 },
+      }),
+    );
+
+    const outcome = await new Promise((resolve, reject) => {
+      const commonEnv = {
+        ...process.env,
+        NODE_ENV: "development",
+        APP_RELEASE_SHA: "a".repeat(40),
+        BETA_BUSINESS_DB_ENABLED: "1",
+        BETA_BUSINESS_DB_READ_ENABLED: "1",
+        BETA_STORAGE_DIR: tempStorage,
+        BETA_CLI_RUN_DIR: join(tempStorage, "cli-runs"),
+        BETA_FEEDBACK_DIR: join(tempStorage, "feedback"),
+        WORKSPACE_ACTIVE_KEY_VERSION: "v1",
+        WORKSPACE_MASTER_KEYS: testMasterKeysJson,
+        PLAN_CACHE_HMAC_KEY: testCacheHmacKey,
+        PLAN_CACHE_ENABLED: "0",
+        INFRA_SOLVER_MODE: "http",
+        INFRA_SOLVER_URL: `http://127.0.0.1:${address.port}`,
+        INFRA_CLI_EXPECTED_SHA256: "a".repeat(64),
+        DATABASE_URL: pgDatabaseUrl,
+      };
+      const script = [
+        'import { resumePendingPlanArtifactFinalizations } from "@riic/platform-server/infra";',
+        'import { runPlanWorker } from "./scripts/plan-worker-runtime.mts";',
+        "let listenResolved = false;",
+        "let unblockAfterBudget;",
+        "const lateResolution = new Promise((resolve) => { unblockAfterBudget = resolve; });",
+        "await runPlanWorker({",
+        "  shutdownBudgetMs: 80,",
+        "  listenForTasks: async () => {",
+        "    setTimeout(() => {",
+        '      console.log("[test] sigterm-while-listen-pending");',
+        '      process.emit("SIGTERM");',
+        "    }, 20);",
+        "    await new Promise((r) => setTimeout(r, 350));",
+        "    listenResolved = true;",
+        '    console.log("[test] listen-resolved");',
+        "    return async () => {};",
+        "  },",
+        "  resumePendingArtifacts: async (opts) => {",
+        "    opts?.signal?.addEventListener('abort', () => {",
+        '      console.log("[test] scan-aborted-before-listen=" + String(!listenResolved));',
+        "    }, { once: true });",
+        "    return await resumePendingPlanArtifactFinalizations({",
+        "      ...opts,",
+        "      inspectTaskAttempt: async () => {",
+        "        await new Promise((r) => setTimeout(r, 220));",
+        '        console.log("[test] inspect-settled-aborted=" + Boolean(opts?.signal?.aborted));',
+        "        setTimeout(unblockAfterBudget, 30);",
+        '        return "committed_run";',
+        "      },",
+        "    });",
+        "  },",
+        "});",
+        "await lateResolution;",
+      ].join("\n");
+      const child = spawn(process.execPath, [
+        "--experimental-strip-types",
+        "--import",
+        "./scripts/register-hooks.mjs",
+        "--input-type=module",
+        "-e",
+        script,
+      ], {
+        cwd: repoRoot,
+        env: commonEnv,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      let stdout = "";
+      let stderr = "";
+      const timer = setTimeout(() => {
+        child.kill("SIGKILL");
+        reject(new Error(`slow-listen budget test timed out.\nstdout=${stdout}\nstderr=${stderr}`));
+      }, 15_000);
+      child.stdout.on("data", (chunk) => {
+        stdout += String(chunk);
+      });
+      child.stderr.on("data", (chunk) => {
+        stderr += String(chunk);
+      });
+      child.on("close", (code) => {
+        clearTimeout(timer);
+        resolve({ code, stdout, stderr });
+      });
+    });
+
+    assert.equal(outcome.code, 0, `stderr=${outcome.stderr}`);
+    assert.ok(outcome.stdout.includes("[test] sigterm-while-listen-pending"), outcome.stdout);
+    assert.ok(outcome.stdout.includes("[test] scan-aborted-before-listen=true"), outcome.stdout);
+    assert.ok(outcome.stdout.includes("[test] inspect-settled-aborted=true"), outcome.stdout);
+    assert.ok(outcome.stdout.includes("[test] listen-resolved"), outcome.stdout);
+    assert.ok(outcome.stdout.includes("[plan-worker] stopped"), outcome.stdout);
+    assert.ok(outcome.stderr.includes("exceeded the 30s shutdown budget"), outcome.stderr);
+    assert.equal(outcome.stdout.includes("[plan-worker] artifact recovery queued="), false, outcome.stdout);
+    assert.equal(existsSync(join(stagedDir, "run-envelope.staged.json")), true);
+    assert.equal(existsSync(join(stagedDir, "run-envelope.json")), false);
+    assert.equal(existsSync(join(stagedDir, "artifact-finalized.json")), false);
+    const runAfterCancel = await pool.query("SELECT artifact_status FROM app.plan_run WHERE diagnostic_id = $1", [stagedRunId]);
+    assert.equal(runAfterCancel.rows[0]?.artifact_status, "pending");
+  } finally {
+    await pool.query("DELETE FROM app.plan_run WHERE user_id = $1", [scanUserId]).catch(() => undefined);
+    await pool.query('DELETE FROM "user" WHERE id = $1', [scanUserId]).catch(() => undefined);
+    await pool.end().catch(() => undefined);
+    server.closeAllConnections?.();
+    await new Promise((resolve) => server.close(resolve));
+    rmSync(tempStorage, { recursive: true, force: true });
+  }
+});
+
+test("inspectTaskAttempt checks AbortSignal inside PG transaction and stops issuing subsequent queries before pool.end()", async (t) => {
+  const pgDatabaseUrl = process.env.AUTH_INTEGRATION_DATABASE_URL?.trim();
+  if (!pgDatabaseUrl) {
+    t.skip("AUTH_INTEGRATION_DATABASE_URL not set");
+    return;
+  }
+  if (!/(?:test|integration)/i.test(new URL(pgDatabaseUrl).pathname)) {
+    throw new Error("AUTH_INTEGRATION_DATABASE_URL must point to a dedicated test/integration database.");
+  }
+
+  const { Buffer } = await import("node:buffer");
+  const { spawn } = await import("node:child_process");
+  const { randomUUID } = await import("node:crypto");
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { Pool } = await import("pg");
+  const tempStorage = mkdtempSync(join(tmpdir(), "arkinfra-tx-abort-inspect-"));
+  const testMasterKey = Buffer.alloc(32, 39);
+  const testMasterKeysJson = JSON.stringify({ v1: `base64:${testMasterKey.toString("base64")}` });
+  const testCacheHmacKey = `base64:${Buffer.alloc(32, 40).toString("base64")}`;
+  const scanUserId = randomUUID();
+  const stagedRunId = randomUUID();
+  const stagedTaskId = randomUUID();
+  const stagedDir = join(tempStorage, "cli-runs", `tx-abort-${stagedRunId}`);
+  const pool = new Pool({ connectionString: pgDatabaseUrl, max: 2 });
+
+  try {
+    await pool.query(
+      `INSERT INTO "user" (id, name, email, email_verified, created_at, updated_at)
+       VALUES ($1, 'Tx Abort Inspect Test', $2, true, now(), now())`,
+      [scanUserId, `${scanUserId}@example.test`],
+    );
+    await pool.query(
+      `INSERT INTO app.plan_run
+       (diagnostic_id, user_id, source_type, status, layout_template, room_count, operator_count, rotation, fiammetta_enable, artifact_status, created_at, expires_at)
+       VALUES ($1, $2, 'maa', 'success', '243', 1, 1, 'abc_12_6_6', false, 'pending', now(), now() + interval '1 hour')`,
+      [stagedRunId, scanUserId],
+    );
+    await mkdir(stagedDir, { recursive: true });
+    await writeFile(
+      join(stagedDir, "run-envelope.staged.json"),
+      JSON.stringify({
+        version: "plan-run-envelope-v1",
+        diagnosticId: stagedRunId,
+        taskId: stagedTaskId,
+        attempt: 1,
+        dataOwnerTag: null,
+        result: { success: true, runId: stagedRunId, startedAt: new Date().toISOString(), durationMs: 10, solverDurationMs: 8 },
+      }),
+    );
+
+    const outcome = await new Promise((resolve, reject) => {
+      const commonEnv = {
+        ...process.env,
+        NODE_ENV: "development",
+        BETA_BUSINESS_DB_ENABLED: "1",
+        BETA_BUSINESS_DB_READ_ENABLED: "1",
+        BETA_STORAGE_DIR: tempStorage,
+        BETA_CLI_RUN_DIR: join(tempStorage, "cli-runs"),
+        BETA_FEEDBACK_DIR: join(tempStorage, "feedback"),
+        WORKSPACE_ACTIVE_KEY_VERSION: "v1",
+        WORKSPACE_MASTER_KEYS: testMasterKeysJson,
+        PLAN_CACHE_HMAC_KEY: testCacheHmacKey,
+        DATABASE_URL: pgDatabaseUrl,
+      };
+      const script = [
+        'import { getDatabasePool } from "@riic/platform-server/db";',
+        'import { resumePendingPlanArtifactFinalizations } from "@riic/platform-server/infra";',
+        "const pool = getDatabasePool();",
+        "const origConnect = pool.connect.bind(pool);",
+        "const queries = [];",
+        "const controller = new AbortController();",
+        "const wrapped = new WeakSet();",
+        "pool.connect = async (...args) => {",
+        "  const client = await origConnect(...args);",
+        "  if (!wrapped.has(client)) {",
+        "    wrapped.add(client);",
+        "    const origQuery = client.query.bind(client);",
+        "    client.query = async (...qArgs) => {",
+        '      const text = typeof qArgs[0] === "string" ? qArgs[0] : String(qArgs[0]?.text ?? "");',
+        "      queries.push(text.replace(/\\s+/g, ' ').trim());",
+        "      if (/FOR UPDATE SKIP LOCKED/i.test(text)) {",
+        "        const res = await origQuery(...qArgs);",
+        "        controller.abort(new Error('budget-expired-after-first-query'));",
+        "        return res;",
+        "      }",
+        "      return await origQuery(...qArgs);",
+        "    };",
+        "  }",
+        "  return client;",
+        "};",
+        "const resumed = await resumePendingPlanArtifactFinalizations({ signal: controller.signal });",
+        "await pool.end();",
+        "console.log(JSON.stringify({ resumed, queries }));",
+      ].join("\n");
+      const child = spawn(process.execPath, [
+        "--experimental-strip-types",
+        "--import",
+        "./scripts/register-hooks.mjs",
+        "--input-type=module",
+        "-e",
+        script,
+      ], {
+        cwd: repoRoot,
+        env: commonEnv,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      let stdout = "";
+      let stderr = "";
+      const timer = setTimeout(() => {
+        child.kill("SIGKILL");
+        reject(new Error(`tx-abort-inspect test timed out.\nstdout=${stdout}\nstderr=${stderr}`));
+      }, 15_000);
+      child.stdout.on("data", (chunk) => {
+        stdout += String(chunk);
+      });
+      child.stderr.on("data", (chunk) => {
+        stderr += String(chunk);
+      });
+      child.on("close", (code) => {
+        clearTimeout(timer);
+        resolve({ code, stdout, stderr });
+      });
+    });
+
+    assert.equal(outcome.code, 0, `stderr=${outcome.stderr}`);
+    const parsed = JSON.parse(outcome.stdout.trim().split(/\r?\n/).pop() ?? "{}");
+    assert.equal(parsed.resumed, 0);
+    assert.equal(parsed.queries.some((sqlText) => /FOR UPDATE SKIP LOCKED/i.test(sqlText)), true);
+    assert.equal(
+      parsed.queries.some((sqlText) => /SELECT\s+id\s+FROM\s+app\.plan_task/i.test(sqlText)),
+      false,
+      `aborted tx must not issue second plan_task existence query: ${JSON.stringify(parsed.queries)}`,
+    );
+    assert.equal(
+      parsed.queries.some((sqlText) => /FROM\s+app\.plan_run/i.test(sqlText)),
+      false,
+      `aborted tx must not issue plan_run query: ${JSON.stringify(parsed.queries)}`,
+    );
+    assert.equal(existsSync(join(stagedDir, "run-envelope.staged.json")), true);
+    assert.equal(existsSync(join(stagedDir, "run-envelope.json")), false);
+  } finally {
+    await pool.query("DELETE FROM app.plan_run WHERE user_id = $1", [scanUserId]).catch(() => undefined);
+    await pool.query('DELETE FROM "user" WHERE id = $1', [scanUserId]).catch(() => undefined);
+    await pool.end().catch(() => undefined);
+    rmSync(tempStorage, { recursive: true, force: true });
+  }
+});
+
+test("findPlanRunRecord issues only 1 SQL when aborted under real PG table lock and destroys client so pool.end() completes", async (t) => {
+  const pgDatabaseUrl = process.env.AUTH_INTEGRATION_DATABASE_URL?.trim();
+  if (!pgDatabaseUrl) {
+    t.skip("AUTH_INTEGRATION_DATABASE_URL is not configured");
+    return;
+  }
+  if (!/(?:test|integration)/i.test(new URL(pgDatabaseUrl).pathname)) {
+    throw new Error("AUTH_INTEGRATION_DATABASE_URL must point to a dedicated test/integration database.");
+  }
+
+  const { Buffer } = await import("node:buffer");
+  const { spawn } = await import("node:child_process");
+  const { randomUUID } = await import("node:crypto");
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { Pool } = await import("pg");
+  const tempStorage = mkdtempSync(join(tmpdir(), "arkinfra-unlabelled-lock-abort-"));
+  const testMasterKey = Buffer.alloc(32, 41);
+  const testMasterKeysJson = JSON.stringify({ v1: `base64:${testMasterKey.toString("base64")}` });
+  const testCacheHmacKey = `base64:${Buffer.alloc(32, 42).toString("base64")}`;
+  const scanUserId = randomUUID();
+  const stagedRunId = randomUUID();
+  const stagedDir = join(tempStorage, "cli-runs", `unlabelled-lock-${stagedRunId}`);
+  const pool = new Pool({ connectionString: pgDatabaseUrl, max: 2 });
+  const lockClient = await pool.connect();
+
+  try {
+    await pool.query(
+      `INSERT INTO "user" (id, name, email, email_verified, created_at, updated_at)
+       VALUES ($1, 'Unlabelled Staged Lock Test', $2, true, now(), now())`,
+      [scanUserId, `${scanUserId}@example.test`],
+    );
+    await pool.query(
+      `INSERT INTO app.plan_run
+       (diagnostic_id, user_id, source_type, status, layout_template, room_count, operator_count, rotation, fiammetta_enable, artifact_status, created_at, expires_at)
+       VALUES ($1, $2, 'maa', 'success', '243', 1, 1, 'abc_12_6_6', false, 'pending', now(), now() + interval '1 hour')`,
+      [stagedRunId, scanUserId],
+    );
+    await mkdir(stagedDir, { recursive: true });
+    await writeFile(
+      join(stagedDir, "run-envelope.staged.json"),
+      JSON.stringify({
+        version: "plan-run-envelope-v1",
+        diagnosticId: stagedRunId,
+        dataOwnerTag: null,
+        result: { success: true, runId: stagedRunId, startedAt: new Date().toISOString(), durationMs: 10, solverDurationMs: 8 },
+      }),
+    );
+
+    await lockClient.query("BEGIN");
+    await lockClient.query("LOCK TABLE app.plan_run IN ACCESS EXCLUSIVE MODE");
+
+    const outcome = await new Promise((resolve, reject) => {
+      const commonEnv = {
+        ...process.env,
+        NODE_ENV: "development",
+        BETA_BUSINESS_DB_ENABLED: "1",
+        BETA_BUSINESS_DB_READ_ENABLED: "1",
+        BETA_STORAGE_DIR: tempStorage,
+        BETA_CLI_RUN_DIR: join(tempStorage, "cli-runs"),
+        BETA_FEEDBACK_DIR: join(tempStorage, "feedback"),
+        WORKSPACE_ACTIVE_KEY_VERSION: "v1",
+        WORKSPACE_MASTER_KEYS: testMasterKeysJson,
+        PLAN_CACHE_HMAC_KEY: testCacheHmacKey,
+        DATABASE_URL: pgDatabaseUrl,
+      };
+      const script = [
+        'import { getDatabasePool } from "@riic/platform-server/db";',
+        'import { resumePendingPlanArtifactFinalizations } from "@riic/platform-server/infra";',
+        "const pool = getDatabasePool();",
+        "const origConnect = pool.connect.bind(pool);",
+        "const queries = [];",
+        "const releaseFlags = [];",
+        "const controller = new AbortController();",
+        "const wrapped = new WeakSet();",
+        "pool.connect = async (...args) => {",
+        "  const client = await origConnect(...args);",
+        "  if (!wrapped.has(client)) {",
+        "    wrapped.add(client);",
+        "    const origQuery = client.query.bind(client);",
+        "    const origRelease = client.release.bind(client);",
+        "    client.query = async (...qArgs) => {",
+        '      const text = typeof qArgs[0] === "string" ? qArgs[0] : String(qArgs[0]?.text ?? "");',
+        "      queries.push(text.replace(/\\s+/g, ' ').trim());",
+        "      if (/FROM\\s+app\\.plan_run/i.test(text)) {",
+        "        setTimeout(() => controller.abort(new Error('lock-wait-aborted')), 80);",
+        "      }",
+        "      return await origQuery(...qArgs);",
+        "    };",
+        "    client.release = (destroy) => {",
+        "      releaseFlags.push(Boolean(destroy));",
+        "      return origRelease(destroy);",
+        "    };",
+        "  }",
+        "  return client;",
+        "};",
+        "const startedAt = Date.now();",
+        "const resumed = await resumePendingPlanArtifactFinalizations({ signal: controller.signal });",
+        "await pool.end();",
+        "const elapsedMs = Date.now() - startedAt;",
+        "console.log(JSON.stringify({ resumed, queries, releaseFlags, elapsedMs }));",
+      ].join("\n");
+      const child = spawn(process.execPath, [
+        "--experimental-strip-types",
+        "--import",
+        "./scripts/register-hooks.mjs",
+        "--input-type=module",
+        "-e",
+        script,
+      ], {
+        cwd: repoRoot,
+        env: commonEnv,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      let stdout = "";
+      let stderr = "";
+      const timer = setTimeout(() => {
+        child.kill("SIGKILL");
+        reject(new Error(`unlabelled lock abort test timed out.\nstdout=${stdout}\nstderr=${stderr}`));
+      }, 6_000);
+      child.stdout.on("data", (chunk) => { stdout += String(chunk); });
+      child.stderr.on("data", (chunk) => { stderr += String(chunk); });
+      child.on("close", (code) => {
+        clearTimeout(timer);
+        resolve({ code, stdout, stderr });
+      });
+    });
+
+    assert.equal(outcome.code, 0, `stderr=${outcome.stderr}`);
+    const parsed = JSON.parse(outcome.stdout.trim().split(/\r?\n/).pop() ?? "{}");
+    assert.equal(parsed.resumed, 0);
+    const planRunQueries = parsed.queries.filter((sqlText) => /FROM\s+app\.plan_run/i.test(sqlText));
+    assert.equal(planRunQueries.length, 1, `expected exactly 1 plan_run query, got: ${JSON.stringify(parsed.queries)}`);
+    assert.deepEqual(parsed.releaseFlags, [true]);
+    assert.ok(parsed.elapsedMs < 3_000, `pool.end() took too long (${parsed.elapsedMs}ms)`);
+    assert.equal(existsSync(join(stagedDir, "run-envelope.staged.json")), true);
+    assert.equal(existsSync(join(stagedDir, "run-envelope.json")), false);
+  } finally {
+    await lockClient.query("ROLLBACK").catch(() => undefined);
+    lockClient.release();
+    await pool.query("DELETE FROM app.plan_run WHERE user_id = $1", [scanUserId]).catch(() => undefined);
+    await pool.query('DELETE FROM "user" WHERE id = $1', [scanUserId]).catch(() => undefined);
+    await pool.end().catch(() => undefined);
+    rmSync(tempStorage, { recursive: true, force: true });
+  }
+});
+
+test("inspectPlanTaskAttemptForStagedCleanup destroys PoolClient and returns unknown on BEGIN timeout and COMMIT/ROLLBACK cancellation", async (t) => {
+  const pgDatabaseUrl = process.env.AUTH_INTEGRATION_DATABASE_URL?.trim();
+  if (!pgDatabaseUrl) {
+    t.skip("AUTH_INTEGRATION_DATABASE_URL is not configured");
+    return;
+  }
+  if (!/(?:test|integration)/i.test(new URL(pgDatabaseUrl).pathname)) {
+    throw new Error("AUTH_INTEGRATION_DATABASE_URL must point to a dedicated test/integration database.");
+  }
+
+  const { Buffer } = await import("node:buffer");
+  const { spawn } = await import("node:child_process");
+  const { randomUUID } = await import("node:crypto");
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { Pool } = await import("pg");
+  const tempStorage = mkdtempSync(join(tmpdir(), "arkinfra-tx-commit-abort-"));
+  const testMasterKey = Buffer.alloc(32, 43);
+  const testMasterKeysJson = JSON.stringify({ v1: `base64:${testMasterKey.toString("base64")}` });
+  const testCacheHmacKey = `base64:${Buffer.alloc(32, 44).toString("base64")}`;
+  const scanUserId = randomUUID();
+  const lockedTaskId = randomUUID();
+  const lockedDiagId = randomUUID();
+  const committedRunId = randomUUID();
+  const missingTaskId = randomUUID();
+  const pool = new Pool({ connectionString: pgDatabaseUrl, max: 2 });
+  const lockClient = await pool.connect();
+
+  try {
+    await pool.query(
+      `INSERT INTO "user" (id, name, email, email_verified, created_at, updated_at)
+       VALUES ($1, 'Tx Commit Abort Test', $2, true, now(), now())`,
+      [scanUserId, `${scanUserId}@example.test`],
+    );
+    await pool.query(
+      `INSERT INTO app.plan_task
+       (id, user_id, account_class, request_ip_hmac, status, attempts, created_at, finished_at, expires_at)
+       VALUES ($1, $2, 'established', $3, 'done', 1, now(), now(), now() + interval '1 hour')`,
+      [lockedTaskId, scanUserId, "e".repeat(64)],
+    );
+    await pool.query(
+      `INSERT INTO app.plan_run
+       (diagnostic_id, user_id, source_type, status, layout_template, room_count, operator_count, rotation, fiammetta_enable, artifact_status, created_at, expires_at)
+       VALUES ($1, $2, 'maa', 'success', '243', 1, 1, 'abc_12_6_6', false, 'pending', now(), now() + interval '1 hour')`,
+      [committedRunId, scanUserId],
+    );
+
+    await lockClient.query("BEGIN");
+    await lockClient.query(`SELECT id FROM app.plan_task WHERE id = $1 FOR UPDATE`, [lockedTaskId]);
+
+    const outcome = await new Promise((resolve, reject) => {
+      const commonEnv = {
+        ...process.env,
+        NODE_ENV: "development",
+        BETA_BUSINESS_DB_ENABLED: "1",
+        BETA_BUSINESS_DB_READ_ENABLED: "1",
+        BETA_STORAGE_DIR: tempStorage,
+        BETA_CLI_RUN_DIR: join(tempStorage, "cli-runs"),
+        BETA_FEEDBACK_DIR: join(tempStorage, "feedback"),
+        WORKSPACE_ACTIVE_KEY_VERSION: "v1",
+        WORKSPACE_MASTER_KEYS: testMasterKeysJson,
+        PLAN_CACHE_HMAC_KEY: testCacheHmacKey,
+        DATABASE_URL: pgDatabaseUrl,
+      };
+      const script = [
+        'import { getDatabasePool } from "@riic/platform-server/db";',
+        'import { inspectPlanTaskAttemptForStagedCleanup } from "@riic/platform-server/business-records";',
+        `const lockedTaskId = ${JSON.stringify(lockedTaskId)};`,
+        `const lockedDiagId = ${JSON.stringify(lockedDiagId)};`,
+        `const missingTaskId = ${JSON.stringify(missingTaskId)};`,
+        `const committedRunId = ${JSON.stringify(committedRunId)};`,
+        "const pool = getDatabasePool();",
+        "const origConnect = pool.connect.bind(pool);",
+        "let mode = 'begin-timeout';",
+        "let activeController = null;",
+        "const records = [];",
+        "let currentRecord = null;",
+        "pool.connect = async (...args) => {",
+        "  const client = await origConnect(...args);",
+        "  const origQuery = client.query.bind(client);",
+        "  const origRelease = client.release.bind(client);",
+        "  client.query = async (...qArgs) => {",
+        '    const text = typeof qArgs[0] === "string" ? qArgs[0] : String(qArgs[0]?.text ?? "");',
+        "    const norm = text.replace(/\\s+/g, ' ').trim();",
+        "    currentRecord.queries.push(norm);",
+        "    if (mode === 'begin-timeout' && norm === 'BEGIN') {",
+        "      throw new Error('Query read timeout');",
+        "    }",
+        "    if ((mode === 'commit-abort-active' || mode === 'commit-abort-committed') && norm === 'COMMIT') {",
+        "      return await new Promise((resolve, reject) => {",
+        "        setTimeout(() => activeController?.abort(new Error('commit-wait-aborted')), 30);",
+        "        setTimeout(() => origQuery(...qArgs).then(resolve, reject), 150);",
+        "      });",
+        "    }",
+        "    if (mode === 'rollback-abort' && /FROM\\s+app\\.plan_run/i.test(norm)) {",
+        "      throw new Error('simulated select failure');",
+        "    }",
+        "    if (mode === 'rollback-abort' && norm === 'ROLLBACK') {",
+        "      return await new Promise((resolve, reject) => {",
+        "        setTimeout(() => activeController?.abort(new Error('rollback-wait-aborted')), 30);",
+        "        setTimeout(() => origQuery(...qArgs).then(resolve, reject), 150);",
+        "      });",
+        "    }",
+        "    return await origQuery(...qArgs);",
+        "  };",
+        "  client.release = (destroy) => {",
+        "    currentRecord.releasedWithDestroy = Boolean(destroy);",
+        "    return origRelease(destroy);",
+        "  };",
+        "  return client;",
+        "};",
+        "// 1. BEGIN query_timeout without AbortSignal -> unknown + release(true), no ROLLBACK",
+        "currentRecord = { case: 'begin-timeout', queries: [], releasedWithDestroy: null };",
+        "records.push(currentRecord);",
+        "const r1 = await inspectPlanTaskAttemptForStagedCleanup({ taskId: lockedTaskId, attempt: 1, diagnosticId: lockedDiagId });",
+        "// 2. active_or_committed COMMIT branch aborted while waiting -> unknown + release(true)",
+        "mode = 'commit-abort-active';",
+        "activeController = new AbortController();",
+        "currentRecord = { case: 'commit-abort-active', queries: [], releasedWithDestroy: null };",
+        "records.push(currentRecord);",
+        "const r2 = await inspectPlanTaskAttemptForStagedCleanup({ taskId: lockedTaskId, attempt: 1, diagnosticId: lockedDiagId, signal: activeController.signal });",
+        "// 3. committed_run COMMIT branch aborted while waiting -> unknown + release(true)",
+        "mode = 'commit-abort-committed';",
+        "activeController = new AbortController();",
+        "currentRecord = { case: 'commit-abort-committed', queries: [], releasedWithDestroy: null };",
+        "records.push(currentRecord);",
+        "const r3 = await inspectPlanTaskAttemptForStagedCleanup({ taskId: missingTaskId, attempt: 1, diagnosticId: committedRunId, signal: activeController.signal });",
+        "// 4. ROLLBACK aborted after SELECT error -> unknown + release(true)",
+        "mode = 'rollback-abort';",
+        "activeController = new AbortController();",
+        "currentRecord = { case: 'rollback-abort', queries: [], releasedWithDestroy: null };",
+        "records.push(currentRecord);",
+        "const r4 = await inspectPlanTaskAttemptForStagedCleanup({ taskId: missingTaskId, attempt: 1, diagnosticId: committedRunId, signal: activeController.signal });",
+        "await pool.end();",
+        "console.log(JSON.stringify({ results: [r1, r2, r3, r4], records }));",
+      ].join("\n");
+      const child = spawn(process.execPath, [
+        "--experimental-strip-types",
+        "--import",
+        "./scripts/register-hooks.mjs",
+        "--input-type=module",
+        "-e",
+        script,
+      ], {
+        cwd: repoRoot,
+        env: commonEnv,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      let stdout = "";
+      let stderr = "";
+      const timer = setTimeout(() => {
+        child.kill("SIGKILL");
+        reject(new Error(`tx commit abort test timed out.\nstdout=${stdout}\nstderr=${stderr}`));
+      }, 10_000);
+      child.stdout.on("data", (chunk) => { stdout += String(chunk); });
+      child.stderr.on("data", (chunk) => { stderr += String(chunk); });
+      child.on("close", (code) => {
+        clearTimeout(timer);
+        resolve({ code, stdout, stderr });
+      });
+    });
+
+    assert.equal(outcome.code, 0, `stderr=${outcome.stderr}`);
+    const parsed = JSON.parse(outcome.stdout.trim().split(/\r?\n/).pop() ?? "{}");
+    assert.deepEqual(parsed.results, ["unknown", "unknown", "unknown", "unknown"]);
+    assert.equal(parsed.records[0].releasedWithDestroy, true);
+    assert.equal(parsed.records[0].queries.includes("ROLLBACK"), false);
+    assert.equal(parsed.records[1].queries.includes("COMMIT"), true);
+    assert.equal(parsed.records[1].releasedWithDestroy, true);
+    assert.equal(parsed.records[2].queries.includes("COMMIT"), true);
+    assert.equal(parsed.records[2].releasedWithDestroy, true);
+    assert.equal(parsed.records[3].queries.includes("ROLLBACK"), true);
+    assert.equal(parsed.records[3].releasedWithDestroy, true);
+  } finally {
+    await lockClient.query("ROLLBACK").catch(() => undefined);
+    lockClient.release();
+    await pool.query("DELETE FROM app.plan_run WHERE user_id = $1", [scanUserId]).catch(() => undefined);
+    await pool.query("DELETE FROM app.plan_task WHERE user_id = $1", [scanUserId]).catch(() => undefined);
+    await pool.query('DELETE FROM "user" WHERE id = $1', [scanUserId]).catch(() => undefined);
+    await pool.end().catch(() => undefined);
+    rmSync(tempStorage, { recursive: true, force: true });
+  }
 });
 
 test("database migrations build queue indexes online after additive schema changes", async () => {

@@ -1,7 +1,7 @@
 import { validateLayoutJson } from "@riic/arknights-domain/layout-validation";
 import { assertOperbox } from "@riic/arknights-domain/operbox";
 import { normalizePersistedPlanData } from "@riic/arknights-domain/persistence";
-import { encodeRotationKey, isRotationProfile } from "@riic/arknights-domain/rotation-settings";
+import { encodeRotationKey, isSubmittableRotationTiming } from "@riic/arknights-domain/rotation-settings";
 import type { RotationTiming } from "@riic/arknights-domain/types";
 import {
   assertFiammettaEnableCompatible,
@@ -19,23 +19,16 @@ import {
 } from "@riic/platform-server/api-contract";
 import { websiteSession as readWebsiteSession } from "@riic/platform-server/auth";
 import { requireWebsiteSession } from "@riic/platform-server/auth/authorization";
-import {
-  isAccountCloudSyncEnabled,
-  isPlanTaskQueueEnabled,
-  planCacheHmacKey,
-  workspaceMasterKeys,
-} from "@riic/platform-server/business-config";
-import { recordPlanRunBestEffort } from "@riic/platform-server/business-records";
+import { isAccountCloudSyncEnabled, isPlanTaskQueueEnabled, planCacheHmacKey, workspaceMasterKeys } from "@riic/platform-server/business-config";
 import { accountDataConsent } from "@riic/platform-server/data-consent";
-import { getCachedPlanCacheSolverIdentity, getSampleOperbox } from "@riic/platform-server/infra";
+import { getPlanCacheSolverIdentity, getSampleOperbox } from "@riic/platform-server/infra";
 import {
-  evictPlanCacheKeys,
+  commitPlanCacheHitBestEffort,
   lookupPlanCache,
-  recordPlanCacheReferenceBestEffort,
 } from "@riic/platform-server/plan-cache";
 import { planAccessMode } from "@/server/plan-access";
 import { publicPlanSha256, resolveSavedPlanCalculationContext } from "@riic/platform-server/plan-result-binding";
-import { safeDisplayName } from "@riic/platform-server/public-plan";
+import { safeDisplayName, sanitizePublicPlanOutput } from "@riic/platform-server/public-plan";
 import { activeSklandAccount, readSklandAccountStore } from "@riic/platform-server/skland/http";
 import { sklandDataOwnerTag } from "@riic/platform-server/skland/session";
 import {
@@ -104,20 +97,9 @@ export async function POST(request: Request) {
       });
     }
 
-/** v7 自定义时长：{ topology, shift_hours }，班次数由拓扑决定。 */
-function isRotationTiming(value: unknown): value is RotationTiming {
-  if (typeof value === "string") return isRotationProfile(value);
-  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
-  const record = value as { topology?: unknown; shift_hours?: unknown };
-  const expected = record.topology === "main_backup" ? 2 : record.topology === "abc" ? 3 : null;
-  if (expected === null) return false;
-  if (!Array.isArray(record.shift_hours) || record.shift_hours.length !== expected) return false;
-  return record.shift_hours.every((hour) => typeof hour === "number" && Number.isFinite(hour) && hour > 0);
-}
-
     let rotation: RotationTiming = "abc_12_6_6";
     if (body.rotation !== undefined) {
-      if (!isRotationTiming(body.rotation)) {
+      if (!isSubmittableRotationTiming(body.rotation)) {
         throw new PublicApiError("AIC-PLAN-3001", {
           fieldErrors: [{
             path: "rotation",
@@ -128,6 +110,16 @@ function isRotationTiming(value: unknown): value is RotationTiming {
       }
       rotation = body.rotation;
     }
+    if (body.supportCombinationsEnable !== undefined && typeof body.supportCombinationsEnable !== "boolean") {
+      throw new PublicApiError("AIC-REQ-1001", {
+        fieldErrors: [{
+          path: "supportCombinationsEnable",
+          code: "invalid_support_combinations_enable",
+          message: "supportCombinationsEnable 必须是布尔值。",
+        }],
+      });
+    }
+    const supportCombinationsEnable = body.supportCombinationsEnable === true;
     const fiammettaEnable = normalizeFiammettaEnable(body.fiammetta_enable);
     // 自定义时长没有 named profile 语义，菲亚兼容性只对 named profile 检查。
     if (typeof rotation === "string") assertFiammettaEnableCompatible(fiammettaEnable, rotation);
@@ -185,50 +177,64 @@ function isRotationTiming(value: unknown): value is RotationTiming {
       }
     }
 
-    const cacheSolver = getCachedPlanCacheSolverIdentity();
+    const cacheSolver = await getPlanCacheSolverIdentity();
     if (cacheSolver) {
-      const cache = await lookupPlanCache({
-        layout: body.layout,
-        operbox,
-        sourceType,
-        sourceName,
-        rotation: rotationKey,
-        fiammettaEnable,
-        solver: cacheSolver,
-      });
-      if (cache.kind === "hit") {
-        const persistedResult = normalizePersistedPlanData(cache.result, rotationKey);
-        if (!persistedResult) throw new PublicApiError("AIC-SYS-5000");
+      for (let cacheAttempt = 0; cacheAttempt < 2; cacheAttempt += 1) {
+        const cache = await lookupPlanCache({
+          layout: body.layout,
+          operbox,
+          sourceType,
+          sourceName,
+          rotation: rotationKey,
+          fiammettaEnable,
+          supportCombinationsEnable,
+          solver: cacheSolver,
+        });
+        if (cache.kind !== "hit") break;
+        const sanitizedHit = sanitizePublicPlanOutput(cache.result, { rotationKey });
+        const persistedResult = sanitizedHit
+          ? normalizePersistedPlanData(sanitizedHit, rotationKey)
+          : null;
+        if (!sanitizedHit || !persistedResult) throw new PublicApiError("AIC-SYS-5000");
         const savedPlanContext = operboxContentHmac && operboxHmacKeyVersion
           ? resolveSavedPlanCalculationContext(calculationContext, persistedResult)
           : null;
-        const runStored = await recordPlanRunBestEffort({
-          diagnosticId: cache.result.diagnosticId,
-          userId,
-          dataOwnerTag,
-          sourceType,
-          status: "success",
-          layoutTemplate: body.layout.template,
-          roomCount: body.layout.rooms.length,
-          operatorCount: operbox.length,
-          rotation: rotationKey,
-          fiammettaEnable,
-          durationMs: cache.result.durationMs,
-          executionSource: "cache",
-          solver: cacheSolver,
-          artifact: null,
-          calculationContext: savedPlanContext,
-          publicResultSha256: savedPlanContext ? publicPlanSha256(persistedResult) : null,
-          operboxContentHmac: savedPlanContext ? operboxContentHmac : null,
-          operboxHmacKeyVersion: savedPlanContext ? operboxHmacKeyVersion : null,
-        });
-        const referenceStored = runStored && await recordPlanCacheReferenceBestEffort({
+        const hitStatus = await commitPlanCacheHitBestEffort({
           cacheKeyHmac: cache.keyHmac,
-          diagnosticId: cache.result.diagnosticId,
-          userId: cacheReferenceUserId,
+          expectedCacheVersion: cache.cacheVersion,
+          diagnosticId: sanitizedHit.diagnosticId,
+          cacheReferenceUserId,
+          runRecord: {
+            diagnosticId: sanitizedHit.diagnosticId,
+            userId,
+            dataOwnerTag,
+            sourceType,
+            status: "success",
+            layoutTemplate: body.layout.template,
+            roomCount: body.layout.rooms.length,
+            operatorCount: operbox.length,
+            rotation: rotationKey,
+            fiammettaEnable,
+            durationMs: sanitizedHit.durationMs,
+            executionSource: "cache",
+            solver: cacheSolver,
+            artifact: null,
+            calculationContext: savedPlanContext,
+            publicResultSha256: savedPlanContext ? publicPlanSha256(persistedResult) : null,
+            operboxContentHmac: savedPlanContext ? operboxContentHmac : null,
+            operboxHmacKeyVersion: savedPlanContext ? operboxHmacKeyVersion : null,
+          },
         });
-        if (!referenceStored) await evictPlanCacheKeys([cache.keyHmac]).catch(() => undefined);
-        return successResponse({ status: "done", result: cache.result }, requestId);
+        if (hitStatus === "cache_invalidated") {
+          continue;
+        }
+        if (hitStatus !== "committed") {
+          if (session?.user?.id && isPlanTaskQueueEnabled()) {
+            break;
+          }
+          throw new PublicApiError("AIC-PLAN-3001", { message: "排班缓存暂不可用，请稍后重试。" });
+        }
+        return successResponse({ status: "done", result: sanitizedHit }, requestId);
       }
     }
 

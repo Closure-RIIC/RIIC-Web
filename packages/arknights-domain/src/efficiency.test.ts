@@ -110,3 +110,114 @@ test("trade formula combines resident and global efficiency and separates its me
     { label: "订单机制", value: "1.42", operator: "×" },
   ]);
 });
+
+test("HTTP DTO real shapes select efficiency strictly by facility and preserve truly-zero rooms", () => {
+  const manuRoom = normalizeServeRoomEfficiency({
+    room_id: "manu_1",
+    operator_count: 3,
+    trade_efficiency: 0,
+    trade_skill_efficiency: 0,
+    manufacture_efficiency: 1.8,
+    manufacture_skill_efficiency: 0.72,
+    power_efficiency: 0,
+    power_skill_efficiency: 0,
+    total_efficiency: 1.8,
+    base_efficiency: 1.03,
+    global_efficiency: 0.05,
+    equivalent_efficiency: 0.72,
+    order_multiplier: 1,
+  }, "factory");
+  assert.equal(manuRoom.final_efficiency, 1.8);
+  assert.equal(manuRoom.manu_score, 180);
+  assert.equal(manuRoom.manu_prod_skill, 72);
+  assert.equal("trade_score" in manuRoom, false);
+  assert.equal("power_score" in manuRoom, false);
+
+  const powerRoom = normalizeServeRoomEfficiency({
+    room_id: "power_1",
+    operator_count: 1,
+    trade_efficiency: 0,
+    trade_skill_efficiency: 0,
+    manufacture_efficiency: 0,
+    manufacture_skill_efficiency: 0,
+    power_efficiency: 1.35,
+    power_skill_efficiency: 0.3,
+    total_efficiency: 1.35,
+    equivalent_efficiency: 0.3,
+    order_multiplier: 1,
+  }, "power_plant");
+  assert.equal(powerRoom.final_efficiency, 1.35);
+  assert.equal(powerRoom.power_score, 135);
+  assert.equal(powerRoom.power_skill_pct, 30);
+  assert.equal("trade_score" in powerRoom, false);
+  assert.equal("manu_score" in powerRoom, false);
+
+  const zeroTradeRoom = normalizeServeRoomEfficiency({
+    room_id: "trade_empty",
+    operator_count: 0,
+    trade_efficiency: 0,
+    trade_skill_efficiency: 0,
+    manufacture_efficiency: 0,
+    manufacture_skill_efficiency: 0,
+    power_efficiency: 0,
+    power_skill_efficiency: 0,
+    total_efficiency: 0,
+    order_multiplier: 1,
+  }, "trade_post");
+  assert.equal(zeroTradeRoom.final_efficiency, 0);
+  assert.equal(zeroTradeRoom.trade_score, 0);
+
+  const zeroManuRoom = normalizeServeRoomEfficiency({
+    room_id: "manu_empty",
+    operator_count: 0,
+    trade_efficiency: 0,
+    manufacture_efficiency: 0,
+    power_efficiency: 0,
+    total_efficiency: 0,
+    order_multiplier: 1,
+  }, "factory");
+  assert.equal(zeroManuRoom.final_efficiency, 0);
+  assert.equal(zeroManuRoom.manu_score, 0);
+
+  const zeroPowerRoom = normalizeServeRoomEfficiency({
+    room_id: "power_empty",
+    operator_count: 0,
+    trade_efficiency: 0,
+    manufacture_efficiency: 0,
+    power_efficiency: 0,
+    total_efficiency: 0,
+    order_multiplier: 1,
+  }, "power_plant");
+  assert.equal(zeroPowerRoom.final_efficiency, 0);
+  assert.equal(zeroPowerRoom.power_score, 0);
+});
+
+test("local Rust serve omitted-zero efficiency shapes emit final_efficiency: 0 for trade, factory, and power_plant", () => {
+  const omittedZeroTrade = normalizeServeRoomEfficiency({
+    room_id: "trade_empty",
+    operator_count: 0,
+    order_multiplier: 1,
+  }, "trade_post");
+  assert.equal(omittedZeroTrade.final_efficiency, 0);
+
+  const omittedZeroFactory = normalizeServeRoomEfficiency({
+    room_id: "manu_empty",
+    operator_count: 0,
+    order_multiplier: 1,
+  }, "factory");
+  assert.equal(omittedZeroFactory.final_efficiency, 0);
+
+  const omittedZeroPower = normalizeServeRoomEfficiency({
+    room_id: "power_empty",
+    operator_count: 0,
+    order_multiplier: 1,
+  }, "power_plant");
+  assert.equal(omittedZeroPower.final_efficiency, 0);
+
+  const nonProductionRoom = normalizeServeRoomEfficiency({
+    room_id: "control_1",
+    operator_count: 0,
+    order_multiplier: 1,
+  }, "control_center");
+  assert.equal("final_efficiency" in nonProductionRoom, false);
+});

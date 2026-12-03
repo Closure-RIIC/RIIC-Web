@@ -24,30 +24,6 @@ import type {
 
 type RecordValue = Record<string, unknown>;
 
-const INTERNAL_VALUE_KEYS = new Set([
-  "candidates",
-  "clipath",
-  "command",
-  "coreroot",
-  "datadir",
-  "debug",
-  "debugbundle",
-  "feedbackroot",
-  "fixturepath",
-  "pid",
-  "plan_contract_sha256",
-  "reporoot",
-  "resultpath",
-  "runpath",
-  "serverrequest",
-  "serverresponse",
-  "solver",
-  "solver_executable_sha256",
-  "stderr",
-  "stdout",
-  "storageroot",
-]);
-
 const NEWBIE_STATUSES = ["shown", "complete", "skipped_by_efficiency"] as const;
 const ACTIONS = ["acquire", "train"] as const;
 const PRODUCTS = ["trade", "gold", "experience", "general_manufacturing", "originium_shards"] as const;
@@ -132,16 +108,29 @@ function stringArray(value: unknown, path: string): string[] {
   return arrayValue(value, path, stringValue);
 }
 
-function jsonValue(value: unknown, path: string): TrainingAdviceJsonValue {
-  if (value === null || typeof value === "boolean" || typeof value === "string") return value;
-  if (typeof value === "number") return numberValue(value, path);
-  if (Array.isArray(value)) return value.map((item, index) => jsonValue(item, `${path}[${index}]`));
-  const source = record(value, path);
-  return Object.fromEntries(
-    Object.entries(source)
-      .filter(([key]) => !INTERNAL_VALUE_KEYS.has(key.toLowerCase()))
-      .map(([key, child]) => [key, jsonValue(child, `${path}.${key}`)]),
-  );
+function conditionValue(
+  kind: TrainingAdviceCondition["kind"],
+  value: unknown,
+  path: string,
+): TrainingAdviceJsonValue | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value === "number" && !Number.isFinite(value)) {
+    throw new Error(`${path} 必须是有限数字。`);
+  }
+  switch (kind) {
+    case "layout":
+      return typeof value === "boolean" ? value : undefined;
+    case "facility":
+    case "same_station":
+    case "dormitory":
+    case "engineering_robots":
+      return typeof value === "number" ? value : undefined;
+    case "custom":
+      if (typeof value === "boolean" || typeof value === "number" || typeof value === "string") {
+        return value;
+      }
+      return undefined;
+  }
 }
 
 function state(value: unknown, path: string): TrainingAdviceState {
@@ -174,9 +163,10 @@ function acquisition(value: unknown, path: string): TrainingAdviceAcquisition {
 
 function condition(value: unknown, path: string): TrainingAdviceCondition {
   const source = record(value, path);
-  const parsedValue = optional(source, "value", jsonValue, path);
+  const kind = enumValue(source.kind, CONDITION_KINDS, `${path}.kind`);
+  const parsedValue = conditionValue(kind, source.value, `${path}.value`);
   return {
-    kind: enumValue(source.kind, CONDITION_KINDS, `${path}.kind`),
+    kind,
     key: stringValue(source.key, `${path}.key`),
     ...(parsedValue !== undefined ? { value: parsedValue } : {}),
     description: stringValue(source.description, `${path}.description`),
