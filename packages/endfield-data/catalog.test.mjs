@@ -61,3 +61,12 @@ test("every base skill icon resolves to its pinned upstream spaceship skill asse
   }
   assert.ok(checked > 0);
 });
+
+test("generated display catalog and locale outputs match recorded SHA-256 checksums", async () => {
+  const outputs = sources.translations?.outputs ?? {};
+  assert.ok(Object.keys(outputs).length > 0);
+  for (const [relativePath, expected] of Object.entries(outputs)) {
+    const bytes = await readFile(new URL(`./${relativePath}`, import.meta.url));
+    assert.equal(createHash("sha256").update(bytes).digest("hex"), expected, `${relativePath}: sha256 mismatch`);
+  }
+});
