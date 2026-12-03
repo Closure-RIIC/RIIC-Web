@@ -877,6 +877,107 @@ test("legacy V4 sessions without rotationSelection migrate idempotently across t
     assert.equal(strictRestored?.result, null);
   }
 
+  // 3b-v5-91eb0cba. 上一版 91eb0cba 从 V4 [18, 缺失] / [缺失, 缺失] / [10, 缺失, 6] 迁移落盘的无标记 V5 记录
+  //                 （version: 5、无 rotationSelection、无 inferredShiftDurations、customRotation 为默认 [12, 12]、
+  //                 generic_* 班时已被补为 [18, 6] / [12, 6] / [10, 6, 6]），升级后保留展示结果且绝不误升格为显式 rotationSelection
+  for (const migrated91eb of [
+    {
+      name: "both-missing-12-6",
+      profile: "generic_main_backup" as const,
+      durations: [12, 6],
+    },
+    {
+      name: "second-missing-18-6",
+      profile: "generic_main_backup" as const,
+      durations: [18, 6],
+    },
+    {
+      name: "abc-middle-missing-10-6-6",
+      profile: "generic_abc" as const,
+      durations: [10, 6, 6],
+    },
+  ]) {
+    const storage = new MemoryStorage();
+    const migratedResult = structuredClone(resultWithShifts(migrated91eb.durations.length, migrated91eb.profile)) as unknown as Record<string, unknown>;
+    migratedResult.diagnosticId = `migrated-91eb0cba-${migrated91eb.name}`;
+    const migratedShifts = (migratedResult.rotation as Record<string, unknown>).shifts as Array<Record<string, unknown>>;
+    migrated91eb.durations.forEach((hour, index) => {
+      migratedShifts[index]!.duration_hours = hour;
+    });
+    // 严格按 git show 91eb0cba:packages/arknights-domain/src/persistence.ts:427-428 迁移后实际落盘的 V5 JSON 形状构造
+    storage.setItem(SESSION_KEY_V5, JSON.stringify({
+      version: 5,
+      savedAt: new Date(now).toISOString(),
+      expiresAt: new Date(now + SESSION_TTL_MS).toISOString(),
+      presetLabel: "243",
+      layout,
+      operbox,
+      sourceName: "示例",
+      boxSource: "sample",
+      layoutDirty: false,
+      layoutSource: "local",
+      localLayoutBackup: null,
+      rotationProfile: "abc_12_6_6",
+      customRotation: { topology: "main_backup", hours: [12, 12] },
+      fiammettaEnabled: false,
+      result: migratedResult,
+      activeShift: 0,
+    }));
+
+    const first = loadPersistedSession(storage, now);
+    assert.ok(first?.result);
+    assert.equal(first.rotationSelection, undefined);
+    assert.equal(first.inferredShiftDurations, true);
+    assert.equal("inferredShiftDurations" in first.result, false);
+    assert.equal(first.result.diagnosticId, `migrated-91eb0cba-${migrated91eb.name}`);
+    assert.deepEqual(first.result.rotation.shifts.map((shift) => shift.duration_hours), migrated91eb.durations);
+
+    const second = loadPersistedSession(storage, now);
+    assert.equal(second?.rotationSelection, undefined);
+    assert.equal(second?.inferredShiftDurations, true);
+    assert.deepEqual(second, first);
+  }
+
+  // 3b-v5-cross-version. 跨版本升级顺序：先从 V4 [18, 缺失] 经 91eb0cba 归一化落盘 V5（无标记 + 删除 V4），
+  //                       再由新版连续读取两次，保持保留展示、不生成 rotationSelection 且两次幂等
+  {
+    const storage = new MemoryStorage();
+    const v4SecondMissing18 = structuredClone(resultWithShifts(2, "generic_main_backup")) as unknown as Record<string, unknown>;
+    v4SecondMissing18.diagnosticId = "legacy-second-missing-18";
+    const v4Shifts = (v4SecondMissing18.rotation as Record<string, unknown>).shifts as Array<Record<string, unknown>>;
+    v4Shifts[0]!.duration_hours = 18;
+    delete v4Shifts[1]!.duration_hours;
+
+    const normalizedBy91eb0cba = normalizePersistedPlanData(v4SecondMissing18, "abc_12_6_6");
+    assert.ok(normalizedBy91eb0cba);
+    assert.deepEqual(normalizedBy91eb0cba.rotation.shifts.map((shift) => shift.duration_hours), [18, 6]);
+    storage.setItem(SESSION_KEY_V5, JSON.stringify({
+      version: 5,
+      savedAt: new Date(now).toISOString(),
+      expiresAt: new Date(now + SESSION_TTL_MS).toISOString(),
+      presetLabel: "243",
+      layout,
+      operbox,
+      sourceName: "示例",
+      boxSource: "sample",
+      layoutDirty: false,
+      layoutSource: "local",
+      localLayoutBackup: null,
+      rotationProfile: "abc_12_6_6",
+      customRotation: { topology: "main_backup", hours: [12, 12] },
+      fiammettaEnabled: false,
+      result: normalizedBy91eb0cba,
+      activeShift: 0,
+    }));
+
+    const firstUpgraded = loadPersistedSession(storage, now);
+    assert.ok(firstUpgraded?.result);
+    assert.equal(firstUpgraded.rotationSelection, undefined);
+    assert.equal(firstUpgraded.inferredShiftDurations, true);
+    assert.deepEqual(firstUpgraded.result.rotation.shifts.map((shift) => shift.duration_hours), [18, 6]);
+    assert.deepEqual(loadPersistedSession(storage, now), firstUpgraded);
+  }
+
   // 3c. 对比正例：原始班次明确携带 [18, 6] 的旧 generic_main_backup 会话仍推导出 custom_zb_18_6 且两次读取相等
   {
     const storage = new MemoryStorage();

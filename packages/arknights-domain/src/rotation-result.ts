@@ -306,9 +306,10 @@ export function isValidRotationTimingOutput(input: {
   }
   if (expectedShiftHours) {
     const resolvedProfile = resolveRawRotationProfile(rotation, profile);
-    const compareShiftHours = isNamedTimedPreset(expectedProfile) || isNamedTimedPreset(resolvedProfile)
-      ? exactShiftHoursMatch
-      : shiftHoursMatch;
+    const compareShiftHours =
+      requested === "auto" || isNamedTimedPreset(expectedProfile) || isNamedTimedPreset(resolvedProfile)
+        ? exactShiftHoursMatch
+        : shiftHoursMatch;
     if (rotation.auto_rotation !== undefined && rotation.auto_rotation !== null) {
       const autoTiming = isObject(rotation.auto_rotation) && isObject(rotation.auto_rotation.timing)
         ? rotation.auto_rotation.timing.shift_hours

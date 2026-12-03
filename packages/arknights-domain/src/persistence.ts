@@ -363,10 +363,17 @@ function normalizeSession(value: unknown, now: number): PersistedSessionV5 | nul
     rawHours
     && isPositiveFiniteHours(rawHours, rawHours.length),
   );
+  const isAmbiguousLegacyV5GenericDurations = Boolean(
+    value.version === 5
+    && explicitSelection === undefined
+    && result
+    && (result.rotation.profile === "generic_main_backup" || result.rotation.profile === "generic_abc")
+    && result.rotation.shifts.some((shift, index) => shift.duration_hours === (index === 0 ? 12 : 6)),
+  );
   const inferredShiftDurations = Boolean(
     explicitSelection === undefined
     && result
-    && (value.inferredShiftDurations === true || !hasCompleteRawDurations),
+    && (value.inferredShiftDurations === true || !hasCompleteRawDurations || isAmbiguousLegacyV5GenericDurations),
   );
   const rotationSelection = explicitSelection
     ?? (result && !inferredShiftDurations

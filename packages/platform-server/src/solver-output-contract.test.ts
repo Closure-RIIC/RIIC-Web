@@ -609,6 +609,41 @@ test("named timed presets strictly validate per-shift duration_hours against pre
       ),
     /incomplete or mismatched rotation/,
   );
+
+  // 裸字符串请求 "auto" 配合 profile: "auto" 或 "generic_main_backup" 时，
+  // 仅改 auto_rotation.timing.shift_hours 或仅改一班 shifts[].duration_hours（1e-6 偏差）均必须拒收
+  const validBareAutoPayload = makeValidPayload(
+    {
+      profile: "auto",
+      rotation_mode: "auto_rotation",
+      auto_rotation: { mode: "auto_rotation", timing: { shift_hours: [24, 24] }, rooms: [] },
+      shifts: [
+        { index: 0, duration_hours: 24 },
+        { index: 1, duration_hours: 24 },
+      ],
+    },
+    2,
+    { rotation_mode: "auto_rotation" },
+  );
+  assert.doesNotThrow(() => assertCompleteSolverOutput(structuredClone(validBareAutoPayload), "auto"));
+
+  for (const responseProfile of ["auto", "generic_main_backup"] as const) {
+    const onlyMetaDrifted = structuredClone(validBareAutoPayload);
+    onlyMetaDrifted.rotation.profile = responseProfile;
+    (onlyMetaDrifted.rotation.auto_rotation as { timing: { shift_hours: [number, number] } }).timing.shift_hours = [24.0000005, 24];
+    assert.throws(
+      () => assertCompleteSolverOutput(onlyMetaDrifted, "auto"),
+      /incomplete or mismatched rotation/,
+    );
+
+    const onlyShiftDrifted = structuredClone(validBareAutoPayload);
+    onlyShiftDrifted.rotation.profile = responseProfile;
+    (onlyShiftDrifted.rotation.shifts as Array<{ duration_hours: number }>)[0]!.duration_hours = 24.0000005;
+    assert.throws(
+      () => assertCompleteSolverOutput(onlyShiftDrifted, "auto"),
+      /incomplete or mismatched rotation/,
+    );
+  }
 });
 
 test("assertValidManualEvaluateResponse, assertValidMoodSimulateResponse, and assertCompleteSolverOutput fail closed on unknown facility or mood event enum", () => {
