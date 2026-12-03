@@ -16,6 +16,7 @@ import type {
   MoodSimulateResponse,
 } from "@riic/contracts/solver-http";
 import type { BaseBlueprint, OperBoxEntry } from "@riic/arknights-domain/types";
+import { presentRoomEfficiency } from "@riic/arknights-domain/efficiency";
 import { ApiClientError, evaluateManualSchedule } from "./api.ts";
 import {
   MANUAL_EVALUATION_CACHE_STORAGE_KEY,
@@ -250,6 +251,141 @@ test("manual evaluation sends dual modes, preserves 0% manual_skill_efficiency_p
     }),
     (err: unknown) => err instanceof ApiClientError && err.code === "AIC-AUTH-2008",
   );
+});
+
+test("toRotationRoomLine preserves base_efficiency for trade/factory (including 0 and 1.02/1.03) so presentRoomEfficiency uses structuredEfficiency, and omits it for power_plant", async () => {
+  const multiRoomLayout: BaseBlueprint = {
+    ...layout,
+    rooms: [
+      ...layout.rooms,
+      { id: "manu_2", kind: "factory", level: 3, product: { factory: { recipe: "battle_record" } } },
+    ],
+  };
+  const draft = reconcileManualScheduleDraft(createManualScheduleDraft([12, 12]), multiRoomLayout, operbox);
+  const makeRoomProjectionResponse = (mode: "schedule" | "efficiency"): ManualEvaluateResponse => {
+    const base = makeBackendResponse(mode);
+    const tradeSkill = mode === "efficiency" ? 0 : 0.85;
+    const tradeTotal = Number((1.02 + tradeSkill + 0.05).toFixed(3));
+    const tradeFinal = Number((tradeTotal * 1.5).toFixed(3));
+    const manuSkill = mode === "efficiency" ? 0 : 0.6;
+    const manuTotal = Number((1.03 + manuSkill + 0.05).toFixed(3));
+    return {
+      ...base,
+      rooms_by_shift: [
+        [
+          {
+            room_id: "trade_1",
+            facility: "trade_post",
+            members: ["但书", "巫恋"],
+            base_efficiency: 1.02,
+            skill_efficiency: tradeSkill,
+            global_efficiency: 0.05,
+            total_efficiency: tradeTotal,
+            order_multiplier: 1.5,
+            final_efficiency: tradeFinal,
+            gold_equivalent_efficiency: tradeFinal,
+            trade_equivalent_efficiency: mode === "efficiency" ? 0.5 : 1.85,
+            daily_output: 19_000,
+            output_kind: "lmd",
+          },
+          {
+            room_id: "manu_1",
+            facility: "factory",
+            members: [],
+            base_efficiency: 0,
+            skill_efficiency: 0,
+            global_efficiency: 0,
+            total_efficiency: 0,
+            order_multiplier: 1,
+            final_efficiency: 0,
+            gold_equivalent_efficiency: 0,
+            daily_output: 0,
+            output_kind: "pure_gold",
+          },
+          {
+            room_id: "manu_2",
+            facility: "factory",
+            members: ["砾", "红", "阿米娅"],
+            base_efficiency: 1.03,
+            skill_efficiency: manuSkill,
+            global_efficiency: 0.05,
+            total_efficiency: manuTotal,
+            order_multiplier: 1,
+            final_efficiency: manuTotal,
+            gold_equivalent_efficiency: manuTotal,
+            daily_output: 16_000,
+            output_kind: "battle_records",
+          },
+          {
+            room_id: "power_1",
+            facility: "power_plant",
+            members: ["菲亚梅塔"],
+            base_efficiency: 1.0,
+            skill_efficiency: 0.2,
+            global_efficiency: 0,
+            total_efficiency: 1.2,
+            order_multiplier: 1,
+            final_efficiency: 1.2,
+            gold_equivalent_efficiency: 0,
+            daily_output: null,
+            output_kind: "power",
+          },
+        ],
+        [],
+      ],
+    };
+  };
+
+  for (const [mode, assemble] of [
+    ["schedule", assembleNativeManualPlanResult],
+    ["efficiency", assemblePaperManualPlanResult],
+  ] as const) {
+    const result = await assemble({
+      draft,
+      layout: multiRoomLayout,
+      operbox,
+      evaluationKey: `k-${mode}-base-eff`,
+      evaluator: async (req) => makeRoomProjectionResponse(req.mode),
+    });
+
+    const lines = result.rotation.shifts[0]!.scores.room_lines;
+    const tradeLine = lines.find((line) => line.room_id === "trade_1")!;
+    const emptyManuLine = lines.find((line) => line.room_id === "manu_1")!;
+    const fullManuLine = lines.find((line) => line.room_id === "manu_2")!;
+    const powerLine = lines.find((line) => line.room_id === "power_1")!;
+
+    assert.equal(tradeLine.base_efficiency, 1.02);
+    assert.equal(emptyManuLine.base_efficiency, 0);
+    assert.equal(fullManuLine.base_efficiency, 1.03);
+    assert.equal(Object.hasOwn(powerLine, "base_efficiency"), false);
+    assert.equal(powerLine.base_efficiency, undefined);
+
+    const tradePres = presentRoomEfficiency("trading", tradeLine, "zh-CN");
+    assert.ok(tradePres);
+    assert.equal(tradePres.formula, true);
+    assert.equal(tradePres.primaryValue, mode === "schedule" ? "192%" : "107%");
+    assert.deepEqual(tradePres.details[0], { label: "", value: "102%", operator: "=" });
+    assert.ok(
+      tradePres.details.some((d) => d.value.includes("等效") && d.value.includes("技能效率")),
+      `expected 等效技能效率 detail for ${mode}, got ${JSON.stringify(tradePres.details)}`,
+    );
+
+    const emptyManuPres = presentRoomEfficiency("manufacture", emptyManuLine, "zh-CN");
+    assert.ok(emptyManuPres);
+    assert.equal(emptyManuPres.formula, true);
+    assert.equal(emptyManuPres.primaryValue, "0%");
+    assert.deepEqual(emptyManuPres.details[0], { label: "", value: "0%", operator: "=" });
+
+    const fullManuPres = presentRoomEfficiency("manufacture", fullManuLine, "zh-CN");
+    assert.ok(fullManuPres);
+    assert.equal(fullManuPres.formula, true);
+    assert.equal(fullManuPres.primaryValue, mode === "schedule" ? "168%" : "108%");
+    assert.deepEqual(fullManuPres.details[0], { label: "", value: "103%", operator: "=" });
+    assert.ok(fullManuPres.details.some((d) => d.kind === "cross-station" && d.value === "5%"));
+
+    const powerPres = presentRoomEfficiency("power", powerLine, "zh-CN");
+    assert.deepEqual(powerPres, { primaryLabel: "技能效率", primaryValue: "20%", details: [] });
+  }
 });
 
 test("manual evaluation cache rejects legacy v5 payloads and round-trips v6 evaluationKey", async () => {

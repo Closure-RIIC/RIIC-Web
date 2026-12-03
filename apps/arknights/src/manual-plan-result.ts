@@ -331,6 +331,7 @@ function mapRoomEvaluation(room: ContractManualRoomEvaluation): ManualRoomEvalua
 function toRotationRoomLine(room: ManualRoomEvaluation, kind: RoomKind): RotationRoomLine {
   const line: RotationRoomLine = {
     room_id: room.roomId,
+    ...(kind === "power_plant" ? {} : { base_efficiency: room.baseEfficiency }),
     equivalent_efficiency: room.skillEfficiency,
     global_efficiency: room.globalEfficiency,
     total_efficiency: room.totalEfficiency,
