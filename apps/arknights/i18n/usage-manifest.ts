@@ -8658,117 +8658,117 @@ export const references = [
   {
     "key": "AK_Raw_components_schedule_poster_PosterWorkbench.12CharacterScheduleCode",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:413"
+    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:404"
   },
   {
     "key": "AK_Raw_components_schedule_poster_PosterWorkbench.19201080SelectAPortraitToOpenTheOperator",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:417"
+    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:408"
   },
   {
     "key": "AK_Raw_components_schedule_poster_PosterWorkbench.author",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:379"
+    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:370"
   },
   {
     "key": "AK_Raw_components_schedule_poster_PosterWorkbench.automaticModeCalculatesSkillEfficiencyFromTheScheduleS",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:398"
+    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:389"
   },
   {
     "key": "AK_Raw_components_schedule_poster_PosterWorkbench.automaticProduction",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:394"
+    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:385"
   },
   {
     "key": "AK_Raw_components_schedule_poster_PosterWorkbench.backgroundAndVisibleFacilities",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:407"
+    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:398"
   },
   {
     "key": "AK_Raw_components_schedule_poster_PosterWorkbench.backgroundColor",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:410"
+    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:401"
   },
   {
     "key": "AK_Raw_components_schedule_poster_PosterWorkbench.backgroundTooLarge",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:410"
+    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:401"
   },
   {
     "key": "AK_Raw_components_schedule_poster_PosterWorkbench.bulkScheduleText",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:424"
+    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:415"
   },
   {
     "key": "AK_Raw_components_schedule_poster_PosterWorkbench.calculated",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:417"
+    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:408"
   },
   {
     "key": "AK_Raw_components_schedule_poster_PosterWorkbench.calculating",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:395"
+    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:386"
   },
   {
     "key": "AK_Raw_components_schedule_poster_PosterWorkbench.calculating2",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:417"
+    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:408"
   },
   {
     "key": "AK_Raw_components_schedule_poster_PosterWorkbench.cancel",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:426"
+    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:417"
   },
   {
     "key": "AK_Raw_components_schedule_poster_PosterWorkbench.checkAndApply",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:426"
+    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:417"
   },
   {
     "key": "AK_Raw_components_schedule_poster_PosterWorkbench.clearBackground",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:410"
+    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:401"
   },
   {
     "key": "AK_Raw_components_schedule_poster_PosterWorkbench.clearFirstShiftStartTime",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:387"
+    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:378"
   },
   {
     "key": "AK_Raw_components_schedule_poster_PosterWorkbench.clearingUsesTheDefaultTime",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:387"
+    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:378"
   },
   {
     "key": "AK_Raw_components_schedule_poster_PosterWorkbench.copied",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:418"
+    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:409"
   },
   {
     "key": "AK_Raw_components_schedule_poster_PosterWorkbench.copy",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:418"
+    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:409"
   },
   {
     "key": "AK_Raw_components_schedule_poster_PosterWorkbench.copyManually",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:418"
+    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:409"
   },
   {
     "key": "AK_Raw_components_schedule_poster_PosterWorkbench.currentLayoutAdjustFacilityLayoutAndLevelsInRoster",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:384"
+    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:375"
   },
   {
     "key": "AK_Raw_components_schedule_poster_PosterWorkbench.default0800",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:387"
+    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:378"
   },
   {
     "key": "AK_Raw_components_schedule_poster_PosterWorkbench.downloadScheduleFile",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:369"
+    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:360"
   },
   {
     "key": "AK_Raw_components_schedule_poster_PosterWorkbench.draftChanged",
@@ -8778,22 +8778,22 @@ export const references = [
   {
     "key": "AK_Raw_components_schedule_poster_PosterWorkbench.droneStatisticsCurrentlyCoverLmdOrdersPureGoldAnd",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:401"
+    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:392"
   },
   {
     "key": "AK_Raw_components_schedule_poster_PosterWorkbench.exporting",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:372"
+    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:363"
   },
   {
     "key": "AK_Raw_components_schedule_poster_PosterWorkbench.exportMaa",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:370"
+    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:361"
   },
   {
     "key": "AK_Raw_components_schedule_poster_PosterWorkbench.exportSinglePagePng",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:372"
+    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:363"
   },
   {
     "key": "AK_Raw_components_schedule_poster_PosterWorkbench.exportUnavailable",
@@ -8808,7 +8808,7 @@ export const references = [
   {
     "key": "AK_Raw_components_schedule_poster_PosterWorkbench.filename",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:332"
+    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:325"
   },
   {
     "key": "AK_Raw_components_schedule_poster_PosterWorkbench.fileTooLarge",
@@ -8818,27 +8818,27 @@ export const references = [
   {
     "key": "AK_Raw_components_schedule_poster_PosterWorkbench.fillFacilitiesAndOperatorsInBulk",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:420"
+    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:411"
   },
   {
     "key": "AK_Raw_components_schedule_poster_PosterWorkbench.fillScheduleInBulk",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:367"
+    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:358"
   },
   {
     "key": "AK_Raw_components_schedule_poster_PosterWorkbench.firstShiftStartTime",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:387"
+    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:378"
   },
   {
     "key": "AK_Raw_components_schedule_poster_PosterWorkbench.forLocalPhoneScanningEnterThisComputerSLan",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:413"
+    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:404"
   },
   {
     "key": "AK_Raw_components_schedule_poster_PosterWorkbench.generateANewScheduleCodeAfterMakingChanges",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:418"
+    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:409"
   },
   {
     "key": "AK_Raw_components_schedule_poster_PosterWorkbench.generateFailed",
@@ -8848,27 +8848,27 @@ export const references = [
   {
     "key": "AK_Raw_components_schedule_poster_PosterWorkbench.generateScheduleCode",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:371"
+    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:362"
   },
   {
     "key": "AK_Raw_components_schedule_poster_PosterWorkbench.generating",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:371"
+    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:362"
   },
   {
     "key": "AK_Raw_components_schedule_poster_PosterWorkbench.hidingAFacilityAffectsOnlyTheImageItsAssignments",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:409"
+    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:400"
   },
   {
     "key": "AK_Raw_components_schedule_poster_PosterWorkbench.imageExported",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:333"
+    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:326"
   },
   {
     "key": "AK_Raw_components_schedule_poster_PosterWorkbench.imageExportedWithFallback",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:333"
+    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:326"
   },
   {
     "key": "AK_Raw_components_schedule_poster_PosterWorkbench.importFailed",
@@ -8878,12 +8878,12 @@ export const references = [
   {
     "key": "AK_Raw_components_schedule_poster_PosterWorkbench.importScheduleFile",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:368"
+    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:359"
   },
   {
     "key": "AK_Raw_components_schedule_poster_PosterWorkbench.instructions",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:380"
+    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:371"
   },
   {
     "key": "AK_Raw_components_schedule_poster_PosterWorkbench.invalidCode",
@@ -8898,17 +8898,17 @@ export const references = [
   {
     "key": "AK_Raw_components_schedule_poster_PosterWorkbench.label",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:422"
+    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:413"
   },
   {
     "key": "AK_Raw_components_schedule_poster_PosterWorkbench.label2",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:422"
+    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:413"
   },
   {
     "key": "AK_Raw_components_schedule_poster_PosterWorkbench.label3",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:422"
+    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:413"
   },
   {
     "key": "AK_Raw_components_schedule_poster_PosterWorkbench.loadDraftChanged",
@@ -8923,17 +8923,17 @@ export const references = [
   {
     "key": "AK_Raw_components_schedule_poster_PosterWorkbench.loadingSchedule",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:413"
+    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:404"
   },
   {
     "key": "AK_Raw_components_schedule_poster_PosterWorkbench.loadSchedule",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:413"
+    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:404"
   },
   {
     "key": "AK_Raw_components_schedule_poster_PosterWorkbench.loadScheduleCodeAndQrDestination",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:413"
+    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:404"
   },
   {
     "key": "AK_Raw_components_schedule_poster_PosterWorkbench.loadUnavailable",
@@ -8943,67 +8943,67 @@ export const references = [
   {
     "key": "AK_Raw_components_schedule_poster_PosterWorkbench.maaExported",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:362"
+    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:353"
   },
   {
     "key": "AK_Raw_components_schedule_poster_PosterWorkbench.maaExportFailed",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:363"
+    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:354"
   },
   {
     "key": "AK_Raw_components_schedule_poster_PosterWorkbench.manualProduction",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:394"
+    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:385"
   },
   {
     "key": "AK_Raw_components_schedule_poster_PosterWorkbench.notCalculatedYet",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:417"
+    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:408"
   },
   {
     "key": "AK_Raw_components_schedule_poster_PosterWorkbench.productionCalculation",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:394"
+    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:385"
   },
   {
     "key": "AK_Raw_components_schedule_poster_PosterWorkbench.productionIsConvertedToADailyRateUsingThe",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:399"
+    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:390"
   },
   {
     "key": "AK_Raw_components_schedule_poster_PosterWorkbench.productionMethodology",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:396"
+    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:387"
   },
   {
     "key": "AK_Raw_components_schedule_poster_PosterWorkbench.pureGoldValueManufacturingDronesImplicitGoldImplicitGold",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:400"
+    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:391"
   },
   {
     "key": "AK_Raw_components_schedule_poster_PosterWorkbench.qrDestinationUrl",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:413"
+    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:404"
   },
   {
     "key": "AK_Raw_components_schedule_poster_PosterWorkbench.recalculate",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:395"
+    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:386"
   },
   {
     "key": "AK_Raw_components_schedule_poster_PosterWorkbench.reloadCurrentSchedule",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:426"
+    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:417"
   },
   {
     "key": "AK_Raw_components_schedule_poster_PosterWorkbench.replaceBackgroundImage",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:410"
+    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:401"
   },
   {
     "key": "AK_Raw_components_schedule_poster_PosterWorkbench.rotationCycleH",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:393"
+    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:384"
   },
   {
     "key": "AK_Raw_components_schedule_poster_PosterWorkbench.rowsApplied",
@@ -9013,27 +9013,27 @@ export const references = [
   {
     "key": "AK_Raw_components_schedule_poster_PosterWorkbench.scheduleCode",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:413"
+    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:404"
   },
   {
     "key": "AK_Raw_components_schedule_poster_PosterWorkbench.scheduleCode2",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:418"
+    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:409"
   },
   {
     "key": "AK_Raw_components_schedule_poster_PosterWorkbench.scheduleDetailsAndShifts",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:376"
+    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:367"
   },
   {
     "key": "AK_Raw_components_schedule_poster_PosterWorkbench.scheduleName",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:379"
+    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:370"
   },
   {
     "key": "AK_Raw_components_schedule_poster_PosterWorkbench.separateOperatorsWithUseOrInASlotFor",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:422"
+    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:413"
   },
   {
     "key": "AK_Raw_components_schedule_poster_PosterWorkbench.shareUnavailable",
@@ -9043,57 +9043,57 @@ export const references = [
   {
     "key": "AK_Raw_components_schedule_poster_PosterWorkbench.shiftCount",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:386"
+    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:377"
   },
   {
     "key": "AK_Raw_components_schedule_poster_PosterWorkbench.shiftDuration",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:389"
+    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:380"
   },
   {
     "key": "AK_Raw_components_schedule_poster_PosterWorkbench.shifts",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:386"
+    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:377"
   },
   {
     "key": "AK_Raw_components_schedule_poster_PosterWorkbench.show",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:408"
+    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:399"
   },
   {
     "key": "AK_Raw_components_schedule_poster_PosterWorkbench.showInstructions",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:381"
+    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:372"
   },
   {
     "key": "AK_Raw_components_schedule_poster_PosterWorkbench.singlePagePostersSupport14ShiftsYourCurrent",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:417"
+    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:408"
   },
   {
     "key": "AK_Raw_components_schedule_poster_PosterWorkbench.theBackgroundImageIsUsedOnlyForThisExport",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:411"
+    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:402"
   },
   {
     "key": "AK_Raw_components_schedule_poster_PosterWorkbench.theQrCodeContainsOnlyTheUrlAnd12",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:413"
+    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:404"
   },
   {
     "key": "AK_Raw_components_schedule_poster_PosterWorkbench.tradingPostsShowSkillEfficiencyAndEquivalentEfficiencySeparately",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:397"
+    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:388"
   },
   {
     "key": "AK_Raw_components_schedule_poster_PosterWorkbench.useOneFacilityPerLineAndSeparateShiftsWith",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:420"
+    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:411"
   },
   {
     "key": "AK_Raw_components_schedule_poster_PosterWorkbench.whenExportingToMaaAnyAutoEntryEnablesFor",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:423"
+    "source": "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx:414"
   },
   {
     "key": "AK_Raw_components_schedule_poster_SchedulePoster.author",

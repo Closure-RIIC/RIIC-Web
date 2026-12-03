@@ -1,6 +1,6 @@
 "use client";
 
-import { fetchPosterPayload, isPosterAbortError, PosterResourceError, withPosterTimeout } from "@/poster-resource";
+import { fetchPosterPayload, isPosterAbortError, PosterResourceError, runInPosterExportHost, withPosterTimeout } from "@/poster-resource";
 import { localizedOperationError } from "@/operation-error-presentation";
 
 import { useLocale as useRawLocale } from "use-intl";
@@ -260,21 +260,15 @@ export default function PosterWorkbench({ document: doc, onChange, onImport, onS
     exportingRef.current = true;
     setExporting(true);
     const savedLoading: Array<{ image: HTMLImageElement; attr: string | null }> = [];
-    let cleanupContainers: (() => void) | null = null;
-    let html2canvasTimedOut = false;
-    const onExportAbort = () => {
-      cleanupContainers?.();
-    };
-    exportController.signal.addEventListener("abort", onExportAbort, { once: true });
     try {
       const { default: html2canvas } = await withPosterTimeout(import("html2canvas-pro"), 15_000);
       if (!isExportActive()) return;
       // A missing font subset must not prevent exporting an otherwise usable
       // poster. Use the system CJK fallback in the clone when any face fails.
       const fontText = board.textContent ?? "";
-      let fontsReady = await warmupPosterFontsOnce(fontText);
+      let fontsReady = await warmupPosterFontsOnce(fontText, isExportActive);
       if (!fontsReady && isExportActive()) {
-        fontsReady = await warmupPosterFontsOnce(fontText);
+        fontsReady = await warmupPosterFontsOnce(fontText, isExportActive);
       }
       if (!isExportActive()) return;
       const images = Array.from(board.querySelectorAll("img"));
@@ -291,40 +285,39 @@ export default function PosterWorkbench({ document: doc, onChange, onImport, onS
         backgroundReady = await decodeBackgroundWithRetry(background, isExportActive);
       }
       if (!isExportActive()) return;
-      const existingContainers = new Set(Array.from(document.querySelectorAll("iframe.html2canvas-container")));
-      cleanupContainers = () => {
-        for (const container of Array.from(document.querySelectorAll("iframe.html2canvas-container"))) {
-          if (!existingContainers.has(container)) container.remove();
-        }
-      };
-      const canvas = await withPosterTimeout(html2canvas(board, {
-        scale: 1,
-        width: 1920,
-        height: 1080,
-        windowWidth: 1920,
-        windowHeight: 1080,
-        logging: false,
-        useCORS: true,
+      const canvas = await runInPosterExportHost({
+        doc: document,
         signal: exportController.signal,
-        onclone(clone) {
-          const poster = clone.querySelector<HTMLElement>("[data-schedule-poster]");
-          // Move out of scaled/animated workbench ancestors before rasterizing.
-          if (poster) {
-            clone.body.appendChild(poster); poster.style.transform = "none"; poster.style.position = "fixed"; poster.style.left = "0"; poster.style.top = "0";
-            if (!fontsReady) poster.style.fontFamily = '"Microsoft YaHei", "PingFang SC", sans-serif';
-            poster.querySelectorAll("img").forEach((image, index) => {
-              if (missingImages.has(index)) { image.removeAttribute("srcset"); image.removeAttribute("src"); }
-            });
-            if (!backgroundReady) {
-              const layer = poster.querySelector<HTMLElement>(".poster-background");
-              if (layer) layer.style.backgroundImage = "none";
-            }
-          }
+        timeoutMs: 30_000,
+        onTimeout: () => {
+          exportController.abort();
         },
-      }), 30_000, () => {
-        html2canvasTimedOut = true;
-        exportController.abort();
-        cleanupContainers?.();
+        render: (iframeContainer) => html2canvas(board, {
+          scale: 1,
+          width: 1920,
+          height: 1080,
+          windowWidth: 1920,
+          windowHeight: 1080,
+          logging: false,
+          useCORS: true,
+          signal: exportController.signal,
+          iframeContainer,
+          onclone(clone) {
+            const poster = clone.querySelector<HTMLElement>("[data-schedule-poster]");
+            // Move out of scaled/animated workbench ancestors before rasterizing.
+            if (poster) {
+              clone.body.appendChild(poster); poster.style.transform = "none"; poster.style.position = "fixed"; poster.style.left = "0"; poster.style.top = "0";
+              if (!fontsReady) poster.style.fontFamily = '"Microsoft YaHei", "PingFang SC", sans-serif';
+              poster.querySelectorAll("img").forEach((image, index) => {
+                if (missingImages.has(index)) { image.removeAttribute("srcset"); image.removeAttribute("src"); }
+              });
+              if (!backgroundReady) {
+                const layer = poster.querySelector<HTMLElement>(".poster-background");
+                if (layer) layer.style.backgroundImage = "none";
+              }
+            }
+          },
+        }),
       });
       if (!isExportActive()) return;
       const pngBlob = await withPosterTimeout(encodeCanvasPng(canvas), 15_000);
@@ -334,10 +327,8 @@ export default function PosterWorkbench({ document: doc, onChange, onImport, onS
     } catch {
       if (isExportActive()) setError(rawText.text(rawLocale, "exportUnavailable"));
     } finally {
-      exportController.signal.removeEventListener("abort", onExportAbort);
-      if (html2canvasTimedOut || !isExportActive()) {
+      if (!isExportActive()) {
         exportController.abort();
-        cleanupContainers?.();
       }
       if (exportAbortRef.current === exportController) exportAbortRef.current = null;
       for (const { image, attr } of savedLoading) {
@@ -436,11 +427,13 @@ function normalizeShareOrigin(raw: string): string | null {
     return null;
   }
 }
-async function warmupPosterFontsOnce(fontText: string): Promise<boolean> {
+async function warmupPosterFontsOnce(fontText: string, isActive: () => boolean): Promise<boolean> {
+  if (!isActive()) return false;
   const fontResults = await withPosterTimeout(
     Promise.allSettled([400, 500, 600, 700].map(weight => document.fonts.load(`${weight} 16px "Poster Source Han Sans"`, fontText))),
     8_000,
   ).catch(() => null);
+  if (!isActive()) return false;
   return Boolean(fontResults?.every(entry => entry.status === "fulfilled"))
     && await withPosterTimeout(document.fonts.ready, 4_000).then(() => true, () => false);
 }

@@ -350,3 +350,81 @@ export async function fetchPosterPayload(url: string, init: PosterFetchInit = {}
 
   throw new PosterResourceError("network", "Poster request failed");
 }
+
+export interface PosterExportHostElement {
+  setAttribute(name: string, value: string): void;
+  remove(): void;
+}
+
+export interface PosterExportHostDocument<T extends PosterExportHostElement = HTMLDivElement> {
+  createElement(tagName: "div"): T;
+  body: { appendChild(node: NoInfer<T>): unknown } | null;
+}
+
+/**
+ * Create a dedicated offscreen container owned by a single html2canvas export so
+ * timeout/abort/error cleanup removes only this export's iframe and never touches
+ * concurrent exports on the same page.
+ */
+export function createPosterExportHost<T extends PosterExportHostElement = HTMLDivElement>(
+  doc: PosterExportHostDocument<T>,
+): { container: T; cleanup: () => void } {
+  const container = doc.createElement("div");
+  container.setAttribute("data-html2canvas-ignore", "true");
+  container.setAttribute("data-poster-export-host", "true");
+  container.setAttribute("aria-hidden", "true");
+  container.setAttribute(
+    "style",
+    "position:fixed;left:-10000px;top:0;width:0;height:0;overflow:hidden;pointer-events:none;",
+  );
+  doc.body?.appendChild(container);
+  let removed = false;
+  return {
+    container,
+    cleanup: () => {
+      if (removed) return;
+      removed = true;
+      container.remove();
+    },
+  };
+}
+
+/**
+ * Run a bounded html2canvas render inside a dedicated iframeContainer host,
+ * removing only that host immediately on abort/timeout and unconditionally in finally.
+ */
+export async function runInPosterExportHost<TResult, TElement extends PosterExportHostElement = HTMLDivElement>(options: {
+  doc: PosterExportHostDocument<TElement>;
+  signal: AbortSignal;
+  timeoutMs: number;
+  onTimeout?: () => void;
+  render: (container: TElement) => Promise<TResult>;
+}): Promise<TResult> {
+  const { doc, signal, timeoutMs, onTimeout, render } = options;
+  if (signal.aborted) throw createAbortError(signal.reason);
+  const host = createPosterExportHost(doc);
+  try {
+    return await withPosterTimeout(
+      raceWithAbort(
+        Promise.resolve().then(() => render(host.container)),
+        signal,
+        () => {
+          host.cleanup();
+        },
+      ),
+      timeoutMs,
+      () => {
+        host.cleanup();
+        onTimeout?.();
+      },
+    );
+  } catch (error) {
+    if (error instanceof PosterResourceError) throw error;
+    if (signal.aborted) {
+      throw isPosterAbortError(error) ? error : createAbortError(signal.reason);
+    }
+    throw error;
+  } finally {
+    host.cleanup();
+  }
+}

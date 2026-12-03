@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { fetchPosterPayload, isPosterAbortError, PosterResourceError, withPosterTimeout } from "./poster-resource.ts";
+import { fetchPosterPayload, isPosterAbortError, PosterResourceError, runInPosterExportHost, withPosterTimeout } from "./poster-resource.ts";
 
 test("idempotent GET and HEAD (case-insensitive) retry once after a network failure with backoff", async (t) => {
   for (const method of [undefined, "GET", "get"] as const) {
@@ -355,4 +355,120 @@ test("withPosterTimeout passes through fast work, calls onTimeout on slow work, 
     (error: unknown) => error instanceof PosterResourceError && error.kind === "timeout",
   );
   assert.equal(called, 1);
+});
+
+test("runInPosterExportHost isolates concurrent exports on timeout/abort and removes host on clone-stage errors", async () => {
+  type FakeNode = {
+    tagName: string;
+    attributes: Record<string, string>;
+    children: FakeNode[];
+    parent: FakeNode | null;
+    setAttribute(name: string, value: string): void;
+    appendChild(child: FakeNode): FakeNode;
+    remove(): void;
+  };
+  const makeNode = (tagName: string): FakeNode => {
+    const node: FakeNode = {
+      tagName,
+      attributes: {},
+      children: [],
+      parent: null,
+      setAttribute(name, value) { node.attributes[name] = value; },
+      appendChild(child) {
+        child.parent = node;
+        node.children.push(child);
+        return child;
+      },
+      remove() {
+        if (!node.parent) return;
+        node.parent.children = node.parent.children.filter(item => item !== node);
+        node.parent = null;
+      },
+    };
+    return node;
+  };
+  const body = makeNode("body");
+  const doc = {
+    createElement: (tagName: "div") => makeNode(tagName),
+    body,
+  };
+
+  // 1. Export A times out while concurrent Export B mounts an .html2canvas-container iframe directly in body:
+  //    A's host (and its iframe) is removed, while B's iframe remains intact.
+  const controllerA = new AbortController();
+  const capturedA: { host?: FakeNode; iframe?: FakeNode } = {};
+  const iframeB = makeNode("iframe");
+  iframeB.setAttribute("class", "html2canvas-container");
+  let timedOutCalled = 0;
+
+  await assert.rejects(
+    runInPosterExportHost({
+      doc,
+      signal: controllerA.signal,
+      timeoutMs: 20,
+      onTimeout: () => {
+        timedOutCalled++;
+        controllerA.abort("timeout");
+      },
+      render: (container) => {
+        capturedA.host = container;
+        assert.equal(container.attributes["data-html2canvas-ignore"], "true");
+        capturedA.iframe = makeNode("iframe");
+        capturedA.iframe.setAttribute("class", "html2canvas-container");
+        container.appendChild(capturedA.iframe);
+        // Concurrent export B creates its own iframe after A started.
+        body.appendChild(iframeB);
+        return new Promise<never>(() => {});
+      },
+    }),
+    (error: unknown) => error instanceof PosterResourceError && error.kind === "timeout",
+  );
+  assert.equal(timedOutCalled, 1);
+  assert.equal(controllerA.signal.aborted, true);
+  assert.ok(capturedA.host && !body.children.includes(capturedA.host), "Export A host must be removed on timeout");
+  assert.equal(capturedA.host.parent, null);
+  assert.ok(body.children.includes(iframeB), "Concurrent Export B iframe must remain intact after Export A timeout");
+
+  // 2. Export A throws during clone stage well within timeout while still mounted (signal not aborted):
+  //    A's host is still unconditionally removed in finally, while B's iframe stays intact.
+  const controllerCloneFail = new AbortController();
+  const capturedCloneFail: { host?: FakeNode } = {};
+  await assert.rejects(
+    runInPosterExportHost({
+      doc,
+      signal: controllerCloneFail.signal,
+      timeoutMs: 5_000,
+      render: async (container) => {
+        capturedCloneFail.host = container;
+        container.appendChild(makeNode("iframe"));
+        throw new Error("toIFrame failed during clone");
+      },
+    }),
+    /toIFrame failed during clone/,
+  );
+  assert.equal(controllerCloneFail.signal.aborted, false);
+  assert.ok(capturedCloneFail.host && !body.children.includes(capturedCloneFail.host), "Host must be removed unconditionally on clone error");
+  assert.ok(body.children.includes(iframeB), "Export B iframe must stay intact after Export A clone error");
+
+  // 3. Unmount/abort while render is pending removes host immediately without waiting for timeout.
+  const controllerUnmount = new AbortController();
+  const capturedUnmount: { host?: FakeNode } = {};
+  const startedAt = Date.now();
+  await assert.rejects(
+    runInPosterExportHost({
+      doc,
+      signal: controllerUnmount.signal,
+      timeoutMs: 5_000,
+      render: (container) => {
+        capturedUnmount.host = container;
+        container.appendChild(makeNode("iframe"));
+        setTimeout(() => controllerUnmount.abort("unmounted"), 15);
+        return new Promise<never>(() => {});
+      },
+    }),
+    (error: unknown) => isPosterAbortError(error),
+  );
+  assert.ok(Date.now() - startedAt < 1_000, "Abort must unwind export without waiting for full timeout");
+  assert.ok(capturedUnmount.host && !body.children.includes(capturedUnmount.host), "Host must be removed immediately on abort");
+  assert.deepEqual(body.children, [iframeB], "Only concurrent Export B iframe remains in document.body");
 });
