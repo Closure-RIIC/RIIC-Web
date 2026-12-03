@@ -639,6 +639,7 @@ export function persistSession(
     }
   }
 
+  const hasNonNullInputResult = input.result !== null && input.result !== undefined;
   const hasInheritedSpreadProvenanceOnly =
     !isReplacedSpreadResult
     && inputProvenanceHost !== undefined
@@ -646,21 +647,24 @@ export function persistSession(
   const isExplicitLegacyUnknownDeclaration =
     explicitReplacementProvenance === "legacy_unknown"
     || (
-      effectiveInputProvenance === "legacy_unknown"
+      explicitReplacementProvenance === undefined
+      && effectiveInputProvenance === "legacy_unknown"
       && effectiveInputInferred === undefined
       && !hasInheritedSpreadProvenanceOnly
     );
 
   if (
-    result
-    && resolvedResultProvenance === "legacy_unknown"
-    && (
-      hasExplicitSelection
-        ? isExplicitLegacyUnknownDeclaration
-        : (
-            !isAmbiguousLegacyGenericResult(result)
-            && deriveSelectionFromValidResult(result, normalizeRotationProfile(input.rotationProfile), result) !== undefined
-          )
+    (
+      hasNonNullInputResult
+      && hasExplicitSelection
+      && isExplicitLegacyUnknownDeclaration
+    )
+    || (
+      result
+      && resolvedResultProvenance === "legacy_unknown"
+      && !hasExplicitSelection
+      && !isAmbiguousLegacyGenericResult(result)
+      && deriveSelectionFromValidResult(result, normalizeRotationProfile(input.rotationProfile), result) !== undefined
     )
   ) {
     throw new Error(
@@ -709,9 +713,10 @@ export function persistSession(
   storage.removeItem(SESSION_KEY_V3);
   storage.removeItem(SESSION_KEY_V2);
   if (result && resolvedResultProvenance !== undefined) {
-    resultProvenance.set(result, resolvedResultProvenance);
+    const persistedProvenance = shiftDurationProvenance ?? "original";
+    resultProvenance.set(result, persistedProvenance);
     if (input.result) {
-      resultProvenance.set(input.result, resolvedResultProvenance);
+      resultProvenance.set(input.result, persistedProvenance);
     }
   }
   return value;
