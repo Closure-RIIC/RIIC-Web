@@ -60,11 +60,17 @@ export function endfieldRolesFromBinding(input: unknown): EndfieldRole[] {
     }
     for (const item of gameValue.bindingList) {
       if (!isPlainObject(item)) throw new EndfieldDataError("森空岛终末地绑定数据格式无效。");
+      if (item.isDelete !== undefined && typeof item.isDelete !== "boolean") {
+        throw new EndfieldDataError("森空岛终末地绑定状态格式无效。");
+      }
       if (item.isDelete === true) continue;
       const uid = text(item.uid);
       if (!uid || !Array.isArray(item.roles)) throw new EndfieldDataError("森空岛终末地绑定数据不完整。");
       for (const roleValue of item.roles) {
         if (!isPlainObject(roleValue)) throw new EndfieldDataError("森空岛终末地角色数据格式无效。");
+        if (roleValue.isBanned !== undefined && typeof roleValue.isBanned !== "boolean") {
+          throw new EndfieldDataError("森空岛终末地角色状态格式无效。");
+        }
         if (roleValue.isBanned === true) continue;
         const roleId = text(roleValue.roleId);
         const serverId = text(roleValue.serverId);

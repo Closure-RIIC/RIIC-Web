@@ -8,6 +8,8 @@ import {
   resolveInstalledRole,
   resolveManualSyncTarget,
   resolveRestoredAccount,
+  runDirectSyncFlow,
+  runRestoreAccountsFlow,
   shouldClearAccountsOnError,
   sklandRoleKey,
 } from "../src/skland-selection.ts";
@@ -181,10 +183,10 @@ test("accounts endpoint errors clear private state only on confirmed identity 40
   assert.equal(shouldClearAccountsOnError({ status: 0 }), false);
 });
 
-test("direct manual sync errors distinguish expired website session, confirmed unbound role (404), valid-role malformed details (422), and transient failures", () => {
+test("direct manual sync errors distinguish expired website session, expired Skland account, confirmed unbound role (404), valid-role malformed details (422), and transient failures", () => {
   assert.equal(classifyDirectSyncError({ status: 401, code: "AIC-AUTH-2008" }), "clear-session");
-  assert.equal(classifyDirectSyncError({ status: 401, code: "AIC-AUTH-2001" }), "refresh-accounts");
-  assert.equal(classifyDirectSyncError({ status: 401 }), "refresh-accounts");
+  assert.equal(classifyDirectSyncError({ status: 401, code: "AIC-AUTH-2001" }), "clear-account-and-refresh");
+  assert.equal(classifyDirectSyncError({ status: 401 }), "clear-account-and-refresh");
   // Confirmed unbound role (404 AIC-BOX-1101) refreshes live roles; valid role B with malformed details (422 AIC-BOX-1101) preserves B.
   assert.equal(classifyDirectSyncError({ status: 404, code: "AIC-BOX-1101" }), "refresh-accounts");
   assert.equal(classifyDirectSyncError({ status: 422, code: "AIC-BOX-1101" }), "preserve");
@@ -223,4 +225,154 @@ test("recovery chain errors clear website session on AIC-AUTH-2008, clear only t
   assert.equal(classifyRecoveryError({ status: 500, code: "AIC-SYS-5000" }), "preserve");
   assert.equal(classifyRecoveryError({ status: 0 }), "preserve");
   assert.equal(classifyRecoveryError(null), "preserve");
+});
+
+class FakeSklandError extends Error {
+  constructor(status, code) {
+    super(code ?? `HTTP ${status}`);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+function createHarness(handlers) {
+  const state = {
+    owner: "owner-1",
+    accounts: [...accounts],
+    activeAccountId: "acct-b",
+    roles: [...roles],
+    activeSelected: "s1:r2",
+    snapshot: { roleId: "r2", label: "B snapshot" },
+    reportCleared: false,
+    loginOpen: false,
+    saved: { ownerKey: "owner-1", accountId: "acct-b", role: "s1:r2" },
+    calls: [],
+  };
+  const ctrl = {
+    isSklandError: cause => (cause instanceof FakeSklandError ? cause : null),
+    getOwner: () => state.owner,
+    setOwner: value => { state.owner = value; },
+    getActiveAccountId: () => state.activeAccountId,
+    setActiveAccountId: value => { state.activeAccountId = value; },
+    getActiveSelected: () => state.activeSelected,
+    setActiveSelected: value => { state.activeSelected = value; },
+    hasSnapshot: () => Boolean(state.snapshot),
+    setAccounts: value => { state.accounts = value; },
+    setRoles: value => { state.roles = value; },
+    setLoginOpen: value => { state.loginOpen = value; },
+    getSavedSelection: () => state.saved ?? {},
+    persistSelection: (id, role) => {
+      const next = createSavedSelection({ ownerKey: state.owner, accountId: id, role });
+      if (next) state.saved = next;
+    },
+    clearSavedSelection: () => { state.saved = null; },
+    clearData: resetReport => {
+      state.snapshot = null;
+      if (resetReport) state.reportCleared = true;
+    },
+    fetchAccounts: async signal => {
+      state.calls.push(["accounts"]);
+      return handlers.fetchAccounts(signal);
+    },
+    fetchRoles: async (accountId, signal, force) => {
+      state.calls.push(["roles", accountId, force]);
+      return handlers.fetchRoles(accountId, signal, force);
+    },
+    loadSnapshot: async (accountId, role, signal, showDetails, force) => {
+      state.calls.push(["sync", accountId, sklandRoleKey(role), force]);
+      const snap = await handlers.loadSnapshot(accountId, role, signal, showDetails, force);
+      state.snapshot = snap;
+      ctrl.persistSelection(accountId, sklandRoleKey(role));
+    },
+  };
+  return { state, ctrl };
+}
+
+test("direct sync 401 AIC-AUTH-2001 clears expired account immediately even when subsequent recovery roles returns 429, while keeping website session and other accounts", async () => {
+  const { state, ctrl } = createHarness({
+    loadSnapshot: async () => { throw new FakeSklandError(401, "AIC-AUTH-2001"); },
+    fetchAccounts: async () => ({ ownerKey: "owner-1", accounts: [...accounts] }),
+    fetchRoles: async () => { throw new FakeSklandError(429, "AIC-RATE-6001"); },
+  });
+  await assert.rejects(
+    runDirectSyncFlow(ctrl, { accountId: "acct-b", role: roles[1] }, new AbortController().signal),
+    error => error instanceof FakeSklandError && error.status === 429,
+  );
+  assert.deepEqual(state.calls, [
+    ["sync", "acct-b", "s1:r2", true],
+    ["accounts"],
+    ["roles", "acct-b", true],
+  ]);
+  assert.equal(state.snapshot, null, "stale private snapshot of revoked account must be cleared despite later 429");
+  assert.equal(state.reportCleared, true);
+  assert.deepEqual(state.roles, [], "stale roles of revoked account must be cleared");
+  assert.equal(state.activeSelected, "", "stale selected role of revoked account must be cleared");
+  assert.equal(state.saved, null, "saved selection pointing to revoked account must be cleared");
+  assert.equal(state.owner, "owner-1", "website session must remain intact");
+  assert.deepEqual(state.accounts.map(a => a.id), ["acct-a", "acct-b"], "other accounts must remain accessible");
+});
+
+test("direct sync 404 unbound role keeps B visible if recovery roles fails with 429, and updates sessionStorage immediately to replacement role A once roles confirms B vanished", async () => {
+  // Case 1: 404 -> accounts([acct-b]) -> roles(429) preserves B's snapshot & selection until list confirms removal.
+  const rateLimited = createHarness({
+    loadSnapshot: async () => { throw new FakeSklandError(404, "AIC-BOX-1101"); },
+    fetchAccounts: async () => ({ ownerKey: "owner-1", accounts: [...accounts] }),
+    fetchRoles: async () => { throw new FakeSklandError(429, "AIC-RATE-6001"); },
+  });
+  await assert.rejects(
+    runDirectSyncFlow(rateLimited.ctrl, { accountId: "acct-b", role: roles[1] }, new AbortController().signal),
+    error => error instanceof FakeSklandError && error.status === 429,
+  );
+  assert.deepEqual(rateLimited.state.snapshot, { roleId: "r2", label: "B snapshot" });
+  assert.equal(rateLimited.state.activeSelected, "s1:r2");
+  assert.deepEqual(rateLimited.state.saved, { ownerKey: "owner-1", accountId: "acct-b", role: "s1:r2" });
+
+  // Case 2: 404 -> accounts([acct-b]) -> roles([role A]) -> sync(A, 429) clears B and immediately saves A in sessionStorage.
+  let syncAttempt = 0;
+  const replaced = createHarness({
+    loadSnapshot: async () => {
+      syncAttempt++;
+      if (syncAttempt === 1) throw new FakeSklandError(404, "AIC-BOX-1101");
+      throw new FakeSklandError(429, "AIC-RATE-6001");
+    },
+    fetchAccounts: async () => ({ ownerKey: "owner-1", accounts: [...accounts] }),
+    fetchRoles: async () => [roles[0]],
+  });
+  await assert.rejects(
+    runDirectSyncFlow(replaced.ctrl, { accountId: "acct-b", role: roles[1] }, new AbortController().signal),
+    error => error instanceof FakeSklandError && error.status === 429,
+  );
+  assert.equal(replaced.state.snapshot, null);
+  assert.equal(replaced.state.activeSelected, "s1:r1");
+  assert.deepEqual(replaced.state.saved, { ownerKey: "owner-1", accountId: "acct-b", role: "s1:r1" });
+});
+
+test("recovery chain clears entire website session on mid-flow 401 AIC-AUTH-2008 and clears saved selection when accounts list becomes empty", async () => {
+  const sessionExpired = createHarness({
+    loadSnapshot: async () => { throw new FakeSklandError(404, "AIC-BOX-1101"); },
+    fetchAccounts: async () => ({ ownerKey: "owner-1", accounts: [...accounts] }),
+    fetchRoles: async () => { throw new FakeSklandError(401, "AIC-AUTH-2008"); },
+  });
+  await assert.rejects(
+    runDirectSyncFlow(sessionExpired.ctrl, { accountId: "acct-b", role: roles[1] }, new AbortController().signal),
+    error => error instanceof FakeSklandError && error.code === "AIC-AUTH-2008",
+  );
+  assert.equal(sessionExpired.state.owner, "");
+  assert.deepEqual(sessionExpired.state.accounts, []);
+  assert.equal(sessionExpired.state.activeAccountId, "");
+  assert.equal(sessionExpired.state.snapshot, null);
+  assert.equal(sessionExpired.state.saved, null);
+
+  const emptyAccounts = createHarness({
+    fetchAccounts: async () => ({ ownerKey: "owner-1", accounts: [] }),
+    fetchRoles: async () => { throw new Error("should not fetch roles when accounts is empty"); },
+    loadSnapshot: async () => { throw new Error("should not sync when accounts is empty"); },
+  });
+  await runRestoreAccountsFlow(emptyAccounts.ctrl, new AbortController().signal);
+  assert.equal(emptyAccounts.state.snapshot, null);
+  assert.deepEqual(emptyAccounts.state.roles, []);
+  assert.equal(emptyAccounts.state.activeAccountId, "");
+  assert.equal(emptyAccounts.state.activeSelected, "");
+  assert.equal(emptyAccounts.state.saved, null);
+  assert.equal(emptyAccounts.state.loginOpen, true);
 });

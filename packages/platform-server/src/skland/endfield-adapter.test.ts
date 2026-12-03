@@ -57,10 +57,13 @@ test("Endfield reads require current role AND server membership; QR owners are i
   });
   assert.equal(reads, 0);
   assert.equal(inventoryReads, 0, "Unowned roles must never trigger inventory reads");
-  // Structurally corrupted binding payloads must throw EndfieldDataError (422), NOT EndfieldRoleUnavailableError (404).
+  // Structurally corrupted binding payloads (including non-boolean isDelete/isBanned flags)
+  // must throw EndfieldDataError (422), NOT EndfieldRoleUnavailableError (404), and never trigger detail/inventory reads.
   for (const corrupted of [
     { list: [{ appCode: "endfield", bindingList: [{ uid: "uid", roles: null }] }] },
     { list: [{ appCode: "endfield", bindingList: [{ uid: "uid", roles: [{ roleId: "role" }] }] }] },
+    { list: [{ appCode: "endfield", bindingList: [{ uid: "uid", isDelete: 1, roles: [{ roleId: "role", serverId: "server" }] }] }] },
+    { list: [{ appCode: "endfield", bindingList: [{ uid: "uid", roles: [{ roleId: "role", serverId: "server", isBanned: "true" }] }] }] },
   ]) {
     bindingOverride = corrupted;
     await assert.rejects(readEndfieldSnapshot(client, { roleId: "role", serverId: "server" }), error => {
@@ -69,6 +72,8 @@ test("Endfield reads require current role AND server membership; QR owners are i
       return true;
     });
   }
+  assert.equal(reads, 0, "Corrupted binding payloads or non-boolean status flags must never trigger detail reads");
+  assert.equal(inventoryReads, 0, "Corrupted binding payloads or non-boolean status flags must never trigger inventory reads");
   bindingOverride = null;
   const snapshot = await readEndfieldSnapshot(client, { roleId: "role", serverId: "server" });
   assert.equal(snapshot.role.roleId, "role");

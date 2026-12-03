@@ -18,16 +18,18 @@ import { CheckCheck, FileDiff, TriangleAlert } from "lucide-react";
 import styles from "./SklandPage.module.css";
 import { buildSklandSyncReport } from "../skland-sync-report";
 import {
-  classifyDirectSyncError,
-  classifyRecoveryError,
+  applyRecoveryAuthError,
+  clearSklandSessionState,
   createSavedSelection,
   removeDisconnectedAccount,
-  resolveInstalledRole,
   resolveManualSyncTarget,
-  resolveRestoredAccount,
+  runDirectSyncFlow,
+  runInstallRolesFlow,
+  runRestoreAccountsFlow,
   shouldClearAccountsOnError,
   sklandRoleKey as roleKey,
   type SavedSklandSelection,
+  type SklandRecoveryController,
 } from "../skland-selection";
 
 type Account = { id: string; label: string; source: string };
@@ -68,27 +70,6 @@ export function SklandPage() {
     try { sessionStorage.setItem(selectionKey, JSON.stringify(next)); } catch { /* Selection is optional. */ }
   }
   function clearData(resetReport = false) { setSnapshot(null); setSklandSnapshot(null); setSklandSyncActivity(null); if (resetReport) { setSklandSyncReport(null); setSklandSyncDetailsOpen(false); } }
-  function clearSessionState() {
-    clearData(true);
-    owner.current = "";
-    setAccounts([]);
-    setActiveAccount("");
-    setRoles([]);
-    setActiveRole("");
-    clearSavedSelection();
-  }
-  function clearAccountState(id: string) {
-    clearData(true);
-    setRoles([]);
-    setActiveRole("");
-    if (savedSelection().accountId === id) clearSavedSelection();
-  }
-  function handleRecoveryAuthError(id: string, cause: unknown, signal: AbortSignal) {
-    if (signal.aborted || !(cause instanceof SklandRequestError)) return;
-    const action = classifyRecoveryError(cause);
-    if (action === "clear-session") clearSessionState();
-    else if (action === "clear-account") clearAccountState(id);
-  }
   function cancel() { controller.current?.abort(); controller.current = null; setPending(false); setInitialized(true); }
   async function perform(task: (signal: AbortSignal) => Promise<void>) {
     controller.current?.abort();
@@ -114,27 +95,36 @@ export function SklandPage() {
     setSnapshot(value.snapshot);
     persistSelection(id, roleKey(role));
   }
-  async function installRoles(id: string, next: EndfieldRole[], signal: AbortSignal, preferred?: string, showDetails = true, force = false, preserveCurrent = false) {
-    if (signal.aborted) return;
-    const resolved = resolveInstalledRole({ roles: next, preferredRole: preferred, activeSelected: activeSelected.current, preserveCurrent });
-    if (resolved.clearExisting) clearData(true);
-    setRoles(next);
-    setActiveRole(resolved.selected);
-    // Persist the server-confirmed role selection immediately so a cancelled/rate-limited
-    // detail fetch cannot leave a vanished role in sessionStorage.
-    persistSelection(id, resolved.role ? resolved.selected : undefined);
-    if (resolved.role) await loadSnapshot(id, resolved.role, signal, showDetails, force);
-  }
+  const recoveryController: SklandRecoveryController<Account, EndfieldRole> = {
+    isSklandError: cause => (cause instanceof SklandRequestError ? cause : null),
+    getOwner: () => owner.current,
+    setOwner: value => { owner.current = value; },
+    getActiveAccountId: () => activeAccountId.current,
+    setActiveAccountId: setActiveAccount,
+    getActiveSelected: () => activeSelected.current,
+    setActiveSelected: setActiveRole,
+    hasSnapshot: () => Boolean(snapshot),
+    setAccounts,
+    setRoles,
+    setLoginOpen,
+    getSavedSelection: savedSelection,
+    persistSelection,
+    clearSavedSelection,
+    clearData,
+    fetchAccounts: signal => api<Accounts>("accounts", signal),
+    fetchRoles: async (id, signal, force) => (await api<{ roles: EndfieldRole[] }>("roles", signal, { accountId: id, ...(force ? { force: true } : {}) })).roles,
+    loadSnapshot,
+  };
   function selectAccount(id: string) {
     if (!id) return;
     clearData(true); setRoles([]); setActiveRole(""); setActiveAccount(id);
     persistSelection(id);
     void perform(async signal => {
       try {
-        const value = await api<{ roles: EndfieldRole[] }>("roles", signal, { accountId: id });
-        await installRoles(id, value.roles, signal);
+        const loadedRoles = await recoveryController.fetchRoles(id, signal, false);
+        await runInstallRolesFlow(recoveryController, id, loadedRoles, signal);
       } catch (cause) {
-        handleRecoveryAuthError(id, cause, signal);
+        applyRecoveryAuthError(recoveryController, id, cause, signal);
         throw cause;
       }
     });
@@ -150,80 +140,37 @@ export function SklandPage() {
       try {
         await loadSnapshot(currentId, role, signal);
       } catch (cause) {
-        handleRecoveryAuthError(currentId, cause, signal);
+        applyRecoveryAuthError(recoveryController, currentId, cause, signal);
         throw cause;
       }
     });
   }
   async function syncActiveRole(target: { accountId: string; role: EndfieldRole }, signal: AbortSignal) {
-    try {
-      await loadSnapshot(target.accountId, target.role, signal, true, true);
-    } catch (cause) {
-      if (signal.aborted) return;
-      const action = cause instanceof SklandRequestError ? classifyDirectSyncError(cause) : "preserve";
-      if (action === "clear-session") {
-        clearSessionState();
-        throw cause;
-      }
-      if (action === "refresh-accounts") {
-        // Keep current snapshot/selection until live accounts/roles confirm removal,
-        // and stay within the manual force-sync rate-limit buckets.
-        await restoreAccounts(signal, false, true, true);
-        return;
-      }
-      throw cause;
-    }
+    await runDirectSyncFlow(recoveryController, target, signal);
   }
   async function restoreAccounts(signal: AbortSignal, preserve = false, showDetails = false, force = false) {
-    let value: Accounts;
-    try { value = await api<Accounts>("accounts", signal); }
-    catch (cause) {
-      if (!signal.aborted && cause instanceof SklandRequestError && shouldClearAccountsOnError(cause)) {
-        clearSessionState();
-      }
-      throw cause;
-    }
-    if (signal.aborted) return;
-    const restored = resolveRestoredAccount({
-      previousOwner: owner.current,
-      previousAccountId: activeAccountId.current,
-      previousSelected: activeSelected.current,
-      ownerKey: value.ownerKey,
-      accounts: value.accounts,
-      saved: savedSelection(),
-    });
-    owner.current = value.ownerKey;
-    setAccounts(value.accounts);
-    if (!restored.next) { clearData(true); setRoles([]); setActiveRole(""); setActiveAccount(""); clearSavedSelection(); setLoginOpen(true); return; }
-    if (preserve && restored.sameAccount && snapshot) return;
-    if (restored.clearExisting) {
-      clearData(restored.resetReport);
-      setRoles([]);
-      setActiveRole("");
-      setActiveAccount(restored.next.id);
-      persistSelection(restored.next.id, restored.preferredRole);
-    }
-    setLoginOpen(false);
-    try {
-      const loaded = await api<{ roles: EndfieldRole[] }>("roles", signal, { accountId: restored.next.id, ...(force ? { force: true } : {}) });
-      await installRoles(restored.next.id, loaded.roles, signal, restored.preferredRole, showDetails, force, restored.sameAccount);
-    } catch (cause) {
-      handleRecoveryAuthError(restored.next.id, cause, signal);
-      throw cause;
-    }
+    await runRestoreAccountsFlow(recoveryController, signal, { preserve, showDetails, force });
   }
   function authenticated(value: EndfieldLogin) {
     clearData(true); setLoginOpen(false); setActiveAccount(value.accountId); setActiveRole("");
     setAccounts(current => [{ id: value.accountId, label: value.roles[0]?.nickname || "", source: "endfield" }, ...current.filter(account => account.id !== value.accountId)]);
     void perform(async signal => {
+      let list: Accounts;
       try {
-        const list = await api<Accounts>("accounts", signal);
-        if (signal.aborted) return;
-        owner.current = list.ownerKey; setAccounts(list.accounts);
-        persistSelection(value.accountId);
-        await installRoles(value.accountId, value.roles, signal);
+        list = await api<Accounts>("accounts", signal);
       } catch (cause) {
-        handleRecoveryAuthError(value.accountId, cause, signal);
+        if (!signal.aborted && cause instanceof SklandRequestError && shouldClearAccountsOnError(cause)) {
+          clearSklandSessionState(recoveryController);
+        }
+        throw cause;
+      }
+      if (signal.aborted) return;
+      owner.current = list.ownerKey; setAccounts(list.accounts);
+      persistSelection(value.accountId);
+      try {
+        await runInstallRolesFlow(recoveryController, value.accountId, value.roles, signal);
+      } catch (cause) {
+        applyRecoveryAuthError(recoveryController, value.accountId, cause, signal);
         throw cause;
       }
     });
@@ -234,7 +181,7 @@ export function SklandPage() {
   });
   const signedOut = useEffectEvent(() => {
     cancel();
-    clearSessionState();
+    clearSklandSessionState(recoveryController);
     setLoginOpen(false); setError(""); setInitialized(true);
   });
   const accountChanged = useEffectEvent(() => {

@@ -53,6 +53,12 @@ test("binding parser rejects structurally corrupted Endfield binding payloads in
     { list: [{ appCode: "endfield", bindingList: [{ uid: "u", roles: [null] }] }] },
     { list: [{ appCode: "endfield", bindingList: [{ uid: "u", roles: [{ roleId: "r" }] }] }] },
     { list: [{ appCode: "endfield", bindingList: [{ uid: "u", roles: [{ serverId: "s1" }] }] }] },
+    { list: [{ appCode: "endfield", bindingList: [{ uid: "u", isDelete: 1, roles: [{ roleId: "r", serverId: "s1" }] }] }] },
+    { list: [{ appCode: "endfield", bindingList: [{ uid: "u", isDelete: "true", roles: [{ roleId: "r", serverId: "s1" }] }] }] },
+    { list: [{ appCode: "endfield", bindingList: [{ uid: "u", isDelete: null, roles: [{ roleId: "r", serverId: "s1" }] }] }] },
+    { list: [{ appCode: "endfield", bindingList: [{ uid: "u", roles: [{ roleId: "r", serverId: "s1", isBanned: "true" }] }] }] },
+    { list: [{ appCode: "endfield", bindingList: [{ uid: "u", roles: [{ roleId: "r", serverId: "s1", isBanned: 1 }] }] }] },
+    { list: [{ appCode: "endfield", bindingList: [{ uid: "u", roles: [{ roleId: "r", serverId: "s1", isBanned: null }] }] }] },
   ];
   for (const payload of malformedPayloads) {
     assert.throws(() => endfieldRolesFromBinding(payload), EndfieldDataError, `malformed payload must throw EndfieldDataError: ${JSON.stringify(payload)}`);
