@@ -128,8 +128,6 @@ import {
   validateCustomRotation,
   DEFAULT_ROTATION_PROFILE,
   isRotationProfile,
-  autoRotationFromKey,
-  DEFAULT_AUTO_ROTATION_HOURS,
   rotationDurations,
 } from "@riic/arknights-domain/rotation-settings";
 import type { CustomRotation } from "@riic/arknights-domain/rotation-settings";
@@ -365,8 +363,8 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
   const [layoutSource, setLayoutSource] = useState<"local" | "skland">("local");
   const [localLayoutBackup, setLocalLayoutBackup] = useState<BaseBlueprint | null>(null);
   /**
-   * 换班方式的唯一状态：named profile、自定义定时或自动轮换编码。
-   * 渲染时解析，发请求前解码。
+   * 换班方式的唯一状态：named profile（`abc_12_6_6`）或自定义编码
+   * （`custom_zb_16_8`）。渲染时解析，发请求前解码。
    */
   const [rotationKey, setRotationKey] = useState<string>(DEFAULT_ROTATION_PROFILE);
   /** 受控组合主动补挂件；对应求解器 support_combinations_enable。 */
@@ -386,7 +384,6 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
   const [accountHealthAgentPageContext, setAccountHealthAgentPageContext] = useState<AgentPageContext | null>(null);
   const [trainingPlannerAgentPageContext, setTrainingPlannerAgentPageContext] = useState<AgentPageContext | null>(null);
   const [manualEvaluationPending, setManualEvaluationPending] = useState(false);
-  const manualEvaluationRevision = useRef(0);
   const [pendingManualDraftReplacement, setPendingManualDraftReplacement] = useState<ManualScheduleDraft | null>(null);
   const [inputMode, setInputMode] = useState<"skland" | "maa" | "manual">(CLIENT_SKLAND_ENABLED ? "skland" : "maa");
   const [maaPaste, setMaaPaste] = useState("");
@@ -505,9 +502,6 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
       setActiveShift(0);
       automaticMaaRef.current = { diagnosticId: finalizedResult.diagnosticId, maa: structuredClone(finalizedResult.maa) };
       setManualDroneShifts({});
-      if (finalizedResult.rotation.auto_rotation) {
-        setRotationKey(encodeRotationKey({ topology: "auto", shift_hours: finalizedResult.rotation.auto_rotation.timing.shift_hours }));
-      }
       setResult(finalizedResult);
       setLoading(false);
       if (currentBoxSourceRef.current !== "sample") completeOnboarding();
@@ -593,12 +587,11 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
   const publishManualAgentPageContext = useCallback((context: AgentPageContext | null) => {
     publishAgentPageContext("manual", context);
   }, [publishAgentPageContext]);
-  /** 自动轮换复用主备两班展示，实际请求保留自动轮换身份。 */
-  const activeRotationProfile: RotationProfile = autoRotationFromKey(rotationKey)
-    ? "main_backup_24_24" : isRotationProfile(rotationKey) ? rotationKey : DEFAULT_ROTATION_PROFILE;
+  /** 菲亚、遥测、反馈只认 named profile；自定义时退回默认 profile。 */
+  const activeRotationProfile: RotationProfile = isRotationProfile(rotationKey) ? rotationKey : DEFAULT_ROTATION_PROFILE;
   /** 从 key 解析出的自定义时长；named profile 时为默认值（不参与请求）。 */
   const customRotation: CustomRotation = customRotationFromKey(rotationKey) ?? DEFAULT_CUSTOM_ROTATION;
-  /** 兼容只提供 named profile 的云端调用方。 */
+  /** 云同步只保存 named profile。 */
   const applyCloudRotationProfile = useCallback<Dispatch<SetStateAction<RotationProfile>>>((value) => {
     setRotationKey((current) => {
       const profile = isRotationProfile(current) ? current : DEFAULT_ROTATION_PROFILE;
@@ -606,17 +599,16 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
     });
   }, []);
   const effectiveFiammettaEnabled = effectiveFiammettaSetting(operbox, activeRotationProfile, fiammettaEnabled);
-  /** 发给求解器的 rotation；自动模式统一使用当前 24/24 评价窗口。 */
+  /** 发给求解器的 rotation：named profile 或 v7 拓扑对象；周期不合法时为 null。 */
   const resolvedRotation = (() => {
     const timing = decodeRotationKey(rotationKey);
     if (!timing) return null;
-    if (autoRotationFromKey(rotationKey)) return { topology: "auto" as const, shift_hours: DEFAULT_AUTO_ROTATION_HOURS };
     if (typeof timing === "string") return timing;
     const custom = customRotationFromKey(rotationKey);
     return custom && validateCustomRotation(custom) ? null : timing;
   })();
   const effectiveManualFiammettaEnabled = Boolean(
-    manualFiammettaEnabled && (manualPosterBox !== null || operbox?.some((operator) => operator.own && operator.name === "菲亚梅塔"))
+    manualFiammettaEnabled && (manualPosterBox ?? operbox)?.some((operator) => operator.own && operator.name === "菲亚梅塔")
   );
   const setupConfigurationKey = useMemo(() => JSON.stringify({
     layout,
@@ -736,9 +728,7 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
     localLayoutBackup,
     setLocalLayoutBackup,
     rotationProfile: activeRotationProfile,
-    rotationSelection: rotationKey,
     setRotationProfile: applyCloudRotationProfile,
-    setRotationSelection: setRotationKey,
     fiammettaEnabled,
     setFiammettaEnabled,
     result,
@@ -1198,11 +1188,6 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
       const { readOperboxFile } = await import("@riic/arknights-domain/operbox");
       const entries = await readOperboxFile(file);
       signal?.throwIfAborted();
-      if (setupMode === "manual" && manualPosterBox) {
-        setManualPosterBox(entries);
-        setInputError(null);
-        return;
-      }
       setOperbox(entries);
       setFileName(file.name);
       setBoxSource("maa");
@@ -1262,10 +1247,6 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
     try {
       const { readOperboxText } = await import("@riic/arknights-domain/operbox");
       const entries = await readOperboxText(maaPaste);
-      if (setupMode === "manual" && manualPosterBox) {
-        setManualPosterBox(entries);
-        return true;
-      }
       setOperbox(entries);
       setFileName(intl("App.pastedArknightsOperboxExportJson"));
       setBoxSource("maa");
@@ -1280,10 +1261,6 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
 
   function handleManualBox(entries: OperBoxEntry[]) {
     setInputError(null);
-    if (setupMode === "manual" && manualPosterBox) {
-      setManualPosterBox(normalizeOperboxEntries(entries));
-      return;
-    }
     setOperbox(normalizeOperboxEntries(entries));
     setFileName(intl("App.manuallySelectedBox"));
     setBoxSource("maa");
@@ -1549,26 +1526,19 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
     draft: ManualScheduleDraft;
     operbox?: OperBoxEntry[];
   }) {
-    if (manualEvaluationPending) return false;
-    const revision = ++manualEvaluationRevision.current;
+    if (manualEvaluationPending) return;
     setManualEvaluationPending(true);
     try {
       const { assembleNativeManualPlanResult } = await import("./manual-plan-result");
-      if (revision !== manualEvaluationRevision.current) return false;
       const result = await assembleNativeManualPlanResult({ draft: input.draft, layout, operbox: input.operbox ?? operbox });
-      if (revision !== manualEvaluationRevision.current) return false;
       setManualPlanResult(result);
       try {
-        if (manualPosterBox === null) persistManualEvaluationCache(window.localStorage, result);
+        persistManualEvaluationCache(window.localStorage, result);
       } catch {
         // The in-memory result remains available for the current workbench session.
       }
-      return true;
-    } catch (error) {
-      if (revision !== manualEvaluationRevision.current) return false;
-      throw error;
     } finally {
-      if (revision === manualEvaluationRevision.current) setManualEvaluationPending(false);
+      setManualEvaluationPending(false);
     }
   }
 
@@ -1576,26 +1546,19 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
     draft: ManualScheduleDraft;
     operbox?: OperBoxEntry[];
   }) {
-    if (manualEvaluationPending) return false;
-    const revision = ++manualEvaluationRevision.current;
+    if (manualEvaluationPending) return;
     setManualEvaluationPending(true);
     try {
       const { assemblePaperManualPlanResult } = await import("./manual-plan-result");
-      if (revision !== manualEvaluationRevision.current) return false;
       const result = await assemblePaperManualPlanResult({ draft: input.draft, layout, operbox: input.operbox ?? operbox });
-      if (revision !== manualEvaluationRevision.current) return false;
       setManualPlanResult(result);
       try {
-        if (manualPosterBox === null) persistManualEvaluationCache(window.localStorage, result);
+        persistManualEvaluationCache(window.localStorage, result);
       } catch {
         // The in-memory result remains available for the current workbench session.
       }
-      return true;
-    } catch (error) {
-      if (revision !== manualEvaluationRevision.current) return false;
-      throw error;
     } finally {
-      if (revision === manualEvaluationRevision.current) setManualEvaluationPending(false);
+      setManualEvaluationPending(false);
     }
   }
 
@@ -1604,9 +1567,6 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
   }
 
   function clearManualEvaluation() {
-    // Imports replace the working schedule even when the layout is unchanged.
-    // Any earlier calculation must stop publishing results, cache or pending state.
-    manualEvaluationRevision.current += 1;
     setManualPlanResult(null);
     setManualEvaluationPending(false);
     try {
@@ -1751,9 +1711,7 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
     const reproduction = {
       layout: structuredClone(layout),
       operbox: normalizeOperboxEntries(operbox),
-      rotation: result.rotation.auto_rotation
-        ? { topology: "auto" as const, shift_hours: result.rotation.auto_rotation.timing.shift_hours }
-        : resolvedRotation ?? activeRotationProfile,
+      rotation: activeRotationProfile,
       fiammettaEnabled: effectiveFiammettaEnabled,
       sourceType: boxSource,
     };
@@ -1930,7 +1888,6 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
   }
 
   function handleManualImportedLayout(nextLayout: BaseBlueprint) {
-    clearManualEvaluation();
     setLayout(structuredClone(nextLayout));
     setPreset(PRESETS.find((candidate) => candidate.label === nextLayout.template) ?? preset);
     setLayoutDirty(true);
@@ -2246,10 +2203,7 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
   };
 
   function useSklandSnapshotFromSetup() {
-    if (!sklandScheduleSnapshot) return;
-    if (setupMode === "manual" && manualPosterBox) {
-      setManualPosterBox(normalizeOperboxEntries(sklandScheduleSnapshot.operbox));
-    } else applySklandSnapshot(sklandScheduleSnapshot);
+    if (sklandScheduleSnapshot) applySklandSnapshot(sklandScheduleSnapshot);
   }
 
   function handleSklandAuthenticated(session: SklandSessionData) {
@@ -2411,8 +2365,6 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
       : statusError,
     completed: progressionAdjustmentActivity.active ? progressionAdjustmentActivity.completed : planTask.status === "done",
     completedMaa: progressionAdjustmentActivity.active ? progressionAdjustmentActivity.maa : planTask.result?.maa,
-    completedDescription: !progressionAdjustmentActivity.active && planTask.result?.rotation.auto_rotation
-      ? intl("components_ui_live_activity.autoQueueResultReady") : undefined,
     kind: progressionAdjustmentActivity.active ? "progression-adjustment" : "schedule",
     queued: progressionAdjustmentActivity.active
       ? progressionAdjustmentActivity.loading && (
@@ -2640,9 +2592,7 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
           setLayoutDirty(JSON.stringify(restoredLayout) !== JSON.stringify(buildBlueprint(restoredPreset)));
           setLayoutSource("local");
           setLocalLayoutBackup(null);
-          setRotationKey(saved.result.rotation.auto_rotation
-            ? encodeRotationKey({ topology: "auto", shift_hours: saved.result.rotation.auto_rotation.timing.shift_hours })
-            : context.rotationProfile);
+          setRotationKey(context.rotationProfile);
           setFiammettaEnabled(context.fiammettaEnabled);
           setResult(saved.result);
           setActiveShift(0);
@@ -2883,7 +2833,7 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
         onMaaFile={handleFile}
         onMaaPaste={handleMaaPaste}
         workingCopy={setupMode === "manual" && Boolean(manualPosterBox)}
-        onManualBox={handleManualBox}
+        onManualBox={setupMode === "manual" && manualPosterBox ? setManualPosterBox : handleManualBox}
         onRequireWebsiteAccount={requireWebsiteAccountFromSetup}
         presets={PRESETS}
         preset={preset}

@@ -2,12 +2,12 @@
   "version": 2,
   "portraitVersioning": "sha256",
   "source": {
-    "repository": "https://gitlab.com/arkntools/arknights-toolbox-data",
-    "commit": "ccf98d792bf18282743d7affc171656a01c29d8b"
+    "repository": "https://github.com/arkntools/arknights-toolbox-data",
+    "commit": "979536fda0c5cdc63d4ce62e61d3a4d58df55701"
   },
   "portraitsSource": {
     "repository": "https://github.com/yuanyan3060/ArknightsGameResource",
-    "commit": "74bff017962d60be0f711dae8bd97b2e14fbd807"
+    "commit": "9473346fe047eecb625cabb5d10611a12657f479"
   },
   "products": [
     {
@@ -48,11 +48,11 @@
     }
   ],
   "counts": {
-    "operators": 441,
-    "buildingSkills": 785,
-    "terms": 83,
-    "portraits": 441,
-    "buildingSkillIcons": 543,
+    "operators": 438,
+    "buildingSkills": 778,
+    "terms": 82,
+    "portraits": 438,
+    "buildingSkillIcons": 542,
     "productIcons": 6
   }
 }

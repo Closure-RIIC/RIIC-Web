@@ -14,7 +14,7 @@ import type {
 import { validateLayoutJson } from "@riic/arknights-domain/layout-validation";
 import { assertOperbox } from "@riic/arknights-domain/operbox";
 import { diagnosticText } from "./diagnostic-text.ts";
-import { decodeRotationKey, isRotationTiming, rotationShiftCountForTiming } from "@riic/arknights-domain/rotation-settings";
+import { isRotationProfile, rotationShiftCount } from "@riic/arknights-domain/rotation-settings";
 
 type UnknownRecord = Record<string, unknown>;
 
@@ -197,8 +197,7 @@ export function toAdminReproductionData(input: {
   const context = record(input.context);
   const result = record(input.result);
   const rawRotation = context?.rotation ?? input.fallbackRotation;
-  const rotation = typeof rawRotation === "string" ? decodeRotationKey(rawRotation)
-    : isRotationTiming(rawRotation) ? rawRotation : null;
+  const rotation = isRotationProfile(rawRotation) ? rawRotation : null;
   const rawFiammetta = context?.fiammettaEnabled ?? input.fallbackFiammettaEnabled;
   const fiammettaEnabled = typeof rawFiammetta === "boolean" ? rawFiammetta : null;
   const safeLayout = reproductionLayout(layout);
@@ -218,7 +217,7 @@ export function toAdminReproductionData(input: {
       layout: safeLayout,
       operbox: safeOperbox,
       rotation,
-      rotationCount: rotationShiftCountForTiming(rotation),
+      rotationCount: rotationShiftCount(rotation),
       fiammettaEnabled,
     };
   }
@@ -229,7 +228,7 @@ export function toAdminReproductionData(input: {
     layout: safeLayout,
     operbox: safeOperbox,
     rotation,
-    rotationCount: rotation ? rotationShiftCountForTiming(rotation) : null,
+    rotationCount: rotation ? rotationShiftCount(rotation) : null,
     fiammettaEnabled,
   };
 }

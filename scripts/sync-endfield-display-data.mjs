@@ -1,17 +1,17 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
-import process from "node:process";
 import { fileURLToPath, URL } from "node:url";
 import path from "node:path";
 import { Converter } from "opencc-js";
-import { endfieldTables, githubEndfieldSource, loadEndfieldTables } from "./endfield-upstream.mjs";
+import { loadEndfieldTables } from "./endfield-upstream.mjs";
 import { writeGenerated } from "./i18n/write-generated.mjs";
 
 // Deliberately pinned: upstream updates are reviewed independently of solver updates.
-const assetRevision = "c7b9bfa4071ae3c525237e77e6daa553f82ceeb9";
+const assetRevision = "444cd59e43dd2171a98c51950759a7f47b0a2bad";
 const root = fileURLToPath(new URL("../", import.meta.url));
 const output = path.join(root, "packages/endfield-data");
 const publicDir = path.join(root, "apps/endfield/public/images/game");
+const tables = ["CharacterTable", "CharGrowthTable", "WeaponBasicTable", "ItemTable", "SpaceshipCharSkillTable", "SpaceshipSkillTable", "I18nTextTable_CN", "I18nTextTable_EN", "I18nTextTable_TC"];
 const check = process.argv.includes("--check");
 const offline = process.argv.includes("--offline") || check;
 const textOnly = process.argv.includes("--text-only") || check;
@@ -28,8 +28,7 @@ async function fetchBytes(url) {
   if (!response.ok) throw new Error(`Upstream ${response.status}: ${url}`);
   return Buffer.from(await response.arrayBuffer());
 }
-const revision = process.env.ENDFIELD_DATA_REVISION;
-const { tableData, provenance } = await loadEndfieldTables(endfieldTables, { offline, source: revision ? githubEndfieldSource(revision) : undefined });
+const { tableData, provenance } = await loadEndfieldTables(tables, { offline });
 const { CharacterTable: characters, CharGrowthTable: growth, WeaponBasicTable: weapons, ItemTable: items,
   SpaceshipCharSkillTable: charSkills, SpaceshipSkillTable: skills, I18nTextTable_CN: zh, I18nTextTable_EN: en, I18nTextTable_TC: tw } = tableData;
 const localize = (field, dict) => dict[field?.id] || field?.text || "";

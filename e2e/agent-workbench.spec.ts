@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { mockApis, waitForContentReady } from "./production-readiness.fixture";
+import { mockApis } from "./production-readiness.fixture";
 import { accountOrbColor } from "../apps/arknights/src/account-orb";
 import { openAgentHistory } from "./agent-history";
 
@@ -29,12 +29,6 @@ async function mockWorkbench(page: Page, performanceMode: "quality" | "static" =
     user: { id: "agent-test-user", name: "测试博士", email: "agent@example.test" },
     session: { expiresAt: "2099-01-01T00:00:00Z" },
   } }));
-}
-
-async function openMobileSidebar(page: Page) {
-  // Navigation closes the drawer before its exit animation unmounts the portal.
-  await expect(page.locator('[data-sidebar="sidebar"][data-mobile="true"]')).toHaveCount(0);
-  await page.locator('[data-slot="sidebar-inset"]').getByRole("button", { name: /^(切换侧边栏|切換側邊欄|Toggle Sidebar)$/i }).click();
 }
 
 for (const width of [1440, 375]) {
@@ -185,7 +179,7 @@ for (const width of [1440, 375]) {
     await expect.poll(() => sentPageContext).toBeNull();
     await shareToggle.check();
 
-    if (width < 768) await openMobileSidebar(page);
+    if (width < 768) await page.getByRole("button", { name: /^(切换侧边栏|切換側邊欄|Toggle Sidebar)$/i }).click();
     await page.getByRole("button", { name: "账号体检", exact: true }).click();
     await expect(page).toHaveURL(/\/account-health$/);
     await expect(shortcuts).toHaveCount(0);
@@ -209,12 +203,12 @@ for (const width of [1440, 375]) {
     await expect(dock).toBeVisible();
     await expect(dock).toHaveAttribute("aria-expanded", "false");
 
-    if (width < 768) await openMobileSidebar(page);
+    if (width < 768) await page.getByRole("button", { name: /^(切换侧边栏|切換側邊欄|Toggle Sidebar)$/i, exact: true }).click();
     await page.locator('[data-primary-navigation-page="agent"]').click();
     await expect(page).toHaveURL(/\/agent$/);
     await expect(dock).toHaveCount(0);
     await expect(page.locator("[data-workbench-shell]")).not.toHaveAttribute("data-agent-docked", "true");
-    if (width < 768) await openMobileSidebar(page);
+    if (width < 768) await page.getByRole("button", { name: /^(切换侧边栏|切換側邊欄|Toggle Sidebar)$/i, exact: true }).click();
     await page.locator('[data-primary-navigation-page="account-health"]').click();
     await expect(page).toHaveURL(/\/account-health$/);
     await expect(dock).toBeVisible();
@@ -393,8 +387,6 @@ test("Uploaded personas keep independent avatars and persist on mobile", async (
   await expect(first.getByRole("button", { name: "上传头像", exact: true }).locator("svg")).toHaveCount(0);
   await expect(first.getByRole("button", { name: "上传头像", exact: true })).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
   await expect(first.getByRole("button", { name: "删除人格卡", exact: true })).toHaveText("");
-  // The popup scales its descendants during entry; measure the final geometry.
-  await waitForContentReady(first);
   const controls = await first.evaluate(card => {
     const upload = card.querySelector<HTMLButtonElement>('[aria-label="上传头像"]')!;
     const remove = card.querySelector<HTMLButtonElement>('[aria-label="删除人格卡"]')!;
@@ -681,7 +673,7 @@ for (const width of [1440, 375]) {
     await page.goto("/account-health");
     await expect(page.locator('[data-workbench-hydrated="true"]')).toBeVisible();
     const workbenchBounds = await page.locator("[data-account-health-page]").boundingBox();
-    if (width < 768) await openMobileSidebar(page);
+    if (width < 768) await page.getByRole("button", { name: /^(切换侧边栏|切換側邊欄|Toggle Sidebar)$/i }).click();
     const group = page.locator('[data-slot="sidebar-group"]').filter({ hasText: "智能助理" });
     await group.getByRole("button", { name: "可露希尔助理", exact: true }).click();
     await expect(page).toHaveURL(/\/agent$/);
@@ -867,16 +859,13 @@ for (const [status, message] of [[401, "登录后，与可露希尔开始对话"
 
 test("Agent can retry a failed answer and stop a pending request", async ({ page }) => {
   await mockWorkbench(page);
-  const requestId = "884039c8-a7c2-4bb8-aacb-20fe524b2c19";
   let requests = 0;
   let release!: () => void;
   const gate = new Promise<void>((resolve) => { release = resolve; });
   await page.route("**/api/agent/chat", async (route) => {
     if (route.request().method() === "GET") return route.fulfill({ json: ready });
     requests += 1;
-    if (requests === 1) return route.fulfill({ status: 500, json: {
-      success: false, error: { code: "AIC-SYS-5000", message: "测试：服务暂不可用", requestId, retryable: true },
-    } });
+    if (requests === 1) return route.fulfill({ status: 500, body: "测试：服务暂不可用" });
     if (requests === 3) await gate;
     await route.fulfill({ contentType: "text/event-stream", headers: { "x-vercel-ai-ui-message-stream": "v1" }, body: reply });
   });
@@ -885,7 +874,7 @@ test("Agent can retry a failed answer and stop a pending request", async ({ page
     const input = page.getByRole("textbox", { name: "发给可露希尔的消息" });
     await input.fill("检查账号");
     await input.press("Enter");
-    await expect(page.locator("[data-agent-chat]").getByRole("alert")).toContainText(`测试：服务暂不可用 (${requestId})`);
+    await expect(page.locator("[data-agent-chat]").getByRole("alert")).toContainText("测试：服务暂不可用");
     await page.getByRole("button", { name: "重试回答" }).click();
     await expect(page.getByRole("heading", { name: "账号诊断", exact: true })).toBeVisible();
     await input.fill("继续");

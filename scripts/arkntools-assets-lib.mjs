@@ -7,9 +7,6 @@ import path from "node:path";
 
 import sharp from "sharp";
 import { pinyin } from "pinyin-pro";
-import { buildMoodCoverage, moodReviewBaseline } from "./mood-coverage.mjs";
-import { collectMoodSlots } from "./mood-source-slots.mjs";
-import { GITHUB_TOOLBOX, GITLAB_TOOLBOX } from "./arkntools-upstream.mjs";
 
 export function generateOperatorPinyin(operators) {
   return Object.fromEntries(operators.map(({ name }) => [name, [
@@ -18,7 +15,7 @@ export function generateOperatorPinyin(operators) {
   ]]));
 }
 
-export const ARKNTOOLS_REPOSITORY = GITHUB_TOOLBOX;
+export const ARKNTOOLS_REPOSITORY = "https://github.com/arkntools/arknights-toolbox-data";
 export const ARKNIGHTS_GAME_RESOURCE_REPOSITORY = "https://github.com/yuanyan3060/ArknightsGameResource";
 export const GENERATED_VERSION = 2;
 
@@ -299,8 +296,7 @@ async function writePortraitWebp(source, target, label) {
   return portraitContentVersion(output);
 }
 
-async function loadSource(sourceRoot, sourceSha, portraitsRoot, portraitsSha, sourceRepository) {
-  assert([GITHUB_TOOLBOX, GITLAB_TOOLBOX].includes(sourceRepository), "工具箱来源仓库无效。");
+async function loadSource(sourceRoot, sourceSha, portraitsRoot, portraitsSha) {
   assert(typeof portraitsRoot === "string" && portraitsRoot, "必须提供头像来源目录。");
   assert(typeof portraitsSha === "string" && portraitsSha, "必须提供头像来源 commit。");
   const resolvedSource = path.resolve(sourceRoot);
@@ -474,7 +470,7 @@ async function loadSource(sourceRoot, sourceSha, portraitsRoot, portraitsSha, so
     version: GENERATED_VERSION,
     portraitVersioning: "sha256",
     source: {
-      repository: sourceRepository,
+      repository: ARKNTOOLS_REPOSITORY,
       commit: normalizedSourceSha,
     },
     portraitsSource: {
@@ -482,7 +478,7 @@ async function loadSource(sourceRoot, sourceSha, portraitsRoot, portraitsSha, so
       commit: normalizedPortraitsSha,
     },
     ...(fallbackPortraitIds.length ? { portraitsFallback: {
-      repository: sourceRepository,
+      repository: ARKNTOOLS_REPOSITORY,
       commit: normalizedSourceSha,
       directory: "assets/img/avatar",
       operators: fallbackPortraitIds,
@@ -510,7 +506,7 @@ function json(value) {
   return `${JSON.stringify(value, null, 2)}\n`;
 }
 
-async function writeStage(stageRoot, generated, sourceSlots) {
+async function writeStage(stageRoot, generated) {
   const portraitTarget = path.join(stageRoot, MANAGED_PATHS[0]);
   const iconTarget = path.join(stageRoot, MANAGED_PATHS[1]);
   const productTarget = path.join(stageRoot, MANAGED_PATHS[2]);
@@ -537,7 +533,6 @@ async function writeStage(stageRoot, generated, sourceSlots) {
     writeFile(path.join(dataTarget, "operator-rarities.json"), json(Object.fromEntries(generated.operators.map(({ id, rarity }) => [id, rarity]))), "utf8"),
     writeFile(path.join(dataTarget, "building-skill-catalog.json"), json(generated.skills), "utf8"),
     writeFile(path.join(dataTarget, "term-catalog.json"), json(generated.terms), "utf8"),
-    writeFile(path.join(dataTarget, "mood-coverage.json"), json(buildMoodCoverage(generated.operators, generated.skills, moodReviewBaseline, sourceSlots)), "utf8"),
     writeFile(path.join(dataTarget, "source.json"), json(generated.manifest), "utf8"),
     writeFile(path.join(stageRoot, MANAGED_PATHS[4]), json(generateFullOperatorFixture(generated.operators)), "utf8"),
   ]);
@@ -576,7 +571,7 @@ export async function checkGeneratedAssets(root) {
   // Existing checked-in catalogs keep working until the next resource sync.
   assert(manifest.portraitVersioning === undefined || manifest.portraitVersioning === "sha256", "已生成头像缓存版本策略无效。");
   normalizeCommit(manifest.source?.commit);
-  assert([GITHUB_TOOLBOX, GITLAB_TOOLBOX].includes(manifest.source?.repository), "已生成来源仓库无效。");
+  assert(manifest.source?.repository === ARKNTOOLS_REPOSITORY, "已生成来源仓库无效。");
   assert(isObject(manifest.portraitsSource), "已生成头像来源清单无效。");
   normalizeCommit(manifest.portraitsSource?.commit);
   assert(manifest.portraitsSource?.repository === ARKNIGHTS_GAME_RESOURCE_REPOSITORY, "已生成头像来源仓库无效。");
@@ -590,7 +585,7 @@ export async function checkGeneratedAssets(root) {
   const portraitVersion = portraitAssetVersion(manifest.portraitsSource.commit);
   const fallback = manifest.portraitsFallback;
   if (fallback !== undefined) {
-    assert(isObject(fallback) && fallback.repository === manifest.source.repository
+    assert(isObject(fallback) && fallback.repository === ARKNTOOLS_REPOSITORY
       && fallback.commit === manifest.source.commit && fallback.directory === "assets/img/avatar"
       && Array.isArray(fallback.operators) && fallback.operators.length > 0
       && new Set(fallback.operators).size === fallback.operators.length, "已生成备用头像来源清单无效。");
@@ -648,8 +643,6 @@ export async function checkGeneratedAssets(root) {
     referencedIcons.add(`${icon}.png`);
   }
 
-  const mood = await readJson(path.join(dataRoot, "mood-coverage.json"), "心情适配清单");
-  assert(JSON.stringify(mood) === JSON.stringify(buildMoodCoverage(operators, skills, moodReviewBaseline, mood.sourceSlots)), "心情适配清单与公共目录或已审基线不一致。");
   for (const [termId, term] of Object.entries(terms)) {
     assert(isObject(term) && term.id === termId, `已生成词条 ${termId} 无效。`);
     assert(typeof term.name === "string" && term.name.trim(), `已生成词条 ${termId} 缺少名称。`);
@@ -786,9 +779,9 @@ async function installStage(root, stageRoot) {
   }
 }
 
-export async function generateAssets({ sourceRoot, sourceSha, sourceRepository = ARKNTOOLS_REPOSITORY, portraitsRoot, portraitsSha, buildingDataPath, outputRoot, allowRemovals = false }) {
+export async function generateAssets({ sourceRoot, sourceSha, portraitsRoot, portraitsSha, outputRoot, allowRemovals = false }) {
   const root = path.resolve(outputRoot);
-  const generated = await loadSource(sourceRoot, sourceSha, portraitsRoot, portraitsSha, sourceRepository);
+  const generated = await loadSource(sourceRoot, sourceSha, portraitsRoot, portraitsSha);
   const currentManifest = await existingManifest(root);
   if (currentManifest && generated.manifest.counts.operators < currentManifest.counts?.operators && !allowRemovals) {
     throw new Error(`上游干员数量从 ${currentManifest.counts.operators} 降至 ${generated.manifest.counts.operators}；请人工确认后使用 --allow-removals。`);
@@ -797,8 +790,7 @@ export async function generateAssets({ sourceRoot, sourceSha, sourceRepository =
   await mkdir(path.join(root, ".tmp"), { recursive: true });
   const stageRoot = await mkdtemp(path.join(root, ".tmp", "arkntools-assets-stage-"));
   try {
-    const game = buildingDataPath ? await readJson(buildingDataPath, "基建技能原表") : null;
-    await writeStage(stageRoot, generated, collectMoodSlots(generated.operators, game, moodReviewBaseline));
+    await writeStage(stageRoot, generated);
     // Windows 杀毒/索引服务会对刚批量写入的图片短暂加锁；先停顿让扫描完成，
     // 再进入校验/安装，减少后续重命名整棵树时被 EBUSY 卡住的概率。
     await delay(1000);

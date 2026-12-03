@@ -18,7 +18,6 @@
     "./game-report": "./src/game-report.ts",
     "./generated/arkntools/building-skill-catalog.json": "./src/generated/arkntools/building-skill-catalog.json",
     "./generated/arkntools/operator-catalog.json": "./src/generated/arkntools/operator-catalog.json",
-    "./generated/arkntools/mood-coverage.json": "./src/generated/arkntools/mood-coverage.json",
     "./generated/arkntools/operator-pinyin.json": "./src/generated/arkntools/operator-pinyin.json",
     "./generated/arkntools/operator-rarities.json": "./src/generated/arkntools/operator-rarities.json",
     "./generated/arkntools/source.json": "./src/generated/arkntools/source.json",

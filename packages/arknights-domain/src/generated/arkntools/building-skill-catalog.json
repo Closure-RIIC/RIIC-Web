@@ -896,15 +896,6 @@
     ],
     "icon": "/images/building-skills/bskill_dorm_all2.png"
   },
-  "dorm_rec_all_015": {
-    "id": "dorm_rec_all_015",
-    "name": "面面俱到",
-    "descriptionRich": "进驻宿舍时，该宿舍内所有干员的心情每小时恢复<@cc.vup>+0.15</>（同种效果取最高）",
-    "tags": [
-      "群体恢复"
-    ],
-    "icon": "/images/building-skills/bskill_dorm_all2.png"
-  },
   "dorm_rec_all_017": {
     "id": "dorm_rec_all_017",
     "name": "静心仪式·α",
@@ -1003,15 +994,6 @@
       "群体恢复"
     ],
     "icon": "/images/building-skills/bskill_dorm_all2.png"
-  },
-  "dorm_rec_all_031": {
-    "id": "dorm_rec_all_031",
-    "name": "无微不至",
-    "descriptionRich": "进驻宿舍时，该宿舍内所有干员的心情每小时恢复<@cc.vup>+0.2</>（同种效果取最高）",
-    "tags": [
-      "群体恢复"
-    ],
-    "icon": "/images/building-skills/bskill_dorm_all3.png"
   },
   "dorm_rec_all_999": {
     "id": "dorm_rec_all_999",
@@ -1852,24 +1834,6 @@
   "hire_spd_cost_230": {
     "id": "hire_spd_cost_230",
     "name": "永不停歇·β",
-    "descriptionRich": "进驻人力办公室时，人脉资源的联络速度<@cc.vup>+45%</>，心情每小时消耗<@cc.vdown>+1</>",
-    "tags": [
-      "联络速度"
-    ],
-    "icon": "/images/building-skills/bskill_hire_skgoat4.png"
-  },
-  "hire_spd_cost_240": {
-    "id": "hire_spd_cost_240",
-    "name": "社会化训练·α",
-    "descriptionRich": "进驻人力办公室时，人脉资源的联络速度<@cc.vup>+30%</>，心情每小时消耗<@cc.vdown>+1</>",
-    "tags": [
-      "联络速度"
-    ],
-    "icon": "/images/building-skills/bskill_hire_skgoat3.png"
-  },
-  "hire_spd_cost_250": {
-    "id": "hire_spd_cost_250",
-    "name": "社会化训练·β",
     "descriptionRich": "进驻人力办公室时，人脉资源的联络速度<@cc.vup>+45%</>，心情每小时消耗<@cc.vdown>+1</>",
     "tags": [
       "联络速度"
@@ -3314,15 +3278,6 @@
     ],
     "icon": "/images/building-skills/bskill_meet_spdNotOwned1.png"
   },
-  "meet_spd_notOwned_005": {
-    "id": "meet_spd_notOwned_005",
-    "name": "茶会邀约",
-    "descriptionRich": "进驻会客室时，更容易获得线索板上尚未拥有的线索",
-    "tags": [
-      "未拥有加成"
-    ],
-    "icon": "/images/building-skills/bskill_meet_spdNotOwned1.png"
-  },
   "meet_spd_notOwned_010": {
     "id": "meet_spd_notOwned_010",
     "name": "不容遗漏·β",
@@ -4749,24 +4704,6 @@
       "订单上限"
     ],
     "icon": "/images/building-skills/bskill_tra_spd&limit_felyne.png"
-  },
-  "trade_ord_spd&limit&bd_001": {
-    "id": "trade_ord_spd&limit&bd_001",
-    "name": "去吧！卡尔顿",
-    "descriptionRich": "进驻贸易站时，订单获取效率<@cc.vup>+20%</>",
-    "tags": [
-      "订单效率"
-    ],
-    "icon": "/images/building-skills/bskill_tra_spd1.png"
-  },
-  "trade_ord_spd&limit&bd_002": {
-    "id": "trade_ord_spd&limit&bd_002",
-    "name": "去吧！卡尔顿们",
-    "descriptionRich": "进驻贸易站时，订单获取效率<@cc.vup>+25%</>，同时每有1层<$cc.bd_a1_a2><@cc.rem>梦境</></>，则订单获取效率额外<@cc.vup>+3%</>",
-    "tags": [
-      "订单效率"
-    ],
-    "icon": "/images/building-skills/bskill_tra_spd&limit_dream.png"
   },
   "trade_ord_spd&meet_000": {
     "id": "trade_ord_spd&meet_000",

@@ -55,22 +55,6 @@ test("waiting, empty stream and populated response keep the same response key", 
   assert.equal(buildAgentDisplayTurns([user, assistant([{ type: "reasoning", text: "", state: "done" }])], false).length, 1);
 });
 
-test("incomplete empty replies remain visible live and after history restoration", () => {
-  for (const parts of [[], [{ type: "step-start" }], [{ type: "text", text: "  " }]] satisfies UIMessage["parts"][]) {
-    const failed = { ...assistant(parts), metadata: { answerStatus: "incomplete" } };
-    const saved = JSON.parse(JSON.stringify(updateAgentConversation(emptyAgentHistory(), "chat", [user, failed])));
-    const restored = restoreAgentMessages(parseAgentHistory(saved).conversations[0].messages);
-    for (const messages of [[user, failed], restored]) {
-      const reply = buildAgentDisplayTurns(messages, false).find(turn => turn.kind === "response");
-      assert.ok(reply);
-      assert.equal(reply.key, "response:question");
-      assert.deepEqual(reply.messages[0].metadata, { answerStatus: "incomplete" });
-      assert.equal(reply.messages[0].parts.some(part => part.type === "text" && part.text.trim()), false);
-    }
-    assert.equal(buildAgentDisplayTurns([user, assistant(parts)], false).length, 1);
-  }
-});
-
 test("empty text keeps the loader; thinking, visible text and active tools replace it", () => {
   assert.equal(hasActiveAgentContent(assistant([{ type: "text", text: " \n", state: "streaming" }])), false);
   assert.equal(hasActiveAgentContent(assistant([{ type: "reasoning", text: "", state: "streaming" }])), true);
