@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  classifyDirectSyncError,
   createSavedSelection,
   removeDisconnectedAccount,
   resolveInstalledRole,
   resolveManualSyncTarget,
   resolveRestoredAccount,
+  shouldClearAccountsOnError,
   sklandRoleKey,
 } from "../src/skland-selection.ts";
 
@@ -165,4 +167,28 @@ test("disconnecting an account removes it and flags stale saved selection immedi
 
   const untouchedSaved = removeDisconnectedAccount(accounts, "acct-a", { ownerKey: "owner-1", accountId: "acct-b", role: "s1:r2" });
   assert.equal(untouchedSaved.clearSaved, false);
+});
+
+test("accounts endpoint errors clear private state only on confirmed identity 401 codes, never on 403 origin/transport errors", () => {
+  assert.equal(shouldClearAccountsOnError({ status: 401, code: "AIC-AUTH-2008" }), true);
+  assert.equal(shouldClearAccountsOnError({ status: 401, code: "AIC-AUTH-2001" }), true);
+  assert.equal(shouldClearAccountsOnError({ status: 401 }), true);
+  assert.equal(shouldClearAccountsOnError({ status: 403, code: "AIC-AUTH-2002" }), false);
+  assert.equal(shouldClearAccountsOnError({ status: 403, code: "AIC-AUTH-2009" }), false);
+  assert.equal(shouldClearAccountsOnError({ status: 429, code: "AIC-RATE-6001" }), false);
+  assert.equal(shouldClearAccountsOnError({ status: 500, code: "AIC-SYS-5000" }), false);
+  assert.equal(shouldClearAccountsOnError({ status: 0 }), false);
+});
+
+test("direct manual sync errors distinguish expired website session, expired/unbound account or role, and transient failures", () => {
+  assert.equal(classifyDirectSyncError({ status: 401, code: "AIC-AUTH-2008" }), "clear-session");
+  assert.equal(classifyDirectSyncError({ status: 401, code: "AIC-AUTH-2001" }), "refresh-accounts");
+  assert.equal(classifyDirectSyncError({ status: 401 }), "refresh-accounts");
+  assert.equal(classifyDirectSyncError({ status: 422, code: "AIC-BOX-1101" }), "refresh-accounts");
+  assert.equal(classifyDirectSyncError({ status: 429, code: "AIC-RATE-6001" }), "preserve");
+  assert.equal(classifyDirectSyncError({ status: 500, code: "AIC-SYS-5000" }), "preserve");
+  assert.equal(classifyDirectSyncError({ status: 502, code: "AIC-SYS-5000" }), "preserve");
+  assert.equal(classifyDirectSyncError({ status: 403, code: "AIC-AUTH-2002" }), "preserve");
+  assert.equal(classifyDirectSyncError({ status: 0 }), "preserve");
+  assert.equal(classifyDirectSyncError(null), "preserve");
 });

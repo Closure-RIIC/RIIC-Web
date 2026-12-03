@@ -44,6 +44,13 @@ export function mergeSklandCredential(current: SklandSessionPayload, refreshed: 
   };
 }
 
+export function hasSklandCredentialChanged(current: SklandSessionPayload, refreshed: SklandSessionCredential): boolean {
+  return current.cred !== refreshed.cred
+    || current.token !== refreshed.token
+    || current.refreshedAt !== refreshed.refreshedAt
+    || current.expiresAt !== refreshed.expiresAt;
+}
+
 export interface SklandStoredAccount {
   version: 3;
   accountId: string;

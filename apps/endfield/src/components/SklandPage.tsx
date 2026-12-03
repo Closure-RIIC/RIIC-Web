@@ -18,11 +18,13 @@ import { CheckCheck, FileDiff, TriangleAlert } from "lucide-react";
 import styles from "./SklandPage.module.css";
 import { buildSklandSyncReport } from "../skland-sync-report";
 import {
+  classifyDirectSyncError,
   createSavedSelection,
   removeDisconnectedAccount,
   resolveInstalledRole,
   resolveManualSyncTarget,
   resolveRestoredAccount,
+  shouldClearAccountsOnError,
   sklandRoleKey as roleKey,
   type SavedSklandSelection,
 } from "../skland-selection";
@@ -113,12 +115,36 @@ export function SklandPage() {
     persistSelection(currentId, nextKey);
     void perform(signal => loadSnapshot(currentId, role, signal));
   }
+  async function syncActiveRole(target: { accountId: string; role: EndfieldRole }, signal: AbortSignal) {
+    try {
+      await loadSnapshot(target.accountId, target.role, signal, true, true);
+    } catch (cause) {
+      if (signal.aborted) return;
+      const action = cause instanceof SklandRequestError ? classifyDirectSyncError(cause) : "preserve";
+      if (action === "clear-session") {
+        clearData(true); owner.current = ""; setAccounts([]); setActiveAccount(""); setRoles([]); setActiveRole("");
+        try { sessionStorage.removeItem(selectionKey); } catch { /* Optional selection storage. */ }
+        throw cause;
+      }
+      if (action === "refresh-accounts") {
+        clearData(true); setRoles([]); setActiveRole("");
+        try {
+          const saved = savedSelection();
+          if (saved.accountId === target.accountId) sessionStorage.removeItem(selectionKey);
+        } catch { /* Optional selection storage. */ }
+        await restoreAccounts(signal, false, true, false);
+        return;
+      }
+      throw cause;
+    }
+  }
   async function restoreAccounts(signal: AbortSignal, preserve = false, showDetails = false, force = false) {
     let value: Accounts;
     try { value = await api<Accounts>("accounts", signal); }
     catch (cause) {
-      if (!signal.aborted && cause instanceof SklandRequestError && [401, 403].includes(cause.status)) {
+      if (!signal.aborted && cause instanceof SklandRequestError && shouldClearAccountsOnError(cause)) {
         clearData(true); owner.current = ""; setAccounts([]); setActiveAccount(""); setRoles([]); setActiveRole("");
+        try { sessionStorage.removeItem(selectionKey); } catch { /* Optional selection storage. */ }
       }
       throw cause;
     }
@@ -142,7 +168,7 @@ export function SklandPage() {
       setActiveAccount(restored.next.id);
     }
     setLoginOpen(false);
-    const loaded = await api<{ roles: EndfieldRole[] }>("roles", signal, { accountId: restored.next.id });
+    const loaded = await api<{ roles: EndfieldRole[] }>("roles", signal, { accountId: restored.next.id, ...(force ? { force: true } : {}) });
     await installRoles(restored.next.id, loaded.roles, signal, restored.preferredRole, showDetails, force, restored.sameAccount);
   }
   function authenticated(value: EndfieldLogin) {
@@ -206,7 +232,7 @@ export function SklandPage() {
             disabled={pending} onClick={() => {
               const target = resolveManualSyncTarget({ accountId: activeAccountId.current, selected: activeSelected.current, roles });
               void perform(signal => target
-                ? loadSnapshot(target.accountId, target.role, signal, true, true)
+                ? syncActiveRole(target, signal)
                 : restoreAccounts(signal, false, true, true));
             }}>{pending ? t("Skland.syncing") : t("Skland.syncData")}</Action>
           <Action size="sm" variant="dark" icon={<UserPlus />} disabled={pending || accounts.filter(account => account.source === "endfield").length >= 5} onClick={() => setLoginOpen(true)}>{t("Skland.addAccount")}</Action>
@@ -247,7 +273,7 @@ export function SklandPage() {
     {initialized && !accounts.length ? <div className="ef-login"><header className="ef-login-copy"><h2>{t("Skland.connectToSkland")}</h2><p>{t("Skland.signInToLoadYourCharacterDataConnectedAccounts")}</p></header>{loginPanel}</div> : null}
     {accounts.length ? <>
       {!pending && !error && accountId && !roles.length ? <Notice>{t("Skland.thisAccountHasNoAvailableEndfieldCharacterAddAn")}</Notice> : null}
-      {!pending && !snapshot && accountId && loadedRole ? <Action onClick={() => void perform(signal => loadSnapshot(activeAccountId.current, loadedRole, signal, true, true))}>{t("Skland.retryData")}</Action> : null}
+      {!pending && !snapshot && accountId && loadedRole ? <Action onClick={() => void perform(signal => syncActiveRole({ accountId: activeAccountId.current, role: loadedRole }, signal))}>{t("Skland.retryData")}</Action> : null}
     </> : null}
     {pending && initialized ? <p className="ef-muted" role="status">{t("Skland.readingSklandData")} <Action size="sm" variant="red" onClick={cancel}>{t("Skland.cancel")}</Action></p> : null}
     {snapshot ? <SklandDataView key={`${accountId}:${selected}`} snapshot={snapshot} /> : null}

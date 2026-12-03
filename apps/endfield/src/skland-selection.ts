@@ -1,8 +1,34 @@
 import type { EndfieldRole } from "@riic/endfield-skland/model";
 
 export type SavedSklandSelection = { accountId?: string; role?: string; ownerKey?: string };
+export type SklandErrorLike = { status?: number; code?: string };
 
 export const sklandRoleKey = (role: Pick<EndfieldRole, "serverId" | "roleId">) => `${role.serverId}:${role.roleId}`;
+
+/**
+ * Only confirmed identity/session expiration (401 AIC-AUTH-2008 / AIC-AUTH-2001 or bare 401)
+ * may clear private page state after `/api/skland/accounts` fails.
+ * Non-identity errors such as 403 AIC-AUTH-2002 (invalid origin/transport) keep the current view.
+ */
+export function shouldClearAccountsOnError(error: SklandErrorLike | null | undefined): boolean {
+  if (!error || error.status !== 401) return false;
+  return !error.code || error.code === "AIC-AUTH-2008" || error.code === "AIC-AUTH-2001";
+}
+
+/**
+ * Decide how a direct manual `sync` failure should transition visible UI state:
+ * - "clear-session": website session expired (AIC-AUTH-2008) -> clear all private state
+ * - "refresh-accounts": Skland account expired (AIC-AUTH-2001 / bare 401) or role unbound
+ *   / invalid character binding (AIC-BOX-1101) -> clear stale snapshot and reload accounts/roles
+ * - "preserve": transient errors (429, 5xx, network, 403 origin, local errors) -> keep visible snapshot
+ */
+export function classifyDirectSyncError(error: SklandErrorLike | null | undefined): "clear-session" | "refresh-accounts" | "preserve" {
+  if (!error) return "preserve";
+  if (error.code === "AIC-AUTH-2008") return "clear-session";
+  if (error.code === "AIC-AUTH-2001" || (error.status === 401 && !error.code)) return "refresh-accounts";
+  if (error.code === "AIC-BOX-1101") return "refresh-accounts";
+  return "preserve";
+}
 
 export function createSavedSelection(input: { ownerKey: string; accountId: string; role?: string }): SavedSklandSelection | null {
   if (!input.ownerKey || !input.accountId) return null;
