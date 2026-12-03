@@ -17,12 +17,12 @@ import { DialogFrame } from "./DialogFrame";
 import { CheckCheck, FileDiff, TriangleAlert } from "lucide-react";
 import styles from "./SklandPage.module.css";
 import { buildSklandSyncReport } from "../skland-sync-report";
+import { resolveInstalledRole, resolveRestoredAccount, sklandRoleKey as roleKey, type SavedSklandSelection } from "../skland-selection";
 
 type Account = { id: string; label: string; source: string };
 type Accounts = { accounts: Account[]; ownerKey: string };
-const roleKey = (role: EndfieldRole) => `${role.serverId}:${role.roleId}`;
 const selectionKey = "riic:endfield:skland-selection";
-function savedSelection(): { accountId?: string; role?: string; ownerKey?: string } {
+function savedSelection(): SavedSklandSelection {
   try { return JSON.parse(sessionStorage.getItem(selectionKey) ?? "{}") ?? {}; } catch { return {}; }
 }
 
@@ -40,10 +40,14 @@ export function SklandPage() {
   const [error, setError] = useState<SklandFeedbackKey | "">("");
   const controller = useRef<AbortController | null>(null);
   const owner = useRef("");
+  const activeAccountId = useRef("");
+  const activeSelected = useRef("");
   const main = gameHref("arknights", origin, import.meta.env.VITE_ARKNIGHTS_ORIGIN);
   const currentAccount = accounts.find(account => account.id === accountId);
   const loadedRole = roles.find(role => roleKey(role) === selected);
 
+  function setActiveAccount(id: string) { activeAccountId.current = id; setAccountId(id); }
+  function setActiveRole(key: string) { activeSelected.current = key; setSelected(key); }
   function clearData(resetReport = false) { setSnapshot(null); setSklandSnapshot(null); setSklandSyncActivity(null); if (resetReport) { setSklandSyncReport(null); setSklandSyncDetailsOpen(false); } }
   function cancel() { controller.current?.abort(); controller.current = null; setPending(false); setInitialized(true); }
   async function perform(task: (signal: AbortSignal) => Promise<void>) {
@@ -55,8 +59,8 @@ export function SklandPage() {
     catch (cause) { if (!request.signal.aborted) setError(sklandErrorKey(cause, "Skland.syncFailedPleaseRetry")); }
     finally { if (controller.current === request) { controller.current = null; setPending(false); setInitialized(true); } }
   }
-  async function loadSnapshot(id: string, role: EndfieldRole, signal: AbortSignal, showDetails = true) {
-    const value = await api<{ snapshot: EndfieldSnapshot }>("sync", signal, { accountId: id, roleId: role.roleId, serverId: role.serverId });
+  async function loadSnapshot(id: string, role: EndfieldRole, signal: AbortSignal, showDetails = true, force = false) {
+    const value = await api<{ snapshot: EndfieldSnapshot }>("sync", signal, { accountId: id, roleId: role.roleId, serverId: role.serverId, force });
     if (signal.aborted) return;
     const source = sklandRosterSource(owner.current, id, role);
     update(current => {
@@ -69,44 +73,55 @@ export function SklandPage() {
     setSnapshot(value.snapshot);
     try { sessionStorage.setItem(selectionKey, JSON.stringify({ accountId: id, role: roleKey(role), ownerKey: owner.current })); } catch { /* Selection is optional. */ }
   }
-  async function installRoles(id: string, next: EndfieldRole[], signal: AbortSignal, preferred?: string, showDetails = true) {
+  async function installRoles(id: string, next: EndfieldRole[], signal: AbortSignal, preferred?: string, showDetails = true, force = false, preserveCurrent = false) {
     if (signal.aborted) return;
+    const resolved = resolveInstalledRole({ roles: next, preferredRole: preferred, activeSelected: activeSelected.current, preserveCurrent });
+    if (resolved.clearExisting) clearData(true);
     setRoles(next);
-    const role = next.find(item => roleKey(item) === preferred) ?? next.find(item => item.isDefault) ?? next[0];
-    setSelected(role ? roleKey(role) : "");
-    if (role) await loadSnapshot(id, role, signal, showDetails);
+    setActiveRole(resolved.selected);
+    if (resolved.role) await loadSnapshot(id, resolved.role, signal, showDetails, force);
   }
   function selectAccount(id: string) {
-    clearData(true); setRoles([]); setSelected(""); setAccountId(id);
+    clearData(true); setRoles([]); setActiveRole(""); setActiveAccount(id);
     void perform(async signal => {
       const value = await api<{ roles: EndfieldRole[] }>("roles", signal, { accountId: id });
       await installRoles(id, value.roles, signal);
     });
   }
-  async function restoreAccounts(signal: AbortSignal, preserve = false, showDetails = false) {
+  async function restoreAccounts(signal: AbortSignal, preserve = false, showDetails = false, force = false) {
     let value: Accounts;
     try { value = await api<Accounts>("accounts", signal); }
     catch (cause) {
       if (!signal.aborted && cause instanceof SklandRequestError && [401, 403].includes(cause.status)) {
-        clearData(); setAccounts([]); setAccountId(""); setRoles([]);
+        clearData(true); owner.current = ""; setAccounts([]); setActiveAccount(""); setRoles([]); setActiveRole("");
       }
       throw cause;
     }
     if (signal.aborted) return;
-    const sameOwner = owner.current === value.ownerKey;
+    const restored = resolveRestoredAccount({
+      previousOwner: owner.current,
+      previousAccountId: activeAccountId.current,
+      previousSelected: activeSelected.current,
+      ownerKey: value.ownerKey,
+      accounts: value.accounts,
+      saved: savedSelection(),
+    });
     owner.current = value.ownerKey;
     setAccounts(value.accounts);
-    const saved = savedSelection();
-    const preferred = saved.ownerKey === value.ownerKey ? saved.accountId : undefined;
-    const next = value.accounts.find(account => account.id === (sameOwner ? accountId : preferred)) ?? value.accounts[0];
-    if (!next) { clearData(true); setRoles([]); setAccountId(""); setLoginOpen(true); return; }
-    if (preserve && sameOwner && next.id === accountId && snapshot) return;
-    clearData(); setRoles([]); setAccountId(next.id); setLoginOpen(false);
-    const loaded = await api<{ roles: EndfieldRole[] }>("roles", signal, { accountId: next.id });
-    await installRoles(next.id, loaded.roles, signal, saved.accountId === next.id && saved.ownerKey === value.ownerKey ? saved.role : undefined, showDetails);
+    if (!restored.next) { clearData(true); setRoles([]); setActiveRole(""); setActiveAccount(""); setLoginOpen(true); return; }
+    if (preserve && restored.sameAccount && snapshot) return;
+    if (restored.clearExisting) {
+      clearData(restored.resetReport);
+      setRoles([]);
+      setActiveRole("");
+      setActiveAccount(restored.next.id);
+    }
+    setLoginOpen(false);
+    const loaded = await api<{ roles: EndfieldRole[] }>("roles", signal, { accountId: restored.next.id });
+    await installRoles(restored.next.id, loaded.roles, signal, restored.preferredRole, showDetails, force, restored.sameAccount);
   }
   function authenticated(value: EndfieldLogin) {
-    clearData(true); setLoginOpen(false); setAccountId(value.accountId);
+    clearData(true); setLoginOpen(false); setActiveAccount(value.accountId); setActiveRole("");
     setAccounts(current => [{ id: value.accountId, label: value.roles[0]?.nickname || "", source: "endfield" }, ...current.filter(account => account.id !== value.accountId)]);
     void perform(async signal => {
       const list = await api<Accounts>("accounts", signal);
@@ -123,13 +138,13 @@ export function SklandPage() {
     cancel();
     clearData(true);
     owner.current = "";
-    setAccounts([]); setAccountId(""); setRoles([]); setSelected("");
+    setAccounts([]); setActiveAccount(""); setRoles([]); setActiveRole("");
     setLoginOpen(false); setError(""); setInitialized(true);
     try { sessionStorage.removeItem(selectionKey); } catch { /* Optional selection storage. */ }
   });
   const accountChanged = useEffectEvent(() => {
     cancel(); clearData(true); owner.current = "";
-    setAccounts([]); setAccountId(""); setRoles([]); setSelected(""); setLoginOpen(false);
+    setAccounts([]); setActiveAccount(""); setRoles([]); setActiveRole(""); setLoginOpen(false);
     void perform(signal => restoreAccounts(signal));
   });
   useEffect(() => {
@@ -158,20 +173,21 @@ export function SklandPage() {
             emptyText={t("Skland.noMatchingAccounts")} options={accounts.map((account, index) => ({ value: account.id, label: account.label || `${t("Skland.sklandAccount")} ${index + 1}` }))} />
           {roles.length ? <FilterSelect id="skland-role" aria-label={t("Skland.characterServer")} disabled={pending} value={selected} onValueChange={value => {
             const role = roles.find(item => roleKey(item) === value);
-            if (!role) return; clearData(true); setSelected(roleKey(role)); void perform(signal => loadSnapshot(accountId, role, signal));
+            if (!role) return; clearData(true); setActiveRole(roleKey(role)); void perform(signal => loadSnapshot(activeAccountId.current, role, signal));
           }} emptyText={t("Skland.noMatchingCharacters")} options={roles.map(role => ({ value: roleKey(role), label: `${role.nickname} · ${role.serverName}` }))} /> : null}
         </div>
         <div className={`ef-actions ${styles.actions}`}>
           <Action size="sm" variant="yellow" icon={<RefreshCw className={pending ? "ef-spin" : undefined} />}
             aria-label={t("Skland.refreshData")} title={t("Skland.refreshData")}
-            disabled={pending} onClick={() => { clearData(); void perform(signal => restoreAccounts(signal, false, true)); }}>{pending ? t("Skland.syncing") : t("Skland.syncData")}</Action>
+            disabled={pending} onClick={() => void perform(signal => restoreAccounts(signal, false, true, true))}>{pending ? t("Skland.syncing") : t("Skland.syncData")}</Action>
           <Action size="sm" variant="dark" icon={<UserPlus />} disabled={pending || accounts.filter(account => account.source === "endfield").length >= 5} onClick={() => setLoginOpen(true)}>{t("Skland.addAccount")}</Action>
           <Action size="sm" variant="red" icon={<LogOut />} disabled={pending || currentAccount?.source !== "endfield"}
             title={currentAccount?.source !== "endfield" ? t("Skland.disconnectThisSharedAccountFromArknightsSklandSync") : undefined}
             onClick={() => {
+              const targetAccountId = activeAccountId.current;
               clearData(true); void perform(async signal => {
-                await api("disconnect", signal, { accountId });
-                if (!signal.aborted) await restoreAccounts(signal);
+                await api("disconnect", signal, { accountId: targetAccountId });
+                if (!signal.aborted) { setActiveAccount(""); setActiveRole(""); await restoreAccounts(signal); }
               });
             }}>{t("Skland.signOutAccount")}</Action>
 
@@ -193,7 +209,7 @@ export function SklandPage() {
     {initialized && !accounts.length ? <div className="ef-login"><header className="ef-login-copy"><h2>{t("Skland.connectToSkland")}</h2><p>{t("Skland.signInToLoadYourCharacterDataConnectedAccounts")}</p></header>{loginPanel}</div> : null}
     {accounts.length ? <>
       {!pending && !roles.length ? <Notice>{t("Skland.thisAccountHasNoAvailableEndfieldCharacterAddAn")}</Notice> : null}
-      {!pending && !snapshot && loadedRole ? <Action onClick={() => void perform(signal => loadSnapshot(accountId, loadedRole, signal))}>{t("Skland.retryData")}</Action> : null}
+      {!pending && !snapshot && loadedRole ? <Action onClick={() => void perform(signal => loadSnapshot(activeAccountId.current, loadedRole, signal, true, true))}>{t("Skland.retryData")}</Action> : null}
     </> : null}
     {pending && initialized ? <p className="ef-muted" role="status">{t("Skland.readingSklandData")} <Action size="sm" variant="red" onClick={cancel}>{t("Skland.cancel")}</Action></p> : null}
     {snapshot ? <SklandDataView key={`${accountId}:${selected}`} snapshot={snapshot} /> : null}

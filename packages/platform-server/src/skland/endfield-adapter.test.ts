@@ -20,6 +20,7 @@ test("Endfield reads require current role AND server membership; QR owners are i
     pollSklandIdentity: async () => ({ status: "expired" }),
   } });
   const { readEndfieldSnapshot, startEndfieldScan, consumeEndfieldScan, endfieldSync, invalidateEndfieldSnapshots } = await import("./endfield-adapter.ts");
+  let charNum = 1;
   let reads = 0, inventoryReads = 0, returnedId = "role";
   let inventoryWait: Promise<void> = Promise.resolve();
   let failDetails = false;
@@ -31,7 +32,7 @@ test("Endfield reads require current role AND server membership; QR owners are i
     getEndfieldDetails: async (selected: { roleId: string; serverId: string }) => {
       reads++; assert.deepEqual(selected, { roleId: "role", serverId: "server" });
       if (failDetails) throw new Error("detail read failed");
-      return { detail: { base: { roleId: returnedId, name: "Test", charNum: 1 }, chars: [{ id: "char", charData: { name: "Operator" }, evolvePhase: 0, level: 1 }] } };
+      return { detail: { base: { roleId: returnedId, name: "Test", charNum }, chars: [{ id: "char", charData: { name: "Operator" }, evolvePhase: 0, level: 1 }] } };
     },
   } } };
   await assert.rejects(readEndfieldSnapshot(client, { roleId: "someone-else", serverId: "server" }), /不属于/);
@@ -51,19 +52,37 @@ test("Endfield reads require current role AND server membership; QR owners are i
   assert.equal((calls[0] as string[])[3], "website-user", "Quota belongs to the website account, not the game namespace");
   assert.deepEqual(calls[1], ["scan", "endfield:website-user"]);
   returnedId = "role";
+  context.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
   const session: SklandSessionPayload = { version: 3, cred: "fixture", token: "fixture-token", dId: "device", userId: "skland-user",
     selectedUid: "", refreshedAt: 0, expiresAt: Date.now() + 60000, policyConsent: { termsVersion: TERMS_VERSION, privacyVersion: PRIVACY_VERSION, acceptedAt: 0 } };
   const selected = { roleId: "role", serverId: "server" };
   const identity = { userId: "website-user", accountId: "account", force: true };
-  await Promise.all(Array.from({ length: 20 }, () => endfieldSync(session, selected, identity)));
+  charNum = 2; // Card currently exposes only one of two characters.
+  const coalesced = await Promise.all(Array.from({ length: 20 }, () => endfieldSync(session, selected, identity)));
   assert.equal(sessionReads, 1, "credential setup/refresh must be inside the coalesced task");
-  await endfieldSync(session, selected, { ...identity, force: false });
+  assert.equal(coalesced.every(item => item.result.rosterComplete === false), true);
+  charNum = 1; // Upstream now reports a complete card.
+  context.mock.timers.tick(3_999);
+  assert.equal((await endfieldSync(session, selected, { ...identity, force: false })).result.rosterComplete, false, "incomplete snapshot stays cached within its 4s short TTL");
   assert.equal(sessionReads, 1);
+  context.mock.timers.tick(1);
+  assert.equal((await endfieldSync(session, selected, { ...identity, force: false })).result.rosterComplete, true, "incomplete snapshot expires automatically after 4s");
+  assert.equal(sessionReads, 2);
+  charNum = 2;
+  context.mock.timers.tick(10_000);
+  assert.equal((await endfieldSync(session, selected, { ...identity, force: false })).result.rosterComplete, true, "complete snapshot retains its 30s TTL");
+  assert.equal(sessionReads, 2);
+  assert.equal((await endfieldSync(session, selected, identity)).result.rosterComplete, false, "force=true bypasses the 30s complete cache");
+  assert.equal(sessionReads, 3);
+  charNum = 1;
+  assert.equal((await endfieldSync(session, selected, identity)).result.rosterComplete, true, "force=true bypasses the 4s incomplete cache");
+  assert.equal(sessionReads, 4);
   await endfieldSync({ ...session, token: "new-token" }, selected, identity);
-  assert.equal(sessionReads, 2, "a refreshed credential must never receive an older cached session");
+  assert.equal(sessionReads, 5, "a refreshed credential must never receive an older cached session");
   invalidateEndfieldSnapshots(identity.userId);
   await endfieldSync(session, selected, identity);
-  assert.equal(sessionReads, 3);
+  assert.equal(sessionReads, 6);
+  context.mock.timers.reset();
   let finishInventory!: () => void;
   inventoryWait = new Promise(resolve => { finishInventory = resolve; });
   failDetails = true;

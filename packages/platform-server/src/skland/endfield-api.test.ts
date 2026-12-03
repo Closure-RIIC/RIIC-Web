@@ -3,13 +3,19 @@ import { register } from "node:module";
 import test from "node:test";
 import { PRIVACY_VERSION, TERMS_VERSION } from "@riic/platform/legal-policy";
 import { createSklandStoredAccount, sealOwnedSklandAccount, unsealOwnedSklandAccount, websiteUserOwnerTag, type SklandSessionPayload } from "./session.ts";
-import { PublicApiError } from "../api-contract.ts";
+import { PublicApiError, __resetRequestGuardsForTests } from "../api-contract.ts";
 register("../../../../scripts/ts-path-loader.mjs", import.meta.url);
 
 test("Endfield API authenticates, enforces consent/ownership, encrypts cookies and preserves Arknights selection", async context => {
   const originalSecret = process.env.SKLAND_SESSION_SECRET;
+  const originalRateLimit = process.env.BETA_RATE_LIMIT_ENABLED;
   process.env.SKLAND_SESSION_SECRET = "isolated-test-secret-do-not-use-0123456789";
-  context.after(() => { if (originalSecret === undefined) delete process.env.SKLAND_SESSION_SECRET; else process.env.SKLAND_SESSION_SECRET = originalSecret; });
+  __resetRequestGuardsForTests();
+  context.after(() => {
+    __resetRequestGuardsForTests();
+    if (originalSecret === undefined) delete process.env.SKLAND_SESSION_SECRET; else process.env.SKLAND_SESSION_SECRET = originalSecret;
+    if (originalRateLimit === undefined) delete process.env.BETA_RATE_LIMIT_ENABLED; else process.env.BETA_RATE_LIMIT_ENABLED = originalRateLimit;
+  });
   let signedIn = true;
   const cookies: Record<string, string> = {};
   const calls: unknown[][] = [];
@@ -29,14 +35,17 @@ test("Endfield API authenticates, enforces consent/ownership, encrypts cookies a
   await context.mock.module(new URL("./http.ts", import.meta.url), { namedExports: {
     assertSklandAvailable: () => {},
     readSklandAccountStore: async (owner: string) => { assert.equal(owner, "owner-a"); return { accounts: [original], activeAccountId: original.accountId }; },
-    sklandErrorResponse: (error: unknown) => Response.json({ success: false, error: { message: error instanceof Error ? error.message : "Error" } }, { status: error instanceof PublicApiError ? error.status : 500 }),
+    sklandErrorResponse: (error: unknown) => Response.json(
+      { success: false, error: { code: error instanceof PublicApiError ? error.code : undefined, message: error instanceof Error ? error.message : "Error" } },
+      { status: error instanceof PublicApiError ? error.status : 500 },
+    ),
   } });
   await context.mock.module(new URL("./endfield-adapter.ts", import.meta.url), { namedExports: {
     endfieldScanCompletionSignal: () => new AbortController().signal,
     invalidateEndfieldSnapshots: () => {},
     endfieldCredential: async () => ({ session: { ...session, selectedUid: "" }, result: roles }),
     endfieldRoles: async (value: SklandSessionPayload) => ({ session: { ...value, token: "refreshed-token" }, result: roles }),
-    endfieldSync: async (value: SklandSessionPayload, selected: unknown) => { calls.push(["sync", selected]); return { session: value, result: returnedSnapshot }; },
+    endfieldSync: async (value: SklandSessionPayload, selected: unknown, identity: unknown) => { calls.push(["sync", selected, identity]); return { session: value, result: returnedSnapshot }; },
     startEndfieldScan: async (...args: unknown[]) => { calls.push(["qr", ...args]); return { scanId: "scan-a", scanUrl: "https://example.invalid/scan", expiresInSeconds: 600 }; },
     pollEndfieldScan: async (...args: unknown[]) => { calls.push(["poll", ...args]); return { status: "authenticated", session, result: roles }; },
     consumeEndfieldScan: (...args: unknown[]) => { calls.push(["consume", ...args]); },
@@ -87,6 +96,35 @@ test("Endfield API authenticates, enforces consent/ownership, encrypts cookies a
   const sync = await handleEndfieldSkland(request({ accountId: directId, roleId: "endfield-role", serverId: "endfield-server" }), "sync");
   assert.equal(sync.status, 200);
   assert.deepEqual((await sync.json()).data.snapshot, returnedSnapshot);
+  assert.deepEqual(calls.at(-1), ["sync", { roleId: "endfield-role", serverId: "endfield-server" }, { userId: "owner-a", accountId: directId, force: false }]);
+
+  // Strict validation of body.force: non-boolean values must be rejected with 400 AIC-REQ-1001.
+  const syncCallsBeforeInvalid = calls.filter(item => item[0] === "sync").length;
+  for (const invalidForce of ["true", 1, 0, null, {}]) {
+    const invalid = await handleEndfieldSkland(request({ accountId: directId, roleId: "endfield-role", serverId: "endfield-server", force: invalidForce }), "sync");
+    assert.equal(invalid.status, 400, `force=${JSON.stringify(invalidForce)} must return 400`);
+    assert.equal((await invalid.json()).error.code, "AIC-REQ-1001");
+  }
+  assert.equal(calls.filter(item => item[0] === "sync").length, syncCallsBeforeInvalid, "invalid force values must not invoke endfieldSync");
+
+  // Force sync has an independent 6/min per-owner rate limit without blocking normal syncs.
+  process.env.BETA_RATE_LIMIT_ENABLED = "1";
+  __resetRequestGuardsForTests();
+  for (let index = 0; index < 6; index++) {
+    const forced = await handleEndfieldSkland(request({ accountId: directId, roleId: "endfield-role", serverId: "endfield-server", force: true }), "sync");
+    assert.equal(forced.status, 200, `force sync #${index + 1} must succeed`);
+    assert.deepEqual(calls.at(-1), ["sync", { roleId: "endfield-role", serverId: "endfield-server" }, { userId: "owner-a", accountId: directId, force: true }]);
+  }
+  const syncCallsBeforeLimit = calls.filter(item => item[0] === "sync").length;
+  const limited = await handleEndfieldSkland(request({ accountId: directId, roleId: "endfield-role", serverId: "endfield-server", force: true }), "sync");
+  assert.equal(limited.status, 429);
+  assert.equal((await limited.json()).error.code, "AIC-RATE-6001");
+  assert.equal(calls.filter(item => item[0] === "sync").length, syncCallsBeforeLimit, "rate-limited force sync must not invoke endfieldSync");
+  const normalWhileForceLimited = await handleEndfieldSkland(request({ accountId: directId, roleId: "endfield-role", serverId: "endfield-server", force: false }), "sync");
+  assert.equal(normalWhileForceLimited.status, 200, "non-forced sync remains available while force bucket is exhausted");
+  assert.deepEqual(calls.at(-1), ["sync", { roleId: "endfield-role", serverId: "endfield-server" }, { userId: "owner-a", accountId: directId, force: false }]);
+  process.env.BETA_RATE_LIMIT_ENABLED = "0";
+  __resetRequestGuardsForTests();
 
   assert.equal((await handleEndfieldSkland(request({ consent: accepted }), "qr")).status, 200);
   const qr = await handleEndfieldSkland(request({ scanId: "scan-a" }), "qr-status");

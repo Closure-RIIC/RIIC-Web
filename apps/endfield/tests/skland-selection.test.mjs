@@ -1,0 +1,105 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { resolveInstalledRole, resolveRestoredAccount, sklandRoleKey } from "../src/skland-selection.ts";
+
+const accounts = [
+  { id: "acct-a", label: "Account A", source: "endfield" },
+  { id: "acct-b", label: "Account B", source: "endfield" },
+];
+const roles = [
+  { roleId: "r1", serverId: "s1", isDefault: true },
+  { roleId: "r2", serverId: "s1", isDefault: false },
+];
+
+test("same-account refresh preserves current snapshot and active selection over stale sessionStorage", () => {
+  // User switched to acct-b / s1:r2, whose previous sync failed (sessionStorage still has acct-a / s1:r1).
+  const restored = resolveRestoredAccount({
+    previousOwner: "owner-1",
+    previousAccountId: "acct-b",
+    previousSelected: "s1:r2",
+    ownerKey: "owner-1",
+    accounts,
+    saved: { ownerKey: "owner-1", accountId: "acct-a", role: "s1:r1" },
+  });
+  assert.equal(restored.next?.id, "acct-b");
+  assert.equal(restored.sameOwner, true);
+  assert.equal(restored.sameAccount, true);
+  assert.equal(restored.clearExisting, false);
+  assert.equal(restored.resetReport, false);
+  assert.equal(restored.preferredRole, "s1:r2");
+
+  const installed = resolveInstalledRole({
+    roles,
+    preferredRole: restored.preferredRole,
+    activeSelected: "s1:r2",
+    preserveCurrent: restored.sameAccount,
+  });
+  assert.equal(installed.selected, sklandRoleKey(roles[1]));
+  assert.equal(installed.clearExisting, false);
+});
+
+test("switching owner, removing active account, or losing active role clears stale snapshot", () => {
+  const ownerChanged = resolveRestoredAccount({
+    previousOwner: "owner-1",
+    previousAccountId: "acct-a",
+    previousSelected: "s1:r1",
+    ownerKey: "owner-2",
+    accounts,
+    saved: { ownerKey: "owner-2", accountId: "acct-b", role: "s1:r2" },
+  });
+  assert.equal(ownerChanged.next?.id, "acct-b");
+  assert.equal(ownerChanged.sameOwner, false);
+  assert.equal(ownerChanged.sameAccount, false);
+  assert.equal(ownerChanged.clearExisting, true);
+  assert.equal(ownerChanged.resetReport, true);
+  assert.equal(ownerChanged.preferredRole, "s1:r2");
+
+  const accountRemoved = resolveRestoredAccount({
+    previousOwner: "owner-1",
+    previousAccountId: "acct-gone",
+    previousSelected: "s1:r1",
+    ownerKey: "owner-1",
+    accounts,
+    saved: { ownerKey: "owner-1", accountId: "acct-a", role: "s1:r1" },
+  });
+  assert.equal(accountRemoved.next?.id, "acct-a");
+  assert.equal(accountRemoved.sameAccount, false);
+  assert.equal(accountRemoved.clearExisting, true);
+  assert.equal(accountRemoved.resetReport, true);
+
+  const roleVanished = resolveInstalledRole({
+    roles: [roles[0]],
+    preferredRole: "s1:r2",
+    activeSelected: "s1:r2",
+    preserveCurrent: true,
+  });
+  assert.equal(roleVanished.selected, "s1:r1");
+  assert.equal(roleVanished.clearExisting, true);
+
+  const emptyRoles = resolveInstalledRole({
+    roles: [],
+    preferredRole: "s1:r1",
+    activeSelected: "s1:r1",
+    preserveCurrent: true,
+  });
+  assert.equal(emptyRoles.role, null);
+  assert.equal(emptyRoles.selected, "");
+  assert.equal(emptyRoles.clearExisting, true);
+});
+
+test("initial load uses saved selection without resetting persisted workspace sync report", () => {
+  const initial = resolveRestoredAccount({
+    previousOwner: "",
+    previousAccountId: "",
+    previousSelected: "",
+    ownerKey: "owner-1",
+    accounts,
+    saved: { ownerKey: "owner-1", accountId: "acct-b", role: "s1:r2" },
+  });
+  assert.equal(initial.next?.id, "acct-b");
+  assert.equal(initial.sameOwner, false);
+  assert.equal(initial.sameAccount, false);
+  assert.equal(initial.clearExisting, true);
+  assert.equal(initial.resetReport, false);
+  assert.equal(initial.preferredRole, "s1:r2");
+});

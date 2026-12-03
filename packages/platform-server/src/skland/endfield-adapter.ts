@@ -6,7 +6,12 @@ import { readEndfieldCalculatorData, type EndfieldInventoryClient } from "./endf
 import { createSnapshotCache, SnapshotCapacityError } from "../snapshot-cache";
 import { createHash } from "node:crypto";
 
-const snapshots = createSnapshotCache<{ session: SklandSessionPayload; result: Awaited<ReturnType<typeof readEndfieldSnapshot>> }>();
+const COMPLETE_SNAPSHOT_TTL_MS = 30_000;
+const INCOMPLETE_SNAPSHOT_TTL_MS = 4_000;
+const snapshots = createSnapshotCache<{ session: SklandSessionPayload; result: Awaited<ReturnType<typeof readEndfieldSnapshot>> }>({
+  ttlMs: COMPLETE_SNAPSHOT_TTL_MS,
+  resolveTtlMs: value => value.result.rosterComplete ? COMPLETE_SNAPSHOT_TTL_MS : INCOMPLETE_SNAPSHOT_TTL_MS,
+});
 export const invalidateEndfieldSnapshots = snapshots.invalidateOwner;
 
 const scanOwner = (owner: string) => `endfield:${owner}`;

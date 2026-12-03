@@ -1,5 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import path from "node:path";
+import { createTranslator } from "use-intl/core";
 import { buildSklandSyncReport } from "../src/skland-sync-report.ts";
 import { syncSklandWorkspace } from "../src/skland-workspace.ts";
 import { DEFAULT_OPTIONS } from "@riic/endfield-solver/model.mjs";
@@ -60,4 +63,25 @@ test("partial same-account sync reports only applied updates and retains absent 
   assert.deepEqual(report.updated.map(entry => entry.name), ["佩丽卡"]);
   assert.deepEqual(report.removed, []);
   assert.deepEqual(report.facilities, []);
+});
+
+test("incomplete-roster notice guides users to make data public and use manual Sync data in all locales", async () => {
+  const messagesRoot = path.resolve(import.meta.dirname, "../messages");
+  const expected = {
+    "zh-CN": [/公开.*角色数据/, /同步数据/],
+    "zh-TW": [/公開.*角色資料/, /同步資料/],
+    en: [/public/i, /Sync data/],
+  };
+  let baseKeys = null;
+  for (const [locale, patterns] of Object.entries(expected)) {
+    const syncDetails = JSON.parse(await fs.readFile(path.join(messagesRoot, locale, "SklandSyncDetails.json"), "utf8"));
+    const skland = JSON.parse(await fs.readFile(path.join(messagesRoot, locale, "Skland.json"), "utf8"));
+    const keys = Object.keys(syncDetails).sort();
+    if (baseKeys === null) baseKeys = keys;
+    else assert.deepEqual(keys, baseKeys, `${locale} SklandSyncDetails keys must match zh-CN`);
+    const t = createTranslator({ locale, messages: { SklandSyncDetails: syncDetails }, onError: error => { throw error; } });
+    const notice = t("SklandSyncDetails.theNewAccountReturnedAnIncompleteRosterExistingOperators");
+    for (const pattern of patterns) assert.match(notice, pattern, `${locale} notice must match ${pattern}`);
+    assert.ok(notice.includes(skland.syncData), `${locale} notice must reference exact Skland.syncData label (${skland.syncData})`);
+  }
 });

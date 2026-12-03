@@ -120,7 +120,10 @@ async function handle(request: Request, action: string) {
     }
     if (typeof body?.roleId !== "string" || typeof body.serverId !== "string"
       || !body.roleId || !body.serverId || body.roleId.length > 128 || body.serverId.length > 128) throw new PublicApiError("AIC-REQ-1001");
-    const loaded = await endfieldSync(account.session, { roleId: body.roleId, serverId: body.serverId }, { userId: owner, accountId, force: body.force === true });
+    if (body.force !== undefined && typeof body.force !== "boolean") throw new PublicApiError("AIC-REQ-1001");
+    const force = body.force === true;
+    if (force) enforceRateLimit("endfield-skland-force", owner, 6, 60_000);
+    const loaded = await endfieldSync(account.session, { roleId: body.roleId, serverId: body.serverId }, { userId: owner, accountId, force });
     const response = successResponse({ snapshot: loaded.result }, requestId);
     // Update only the credential; the Arknights active account/character is untouched.
     writeAccount(response, request, { ...account, session: loaded.session }, owner, !!direct);
