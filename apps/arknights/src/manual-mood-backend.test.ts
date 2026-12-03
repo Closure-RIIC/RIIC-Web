@@ -52,6 +52,7 @@ import {
 } from "./manual-schedule.ts";
 import { MOOD_STORAGE_KEY } from "./manual-schedule-config.ts";
 import { POSTER_HANDOFF_KEY, POSTER_STORAGE_KEY } from "./schedule-poster-storage.ts";
+import { SESSION_KEY_V5 } from "@riic/arknights-domain/persistence";
 import { createPosterDocument } from "./schedule-poster-document.ts";
 import { detailAt, pointAt, simulate } from "./mood-simulation/engine.ts";
 import { moodSummary, pointAt as presentationPointAt, shiftMoodSummaries } from "./mood-simulation/presentation.ts";
@@ -1060,6 +1061,9 @@ test("ManualScheduleRoute & ManualSchedulePage isolate poster copies from person
               if (args.path === "@/download") {
                 return { contents: `export const downloadJson = () => {};` };
               }
+              if (args.path === "@/navigation") {
+                return { contents: `export const useSearchParams = () => new URLSearchParams(globalThis.window?.location?.search ?? "");` };
+              }
               return {
                 contents: `
                   import { createElement } from "react";
@@ -1466,6 +1470,93 @@ test("ManualScheduleRoute & ManualSchedulePage isolate poster copies from person
       (globalThis.window as { location: { search: string } }).location.search = prevSearch;
     }
 
+    // High #3: Switching ?code=A -> ?code=B on the SAME mounted ManualScheduleRoute aborts A, blocks late A writes, and loads B.
+    {
+      const prevSearch2 = (globalThis.window as { location: { search: string } }).location.search;
+      const workingBoxCalls2: Array<unknown> = [];
+      const workingLayoutCalls2: Array<unknown> = [];
+      const requests = new Map<string, { signal: AbortSignal | undefined; resolve: (res: Response) => void }>();
+      (globalThis.window as { location: { search: string } }).location.search = "?code=aaaa1111bbbb";
+      globalThis.fetch = ((url: unknown, init?: RequestInit) => {
+        const key = String(url);
+        return new Promise<Response>((resolve) => {
+          requests.set(key, { signal: init?.signal ?? undefined, resolve });
+        });
+      }) as typeof fetch;
+      try {
+        let sameRouteRenderer!: ReturnType<typeof create>;
+        const renderTree = () => React.createElement(
+          IntlProvider,
+          {
+            locale: "zh-CN",
+            messages,
+            timeZone: "Asia/Shanghai",
+            children: React.createElement(
+              WorkbenchContext.Provider,
+              {
+                value: makeWorkbenchValue({
+                  onPosterWorkingBoxChange: (next: unknown) => { workingBoxCalls2.push(next); },
+                  onPosterWorkingLayoutChange: (next: unknown) => { workingLayoutCalls2.push(next); },
+                }) as never,
+              },
+              React.createElement(ManualScheduleRoute),
+            ),
+          },
+        );
+        await act(async () => {
+          sameRouteRenderer = create(renderTree());
+          await new Promise((r) => setTimeout(r, 20));
+        });
+        const reqA = requests.get("/api/schedule-posters?code=aaaa1111bbbb");
+        assert.ok(reqA?.signal);
+        assert.equal(reqA.signal.aborted, false);
+
+        // Switch URL to ?code=cccc2222dddd without unmounting!
+        await act(async () => {
+          (globalThis.window as { location: { search: string } }).location.search = "?code=cccc2222dddd";
+          sameRouteRenderer.update(renderTree());
+          await new Promise((r) => setTimeout(r, 20));
+        });
+        assert.equal(reqA.signal.aborted, true);
+        const reqB = requests.get("/api/schedule-posters?code=cccc2222dddd");
+        assert.ok(reqB?.signal);
+        assert.equal(reqB.signal.aborted, false);
+
+        const boxCallsBeforeLateA = workingBoxCalls2.length;
+        const layoutCallsBeforeLateA = workingLayoutCalls2.length;
+        // Late response from A ignoring AbortSignal must NOT write to page or working copy!
+        await act(async () => {
+          reqA.resolve({
+            ok: true,
+            json: async () => ({ document: posterDocB }),
+          } as Response);
+          await new Promise((r) => setTimeout(r, 20));
+        });
+        assert.equal(workingBoxCalls2.length, boxCallsBeforeLateA);
+        assert.equal(workingLayoutCalls2.length, layoutCallsBeforeLateA);
+
+        // Resolve B -> loads Copy C cleanly.
+        await act(async () => {
+          reqB.resolve({
+            ok: true,
+            json: async () => ({ document: posterDocC }),
+          } as Response);
+          await new Promise((r) => setTimeout(r, 20));
+        });
+        const loadedPage = sameRouteRenderer.root.findByType(ManualSchedulePage);
+        assert.equal(loadedPage.props.initialPosterDocument?.meta?.title, "Copy C");
+        assert.ok(Array.isArray(workingBoxCalls2.at(-1)));
+        assert.ok(workingLayoutCalls2.at(-1));
+
+        await act(async () => {
+          sameRouteRenderer.unmount();
+        });
+      } finally {
+        globalThis.fetch = originalFetch;
+        (globalThis.window as { location: { search: string } }).location.search = prevSearch2;
+      }
+    }
+
     // High #3: Changing only an operator's elite/level in poster operbox rejects in-flight evaluation from writing posterResult.
     ssStore.set(`${POSTER_HANDOFF_KEY}.manual`, JSON.stringify(posterDocB));
     pendingResolvers.length = 0;
@@ -1501,7 +1592,16 @@ test("ManualScheduleRoute & ManualSchedulePage isolate poster copies from person
     });
     assert.equal(evalCallCount, 1);
 
-    // Update only operator elite/level (same poster, same draft names/rooms/shifts).
+    // Medium: Updating operbox and resolving the stale evaluation inside the SAME act() (before useEffect flushes)
+    // must still reject writing to posterResult.
+    await act(async () => {
+      const calcBtn = eliteRouteRenderer.root.findAllByType("button").find((btn) => btn.children.some((c) => String(c).includes("根据排班计算")));
+      assert.ok(calcBtn);
+      calcBtn.props.onClick();
+      await Promise.resolve();
+    });
+    assert.equal(evalCallCount, 1);
+
     await act(async () => {
       eliteRouteRenderer.update(
         React.createElement(
@@ -1518,11 +1618,47 @@ test("ManualScheduleRoute & ManualSchedulePage isolate poster copies from person
           },
         ),
       );
+      pendingResolvers[0]!(lateResultB);
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    const summaryAfterSameActStale = eliteRouteRenderer.root.find((node) => node.props["data-manual-summary-mode"] !== undefined);
+    assert.equal(summaryAfterSameActStale.props["data-manual-summary-mode"], "none");
+
+    // Verify fresh evaluation still works and commits after same-batch rejection, and a second stale test across acts also rejects.
+    const posterOperboxUpgraded: OperBoxEntry[] = operbox.map((entry) => (
+      entry.name === "巫恋" ? { ...entry, elite: 2, level: 80 } : { ...entry }
+    ));
+    await act(async () => {
+      const calcBtn = eliteRouteRenderer.root.findAllByType("button").find((btn) => btn.children.some((c) => String(c).includes("根据排班计算")));
+      assert.ok(calcBtn);
+      assert.equal(calcBtn.props.disabled, false);
+      calcBtn.props.onClick();
+      await Promise.resolve();
+    });
+    assert.equal(evalCallCount, 2);
+
+    // Update only operator elite/level across separate acts as well.
+    await act(async () => {
+      eliteRouteRenderer.update(
+        React.createElement(
+          IntlProvider,
+          {
+            locale: "zh-CN",
+            messages,
+            timeZone: "Asia/Shanghai",
+            children: React.createElement(
+              WorkbenchContext.Provider,
+              { value: makeWorkbenchValue({ operbox: posterOperboxUpgraded }) as never },
+              React.createElement(ManualScheduleRoute),
+            ),
+          },
+        ),
+      );
       await Promise.resolve();
     });
     // Resolve stale in-flight evaluation; route must reject writing to posterResult!
     await act(async () => {
-      pendingResolvers[0]!(lateResultB);
+      pendingResolvers[1]!(lateResultB);
       await new Promise((r) => setTimeout(r, 20));
     });
     const summaryAfterStale = eliteRouteRenderer.root.find((node) => node.props["data-manual-summary-mode"] !== undefined);
@@ -1536,16 +1672,16 @@ test("ManualScheduleRoute & ManualSchedulePage isolate poster copies from person
       calcBtn.props.onClick();
       await Promise.resolve();
     });
-    assert.equal(evalCallCount, 2);
+    assert.equal(evalCallCount, 3);
     const freshResult = await assembleNativeManualPlanResult({
       draft: posterDraftB,
       layout: posterLayoutB,
-      operbox: posterOperboxDowngraded,
-      evaluationKey: buildManualEvaluationKey({ layout: posterLayoutB, draft: posterDraftB, operbox: posterOperboxDowngraded, mode: "native" }),
+      operbox: posterOperboxUpgraded,
+      evaluationKey: buildManualEvaluationKey({ layout: posterLayoutB, draft: posterDraftB, operbox: posterOperboxUpgraded, mode: "native" }),
       evaluator: async () => makeBackendResponse("schedule"),
     });
     await act(async () => {
-      pendingResolvers[1]!(freshResult);
+      pendingResolvers[2]!(freshResult);
       await Promise.resolve();
     });
     const summaryAfterFresh = eliteRouteRenderer.root.find((node) => node.props["data-manual-summary-mode"] !== undefined);
@@ -1553,6 +1689,117 @@ test("ManualScheduleRoute & ManualSchedulePage isolate poster copies from person
     await act(async () => {
       eliteRouteRenderer.unmount();
     });
+
+    // High #2b: manualProductChangeRequest strict target & posterEpoch ownership check.
+    {
+      const scopeCapture: {
+        consumedTokens: number[];
+        personalDraft: ReturnType<typeof createManualScheduleDraft> | null;
+        posterDraft: ReturnType<typeof createManualScheduleDraft> | null;
+      } = {
+        consumedTokens: [],
+        personalDraft: null,
+        posterDraft: null,
+      };
+      let scopeRenderer!: ReturnType<typeof create>;
+      await act(async () => {
+        scopeRenderer = create(
+          React.createElement(
+            IntlProvider,
+            {
+              locale: "zh-CN",
+              messages,
+              timeZone: "Asia/Shanghai",
+              children: React.createElement(ManualSchedulePage as React.ComponentType<Record<string, unknown>>, {
+                ...(makeWorkbenchValue({
+                  manualProductChangeRequest: {
+                    shiftIndex: 0,
+                    roomId: "manu_1",
+                    product: { factory: { recipe: "battle_record" } },
+                    token: 99,
+                    target: "poster",
+                    posterEpoch: 1,
+                  },
+                  onManualProductChangeRequestConsumed: (token: number) => { scopeCapture.consumedTokens.push(token); },
+                  onDraftChange: (d: ReturnType<typeof createManualScheduleDraft>) => { scopeCapture.personalDraft = d; },
+                }).manual as Record<string, unknown>),
+              }),
+            },
+          ),
+        );
+        await new Promise((r) => setTimeout(r, 20));
+      });
+      assert.deepEqual(scopeCapture.consumedTokens, []);
+      assert.deepEqual(scopeCapture.personalDraft?.shifts[0]?.rooms.manu_1?.product, { factory: { recipe: "gold" } });
+
+      // Poster page rejects target="personal" and mismatched posterEpoch.
+      await act(async () => {
+        scopeRenderer.update(
+          React.createElement(
+            IntlProvider,
+            {
+              locale: "zh-CN",
+              messages,
+              timeZone: "Asia/Shanghai",
+              children: React.createElement(ManualSchedulePage as React.ComponentType<Record<string, unknown>>, {
+                ...(makeWorkbenchValue({
+                  initialPosterDocument: posterDocB,
+                  posterWorkingEpoch: 2,
+                  manualProductChangeRequest: {
+                    shiftIndex: 0,
+                    roomId: "manu_1",
+                    product: { factory: { recipe: "battle_record" } },
+                    token: 100,
+                    target: "personal",
+                  },
+                  onManualProductChangeRequestConsumed: (token: number) => { scopeCapture.consumedTokens.push(token); },
+                  onDraftChange: (d: ReturnType<typeof createManualScheduleDraft>) => { scopeCapture.posterDraft = d; },
+                }).manual as Record<string, unknown>),
+              }),
+            },
+          ),
+        );
+        await new Promise((r) => setTimeout(r, 20));
+      });
+      assert.deepEqual(scopeCapture.consumedTokens, []);
+      assert.deepEqual(scopeCapture.posterDraft?.shifts[0]?.rooms.manu_1?.product, { factory: { recipe: "gold" } });
+
+      await act(async () => {
+        scopeRenderer.update(
+          React.createElement(
+            IntlProvider,
+            {
+              locale: "zh-CN",
+              messages,
+              timeZone: "Asia/Shanghai",
+              children: React.createElement(ManualSchedulePage as React.ComponentType<Record<string, unknown>>, {
+                ...(makeWorkbenchValue({
+                  initialPosterDocument: posterDocB,
+                  posterWorkingEpoch: 2,
+                  manualProductChangeRequest: {
+                    shiftIndex: 0,
+                    roomId: "manu_1",
+                    product: { factory: { recipe: "battle_record" } },
+                    token: 101,
+                    target: "poster",
+                    posterEpoch: 1,
+                  },
+                  onManualProductChangeRequestConsumed: (token: number) => { scopeCapture.consumedTokens.push(token); },
+                  onDraftChange: (d: ReturnType<typeof createManualScheduleDraft>) => { scopeCapture.posterDraft = d; },
+                }).manual as Record<string, unknown>),
+              }),
+            },
+          ),
+        );
+        await new Promise((r) => setTimeout(r, 20));
+      });
+      assert.deepEqual(scopeCapture.consumedTokens, []);
+      assert.deepEqual(scopeCapture.posterDraft?.shifts[0]?.rooms.manu_1?.product, { factory: { recipe: "gold" } });
+
+      await act(async () => {
+        scopeRenderer.unmount();
+      });
+    }
   } finally {
     globalThis.window = originalWindow;
     globalThis.localStorage = originalLocalStorage;
@@ -1578,6 +1825,8 @@ test("WorkbenchApp + SetupDialog isolate manual-poster working copy from persona
           export { ManualScheduleRoute } from ${JSON.stringify(path.join(root, "src/components/workbench/ManualScheduleRoute.tsx"))};
           export { SetupDialog } from ${JSON.stringify(path.join(root, "src/setup-dialog.tsx"))};
           export { ManualSchedulePage } from ${JSON.stringify(path.join(root, "src/components/pages/ManualSchedulePage.tsx"))};
+          export { useWorkbench } from ${JSON.stringify(path.join(root, "src/workbench-context.tsx"))};
+          export { useRenderedPathname, useRouter } from "@/navigation";
         `,
         resolveDir: root,
         loader: "ts",
@@ -1665,7 +1914,7 @@ test("WorkbenchApp + SetupDialog isolate manual-poster working copy from persona
               if (args.path === "./components") return { path: "@/components", namespace: "stub" };
               return undefined;
             });
-            builder.onResolve({ filter: /^(\.\/api|\.\/download|\.\/i18n\/messages|@tanstack\/react-router|account-cloud-workspace-bridge|lucide-react|recharts|motion\/react)$/ }, (args) => ({
+            builder.onResolve({ filter: /^(\.\/api(?:\.ts)?|\.\/download|\.\/i18n\/messages|@tanstack\/react-router|account-cloud-workspace-bridge|lucide-react|recharts|motion\/react)$/ }, (args) => ({
               path: args.path,
               namespace: "stub",
             }));
@@ -1686,7 +1935,38 @@ test("WorkbenchApp + SetupDialog isolate manual-poster working copy from persona
                 return { contents: `export const BUILDING_SKILL_CATALOG = {}; export const OPERATOR_CATALOG = []; export const operatorPortraitFor = () => null; export const operatorPresentationFor = () => ({ portrait: null, operator: null });` };
               }
               if (args.path === "@/navigation") {
-                return { contents: `export const useRenderedPathname = () => "/manual"; export const useRouter = () => ({ push() {}, replace() {} }); export const useSearchParams = () => new URLSearchParams();` };
+                return {
+                  contents: `
+                    import { useEffect, useState } from "react";
+                    const state = (globalThis.__TEST_NAV__ ??= {
+                      pathname: "/manual",
+                      search: "",
+                      listeners: new Set(),
+                      push(href) {
+                        const url = new URL(href, "http://localhost");
+                        state.pathname = url.pathname;
+                        state.search = url.search;
+                        if (globalThis.window?.location) {
+                          globalThis.window.location.pathname = url.pathname;
+                          globalThis.window.location.search = url.search;
+                          globalThis.window.location.href = url.href;
+                        }
+                        for (const fn of state.listeners) fn();
+                      },
+                    });
+                    function useNavTick() {
+                      const [, setTick] = useState(0);
+                      useEffect(() => {
+                        const fn = () => setTick((t) => t + 1);
+                        state.listeners.add(fn);
+                        return () => state.listeners.delete(fn);
+                      }, []);
+                    }
+                    export const useRenderedPathname = () => { useNavTick(); return state.pathname; };
+                    export const useRouter = () => ({ push: state.push, replace: state.push });
+                    export const useSearchParams = () => { useNavTick(); return new URLSearchParams(state.search); };
+                  `,
+                };
               }
               if (args.path === "@tanstack/react-router") {
                 return { contents: `import { createElement } from "react"; export const Link = ({ children, ...props }) => createElement("a", props, children ?? null);` };
@@ -1734,7 +2014,7 @@ test("WorkbenchApp + SetupDialog isolate manual-poster working copy from persona
               if (args.path === "./download" || args.path === "@/download") {
                 return { contents: `export const downloadJson = () => {}; export const copyText = () => {};` };
               }
-              if (args.path === "./api" || args.path === "@/api") {
+              if (args.path === "./api" || args.path === "./api.ts" || args.path === "@/api") {
                 return {
                   contents: `
                     export class ApiClientError extends Error { constructor(opts) { super(opts?.message || "err"); this.code = opts?.code || "ERR"; this.retryable = Boolean(opts?.retryable); } }
@@ -1749,7 +2029,10 @@ test("WorkbenchApp + SetupDialog isolate manual-poster working copy from persona
                     export const saveFeedback = async () => { throw new Error("unused"); };
                     export const selectSklandRole = async () => globalThis.__TEST_SKLAND_SESSION__;
                     export const toDisplayError = (e, fallback) => ({ code: "ERR", message: e instanceof Error ? e.message : fallback, retryable: false });
-                    export const evaluateManualSchedule = async () => { throw new Error("unused"); };
+                    export const evaluateManualSchedule = async (...args) => {
+                      if (typeof globalThis.__TEST_EVAL_MANUAL__ === "function") return globalThis.__TEST_EVAL_MANUAL__(...args);
+                      throw new Error("unused");
+                    };
                     export const simulateMood = async () => { throw new Error("unused"); };
                   `,
                 };
@@ -1916,7 +2199,7 @@ test("WorkbenchApp + SetupDialog isolate manual-poster working copy from persona
       ],
     });
 
-    const { WorkbenchApp, ManualScheduleRoute, SetupDialog, ManualSchedulePage } = await import(pathToFileURL(entry).href);
+    const { WorkbenchApp, ManualScheduleRoute, SetupDialog, ManualSchedulePage, useWorkbench, useRenderedPathname } = await import(pathToFileURL(entry).href);
 
     const lsStore = new Map<string, string>();
     const ssStore = new Map<string, string>();
@@ -1934,8 +2217,9 @@ test("WorkbenchApp + SetupDialog isolate manual-poster working copy from persona
       querySelector: () => null,
     };
     const trackedTimers = new Set<ReturnType<typeof setTimeout>>();
+    const originalFetch = globalThis.fetch;
     (globalThis as Record<string, unknown>).window = {
-      location: { search: "", href: "http://localhost/manual" },
+      location: { pathname: "/manual", search: "", href: "http://localhost/manual" },
       localStorage: localStorageMock,
       sessionStorage: sessionStorageMock,
       addEventListener: () => {},
@@ -1968,7 +2252,10 @@ test("WorkbenchApp + SetupDialog isolate manual-poster working copy from persona
     const personalBox: OperBoxEntry[] = [
       { id: "char_personal", name: "但书", own: true, elite: 2, level: 80, potential: 1, rarity: 5 },
     ];
-    lsStore.set("arknights-infra-calculator:v1", JSON.stringify({
+    lsStore.set(SESSION_KEY_V5, JSON.stringify({
+      version: 5,
+      savedAt: new Date().toISOString(),
+      expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
       presetLabel: "243",
       layout: personalLayout,
       operbox: personalBox,
@@ -2025,7 +2312,37 @@ test("WorkbenchApp + SetupDialog isolate manual-poster working copy from persona
     let posterDraft = reconcileManualScheduleDraft(createManualScheduleDraft([12, 12]), posterLayout153, posterBoxInitial);
     posterDraft = assignManualOperator({ draft: posterDraft, layout: posterLayout153, shiftIndex: 0, roomId: "trade_1", slotIndex: 0, operator: "巫恋" }).draft;
     const posterDoc = createPosterDocument(posterLayout153, posterDraft, posterBoxInitial);
-    ssStore.set(`${POSTER_HANDOFF_KEY}.manual`, JSON.stringify(posterDoc));
+    const posterCode = "beef12345678";
+    const navState = (globalThis as unknown as Record<string, { pathname: string; search: string; push: (href: string) => void }>).__TEST_NAV__;
+    navState.pathname = "/manual";
+    navState.search = `?code=${posterCode}`;
+    (globalThis.window as { location: { pathname: string; search: string; href: string } }).location = {
+      pathname: "/manual",
+      search: `?code=${posterCode}`,
+      href: `http://localhost/manual?code=${posterCode}`,
+    };
+    globalThis.fetch = (async (url: unknown) => {
+      if (String(url).includes(`/api/schedule-posters?code=${posterCode}`)) {
+        return {
+          ok: true,
+          json: async () => ({ document: posterDoc }),
+        } as Response;
+      }
+      throw new Error(`Unexpected fetch: ${String(url)}`);
+    }) as typeof fetch;
+
+    let latestWorkbenchCtx: Record<string, unknown> | null = null;
+    function TestRouteHost() {
+      const pathname = useRenderedPathname();
+      latestWorkbenchCtx = useWorkbench();
+      if (pathname === "/skland") {
+        return React.createElement("div", { "data-skland-page-mock": "true" });
+      }
+      if (pathname === "/calculator" || pathname === "/") {
+        return React.createElement("div", { "data-calculator-page-mock": "true" });
+      }
+      return React.createElement(ManualScheduleRoute);
+    }
 
     let appRenderer: ReturnType<typeof create> | undefined;
     try {
@@ -2040,7 +2357,7 @@ test("WorkbenchApp + SetupDialog isolate manual-poster working copy from persona
               children: React.createElement(
                 WorkbenchApp,
                 null,
-                React.createElement(ManualScheduleRoute),
+                React.createElement(TestRouteHost),
               ),
             },
           ),
@@ -2048,7 +2365,7 @@ test("WorkbenchApp + SetupDialog isolate manual-poster working copy from persona
         await new Promise((r) => setTimeout(r, 40));
       });
 
-      const sessionAfterMount = JSON.parse(lsStore.get("arknights-infra-calculator:v1")!);
+      const sessionAfterMount = JSON.parse(lsStore.get(SESSION_KEY_V5)!);
       assert.deepEqual(sessionAfterMount.operbox.map((e: OperBoxEntry) => e.name), ["但书"]);
       assert.equal(sessionAfterMount.layout.template, "243");
 
@@ -2062,6 +2379,13 @@ test("WorkbenchApp + SetupDialog isolate manual-poster working copy from persona
       const setupDialog = appRenderer!.root.findByType(SetupDialog);
       assert.equal(setupDialog.props.open, true);
       assert.equal(setupDialog.props.workingCopy, true);
+      // ASSERTION AUDIT: Poster SetupDialog must NOT render dataManagement / clearLocalData entrance!
+      assert.equal(
+        appRenderer!.root.findAll((node) => node.props?.className === "setup-quiet-details" && String(node.type) === "details").filter((d) =>
+          d.findAllByType("button").some((b) => b.children.some((c) => String(c).includes("清除本地数据"))),
+        ).length,
+        0,
+      );
       // Medium check: SetupDialog must display poster's 2 shifts, NOT personal 3 shifts!
       assert.deepEqual(setupDialog.props.manualShiftDurations, [12, 12]);
       assert.ok(setupDialog.props.manualDraft);
@@ -2070,19 +2394,45 @@ test("WorkbenchApp + SetupDialog isolate manual-poster working copy from persona
       assert.ok(setupDialog.props.onManualShiftDurationsChange);
       assert.ok(setupDialog.props.onFiammettaEnabledChange);
 
+      // ASSERTION AUDIT: Real shift count modification via SetupDialog layout step stepper!
+      await act(async () => {
+        const layoutStepBtn = appRenderer!.root.findAllByType("button").find((b) => b.props["data-wizard-step"] === "layout");
+        assert.ok(layoutStepBtn);
+        layoutStepBtn.props.onClick();
+        await Promise.resolve();
+      });
+      await act(async () => {
+        const addShiftLabel = (messages as { setup_dialog: { addOneShift: string } }).setup_dialog.addOneShift;
+        assert.ok(addShiftLabel);
+        const addShiftBtn = appRenderer!.root.findAllByType("button").find((b) => b.props["aria-label"] === addShiftLabel);
+        assert.ok(addShiftBtn);
+        addShiftBtn.props.onClick();
+        await new Promise((r) => setTimeout(r, 20));
+      });
+      assert.deepEqual(appRenderer!.root.findByType(SetupDialog).props.manualShiftDurations, [12, 12, 12]);
+      assert.equal(appRenderer!.root.findByType(SetupDialog).props.manualDraft.shifts.length, 3);
+      assert.equal(lsStore.get(MANUAL_SCHEDULE_STORAGE_KEY), personalDraftRawBefore);
+      // Switch back to box step for remaining SetupDialog checks.
+      await act(async () => {
+        const boxStepBtn = appRenderer!.root.findAllByType("button").find((b) => b.props["data-wizard-step"] === "box");
+        assert.ok(boxStepBtn);
+        boxStepBtn.props.onClick();
+        await Promise.resolve();
+      });
+
       // 1. MAA File import in poster SetupDialog writes ONLY manualPosterBox, NEVER personal operbox/persistSession!
       const maaFileBoxJson = JSON.stringify([
         { id: "char_sa", name: "银灰", own: true, elite: 2, level: 90, potential: 1, rarity: 6 },
       ]);
       await act(async () => {
-        await setupDialog.props.onMaaFile(new File([maaFileBoxJson], "poster-maa.json", { type: "application/json" }));
+        await appRenderer!.root.findByType(SetupDialog).props.onMaaFile(new File([maaFileBoxJson], "poster-maa.json", { type: "application/json" }));
         await new Promise((r) => setTimeout(r, 20));
       });
       assert.deepEqual(
         appRenderer!.root.findByType(SetupDialog).props.operbox.map((e: OperBoxEntry) => e.name),
         ["银灰"],
       );
-      const sessionAfterMaaFile = JSON.parse(lsStore.get("arknights-infra-calculator:v1")!);
+      const sessionAfterMaaFile = JSON.parse(lsStore.get(SESSION_KEY_V5)!);
       assert.deepEqual(sessionAfterMaaFile.operbox.map((e: OperBoxEntry) => e.name), ["但书"]);
       assert.equal(sessionAfterMaaFile.boxSource, "maa");
       assert.equal(sessionAfterMaaFile.sourceName, "PersonalMaa.json");
@@ -2092,7 +2442,7 @@ test("WorkbenchApp + SetupDialog isolate manual-poster working copy from persona
         { id: "char_gravel", name: "砾", own: true, elite: 2, level: 60, potential: 6, rarity: 4 },
       ]);
       await act(async () => {
-        setupDialog.props.onMaaPasteChange(maaPasteBoxJson);
+        appRenderer!.root.findByType(SetupDialog).props.onMaaPasteChange(maaPasteBoxJson);
         await Promise.resolve();
       });
       await act(async () => {
@@ -2104,7 +2454,7 @@ test("WorkbenchApp + SetupDialog isolate manual-poster working copy from persona
         appRenderer!.root.findByType(SetupDialog).props.operbox.map((e: OperBoxEntry) => e.name),
         ["砾"],
       );
-      const sessionAfterPaste = JSON.parse(lsStore.get("arknights-infra-calculator:v1")!);
+      const sessionAfterPaste = JSON.parse(lsStore.get(SESSION_KEY_V5)!);
       assert.deepEqual(sessionAfterPaste.operbox.map((e: OperBoxEntry) => e.name), ["但书"]);
 
       // 3. Skland snapshot in poster SetupDialog writes ONLY manualPosterBox, NEVER personal operbox or personal layout!
@@ -2116,7 +2466,7 @@ test("WorkbenchApp + SetupDialog isolate manual-poster working copy from persona
         appRenderer!.root.findByType(SetupDialog).props.operbox.map((e: OperBoxEntry) => e.name),
         ["能天使"],
       );
-      const sessionAfterSkland = JSON.parse(lsStore.get("arknights-infra-calculator:v1")!);
+      const sessionAfterSkland = JSON.parse(lsStore.get(SESSION_KEY_V5)!);
       assert.deepEqual(sessionAfterSkland.operbox.map((e: OperBoxEntry) => e.name), ["但书"]);
       assert.equal(sessionAfterSkland.layout.template, "243");
       assert.equal(sessionAfterSkland.layoutSource, "local");
@@ -2133,12 +2483,12 @@ test("WorkbenchApp + SetupDialog isolate manual-poster working copy from persona
         appRenderer!.root.findByType(SetupDialog).props.operbox.map((e: OperBoxEntry) => e.name),
         ["风笛"],
       );
-      const sessionAfterManualBox = JSON.parse(lsStore.get("arknights-infra-calculator:v1")!);
+      const sessionAfterManualBox = JSON.parse(lsStore.get(SESSION_KEY_V5)!);
       assert.deepEqual(sessionAfterManualBox.operbox.map((e: OperBoxEntry) => e.name), ["但书"]);
       assert.equal(sessionAfterManualBox.boxSource, "maa");
       assert.equal(sessionAfterManualBox.sourceName, "PersonalMaa.json");
 
-      // 4. Manual product & fiammetta & shift count changes in poster SetupDialog update poster draft only, NOT personal layout/draft!
+      // 4. Manual product & fiammetta changes in poster SetupDialog update poster draft only, NOT personal layout/draft!
       await act(async () => {
         const currentSetup = appRenderer!.root.findByType(SetupDialog);
         currentSetup.props.onManualProductChange(1, "manu_1", { factory: { recipe: "battle_record" } });
@@ -2148,14 +2498,251 @@ test("WorkbenchApp + SetupDialog isolate manual-poster working copy from persona
       const updatedSetup = appRenderer!.root.findByType(SetupDialog);
       assert.deepEqual(updatedSetup.props.manualDraft.shifts[1].rooms.manu_1.product, { factory: { recipe: "battle_record" } });
       assert.equal(updatedSetup.props.manualDraft.fiammettaEnabled, true);
-      const sessionAfterDraftEdits = JSON.parse(lsStore.get("arknights-infra-calculator:v1")!);
+      const sessionAfterDraftEdits = JSON.parse(lsStore.get(SESSION_KEY_V5)!);
       assert.equal(sessionAfterDraftEdits.layout.template, "243");
       assert.deepEqual(
         sessionAfterDraftEdits.layout.rooms.find((r: { id: string }) => r.id === "manu_1")?.product,
         { factory: { recipe: "gold" } },
       );
       assert.equal(lsStore.get(MANUAL_SCHEDULE_STORAGE_KEY), personalDraftRawBefore);
+
+      // Medium: Same-act() race inside WorkbenchApp: trigger poster evaluation, then in the SAME act call
+      // SetupDialog.props.onManualBox() and resolve the stale evaluation response -> must reject writing posterResult!
+      let resolveAppEval!: (res: ManualEvaluateResponse) => void;
+      (globalThis as Record<string, unknown>).__TEST_EVAL_MANUAL__ = () => new Promise<ManualEvaluateResponse>((resolve) => {
+        resolveAppEval = resolve;
+      });
+      await act(async () => {
+        const calcBtn = appRenderer!.root.findAllByType("button").find((btn) => btn.children.some((c) => String(c).includes("根据排班计算")));
+        assert.ok(calcBtn);
+        calcBtn.props.onClick();
+        await new Promise((r) => setTimeout(r, 20));
+      });
+      assert.ok(resolveAppEval);
+      await act(async () => {
+        appRenderer!.root.findByType(SetupDialog).props.onManualBox([
+          { id: "char_bagpipe", name: "风笛", own: true, elite: 1, level: 50, potential: 1, rarity: 6 },
+        ]);
+        resolveAppEval(makeBackendResponse("schedule"));
+        await new Promise((r) => setTimeout(r, 20));
+      });
+      const summaryAfterAppRace = appRenderer!.root.find((node) => node.props["data-manual-summary-mode"] !== undefined);
+      assert.equal(summaryAfterAppRace.props["data-manual-summary-mode"], "none");
+      delete (globalThis as Record<string, unknown>).__TEST_EVAL_MANUAL__;
+
+      // High #2a: Skland "重新同步 -> 继续设置" from poster SetupDialog must NOT overwrite personal Box/layout
+      // or reopen SetupDialog in personal mode!
+      await act(async () => {
+        const boxStepBtn = appRenderer!.root.findAllByType("button").find((b) => b.props["data-wizard-step"] === "box");
+        boxStepBtn?.props.onClick();
+        await Promise.resolve();
+      });
+      await act(async () => {
+        const changeBtn = appRenderer!.root.findAllByType("button").find((b) => b.props["aria-controls"] === "setup-import-options");
+        if (changeBtn && changeBtn.props["aria-expanded"] !== true) changeBtn.props.onClick();
+        await Promise.resolve();
+      });
+      await act(async () => {
+        const syncAgainBtn = appRenderer!.root.findAllByType("button").find((b) =>
+          b.children.some((c) => String(c).includes("重新同步")),
+        );
+        assert.ok(syncAgainBtn);
+        syncAgainBtn.props.onClick();
+        await new Promise((r) => setTimeout(r, 30));
+      });
+      assert.equal(navState.pathname, "/skland");
+      assert.equal(appRenderer!.root.findByType(SetupDialog).props.open, false);
+
+      // Authenticate / resync Skland with SilverAsh + 252 layout while on /skland from poster.
+      const resyncedSession = {
+        configured: true,
+        authenticated: true,
+        accounts: [{ accountId: "sk1", selectedUid: "1001", credentialExpiresAt: 9999999999 }],
+        activeAccountId: "sk1",
+        bindingCount: 1,
+        scheduleSnapshot: {
+          sourceName: "SklandResync",
+          operbox: [
+            { id: "char_sa", name: "银灰", own: true, elite: 2, level: 90, potential: 1, rarity: 6 },
+          ],
+          roles: [{ nickname: "Doctor", isDefault: true }],
+          warnings: [],
+          infrastructure: {
+            storeTs: 1700000100,
+            layoutLabel: "252",
+            layoutSuggestion: sklandSuggestionLayout,
+          },
+        },
+      };
+      await act(async () => {
+        (latestWorkbenchCtx as { skland: { skland: { onAuthenticated: (s: unknown) => void } } }).skland.skland.onAuthenticated(resyncedSession);
+        await new Promise((r) => setTimeout(r, 30));
+      });
+      const sessionAfterSklandResync = JSON.parse(lsStore.get(SESSION_KEY_V5)!);
+      assert.deepEqual(sessionAfterSklandResync.operbox.map((e: OperBoxEntry) => e.name), ["但书"]);
+      assert.equal(sessionAfterSklandResync.layout.template, "243");
+      assert.equal(sessionAfterSklandResync.layoutSource, "local");
+      assert.equal(sessionAfterSklandResync.boxSource, "maa");
+
+      // Clicking "继续设置" returns to /manual?code=... and reopens SetupDialog in poster workingCopy mode!
+      await act(async () => {
+        (latestWorkbenchCtx as { skland: { skland: { onContinueSetup: () => void } } }).skland.skland.onContinueSetup();
+        await new Promise((r) => setTimeout(r, 50));
+      });
+      assert.equal(navState.pathname, "/manual");
+      assert.equal(navState.search, `?code=${posterCode}`);
+      const setupAfterContinue = appRenderer!.root.findByType(SetupDialog);
+      assert.equal(setupAfterContinue.props.open, true);
+      assert.equal(setupAfterContinue.props.workingCopy, true);
+      // "使用森空岛数据" updates poster box to SilverAsh without touching personal box/layout.
+      await act(async () => {
+        setupAfterContinue.props.onUseSklandSnapshot();
+        await new Promise((r) => setTimeout(r, 20));
+      });
+      assert.deepEqual(
+        appRenderer!.root.findByType(SetupDialog).props.operbox.map((e: OperBoxEntry) => e.name),
+        ["银灰"],
+      );
+      const sessionAfterPosterApply = JSON.parse(lsStore.get(SESSION_KEY_V5)!);
+      assert.deepEqual(sessionAfterPosterApply.operbox.map((e: OperBoxEntry) => e.name), ["但书"]);
+      assert.equal(sessionAfterPosterApply.layout.template, "243");
+
+      // High #1a: Unconfirmed maaReview opened in poster SetupDialog must NOT leak to personal SetupDialog after close!
+      await act(async () => {
+        const changeBtn = appRenderer!.root.findAllByType("button").find((b) => b.props["aria-controls"] === "setup-import-options");
+        if (changeBtn && changeBtn.props["aria-expanded"] !== true) changeBtn.props.onClick();
+        await Promise.resolve();
+      });
+      await act(async () => {
+        appRenderer!.root.findByType(SetupDialog).props.onInputModeChange("maa");
+        await Promise.resolve();
+      });
+      await act(async () => {
+        const pasteToggleBtn = appRenderer!.root.findAllByType("button").find((b) => b.props["aria-controls"] === "setup-maa-paste");
+        assert.ok(pasteToggleBtn);
+        pasteToggleBtn.props.onClick();
+        await Promise.resolve();
+      });
+      const invalidMaaJson = JSON.stringify([
+        { id: "char_002_amiya", name: "阿米娅", own: true, elite: 0, level: 80, potential: 1, rarity: 5 },
+      ]);
+      await act(async () => {
+        appRenderer!.root.findByType(SetupDialog).props.onMaaPasteChange(invalidMaaJson);
+        await Promise.resolve();
+      });
+      await act(async () => {
+        const pasteDiv = appRenderer!.root.find((n) => n.props?.id === "setup-maa-paste");
+        const importBtn = pasteDiv.findAllByType("button").find((b) => b.children.some((c) => String(c).includes("导入")));
+        assert.ok(importBtn);
+        importBtn.props.onClick();
+        await new Promise((r) => setTimeout(r, 30));
+      });
+      assert.ok(appRenderer!.root.findAllByType("fieldset").length > 0);
+      // Close SetupDialog WITHOUT confirming, then leave poster for personal /manual!
+      await act(async () => {
+        appRenderer!.root.findByType(SetupDialog).props.onSkip();
+        await Promise.resolve();
+      });
+      await act(async () => {
+        navState.push("/manual");
+        await new Promise((r) => setTimeout(r, 40));
+      });
+      // Open personal SetupDialog and verify maaReview did NOT leak and clearLocalData IS rendered!
+      await act(async () => {
+        appRenderer!.root.findByType(ManualSchedulePage).props.onOpenSetup();
+        await new Promise((r) => setTimeout(r, 30));
+      });
+      const personalSetup = appRenderer!.root.findByType(SetupDialog);
+      assert.equal(personalSetup.props.open, true);
+      assert.equal(personalSetup.props.workingCopy, false);
+      assert.equal(appRenderer!.root.findAllByType("fieldset").length, 0);
+      assert.ok(
+        appRenderer!.root.findAllByType("button").some((b) => b.children.some((c) => String(c).includes("清除本地数据"))),
+      );
+      const sessionAfterPersonalReopen = JSON.parse(lsStore.get(SESSION_KEY_V5)!);
+      assert.deepEqual(sessionAfterPersonalReopen.operbox.map((e: OperBoxEntry) => e.name), ["但书"]);
+      await act(async () => {
+        appRenderer!.root.findByType(SetupDialog).props.onSkip();
+        await Promise.resolve();
+      });
+
+      // High #1b: Async MAA paste started in poster SetupDialog, then leaving poster before resolution
+      // must NOT resurrect manualPosterBox or overwrite personal operbox!
+      await act(async () => {
+        navState.push(`/manual?code=${posterCode}`);
+        await new Promise((r) => setTimeout(r, 40));
+      });
+      await act(async () => {
+        appRenderer!.root.findByType(ManualSchedulePage).props.onOpenSetup();
+        await Promise.resolve();
+      });
+      await act(async () => {
+        const changeBtn = appRenderer!.root.findAllByType("button").find((b) => b.props["aria-controls"] === "setup-import-options");
+        if (changeBtn && changeBtn.props["aria-expanded"] !== true) changeBtn.props.onClick();
+        appRenderer!.root.findByType(SetupDialog).props.onInputModeChange("maa");
+        await Promise.resolve();
+      });
+      const latePasteJson = JSON.stringify([
+        { id: "char_136_hsguma", name: "星熊", own: true, elite: 2, level: 90, potential: 1, rarity: 6 },
+      ]);
+      await act(async () => {
+        appRenderer!.root.findByType(SetupDialog).props.onMaaPasteChange(latePasteJson);
+        await Promise.resolve();
+      });
+      let pasteResultPromise!: Promise<boolean>;
+      await act(async () => {
+        pasteResultPromise = appRenderer!.root.findByType(SetupDialog).props.onMaaPaste();
+        // Leave poster synchronously before async readOperboxText finishes!
+        navState.push("/manual");
+        await new Promise((r) => setTimeout(r, 50));
+      });
+      assert.equal(await pasteResultPromise, false);
+      assert.deepEqual(
+        appRenderer!.root.findByType(ManualSchedulePage).props.operbox.map((e: OperBoxEntry) => e.name),
+        ["但书"],
+      );
+      const sessionAfterAbortedPaste = JSON.parse(lsStore.get(SESSION_KEY_V5)!);
+      assert.deepEqual(sessionAfterAbortedPaste.operbox.map((e: OperBoxEntry) => e.name), ["但书"]);
+
+      // Also verify an async file import that resolves AFTER clearPosterWorkingCopy() has completely unmounted
+      // the poster working copy does NOT resurrect manualPosterBox or touch personal operbox.
+      await act(async () => {
+        navState.push(`/manual?code=${posterCode}`);
+        await new Promise((r) => setTimeout(r, 40));
+      });
+      await act(async () => {
+        appRenderer!.root.findByType(ManualSchedulePage).props.onOpenSetup();
+        await Promise.resolve();
+      });
+      let resolveSlowFileText!: (value: string) => void;
+      const slowFile = {
+        name: "slow-poster-maa.json",
+        text: () => new Promise<string>((resolve) => { resolveSlowFileText = resolve; }),
+      } as unknown as File;
+      let slowFilePromise!: Promise<void>;
+      await act(async () => {
+        slowFilePromise = appRenderer!.root.findByType(SetupDialog).props.onMaaFile(slowFile);
+        await Promise.resolve();
+      });
+      await act(async () => {
+        navState.push("/manual");
+        await new Promise((r) => setTimeout(r, 40));
+      });
+      assert.equal(appRenderer!.root.findByType(SetupDialog).props.workingCopy, false);
+      await act(async () => {
+        resolveSlowFileText(latePasteJson);
+        await slowFilePromise;
+        await new Promise((r) => setTimeout(r, 20));
+      });
+      assert.equal(appRenderer!.root.findByType(SetupDialog).props.workingCopy, false);
+      assert.deepEqual(
+        appRenderer!.root.findByType(ManualSchedulePage).props.operbox.map((e: OperBoxEntry) => e.name),
+        ["但书"],
+      );
     } finally {
+      delete (globalThis as Record<string, unknown>).__TEST_EVAL_MANUAL__;
+      delete (globalThis as Record<string, unknown>).__TEST_NAV__;
+      globalThis.fetch = originalFetch;
       for (const handle of trackedTimers) globalThis.clearTimeout(handle);
       trackedTimers.clear();
       if (appRenderer) {

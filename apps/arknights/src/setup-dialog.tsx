@@ -89,7 +89,7 @@ type SetupDialogProps = {
   onOpenSkland?: () => void;
   onUseSklandSnapshot?: () => void;
   onMaaFile: (file: File, signal?: AbortSignal) => Promise<void>;
-  onMaaPaste: () => Promise<boolean>;
+  onMaaPaste: (signal?: AbortSignal) => Promise<boolean>;
   onManualBox: (entries: OperBoxEntry[]) => void;
   workingCopy?: boolean;
   onRequireWebsiteAccount: () => void;
@@ -210,6 +210,10 @@ export function SetupDialog({
   const [reviewError, setReviewError] = useState<string | null>(null);
   const [manualProductShift, setManualProductShift] = useState(0);
   const maaReviewRef = useRef<HTMLElement>(null);
+  const maaSessionEpochRef = useRef(0);
+  const maaAbortControllerRef = useRef<AbortController | null>(null);
+  const openingSklandRef = useRef(false);
+  const prevDialogContextRef = useRef({ open, workingCopy, mode });
   const importedOwnedCount = operbox?.filter((entry) => entry.own).length ?? 0;
   useEffect(() => {
     setManualProductShift((current) => Math.min(current, Math.max(0, (manualDraft?.shifts.length ?? manualShiftDurations.length) - 1)));
@@ -225,23 +229,54 @@ export function SetupDialog({
       }),
     };
   }, [layout, manualDraft, manualProductShift, mode]);
-  async function stageMaaReview(text: string, name: string, signal?: AbortSignal) {
+  function startMaaOperation(externalSignal?: AbortSignal): { epoch: number; controller: AbortController; cleanup: () => void } {
+    const epoch = maaSessionEpochRef.current;
+    maaAbortControllerRef.current?.abort();
+    const controller = new AbortController();
+    maaAbortControllerRef.current = controller;
+    const onExternalAbort = () => controller.abort();
+    if (externalSignal) {
+      if (externalSignal.aborted) controller.abort();
+      else externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+    }
+    return {
+      epoch,
+      controller,
+      cleanup: () => {
+        externalSignal?.removeEventListener("abort", onExternalAbort);
+        if (maaAbortControllerRef.current === controller) {
+          maaAbortControllerRef.current = null;
+        }
+      },
+    };
+  }
+  async function stageMaaReview(
+    text: string,
+    name: string,
+    signal?: AbortSignal,
+    epoch = maaSessionEpochRef.current,
+  ): Promise<"staged" | "clean" | "aborted"> {
     try {
       const { inspectMaaProgress, normalizeMaaRarities } = await import("@riic/arknights-domain/maa-review");
+      if (signal?.aborted || maaSessionEpochRef.current !== epoch) return "aborted";
       const rows = normalizeMaaRarities(JSON.parse(text));
-      if (!Array.isArray(rows)) return false;
+      if (!Array.isArray(rows)) return "clean";
       const issues = inspectMaaProgress(rows);
-      signal?.throwIfAborted();
+      if (signal?.aborted || maaSessionEpochRef.current !== epoch) return "aborted";
       setMaaReview(null);
       setMaaChoices({});
       setReviewError(null);
-      if (!issues.length) return false;
+      if (!issues.length) return "clean";
       setMaaReview({ rows, issues, name });
-      return true;
-    } catch { return false; }
+      return "staged";
+    } catch {
+      if (signal?.aborted || maaSessionEpochRef.current !== epoch) return "aborted";
+      return "clean";
+    }
   }
   async function confirmMaaReview() {
     if (!maaReview || maaReview.issues.some(issue => maaChoices[issue.index] === undefined)) return;
+    const { epoch, controller, cleanup } = startMaaOperation();
     setReviewBusy(true);
     try {
       const rows = maaReview.rows.map((row, index) => {
@@ -250,13 +285,22 @@ export function SetupDialog({
         const { own, elite, level } = issue.choices[maaChoices[index]];
         return { ...row, rarity: issue.rarity, own, elite, level };
       });
-      await onMaaFile(new File([JSON.stringify(rows)], maaReview.name, { type: "application/json" }));
+      await onMaaFile(new File([JSON.stringify(rows)], maaReview.name, { type: "application/json" }), controller.signal);
+      if (controller.signal.aborted || maaSessionEpochRef.current !== epoch) return;
       setMaaReview(null);
       setNeedsFacilityReview(true);
       setShowImportOptions(false);
       goToBasics();
-    } catch (error) { setReviewError(error instanceof Error ? error.message : String(error)); }
-    finally { setReviewBusy(false); }
+    } catch (error) {
+      if (!controller.signal.aborted && maaSessionEpochRef.current === epoch) {
+        setReviewError(error instanceof Error ? error.message : String(error));
+      }
+    } finally {
+      cleanup();
+      if (maaSessionEpochRef.current === epoch) {
+        setReviewBusy(false);
+      }
+    }
   }
   function applyRecommendedMaaChoices() {
     if (!maaReview) return;
@@ -356,6 +400,35 @@ export function SetupDialog({
   }
 
   useEffect(() => {
+    const prev = prevDialogContextRef.current;
+    const contextChanged = prev.workingCopy !== workingCopy || prev.mode !== mode;
+    const closed = !open && prev.open;
+    prevDialogContextRef.current = { open, workingCopy, mode };
+    if (!open || contextChanged || closed) {
+      maaSessionEpochRef.current += 1;
+      maaAbortControllerRef.current?.abort();
+      maaAbortControllerRef.current = null;
+      setMaaReview(null);
+      setMaaChoices({});
+      setReviewBusy(false);
+      setReviewError(null);
+      setClearConfirmOpen(false);
+      setCloseConfirmOpen(false);
+      setShiftHoursDraft(null);
+      if (contextChanged || (closed && !openingSklandRef.current)) {
+        pendingExternalReviewRef.current = false;
+      }
+      if (closed) openingSklandRef.current = false;
+    }
+  }, [mode, open, workingCopy]);
+
+  useEffect(() => () => {
+    maaSessionEpochRef.current += 1;
+    maaAbortControllerRef.current?.abort();
+    maaAbortControllerRef.current = null;
+  }, []);
+
+  useEffect(() => {
     const justOpened = open && !wasOpenRef.current;
     wasOpenRef.current = open;
     if (!justOpened) return;
@@ -404,13 +477,24 @@ export function SetupDialog({
       onRequireWebsiteAccount();
       return;
     }
-    if (!/\.xlsx?$/i.test(file.name) && await stageMaaReview(await file.text(), file.name, signal)) return;
-    signal.throwIfAborted();
-    await onMaaFile(file, signal);
-    setMaaReview(null);
-    setNeedsFacilityReview(true);
-    setShowImportOptions(false);
-    goToBasics();
+    const { epoch, controller, cleanup } = startMaaOperation(signal);
+    try {
+      if (!/\.xlsx?$/i.test(file.name)) {
+        const text = await file.text();
+        if (controller.signal.aborted || maaSessionEpochRef.current !== epoch) return;
+        const reviewOutcome = await stageMaaReview(text, file.name, controller.signal, epoch);
+        if (reviewOutcome !== "clean") return;
+      }
+      if (controller.signal.aborted || maaSessionEpochRef.current !== epoch) return;
+      await onMaaFile(file, controller.signal);
+      if (controller.signal.aborted || maaSessionEpochRef.current !== epoch) return;
+      setMaaReview(null);
+      setNeedsFacilityReview(true);
+      setShowImportOptions(false);
+      goToBasics();
+    } finally {
+      cleanup();
+    }
   }
 
   async function importMaaPaste() {
@@ -418,11 +502,19 @@ export function SetupDialog({
       onRequireWebsiteAccount();
       return;
     }
-    if (await stageMaaReview(maaPaste, "MAA-reviewed-box.json")) return;
-    if (await onMaaPaste()) {
-      setNeedsFacilityReview(true);
-      setShowImportOptions(false);
-      goToBasics();
+    const { epoch, controller, cleanup } = startMaaOperation();
+    try {
+      const reviewOutcome = await stageMaaReview(maaPaste, "MAA-reviewed-box.json", controller.signal, epoch);
+      if (reviewOutcome !== "clean") return;
+      if (controller.signal.aborted || maaSessionEpochRef.current !== epoch) return;
+      if (await onMaaPaste(controller.signal)) {
+        if (controller.signal.aborted || maaSessionEpochRef.current !== epoch) return;
+        setNeedsFacilityReview(true);
+        setShowImportOptions(false);
+        goToBasics();
+      }
+    } finally {
+      cleanup();
     }
   }
 
@@ -452,6 +544,7 @@ export function SetupDialog({
       onRequireWebsiteAccount();
       return;
     }
+    openingSklandRef.current = true;
     pendingExternalReviewRef.current = true;
     onOpenSkland?.();
   }

@@ -82,6 +82,7 @@ export interface ManualEvaluationGuardState {
   version: number;
   contextRevision: number;
   contextKey?: string | null;
+  getExternalRevision?: () => number;
 }
 
 export interface ManualEvaluationRequestToken {
@@ -89,6 +90,7 @@ export interface ManualEvaluationRequestToken {
   version: number;
   contextRevision: number;
   contextKey?: string | null;
+  externalRevision?: number;
 }
 
 export function createManualEvaluationGuard(): ManualEvaluationGuardState {
@@ -101,11 +103,13 @@ export function createManualEvaluationGuard(): ManualEvaluationGuardState {
 
 export function beginManualEvaluation(guard: ManualEvaluationGuardState): ManualEvaluationRequestToken {
   guard.latestSeq += 1;
+  const externalRevision = guard.getExternalRevision?.();
   return {
     seq: guard.latestSeq,
     version: guard.version,
     contextRevision: guard.contextRevision,
     ...(guard.contextKey !== undefined ? { contextKey: guard.contextKey } : {}),
+    ...(externalRevision !== undefined ? { externalRevision } : {}),
   };
 }
 
@@ -141,11 +145,13 @@ export function canCommitManualEvaluation(
   guard: ManualEvaluationGuardState,
   token: ManualEvaluationRequestToken,
 ): boolean {
+  const currentExternalRevision = guard.getExternalRevision?.();
   return (
     token.seq === guard.latestSeq
     && token.version === guard.version
     && token.contextRevision === guard.contextRevision
     && (token.contextKey === undefined || guard.contextKey === undefined || token.contextKey === guard.contextKey)
+    && (token.externalRevision === undefined || currentExternalRevision === undefined || token.externalRevision === currentExternalRevision)
   );
 }
 

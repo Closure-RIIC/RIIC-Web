@@ -172,8 +172,18 @@ export interface ManualSchedulePageProps {
   onFiammettaEnabledChange: (enabled: boolean) => void;
   onOpenSetup: () => void;
   onDraftChange?: (draft: ManualScheduleDraft) => void;
-  manualProductChangeRequest?: { shiftIndex: number; roomId: string; product: import("@riic/arknights-domain/types").RoomProduct; token: number } | null;
+  manualProductChangeRequest?: {
+    shiftIndex: number;
+    roomId: string;
+    product: import("@riic/arknights-domain/types").RoomProduct;
+    token: number;
+    target: "personal" | "poster";
+    posterEpoch?: number;
+  } | null;
   onManualProductChangeRequestConsumed?: (token: number) => void;
+  posterWorkingEpoch?: number | null;
+  getPosterContextRevision?: () => number;
+  onRegisterPosterEvalInvalidator?: (listener: () => void) => () => void;
   strictMaaOperatorOrder: boolean;
   allowReplacementOperatorSort: boolean;
   scheduleViewControl?: "tabs" | "select";
@@ -312,6 +322,7 @@ export function ManualSchedulePage({
   onDraftChange,
   manualProductChangeRequest,
   onManualProductChangeRequestConsumed,
+  posterWorkingEpoch,
   strictMaaOperatorOrder,
   allowReplacementOperatorSort,
   scheduleViewControl = "tabs",
@@ -334,9 +345,20 @@ export function ManualSchedulePage({
   useEffect(() => {
     const request = manualProductChangeRequest;
     if (!request) return;
+    const expectedTarget = initialPosterDocument ? "poster" : "personal";
+    if (request.target !== expectedTarget) return;
+    if (
+      expectedTarget === "poster"
+      && request.posterEpoch !== undefined
+      && posterWorkingEpoch !== undefined
+      && posterWorkingEpoch !== null
+      && request.posterEpoch !== posterWorkingEpoch
+    ) {
+      return;
+    }
     setDraft((current) => setManualRoomProduct(current, layout, request.shiftIndex, request.roomId, request.product));
     onManualProductChangeRequestConsumed?.(request.token);
-  }, [layout, manualProductChangeRequest, onManualProductChangeRequestConsumed]);
+  }, [initialPosterDocument, layout, manualProductChangeRequest, onManualProductChangeRequestConsumed, posterWorkingEpoch]);
   const [posterSettings, setPosterSettings] = useState<SchedulePosterDocument | null>(initialPosterDocument ?? null);
   const posterInitialization = useRef<Promise<void> | null>(null);
   const [posterLoadError, setPosterLoadError] = useState("");

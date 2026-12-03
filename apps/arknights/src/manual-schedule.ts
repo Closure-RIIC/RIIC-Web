@@ -247,18 +247,18 @@ export function toggleDormOperatorLock(
   });
   let nextLocks: string[];
   if (hasMatchingLock) {
-    const knownCycles = new Set<number>([0]);
+    let maxCycle = cycle !== undefined && Number.isInteger(cycle) && cycle >= 0 ? cycle : 0;
     if (cycle !== undefined) {
       for (const item of current) {
         const parsedItem = parseDormLock(item);
-        if (parsedItem?.cycle !== null && parsedItem?.cycle !== undefined) {
-          knownCycles.add(parsedItem.cycle);
+        if (parsedItem?.cycle !== null && parsedItem?.cycle !== undefined && parsedItem.cycle > maxCycle) {
+          maxCycle = parsedItem.cycle;
         }
       }
     }
     const cycleList = typeof cycles === "number" && Number.isInteger(cycles) && cycles > 0
       ? Array.from({ length: cycles }, (_, idx) => idx)
-      : [...knownCycles].sort((a, b) => a - b);
+      : Array.from({ length: maxCycle + 1 }, (_, idx) => idx);
 
     nextLocks = [];
     for (const raw of current) {

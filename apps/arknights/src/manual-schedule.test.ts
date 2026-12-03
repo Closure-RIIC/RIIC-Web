@@ -894,6 +894,14 @@ test("mixed dormLocks with unprefixed shift/global lock preserve other cycles wh
   assert.equal(isDormOperatorLocked(unlockedWithCycles, 0, "阿米娅", 1), false);
   assert.equal(isDormOperatorLocked(unlockedWithCycles, 0, "阿米娅", 2), true);
 
+  // 2b. Explicit cycle=2 with omitted cycles on ["0:阿米娅"] expands knownCycles to 0..=2 and keeps 0:0 and 1:0.
+  const shiftLockOmittedCycles = { ...draft, dormLocks: ["0:阿米娅"] };
+  const unlockedCycle2Omitted = toggleDormOperatorLock(shiftLockOmittedCycles, layout, 0, "阿米娅", 2);
+  assert.deepEqual(unlockedCycle2Omitted.dormLocks, ["0:0:阿米娅", "1:0:阿米娅"]);
+  assert.equal(isDormOperatorLocked(unlockedCycle2Omitted, 0, "阿米娅", 0), true);
+  assert.equal(isDormOperatorLocked(unlockedCycle2Omitted, 0, "阿米娅", 1), true);
+  assert.equal(isDormOperatorLocked(unlockedCycle2Omitted, 0, "阿米娅", 2), false);
+
   // 3. Global unprefixed lock "阿米娅" with explicit cycle=1 & cycles=2 keeps other shift lock + cycle 0 of target shift.
   const globalLock = { ...draft, dormLocks: ["阿米娅"] };
   const unlockedGlobalCycle1 = toggleDormOperatorLock(globalLock, layout, 0, "阿米娅", 1, 2);
