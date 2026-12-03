@@ -21,7 +21,7 @@ import type {
   RotationShift,
 } from "@riic/arknights-domain/types";
 import { evaluateManualSchedule } from "./api.ts";
-import { downloadManualMaa, markBackendEvaluatedMaa } from "./maa-import-export.ts";
+import { downloadManualMaa } from "./maa-import-export.ts";
 import {
   canonicalJsonStringify,
   expandDormLocksForCycles,
@@ -172,6 +172,7 @@ export function resolveManualMaaExport(input: {
   allowReplacementOperatorSort: boolean;
   layout?: BaseBlueprint;
   exportCycle?: number | null;
+  fiammettaEnabled?: boolean;
 }): MaaJson {
   if (input.exportCycle !== undefined && input.exportCycle !== null) {
     if (typeof input.exportCycle !== "number" || !Number.isInteger(input.exportCycle) || input.exportCycle < 0) {
@@ -201,14 +202,13 @@ export function resolveManualMaaExport(input: {
     }
   } else {
     resolvedCycle = explicitCycle ?? 0;
-    if (explicitCycle !== undefined && explicitCycle !== 0) {
+    if (explicitCycle !== undefined) {
       const rebuildLayout = layout ?? layoutForGeneratedMaa(input.currentMaa);
       if (!rebuildLayout) {
         throw new Error("缺少排班布局，无法按目标周期从草稿重建 MAA 排班。");
       }
       layout = rebuildLayout;
-      const fiammettaEnabled = input.maaDraft.fiammettaEnabled
-        || input.currentMaa.plans.some((plan) => Boolean(plan.Fiammetta?.enable));
+      const fiammettaEnabled = input.fiammettaEnabled ?? input.maaDraft.fiammettaEnabled;
       sourceMaa = manualScheduleToMaa(input.maaDraft, rebuildLayout, fiammettaEnabled, resolvedCycle);
     } else {
       sourceMaa = input.currentMaa;
@@ -512,7 +512,6 @@ export function mapContractMaaToMaaJson(contract: ContractMaaSchedule): MaaJson 
       })(),
     })),
   };
-  markBackendEvaluatedMaa(mapped);
   return mapped;
 }
 

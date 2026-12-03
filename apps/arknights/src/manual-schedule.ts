@@ -1870,6 +1870,7 @@ function maaRoom(
     && room.kind === "recycle"
     && occupiedCount > 0
     && options?.importedRecycleOperators
+    && !options.importedRecycleOperators.slice(capacity).some((op) => maaOperatorSlotName(op) !== null)
     && sameAssignedSlots(options.importedRecycleOperators.map(maaOperatorSlotName), rawSlots),
   );
 
