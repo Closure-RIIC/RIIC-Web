@@ -25,6 +25,7 @@ import { downloadManualMaa } from "./maa-import-export.ts";
 import {
   canonicalJsonStringify,
   expandDormLocksForCycles,
+  hasRecycleFacilityInLayout,
   layoutForGeneratedMaa,
   manualRoomCapacity,
   manualRoomForShift,
@@ -373,6 +374,7 @@ export function buildManualEvaluateRequest(input: {
     ? input.exportCycle
     : null;
 
+  const hasRecycleRoom = hasRecycleFacilityInLayout(layout);
   const shifts: ManualShiftInput[] = draft.shifts.map((shift) => {
     const rooms: Record<string, ManualRoomAssignmentInput> = {};
     for (const [roomId, assignment] of Object.entries(shift.rooms)) {
@@ -433,7 +435,7 @@ export function buildManualEvaluateRequest(input: {
       duration_hours: shift.durationHours,
       fiammetta_target: shift.fiammettaTarget ?? null,
       drone_target_room_id: shift.droneTargetRoomId ?? null,
-      ...(typeof shift.emptyRecycle === "boolean" ? { empty_recycle: shift.emptyRecycle } : {}),
+      ...(hasRecycleRoom && typeof shift.emptyRecycle === "boolean" ? { empty_recycle: shift.emptyRecycle } : {}),
       ...(trainingAssist ? { training_assist: trainingAssist } : {}),
       rooms,
     };

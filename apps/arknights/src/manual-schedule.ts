@@ -440,6 +440,10 @@ function supportsMaaAutofill(room: EditableRoom): boolean {
   return Boolean(MAA_GROUP_BY_ROOM_KIND[room.kind as RoomKind]);
 }
 
+export function hasRecycleFacilityInLayout(layout: BaseBlueprint): boolean {
+  return manualEditableRooms(layout).some((room) => room.kind === "recycle");
+}
+
 export function normalizedAutofillSlots(
   value: unknown,
   capacity = 5,

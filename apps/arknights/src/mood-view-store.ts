@@ -16,6 +16,7 @@ import type {
 } from "@riic/contracts/solver-http";
 import {
   expandDormLocksForCycles,
+  hasRecycleFacilityInLayout,
   manualRoomCapacity,
   manualRoomForShift,
   normalizedAutofillSlots,
@@ -418,6 +419,7 @@ export function buildMoodSimulateRequest(input: {
   inputVersion: string;
 }): MoodSimulateRequest {
   const layout = structuredClone(input.layout);
+  const hasRecycleRoom = hasRecycleFacilityInLayout(layout);
   const shifts: ManualShiftInput[] = input.draft.shifts.map((shift) => {
     const rooms: Record<string, ManualRoomAssignmentInput> = {};
     for (const [roomId, assignment] of Object.entries(shift.rooms)) {
@@ -443,7 +445,7 @@ export function buildMoodSimulateRequest(input: {
       duration_hours: shift.durationHours,
       fiammetta_target: shift.fiammettaTarget ?? null,
       drone_target_room_id: shift.droneTargetRoomId ?? null,
-      ...(typeof shift.emptyRecycle === "boolean" ? { empty_recycle: shift.emptyRecycle } : {}),
+      ...(hasRecycleRoom && typeof shift.emptyRecycle === "boolean" ? { empty_recycle: shift.emptyRecycle } : {}),
       ...(trainingAssist ? { training_assist: trainingAssist } : {}),
       rooms,
     };
