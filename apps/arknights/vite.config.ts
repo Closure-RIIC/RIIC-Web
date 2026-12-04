@@ -8,6 +8,7 @@ import tailwindcss from "@tailwindcss/vite";
 import { nitro } from "nitro/vite";
 import { i18nDevJsonModules } from "../../scripts/vite-i18n-json.ts";
 import { isSklandFeatureEnabled } from "@riic/arknights-domain/deployment";
+import { startActivityCalendarRefresh } from "./src/server/activity-calendar.ts";
 import { assetCacheControl } from "./src/server/http-cache-policy.ts";
 
 const appRoot = fileURLToPath(new URL(".", import.meta.url));
@@ -101,6 +102,12 @@ export default defineConfig(({ mode }) => {
       plugins: ["./src/server/nitro-http.ts"],
       routeRules: { "/assets/**": { headers: { "Cache-Control": "public, max-age=31536000, immutable" } } },
     }), react(), {
+      name: "riic-activity-calendar-refresh",
+      configureServer(server) {
+        const stop = startActivityCalendarRefresh();
+        server.httpServer?.once("close", stop);
+      },
+    }, {
       name: "riic-development-request-cancellation",
       configureServer(server) {
         return () => {
