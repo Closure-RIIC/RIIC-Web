@@ -79,6 +79,7 @@ const index: Record<string, number> = {
   "apps/arknights/src/routes/_workbench.tsx": 58,
   "apps/arknights/src/routes/about.tsx": 59,
   "apps/arknights/src/routes/account_.reset-password.tsx": 21,
+  "apps/arknights/src/routes/activity-calendar.tsx": 10,
   "apps/arknights/src/routes/admin-preview.$.tsx": 60,
   "apps/arknights/src/routes/admin-preview.index.tsx": 60,
   "apps/arknights/src/routes/admin-preview.tsx": 61,
@@ -212,6 +213,10 @@ const routes = [
   {
     "route": "/account_/reset-password",
     "module": "apps/arknights/src/routes/account_.reset-password.tsx"
+  },
+  {
+    "route": "/activity-calendar",
+    "module": "apps/arknights/src/routes/activity-calendar.tsx"
   },
   {
     "route": "/admin-preview/$",
