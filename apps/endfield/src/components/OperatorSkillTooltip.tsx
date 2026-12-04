@@ -20,29 +20,28 @@ function ownedEntry(operators: Operator[], name: string) {
  *
  * 未拥有的干员：标题补「未拥有」，所有技能按未解锁显示。
  */
-export function OperatorSkillTooltip({ name, children, side = "top" }: {
+export function OperatorSkillTooltip({ name, children, side = "top", delay }: {
   name: string;
   children: ReactNode;
   side?: "top" | "bottom" | "left" | "right";
+  delay?: number;
 }) {
   const { workspace, locale, t } = useWorkspace();
   const [open, setOpen] = useState(false);
   const tooltipId = useId();
-  const display = operatorData(name);
-  const entry = ownedEntry(workspace.operators, name);
-  const label = (displayText(display, "name", locale)) || name;
+  const display = name ? operatorData(name) : undefined;
+  const hasContent = Boolean(display);
+  const entry = display ? ownedEntry(workspace.operators, name) : undefined;
+  const label = display ? (displayText(display, "name", locale)) || name : "";
+  const skills = display ? skillTiersOf(display.name) : [];
+  const unlocked = display && entry ? new Set(unlockedSkillNodes(skills, entry)) : null;
+  const heading = display ? `${label}${entry ? ` · E${entry.elite}` : ` · ${t("OperatorSkillTooltip.notOwned")}`}` : "";
 
-  if (!display) return <>{children}</>;
-
-  const skills = skillTiersOf(display.name);
-  const unlocked = entry ? new Set(unlockedSkillNodes(skills, entry)) : null;
-  const heading = `${label}${entry ? ` · E${entry.elite}` : ` · ${t("OperatorSkillTooltip.notOwned")}`}`;
-
-  return <Tooltip open={open} onOpenChange={setOpen}>
-    <TooltipTrigger delay={0} aria-describedby={open ? tooltipId : undefined} render={<span className="ef-skill-tooltip-anchor" />}>
+  return <Tooltip open={hasContent && open} onOpenChange={next => setOpen(hasContent && next)}>
+    <TooltipTrigger delay={delay} aria-describedby={hasContent && open ? tooltipId : undefined} render={<span className="ef-skill-tooltip-anchor" />}>
       {children}
     </TooltipTrigger>
-    <TooltipContent id={tooltipId} role="tooltip" side={side}
+    {hasContent ? <TooltipContent id={tooltipId} role="tooltip" side={side}
       className="max-w-[calc(100vw-2rem)] flex-col items-start gap-2 whitespace-normal px-3 py-2.5 text-left leading-relaxed sm:max-w-md">
       <strong>{heading}</strong>
       {skills.map(skill => {
@@ -60,6 +59,6 @@ export function OperatorSkillTooltip({ name, children, side = "top" }: {
           <p className="mt-1 text-background/75">{displayText(skill, "description", locale)}</p>
         </div>;
       })}
-    </TooltipContent>
+    </TooltipContent> : null}
   </Tooltip>;
 }

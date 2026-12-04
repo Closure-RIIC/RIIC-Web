@@ -116,7 +116,7 @@ export function ManualPage() {
                   <span>{name ? operatorLabel(name) : kind === "center" ? t("Results.trustSlot") : t("Manual.selectOperator")}</span>
                 </SlotTrigger>;
                 return <div className="ef-manual-slot" key={i}>
-                  {name ? <OperatorSkillTooltip name={name}>{slot}</OperatorSkillTooltip> : slot}
+                  <OperatorSkillTooltip name={name}>{slot}</OperatorSkillTooltip>
                 </div>;
               })}</div>
             </div>)}</div>

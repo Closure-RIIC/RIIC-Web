@@ -415,6 +415,7 @@
 .ef-manual-hour .ef-field>label { position:absolute; width:1px; height:1px; padding:0; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
 .ef-manual-hour .ef-field-control { width:88px; }
 .ef-manual-slot { display:flex; flex-direction:column; align-items:center; min-width:0; gap:4px; }
+.ef-manual-slot > .ef-skill-tooltip-anchor { width:100%; min-width:0; }
 .ef-manual-operator { width:100%; padding:0; border-radius:10px; color:var(--ef-ink); }
 .ef-manual-operator:not(:disabled):hover { background:color-mix(in oklab,var(--facility-color) 18%,transparent); }
 .ef-manual-operator:focus-visible { outline:2px solid var(--ef-ink); outline-offset:2px; }
@@ -467,8 +468,17 @@
 .ef-ship-outline>span { height:38px; background:color-mix(in oklab,var(--ef-line) 20%,var(--ef-surface)); border:1px solid var(--ef-line); border-radius:3px; }
 .ef-ship-outline>span:first-child { grid-row:span 2; height:auto; background:color-mix(in oklab,#279bc9 14%,var(--ef-surface)); }
 @media(max-height:800px) and (min-width:1000px) {
-  .ef-facility-tile { --result-avatar:60px; }
-  .ef-facility-tile[data-facility=center] { --result-avatar:80px; }
+  .ef-schedule-page { padding-top:10px; padding-bottom:12px; }
+  .ef-schedule-page>.ef-title { margin-bottom:8px; }
+  .ef-schedule-result-has-status { gap:12px; }
+  .ef-ship-board { gap:10px; }
+  .ef-facility-tile { --result-avatar:60px; padding:9px 12px; }
+  .ef-facility-tile[data-facility=center] { --result-avatar:74px; }
+  .ef-facility-tile[data-facility=center] .ef-facility-shifts { gap:10px; }
+  .ef-facility-tile[data-facility=center] .ef-facility-shift-label { margin-bottom:6px; }
+  .ef-output-summary { margin-top:10px; padding-top:8px; }
+  .ef-output-summary dl { gap:3px; margin-top:4px; }
+  .ef-facility-note { margin-top:6px; }
   .ef-manual-page .ef-facility-tile>header { margin-bottom:6px; }
   .ef-manual-page .ef-facility-output { margin-bottom:4px; }
   .ef-manual-page .ef-facility-shifts { gap:6px; }

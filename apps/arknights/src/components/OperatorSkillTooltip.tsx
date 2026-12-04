@@ -82,6 +82,7 @@ export function OperatorSkillTooltip({
     <TooltipContent
       side="top"
       align="center"
+      interactive
       className="max-w-[calc(100vw-2rem)] flex-col items-start gap-2 whitespace-normal px-3 py-2.5 text-left leading-relaxed sm:max-w-md"
     >
       {contextLabel ? (

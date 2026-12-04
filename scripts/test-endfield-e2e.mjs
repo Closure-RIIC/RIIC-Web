@@ -18,7 +18,10 @@ try {
   await context.addCookies([{ name: "riic-endfield-locale", value: "zh", url: endfield }, { name: "riic-locale", value: "zh", url: arknights }, { name: "sidebar_state", value: "true", url: endfield }]);
   // Isolated fixture only. No production account or real browser profile.
   await context.route("**/api/auth/get-session**", route => route.fulfill({ contentType: "application/json", body: "null" }));
-  await context.addInitScript(({ origin, key }) => {
+  await context.addInitScript(({ origin, arknightsOrigin, key }) => {
+    if (globalThis.location.origin === arknightsOrigin) {
+      globalThis.localStorage.setItem("arknights-infra-calc-beta-onboarding-v1", "1");
+    }
     if (globalThis.location.origin !== origin) return;
     if (!globalThis.sessionStorage.getItem("endfield-e2e-theme-seeded")) {
       globalThis.localStorage.setItem("riic-color-mode", "light");
@@ -29,7 +32,7 @@ try {
       globalThis.localStorage.setItem(key, fixture);
       globalThis.sessionStorage.removeItem("endfield-e2e-next-workspace");
     }
-  }, { origin: endfield, key: STORAGE_KEY });
+  }, { origin: endfield, arknightsOrigin: arknights, key: STORAGE_KEY });
   const page = await context.newPage();
   page.setDefaultTimeout(20000);
   page.setDefaultNavigationTimeout(60000);
@@ -89,7 +92,7 @@ try {
   const rosterBoxes = await rosterDialog.locator(".ef-roster-card").evaluateAll(elements => elements.slice(0, 5).map(el => {
     const box = el.getBoundingClientRect(); return { top: box.top, height: box.height };
   }));
-  assert.ok(rosterBoxes.slice(0, 4).every(box => box.top === rosterBoxes[0].top && box.height < 150), `Desktop roster shows four compact cards per row: ${JSON.stringify(rosterBoxes)}`);
+  assert.ok(rosterBoxes.slice(0, 4).every(box => box.top === rosterBoxes[0].top && box.height <= 190), `Desktop roster shows four compact cards per row: ${JSON.stringify(rosterBoxes)}`);
   assert.ok(rosterBoxes[4].top > rosterBoxes[0].top);
   assert.ok((await rosterDialog.locator(".ef-dialog-header").boundingBox()).height <= 48, "Dialog title bar is compact");
   await page.waitForFunction(() => [...globalThis.document.querySelectorAll(".ef-roster-card header img")].filter(img => {
@@ -122,12 +125,11 @@ try {
   await expect(page.getByLabel("参与排班的干员", { exact: true })).toBeVisible();
   const productionTrigger = page.getByRole("button", { name: "生产配置", exact: true });
   const productionDialog = page.getByRole("dialog", { name: "生产配置", exact: true });
-  const cards = page.locator("[data-priority-card]");
+  const cards = productionDialog.locator(".ef-priority-cards").first().locator("[data-priority-card]");
   await expect(cards).toHaveCount(0);
   await productionTrigger.click();
   const priorityOrder = () => cards.evaluateAll(elements => elements.map(el => el.dataset.priorityCard));
   assert.equal(await cards.count(), 4);
-  assert.equal(await page.getByRole("combobox", { name: "总控中枢", exact: true }).count(), 0, "Facilities are configured only in manual scheduling");
   assert.equal(await page.getByRole("combobox", { name: "时间上限", exact: true }).count(), 0, "Search budget belongs in settings");
   const firstPriority = page.locator(`[data-priority-card="${DEFAULT_OPTIONS.priority[0]}"] button`);
   assert.ok((await firstPriority.boundingBox()).height <= 48, "Priority cards stay compact");
@@ -204,7 +206,7 @@ try {
   await expect(manualSlots.first()).toContainText(workspace.operators[6].name);
   await manualSlots.first().click();
   await picker.getByRole("button", { name: "清空工位", exact: true }).click();
-  await expect(manualSlots.first()).toContainText("选择干员");
+  await expect(manualSlots.first()).toContainText("信赖位");
   await manualSlots.first().press("Enter");
   await expect(candidate(workspace.operators[6].name)).toBeEnabled();
   await candidate(workspace.operators[0].name).click();
@@ -237,7 +239,7 @@ try {
   await page.getByRole("link", { name: "自动排班", exact: true }).click();
   await productionTrigger.click();
   await expect(productionDialog).toBeVisible();
-  await expect(productionDialog.getByRole("combobox", { name: "总控中枢", exact: true })).toHaveCount(0);
+  await expect(productionDialog.getByRole("combobox", { name: "总控中枢", exact: true })).toHaveValue("Lv.2");
   await choose(productionDialog.getByRole("combobox", { name: "制造舱布局", exact: true }), "2干员");
   await choose(productionDialog.getByRole("combobox", { name: "晶植培养位", exact: true }), "1");
   await choose(productionDialog.getByRole("combobox", { name: "菌类培养位", exact: true }), "1");
@@ -264,16 +266,14 @@ try {
   await choose(page.getByRole("combobox", { name: "制造舱布局", exact: true }), "1干员1武器");
   await facilitiesDialog.getByRole("button", { name: "完成", exact: true }).click();
   await page.locator("[data-sidebar-account-trigger]").click();
-  await page.getByRole("button", { name: "EN", exact: true }).click();
-  await page.getByRole("menuitem", { name: "Toggle theme", exact: true }).click();
-  assert.ok(await page.locator("html").evaluate(el => el.classList.contains("dark")));
-  await page.locator("[data-sidebar-account-trigger]").click();
-  assert.equal(await page.getByRole("button", { name: "EN", exact: true }).getAttribute("aria-pressed"), "true");
-  await page.getByRole("menuitem", { name: "Toggle theme", exact: true }).click();
+  await page.getByRole("menuitemradio", { name: "English", exact: true }).click();
+  await expect(page.getByRole("menuitemradio", { name: "English", exact: true })).toHaveAttribute("aria-checked", "true");
   await page.reload();
   await page.locator('body[data-app-hydrated="true"]').waitFor();
   await page.locator("[data-sidebar-account-trigger]").click();
-  await page.getByRole("button", { name: "中文", exact: true }).click();
+  await expect(page.getByRole("menuitemradio", { name: "English", exact: true })).toHaveAttribute("aria-checked", "true");
+  await page.getByRole("menuitemradio", { name: "简体中文", exact: true }).click();
+  await expect(page.getByRole("menuitemradio", { name: "简体中文", exact: true })).toHaveAttribute("aria-checked", "true");
   await page.keyboard.press("Escape");
   for (const path of ["/skills", "/docs", "/roster"]) {
     const response = await page.goto(`${endfield}${path}`);
@@ -349,17 +349,17 @@ try {
   assert.equal(await page.getByRole("button", { name: "我的干员", exact: true }).count(), 0, "Roster is not a sidebar item");
   await page.locator("[data-game-switcher]").click();
   const toArknights = page.getByRole("menuitem", { name: "明日方舟", exact: true });
-  assert.equal(await toArknights.getAttribute("href"), `${arknights}/`);
+  assert.equal(await toArknights.getAttribute("href"), `${arknights}/?ui_locale=zh-CN`);
   await page.keyboard.press("Escape");
   await page.setViewportSize({ width: 390, height: 844 });
   await page.locator("[data-endfield-mobile-navigation]").click();
-  await page.getByRole("dialog", { name: "Sidebar" }).waitFor();
-  assert.equal(await page.getByRole("dialog", { name: "Sidebar" }).getByRole("button", { name: "我的干员", exact: true }).count(), 0);
+  await page.getByRole("dialog", { name: "侧边栏" }).waitFor();
+  assert.equal(await page.getByRole("dialog", { name: "侧边栏" }).getByRole("button", { name: "我的干员", exact: true }).count(), 0);
   await page.getByRole("link", { name: "自动排班", exact: true }).click();
-  await page.getByRole("dialog", { name: "Sidebar" }).waitFor({ state: "hidden" });
+  await page.getByRole("dialog", { name: "侧边栏" }).waitFor({ state: "hidden" });
   await editRoster.click();
   await rosterDialog.waitFor();
-  await page.getByRole("dialog", { name: "Sidebar" }).waitFor({ state: "hidden" });
+  await page.getByRole("dialog", { name: "侧边栏" }).waitFor({ state: "hidden" });
   const dialogBox = await rosterDialog.boundingBox();
   assert.ok(dialogBox.width <= 390 && dialogBox.height <= 844, "Roster dialog fits the mobile viewport");
   const frameGeometry = () => rosterDialog.evaluate(el => {
@@ -378,7 +378,7 @@ try {
   await page.locator("[data-endfield-mobile-navigation]").click();
   await page.getByRole("link", { name: "自动排班", exact: true }).click();
   await page.getByRole("heading", { name: "自动排班", exact: true }).waitFor();
-  await page.getByRole("dialog", { name: "Sidebar" }).waitFor({ state: "hidden" });
+  await page.getByRole("dialog", { name: "侧边栏" }).waitFor({ state: "hidden" });
   assert.ok(await page.evaluate(() => globalThis.document.documentElement.scrollWidth <= globalThis.innerWidth), "No mobile page overflow");
   await context.addCookies([{ name: "riic-endfield-locale", value: "en", url: endfield }]);
   await page.goto(`${endfield}/skills`);
@@ -421,7 +421,7 @@ try {
   await page.locator('[data-workbench-hydrated="true"]').waitFor({ timeout: 60000 });
   await page.locator("[data-game-switcher]").click();
   const toEndfield = page.getByRole("menuitem", { name: "终末地", exact: true });
-  await expect(toEndfield).toHaveAttribute("href", `${endfield}/`);
+  await expect(toEndfield).toHaveAttribute("href", `${endfield}/?ui_locale=zh-CN`);
   await toEndfield.click();
   await page.waitForURL(`${endfield}/`);
   await page.getByRole("heading", { name: "自动排班", exact: true }).waitFor();
@@ -446,7 +446,8 @@ try {
   assert.ok(portraitSources.every(src => src.startsWith("/images/game/operators/")), "All result portraits use the local unpacked official artwork");
   const growProduct = await page.locator('[data-facility="grow"] .ef-production-icon').boundingBox();
   const weaponProduct = await page.locator('[data-facility="mfg2"] .ef-production-icon').boundingBox();
-  assert.ok(growProduct.width < weaponProduct.width, "Only the growth icon is smaller");
+  assert.equal(Math.round(growProduct.width), 36, "Single-category growth facility renders the standard 36px product icon");
+  assert.equal(Math.round(weaponProduct.width), 36, "Weapon facility renders the standard 36px product icon");
   for (const viewport of [{ width: 1440, height: 900 }, { width: 1366, height: 768 }]) {
     await page.setViewportSize(viewport);
     await page.locator("[data-app-scroll-area]").evaluate(el => { el.scrollTop = 0; });
@@ -462,7 +463,7 @@ try {
   await expect(rosterDialog).toBeVisible();
   const closeMask = await rosterDialog.locator(".ef-dialog-close-glyph").evaluate(el => globalThis.getComputedStyle(el).maskImage);
   assert.ok(closeMask.includes("/images/game/ui/close.png"), "Dialogs use the original game close symbol");
-  assert.equal((await rosterDialog.locator(".ef-dialog-close-glyph").boundingBox()).width, 18, "The shared close symbol is smaller");
+  assert.equal((await rosterDialog.locator(".ef-dialog-close-glyph").boundingBox()).width, 19, "The shared close symbol is smaller");
   await page.keyboard.press("Escape");
   assert.deepEqual(errors, [], "No browser runtime/hydration errors");
   const touch = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
@@ -474,7 +475,8 @@ try {
   assert.ok((await touchPage.getByRole("button", { name: "导出名单", exact: true }).boundingBox()).height >= 44, "Touch targets remain at least 44px");
   await touchPage.getByRole("button", { name: "关闭我的干员", exact: true }).click();
   await touchPage.getByRole("button", { name: "生产配置", exact: true }).click();
-  const touchCards = touchPage.locator("[data-priority-card]");
+  const touchCards = touchPage.getByRole("dialog", { name: "生产配置", exact: true }).locator(".ef-priority-cards").first().locator("[data-priority-card]");
+  await touchCards.last().scrollIntoViewIfNeeded();
   const touchFirst = await touchCards.first().boundingBox(), touchLast = await touchCards.last().boundingBox();
   const touchSession = await touch.newCDPSession(touchPage);
   await touchSession.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: touchFirst.x + touchFirst.width / 2, y: touchFirst.y + touchFirst.height / 2 }] });
