@@ -2,11 +2,11 @@
   "source": {
     "rules": {
       "repository": "https://github.com/arkntools/arknights-toolbox-data",
-      "commit": "979536fda0c5cdc63d4ce62e61d3a4d58df55701"
+      "commit": "e8236e81d6e5b1f4b0773729db00d63e76db659a"
     },
     "branches": {
       "repository": "https://github.com/Kengxxiao/ArknightsGameData",
-      "commit": "63c7cec73c3858d0ae913f85cc89af3cef4d744f"
+      "commit": "a4a8be6de10f69f96490c0d3e7282759b8b0941c"
     },
     "descriptionsHash": "5897f76f471f7f9161ba82b8febea1256d539c8597b69c440cb06e4553068437"
   },
