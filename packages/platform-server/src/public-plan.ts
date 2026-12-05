@@ -1017,161 +1017,226 @@ export function toPublicManualEvaluateData(response: ManualEvaluateResponse): Ma
 }
 
 function projectNumberRecord(value: Record<string, number> | undefined): Record<string, number> {
-  if (!value || typeof value !== "object") return {};
-  return Object.fromEntries(
-    Object.entries(value).filter(([, entry]) => typeof entry === "number" && Number.isFinite(entry)),
-  );
+  if (!isObjectRecord(value)) return {};
+  const out: Record<string, number> = {};
+  for (const key in value) {
+    if (!Object.hasOwn(value, key)) continue;
+    const entry = value[key];
+    if (typeof entry === "number" && Number.isFinite(entry)) {
+      out[key] = entry;
+    }
+  }
+  return out;
 }
 
 function projectStringArrayRecord(value: Record<string, string[]> | undefined): Record<string, string[]> {
-  if (!value || typeof value !== "object") return {};
-  return Object.fromEntries(
-    Object.entries(value)
-      .filter(([, list]) => Array.isArray(list))
-      .map(([roomId, list]) => [roomId, list.filter((item): item is string => typeof item === "string")]),
-  );
+  if (!isObjectRecord(value)) return {};
+  const out: Record<string, string[]> = {};
+  for (const roomId in value) {
+    if (!Object.hasOwn(value, roomId)) continue;
+    const list = value[roomId];
+    if (!Array.isArray(list)) continue;
+    const clean: string[] = [];
+    for (let i = 0; i < list.length; i += 1) {
+      const item = list[i];
+      if (typeof item === "string") clean.push(item);
+    }
+    out[roomId] = clean;
+  }
+  return out;
 }
 
 function projectMoodRateLedger(ledger: MoodOperatorRateLedger): MoodOperatorRateLedger {
+  const rawItems = Array.isArray(ledger.items) ? ledger.items : undefined;
+  const items: MoodRateItem[] = [];
+  if (rawItems) {
+    for (let i = 0; i < rawItems.length; i += 1) {
+      const item = rawItems[i];
+      if (!isObjectRecord(item)) continue;
+      if (item.side !== "consume" && item.side !== "recover") {
+        throw new PublicApiError("AIC-PLAN-3004");
+      }
+      const projected: MoodRateItem = {
+        applied: Boolean(item.applied),
+        delta: typeof item.delta === "number" && Number.isFinite(item.delta) ? item.delta : 0,
+        label: typeof item.label === "string" ? item.label : "",
+        rule_id: typeof item.rule_id === "string" ? item.rule_id : "",
+        scope: typeof item.scope === "string" ? item.scope : "",
+        side: item.side,
+      };
+      if (typeof item.owner === "string" || item.owner === null) projected.owner = item.owner;
+      if (typeof item.skill === "string" || item.skill === null) projected.skill = item.skill;
+      items.push(projected);
+    }
+  }
   return {
-    consume: asFiniteNumber(ledger.consume) ?? 0,
-    net: asFiniteNumber(ledger.net) ?? 0,
-    recover: asFiniteNumber(ledger.recover) ?? 0,
-    items: Array.isArray(ledger.items)
-      ? ledger.items
-        .filter(isObjectRecord)
-        .map((item): MoodRateItem => {
-          if (item.side !== "consume" && item.side !== "recover") {
-            throw new PublicApiError("AIC-PLAN-3004");
-          }
-          return {
-            applied: Boolean(item.applied),
-            delta: asFiniteNumber(item.delta) ?? 0,
-            label: asString(item.label) ?? "",
-            ...(asString(item.owner) !== undefined ? { owner: asString(item.owner) } : item.owner === null ? { owner: null } : {}),
-            rule_id: asString(item.rule_id) ?? "",
-            scope: asString(item.scope) ?? "",
-            side: item.side,
-            ...(asString(item.skill) !== undefined ? { skill: asString(item.skill) } : item.skill === null ? { skill: null } : {}),
-          };
-        })
-      : [],
+    consume: typeof ledger.consume === "number" && Number.isFinite(ledger.consume) ? ledger.consume : 0,
+    net: typeof ledger.net === "number" && Number.isFinite(ledger.net) ? ledger.net : 0,
+    recover: typeof ledger.recover === "number" && Number.isFinite(ledger.recover) ? ledger.recover : 0,
+    items,
   };
 }
 
 function projectMoodRatesRecord(value: Record<string, MoodOperatorRateLedger> | undefined): Record<string, MoodOperatorRateLedger> {
   if (!isObjectRecord(value)) return {};
-  return Object.fromEntries(
-    Object.entries(value)
-      .filter(([, ledger]) => isObjectRecord(ledger))
-      .map(([operator, ledger]) => [operator, projectMoodRateLedger(ledger as unknown as MoodOperatorRateLedger)]),
-  );
+  const out: Record<string, MoodOperatorRateLedger> = {};
+  for (const operator in value) {
+    if (!Object.hasOwn(value, operator)) continue;
+    const ledger = value[operator];
+    if (isObjectRecord(ledger)) {
+      out[operator] = projectMoodRateLedger(ledger as unknown as MoodOperatorRateLedger);
+    }
+  }
+  return out;
 }
 
 export function toPublicMoodSimulateData(response: MoodSimulateResponse): MoodSimulateResponse {
+  const breakpoints: number[] = [];
+  if (Array.isArray(response.breakpoints)) {
+    for (let i = 0; i < response.breakpoints.length; i += 1) {
+      const item = response.breakpoints[i];
+      if (typeof item === "number" && Number.isFinite(item)) breakpoints.push(item);
+    }
+  }
+
+  const cycleEnds: Record<string, number>[] = [];
+  if (Array.isArray(response.cycle_ends)) {
+    for (let i = 0; i < response.cycle_ends.length; i += 1) {
+      cycleEnds.push(projectNumberRecord(response.cycle_ends[i]));
+    }
+  }
+
+  const effectiveDormLocks: string[] = [];
+  if (Array.isArray(response.effective_dorm_locks)) {
+    for (let i = 0; i < response.effective_dorm_locks.length; i += 1) {
+      const item = response.effective_dorm_locks[i];
+      if (typeof item === "string") effectiveDormLocks.push(item);
+    }
+  }
+
+  const events: MoodTimelineEvent[] = [];
+  if (Array.isArray(response.events)) {
+    for (let i = 0; i < response.events.length; i += 1) {
+      const event = response.events[i];
+      if (!isObjectRecord(event)) continue;
+      const kind = asMoodEventKind(event.kind);
+      if (!kind) {
+        throw new PublicApiError("AIC-PLAN-3004");
+      }
+      const projected: MoodTimelineEvent = {
+        cycle: typeof event.cycle === "number" && Number.isFinite(event.cycle) ? event.cycle : 0,
+        kind,
+        moods_after: projectNumberRecord(event.moods_after as Record<string, number> | undefined),
+        moods_before: projectNumberRecord(event.moods_before as Record<string, number> | undefined),
+        operator: typeof event.operator === "string" ? event.operator : "",
+        rooms_after: projectStringArrayRecord(event.rooms_after as Record<string, string[]> | undefined),
+        rooms_before: projectStringArrayRecord(event.rooms_before as Record<string, string[]> | undefined),
+        seq: typeof event.seq === "number" && Number.isFinite(event.seq) ? event.seq : 0,
+        shift: typeof event.shift === "number" && Number.isFinite(event.shift) ? event.shift : 0,
+        time: typeof event.time === "number" && Number.isFinite(event.time) ? event.time : 0,
+      };
+      if (typeof event.reason === "string") projected.reason = sanitizePublicMessageText(event.reason);
+      else if (event.reason === null) projected.reason = null;
+      if (typeof event.room === "string" || event.room === null) projected.room = event.room;
+      if (typeof event.target === "string" || event.target === null) projected.target = event.target;
+      events.push(projected);
+    }
+  }
+
+  const idleCandidates: MoodIdleCandidate[] = Array.isArray(response.idle_candidates)
+    ? response.idle_candidates
+      .filter(isObjectRecord)
+      .filter((candidate) =>
+        Number.isInteger(candidate.cycle)
+        && Number.isInteger(candidate.shift)
+        && asFiniteNumber(candidate.mood) !== undefined
+        && typeof candidate.operator === "string",
+      )
+      .map((candidate): MoodIdleCandidate => {
+        const room = asString(candidate.room);
+        return {
+          cycle: candidate.cycle as number,
+          mood: candidate.mood as number,
+          operator: candidate.operator as string,
+          options: Array.isArray(candidate.options)
+            ? candidate.options
+              .filter(isObjectRecord)
+              .filter((option) => typeof option.room === "string")
+              .map((option) => ({
+                free: Boolean(option.free),
+                room: option.room as string,
+                operators: Array.isArray(option.operators)
+                  ? option.operators
+                    .filter(isObjectRecord)
+                    .filter((op) => typeof op.name === "string" && asFiniteNumber(op.mood) !== undefined)
+                    .map((op) => ({ mood: op.mood as number, name: op.name as string }))
+                  : [],
+              }))
+            : [],
+          ...(room !== undefined ? { room } : candidate.room === null ? { room: null } : {}),
+          shift: candidate.shift as number,
+        };
+      })
+    : [];
+
+  const names: string[] = [];
+  if (Array.isArray(response.names)) {
+    for (let i = 0; i < response.names.length; i += 1) {
+      const item = response.names[i];
+      if (typeof item === "string") names.push(item);
+    }
+  }
+
+  const points: MoodTimelinePoint[] = [];
+  if (Array.isArray(response.points)) {
+    for (let i = 0; i < response.points.length; i += 1) {
+      const point = response.points[i];
+      if (!isObjectRecord(point)) continue;
+      points.push({
+        moods: projectNumberRecord(point.moods as Record<string, number> | undefined),
+        rates: projectMoodRatesRecord(point.rates as Record<string, MoodOperatorRateLedger> | undefined),
+        time: typeof point.time === "number" && Number.isFinite(point.time) ? point.time : 0,
+      });
+    }
+  }
+
+  const segments: MoodTimelineSegment[] = [];
+  if (Array.isArray(response.segments)) {
+    for (let i = 0; i < response.segments.length; i += 1) {
+      const segment = response.segments[i];
+      if (!isObjectRecord(segment)) continue;
+      segments.push({
+        cycle: typeof segment.cycle === "number" && Number.isFinite(segment.cycle) ? segment.cycle : 0,
+        end: typeof segment.end === "number" && Number.isFinite(segment.end) ? segment.end : 0,
+        rates: projectMoodRatesRecord(segment.rates as Record<string, MoodOperatorRateLedger> | undefined),
+        rooms: projectStringArrayRecord(segment.rooms as Record<string, string[]> | undefined),
+        shift: typeof segment.shift === "number" && Number.isFinite(segment.shift) ? segment.shift : 0,
+        start: typeof segment.start === "number" && Number.isFinite(segment.start) ? segment.start : 0,
+      });
+    }
+  }
+
+  const warnings: string[] = [];
+  if (Array.isArray(response.warnings)) {
+    for (let i = 0; i < response.warnings.length; i += 1) {
+      const item = response.warnings[i];
+      if (typeof item === "string") warnings.push(sanitizePublicMessageText(item));
+    }
+  }
+
   return {
-    breakpoints: Array.isArray(response.breakpoints)
-      ? response.breakpoints.filter((item): item is number => typeof item === "number" && Number.isFinite(item))
-      : [],
-    cycle_ends: Array.isArray(response.cycle_ends)
-      ? response.cycle_ends.map((entry) => projectNumberRecord(entry))
-      : [],
-    effective_dorm_locks: Array.isArray(response.effective_dorm_locks)
-      ? response.effective_dorm_locks.filter((item): item is string => typeof item === "string")
-      : [],
+    breakpoints,
+    cycle_ends: cycleEnds,
+    effective_dorm_locks: effectiveDormLocks,
     elapsed_ms: safeDuration(response.elapsed_ms),
-    events: Array.isArray(response.events)
-      ? response.events
-        .filter(isObjectRecord)
-        .map((event): MoodTimelineEvent => {
-          const kind = asMoodEventKind(event.kind);
-          if (!kind) {
-            throw new PublicApiError("AIC-PLAN-3004");
-          }
-          const reason = asString(event.reason);
-          const room = asString(event.room);
-          const target = asString(event.target);
-          return {
-            cycle: asFiniteNumber(event.cycle) ?? 0,
-            kind,
-            moods_after: projectNumberRecord(event.moods_after as Record<string, number> | undefined),
-            moods_before: projectNumberRecord(event.moods_before as Record<string, number> | undefined),
-            operator: asString(event.operator) ?? "",
-            ...(reason !== undefined ? { reason: sanitizePublicMessageText(reason) } : event.reason === null ? { reason: null } : {}),
-            ...(room !== undefined ? { room } : event.room === null ? { room: null } : {}),
-            rooms_after: projectStringArrayRecord(event.rooms_after as Record<string, string[]> | undefined),
-            rooms_before: projectStringArrayRecord(event.rooms_before as Record<string, string[]> | undefined),
-            seq: asFiniteNumber(event.seq) ?? 0,
-            shift: asFiniteNumber(event.shift) ?? 0,
-            ...(target !== undefined ? { target } : event.target === null ? { target: null } : {}),
-            time: asFiniteNumber(event.time) ?? 0,
-          };
-        })
-      : [],
-    idle_candidates: Array.isArray(response.idle_candidates)
-      ? response.idle_candidates
-        .filter(isObjectRecord)
-        .filter((candidate) =>
-          Number.isInteger(candidate.cycle)
-          && Number.isInteger(candidate.shift)
-          && asFiniteNumber(candidate.mood) !== undefined
-          && typeof candidate.operator === "string",
-        )
-        .map((candidate): MoodIdleCandidate => {
-          const room = asString(candidate.room);
-          return {
-            cycle: candidate.cycle as number,
-            mood: candidate.mood as number,
-            operator: candidate.operator as string,
-            options: Array.isArray(candidate.options)
-              ? candidate.options
-                .filter(isObjectRecord)
-                .filter((option) => typeof option.room === "string")
-                .map((option) => ({
-                  free: Boolean(option.free),
-                  room: option.room as string,
-                  operators: Array.isArray(option.operators)
-                    ? option.operators
-                      .filter(isObjectRecord)
-                      .filter((op) => typeof op.name === "string" && asFiniteNumber(op.mood) !== undefined)
-                      .map((op) => ({ mood: op.mood as number, name: op.name as string }))
-                    : [],
-                }))
-              : [],
-            ...(room !== undefined ? { room } : candidate.room === null ? { room: null } : {}),
-            shift: candidate.shift as number,
-          };
-        })
-      : [],
-    input_version: asString(response.input_version) ?? "",
-    names: Array.isArray(response.names)
-      ? response.names.filter((item): item is string => typeof item === "string")
-      : [],
-    points: Array.isArray(response.points)
-      ? response.points
-        .filter(isObjectRecord)
-        .map((point): MoodTimelinePoint => ({
-          moods: projectNumberRecord(point.moods as Record<string, number> | undefined),
-          rates: projectMoodRatesRecord(point.rates as Record<string, MoodOperatorRateLedger> | undefined),
-          time: asFiniteNumber(point.time) ?? 0,
-        }))
-      : [],
-    segments: Array.isArray(response.segments)
-      ? response.segments
-        .filter(isObjectRecord)
-        .map((segment): MoodTimelineSegment => ({
-          cycle: asFiniteNumber(segment.cycle) ?? 0,
-          end: asFiniteNumber(segment.end) ?? 0,
-          rates: projectMoodRatesRecord(segment.rates as Record<string, MoodOperatorRateLedger> | undefined),
-          rooms: projectStringArrayRecord(segment.rooms as Record<string, string[]> | undefined),
-          shift: asFiniteNumber(segment.shift) ?? 0,
-          start: asFiniteNumber(segment.start) ?? 0,
-        }))
-      : [],
-    total_hours: asFiniteNumber(response.total_hours) ?? 0,
-    warnings: Array.isArray(response.warnings)
-      ? response.warnings.filter((item): item is string => typeof item === "string").map(sanitizePublicMessageText)
-      : [],
+    events,
+    idle_candidates: idleCandidates,
+    input_version: typeof response.input_version === "string" ? response.input_version : "",
+    names,
+    points,
+    segments,
+    total_hours: typeof response.total_hours === "number" && Number.isFinite(response.total_hours) ? response.total_hours : 0,
+    warnings,
   };
 }
 
