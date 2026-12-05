@@ -38,10 +38,16 @@ coverage/
 *.lcov
 junit*.xml
 
-# Internal agent instructions and private maintenance notes
-AGENTS.md
-**/AGENTS.md
+# Local-only agent overrides and private maintenance notes
+AGENTS.local.md
+**/AGENTS.local.md
+CLAUDE.local.md
+**/CLAUDE.local.md
 **/AGENTS.override.md
+.agents/skills.json
+.agents/plugins/
+.agents/skills/riic-web-blind-review/
+.agents/skills/riic-web-docs-governance/
 docs/internal/
 docs/superpowers/
 docs/AUTHENTICATION_DATABASE.md

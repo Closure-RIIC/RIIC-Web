@@ -69,7 +69,7 @@ npm run test:auth-integration
 ## 提交边界
 
 - 可以提交产品源代码、公共协议、数据库迁移、公开测试、样例和经审查的生成资源。
-- 不得提交 `AGENTS.md`、内部文档、服务器 helper、helper/备份/真实部署测试、solver contract smoke、`infra-cli`、凭据、用户数据、运行日志或 `.ts.net` 主机名。
+- 不得提交 `AGENTS.local.md`、`AGENTS.override.md`、私有部署/盲审 `.agents` 扩展、内部文档、服务器 helper、helper/备份/真实部署测试、`infra-cli`、凭据、用户数据、运行日志或 `.ts.net` 主机名。
 - 不得提交私钥、token、真实 `.env` 文件、Playwright 报告、trace、截图或其他测试产物。
 - 第三方素材变更必须同步更新来源和权利声明。
 
