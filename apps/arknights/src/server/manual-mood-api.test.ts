@@ -70,9 +70,15 @@ test("/api/manual/evaluate and /api/mood/simulate reject anonymous callers with 
   const previousSolverUrl = process.env.INFRA_SOLVER_URL;
   const previousDeployEnv = process.env.APP_DEPLOYMENT_ENV;
   const previousAutoSignIn = process.env.LOCAL_TEST_AUTO_SIGN_IN;
+  const previousBetterAuthUrl = process.env.BETTER_AUTH_URL;
+  const previousBetterAuthSecret = process.env.BETTER_AUTH_SECRET;
+  const previousDatabaseUrl = process.env.DATABASE_URL;
   process.env.INFRA_SOLVER_URL = `http://127.0.0.1:${address.port}`;
   process.env.APP_DEPLOYMENT_ENV = "local";
   process.env.LOCAL_TEST_AUTO_SIGN_IN = "0";
+  process.env.BETTER_AUTH_URL = "http://127.0.0.1:5174";
+  process.env.BETTER_AUTH_SECRET = "test-better-auth-secret-at-least-32-bytes";
+  process.env.DATABASE_URL ??= "postgres://invalid:invalid@127.0.0.1:1/nonexistent";
 
   try {
     const sample = await loadSamplePayload();
@@ -104,6 +110,9 @@ test("/api/manual/evaluate and /api/mood/simulate reject anonymous callers with 
     process.env.INFRA_SOLVER_URL = previousSolverUrl;
     process.env.APP_DEPLOYMENT_ENV = previousDeployEnv;
     process.env.LOCAL_TEST_AUTO_SIGN_IN = previousAutoSignIn;
+    process.env.BETTER_AUTH_URL = previousBetterAuthUrl;
+    process.env.BETTER_AUTH_SECRET = previousBetterAuthSecret;
+    process.env.DATABASE_URL = previousDatabaseUrl;
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
@@ -123,32 +132,47 @@ test("/api/manual/evaluate and /api/mood/simulate validate payloads, forward aut
     }
     if (req.url === "/v1/manual/evaluate") {
       if (scenario === "bad_manual_empty") {
-        return sendJson(res, 200, { maa_plan: { plans: [] } });
+        return sendJson(res, 200, { contract_version: 2, schedule: { shifts: [] } });
       }
       return sendJson(res, 200, {
-        daily: {
-          trade: 2.1,
-          manufacture: 4.2,
-          power: 1.5,
-          production: { lmd: 1200, pure_gold: 25, battle_records: 14, originium_shards: 0, orundum: 0 },
-        },
-        drone_accounting: { per_shift: [], total_battle_records_per_day: 0, total_lmd_per_day: 0, total_pure_gold_per_day: 0 },
-        effective_dorm_locks: [],
+        contract_version: 2,
         elapsed_ms: 9.4,
-        maa_lossy_notes: [],
-        maa_plan: { title: "手排", plans: [{ name: "B1", rooms: { control: [{ operators: ["阿米娅"] }] } }] },
         mode: "schedule",
-        rooms_by_shift: [[]],
-        shifts: [{
-          index: 0,
-          duration_hours: 12,
-          manufacture_efficiency: 4.2,
-          power_efficiency: 1.5,
-          trade_efficiency: 2.1,
-          weighted_manufacture: 4.2,
-          weighted_power: 1.5,
-          weighted_trade: 2.1,
-        }],
+        schedule: {
+          profile_key: "single_24",
+          rotation_mode: "manual",
+          schedule_mode: "sequential",
+          execution_complete: true,
+          daily_is_estimate: false,
+          dorm_locks: [],
+          daily: {
+            trade: 2.1,
+            manufacture: 4.2,
+            power: 1.5,
+            production: { lmd: 1200, pure_gold: 25, battle_records: 14, originium_shards: 0, orundum: 0 },
+          },
+          drone_accounting: { per_shift: [], total_battle_records_per_day: 0, total_lmd_per_day: 0, total_pure_gold_per_day: 0 },
+          shifts: [{
+            index: 0,
+            duration_hours: 12,
+            efficiencies: {
+              manufacture_efficiency: 4.2,
+              power_efficiency: 1.5,
+              trade_efficiency: 2.1,
+              weighted_manufacture: 4.2,
+              weighted_power: 1.5,
+              weighted_trade: 2.1,
+            },
+            events: {},
+            rooms: [{
+              room_id: "control",
+              facility: "control_center",
+              level: 5,
+              slots: [{ operator: "阿米娅" }],
+            }],
+          }],
+          warnings: [{ code: "WARN_SAMPLE", message: "ok", secret_hint: "hidden" }],
+        },
         warnings: [{ code: "WARN_SAMPLE", message: "ok", secret_hint: "hidden" }],
         stdout: "/private/local/secret/path",
         cliPath: "/home/secret/infra-cli",

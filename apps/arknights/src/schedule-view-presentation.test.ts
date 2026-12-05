@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import * as presentation from "./schedule-view-presentation.ts";
-import { planToRows } from "./schedule.ts";
+import { shiftToRows } from "./schedule.ts";
 import {
   COMPACT_CARD_CLASS,
   COMPACT_HEADER_CLASS,
@@ -61,13 +61,16 @@ test("widens the compact two-column stack and includes processing", () => {
     presentation.COMPACT_COLUMN_CLASS,
     "flex min-w-0 flex-col gap-3",
   );
-  const rows = planToRows({
-    name: "compact rooms",
-    rooms: {
-      processing: [{ operators: [] }],
-      power: [{ operators: [] }],
-      dormitory: [{ operators: [] }],
-    },
+  const rows = shiftToRows({
+    index: 0,
+    duration_hours: 12,
+    efficiencies: { trade_efficiency: 0, manufacture_efficiency: 0, power_efficiency: 0, weighted_trade: 0, weighted_manufacture: 0, weighted_power: 0 },
+    events: {},
+    rooms: [
+      { room_id: "workshop", facility: "workshop", level: 3, slots: [] },
+      { room_id: "power_1", facility: "power_plant", level: 3, slots: [] },
+      { room_id: "dorm_1", facility: "dormitory", level: 5, slots: [] },
+    ],
   });
   assert.deepEqual(rows.map((row) => row.group).sort(), ["dormitory", "power", "processing"]);
 });

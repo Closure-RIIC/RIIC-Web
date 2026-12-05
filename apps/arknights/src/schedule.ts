@@ -1,8 +1,26 @@
 import type { BuildingSkillPresentation } from "./operatorPortraits";
 import { maaRoomAutofill } from "./schedule-autofill.ts";
-import type { BaseBlueprint, BlueprintRoom, MaaOperatorSlot, MaaPlan, MaaRoom, MaaRooms, RoomEfficiency, RoomKind, RoomProduct, RotationShift, TrainingRoomShift } from "@riic/arknights-domain/types";
+import type {
+  ContractFacilityKind,
+  ContractRoomEfficiencyDetail,
+  ContractRoomProduct,
+  ContractScheduleShift,
+  ContractShiftRoom,
+  ContractShiftSlotAssignment,
+} from "@riic/contracts/solver-http";
+import type { BaseBlueprint, BlueprintRoom, RoomEfficiency, RoomKind, RoomProduct } from "@riic/arknights-domain/types";
 
-export type RoomGroup = keyof MaaRooms | "training";
+export type RoomGroup =
+  | "control"
+  | "trading"
+  | "manufacture"
+  | "power"
+  | "dormitory"
+  | "meeting"
+  | "hire"
+  | "processing"
+  | "training"
+  | "recycle";
 
 export interface RoomRow {
   key: string;
@@ -74,20 +92,7 @@ const GROUP_ORDER: RoomGroup[] = [
   "recycle",
 ];
 
-const ROOM_PREFIX: Partial<Record<RoomGroup, string>> = {
-  trading: "trade",
-  manufacture: "manu",
-  power: "power",
-  control: "control",
-  dormitory: "dorm",
-  meeting: "meeting",
-  hire: "office",
-  processing: "workshop",
-  training: "training_room",
-  recycle: "recycling_station",
-};
-
-const BLUEPRINT_GROUP: Partial<Record<RoomKind, RoomGroup>> = {
+const FACILITY_GROUP: Record<ContractFacilityKind, RoomGroup> = {
   control_center: "control",
   trade_post: "trading",
   factory: "manufacture",
@@ -99,6 +104,8 @@ const BLUEPRINT_GROUP: Partial<Record<RoomKind, RoomGroup>> = {
   training_room: "training",
   recycle: "recycle",
 };
+
+const BLUEPRINT_GROUP: Partial<Record<RoomKind, RoomGroup>> = FACILITY_GROUP;
 
 const PRODUCT_LABELS: Record<string, string> = {
   all: "由求解器选择",
@@ -136,73 +143,41 @@ function productLabel(value: unknown, group?: RoomGroup): string | undefined {
   return PRODUCT_LABELS[value] ?? value;
 }
 
-function roomProductFor(value: string | undefined, group: RoomGroup): RoomProduct | undefined {
-  if (!value) return undefined;
-  if (group === "trading") {
-    return { trade: { order: value === "Originium Shard" || value === "Orundum" ? "originium" : "gold" } };
+function contractProductKey(product: ContractRoomProduct | null | undefined): string | undefined {
+  if (!product) return undefined;
+  if ("trade" in product) return product.trade.order;
+  if ("factory" in product) return product.factory.recipe;
+  return undefined;
+}
+
+function contractProductFor(
+  roomProduct: ContractRoomProduct | null | undefined,
+  blueprintRoom: BlueprintRoom | undefined,
+  group: RoomGroup,
+): RoomProduct | undefined {
+  const candidate = roomProduct ?? blueprintRoom?.product;
+  if (!candidate) return undefined;
+  if (group === "trading" && "trade" in candidate) {
+    return { trade: { order: candidate.trade.order === "originium" ? "originium" : "gold" } };
   }
-  if (group === "manufacture") {
-    const recipe = value === "Battle Record" || value === "battle_record" ? "battle_record"
-      : value === "Originium Shard" || value === "originium" ? "originium" : "gold";
-    return { factory: { recipe } };
+  if (group === "manufacture" && "factory" in candidate) {
+    const recipe = candidate.factory.recipe;
+    return { factory: { recipe: recipe === "battle_record" || recipe === "originium" || recipe === "all" ? recipe : "gold" } };
   }
   return undefined;
 }
 
-function operatorName(value: unknown): string {
-  if (typeof value === "string") return value;
-  if (value && typeof value === "object" && "name" in value) {
-    const slot = value as { name?: string; skill?: number };
-    return slot.skill ? `${slot.name ?? ""} S${slot.skill}` : slot.name ?? "";
-  }
-  return "";
-}
-
-function operatorSlot(value: unknown): RoomOperatorSlot | null {
-  if (typeof value === "string") {
-    const name = value.trim();
-    if (!name) return null;
-    return {
-      name,
-      label: name,
-    };
-  }
-
-  if (value && typeof value === "object" && "name" in value) {
-    const slot = value as MaaOperatorSlot;
-    const name = slot.name?.trim();
-    if (!name) return null;
-    return {
-      name,
-      label: slot.skill ? `${name} S${slot.skill}` : name,
-      skill: slot.skill,
-    };
-  }
-
-  return null;
-}
-
-function plainOperatorName(value: unknown): string {
-  if (typeof value === "string") return value;
-  if (value && typeof value === "object" && "name" in value) {
-    return (value as { name?: string }).name ?? "";
-  }
-  return "";
-}
-
-function roomOperators(room: MaaRoom): string[] {
-  if (!Array.isArray(room.operators)) return [];
-  return (room.operators ?? []).map(operatorName).filter(Boolean);
-}
-
-function roomOperatorSlots(room: MaaRoom): RoomOperatorSlot[] {
-  if (!Array.isArray(room.operators)) return [];
-  return (room.operators ?? []).map(operatorSlot).filter((slot): slot is RoomOperatorSlot => Boolean(slot));
-}
-
-function plainRoomOperators(room: MaaRoom): string[] {
-  if (!Array.isArray(room.operators)) return [];
-  return (room.operators ?? []).map(plainOperatorName).filter(Boolean);
+function slotLabel(slot: ContractShiftSlotAssignment): RoomOperatorSlot | null {
+  const name = typeof slot.operator === "string" ? slot.operator.trim() : "";
+  if (!name) return null;
+  const skill = typeof slot.skill_index === "number" && Number.isInteger(slot.skill_index) && slot.skill_index > 0
+    ? slot.skill_index
+    : undefined;
+  return {
+    name,
+    label: skill ? `${name} S${skill}` : name,
+    ...(skill !== undefined ? { skill } : {}),
+  };
 }
 
 function includesAny(operators: string[], names: string[]): boolean {
@@ -234,39 +209,58 @@ function ruleFor(group: RoomGroup, operators: string[]): string {
 
 function titleFor(group: RoomGroup, index: number): string {
   const label = GROUP_LABELS[group];
-  // 全布局唯一的设施不显示序号。
   if (["control", "meeting", "processing", "hire", "training", "recycle"].includes(group)) return label;
   return `${label} ${index + 1}`;
-}
-
-/** 全布局唯一的设施直接用固定 id，其余按序号命名。 */
-const FIXED_ROOM_IDS = new Set(["control", "meeting", "workshop", "office", "training_room", "recycling_station"]);
-
-function roomIdFor(group: RoomGroup, index: number): string {
-  const prefix = ROOM_PREFIX[group] ?? group;
-  if (FIXED_ROOM_IDS.has(prefix)) return prefix;
-  return `${prefix}_${index + 1}`;
 }
 
 function formatNumber(value: number, digits = 1): string {
   return Number.isInteger(value) ? String(value) : value.toFixed(digits);
 }
 
+export function contractEfficiencyToRoomEfficiency(
+  detail: ContractRoomEfficiencyDetail | null | undefined,
+  roomId = "",
+  group?: RoomGroup,
+): RoomEfficiency | undefined {
+  void roomId;
+  if (!detail) return undefined;
+  const hasSkill = typeof detail.skill_efficiency === "number" && Number.isFinite(detail.skill_efficiency);
+  const skillPct = hasSkill ? detail.skill_efficiency * 100 : undefined;
+  const hasFinal = typeof detail.final_efficiency === "number" && Number.isFinite(detail.final_efficiency);
+  const hasTotal = typeof detail.total_efficiency === "number" && Number.isFinite(detail.total_efficiency);
+  return {
+    base_efficiency: detail.base_efficiency,
+    equivalent_efficiency: detail.skill_efficiency,
+    global_efficiency: detail.global_efficiency,
+    total_efficiency: detail.total_efficiency,
+    final_efficiency: detail.final_efficiency,
+    order_multiplier: detail.order_multiplier,
+    ...(detail.trade_equivalent_efficiency !== null && detail.trade_equivalent_efficiency !== undefined
+      ? { trade_equivalent_efficiency: detail.trade_equivalent_efficiency }
+      : {}),
+    ...(group === "trading" ? {
+      ...(skillPct !== undefined ? { trade_skill_pct: skillPct } : {}),
+      ...(hasFinal ? { trade_score: detail.final_efficiency } : {}),
+    } : {}),
+    ...(group === "manufacture" ? {
+      ...(skillPct !== undefined ? { manu_prod_skill: skillPct } : {}),
+      ...(hasFinal ? { manu_score: detail.final_efficiency * 100 } : {}),
+    } : {}),
+    ...(group === "power" ? {
+      ...(skillPct !== undefined ? { power_skill_pct: skillPct } : {}),
+      ...(hasTotal ? { power_score: detail.total_efficiency * 100 } : {}),
+    } : {}),
+  };
+}
+
 function efficiencyLabel(group: RoomGroup, efficiency: RoomEfficiency | undefined): string | undefined {
   if (!efficiency) return undefined;
-
-  if (group === "trading") {
-    if (typeof efficiency.trade_skill_pct === "number") {
-      return `纯技能效率 ${formatNumber(efficiency.trade_skill_pct)}%`;
-    }
+  if (group === "trading" && typeof efficiency.trade_skill_pct === "number") {
+    return `纯技能效率 ${formatNumber(efficiency.trade_skill_pct)}%`;
   }
-
-  if (group === "manufacture") {
-    if (typeof efficiency.manu_prod_skill === "number") {
-      return `纯技能效率 ${formatNumber(efficiency.manu_prod_skill)}%`;
-    }
+  if (group === "manufacture" && typeof efficiency.manu_prod_skill === "number") {
+    return `纯技能效率 ${formatNumber(efficiency.manu_prod_skill)}%`;
   }
-
   if (group === "power") {
     const score = efficiency.power_skill_pct
       ?? (typeof efficiency.power_score === "number" ? Math.max(0, efficiency.power_score - 100) : undefined);
@@ -274,25 +268,7 @@ function efficiencyLabel(group: RoomGroup, efficiency: RoomEfficiency | undefine
       return `纯技能效率 ${formatNumber(score)}%`;
     }
   }
-
   return undefined;
-}
-
-function efficiencyMapFor(shift: RotationShift | undefined): Map<string, RoomEfficiency> {
-  const map = new Map<string, RoomEfficiency>();
-  const roomLines = Array.isArray(shift?.scores?.room_lines) ? shift.scores.room_lines : [];
-  for (const line of roomLines) {
-    map.set(line.room_id, line);
-  }
-  return map;
-}
-
-function levelMapFor(layout: BaseBlueprint | undefined): Map<string, number> {
-  const map = new Map<string, number>();
-  for (const room of layout?.rooms ?? []) {
-    map.set(room.id, room.level);
-  }
-  return map;
 }
 
 function roomMapFor(layout: BaseBlueprint | undefined): Map<string, BlueprintRoom> {
@@ -310,24 +286,25 @@ function blueprintProductLabel(room: BlueprintRoom): string | undefined {
   return undefined;
 }
 
-function trainingPositionSlots(shift: TrainingRoomShift | undefined): RoomPositionSlot[] {
+function trainingPositionSlots(trainee: string | null | undefined, trainer: string | null | undefined): RoomPositionSlot[] {
+  const traineeName = trainee?.trim() || "";
+  const trainerName = trainer?.trim() || "";
   return [
     {
       position: "trainee",
       positionLabel: "训练位",
-      ...(shift?.trainee ? { slot: { name: shift.trainee, label: shift.trainee } } : {}),
+      ...(traineeName ? { slot: { name: traineeName, label: traineeName } } : {}),
     },
     {
       position: "trainer",
       positionLabel: "协助位",
-      ...(shift?.trainer ? { slot: { name: shift.trainer, label: shift.trainer } } : {}),
+      ...(trainerName ? { slot: { name: trainerName, label: trainerName } } : {}),
     },
   ];
 }
 
-function layoutToRows(layout: BaseBlueprint | undefined, trainingShift?: TrainingRoomShift): RoomRow[] {
+function layoutToRows(layout: BaseBlueprint | undefined): RoomRow[] {
   if (!layout) return [];
-
   const rows: RoomRow[] = [];
   const groupCounts = new Map<RoomGroup, number>();
   const sortedRooms = [...layout.rooms].sort((left, right) => {
@@ -342,9 +319,9 @@ function layoutToRows(layout: BaseBlueprint | undefined, trainingShift?: Trainin
     if (!group) continue;
     const index = groupCounts.get(group) ?? 0;
     groupCounts.set(group, index + 1);
-    const positionSlots = group === "training" ? trainingPositionSlots(trainingShift) : undefined;
+    const positionSlots = group === "training" ? trainingPositionSlots(null, null) : undefined;
     const operatorSlots = positionSlots
-      ? positionSlots.flatMap((positionSlot) => positionSlot.slot ? [positionSlot.slot] : [])
+      ? positionSlots.flatMap((positionSlot) => (positionSlot.slot ? [positionSlot.slot] : []))
       : [];
     rows.push({
       key: `${group}-${room.id}`,
@@ -355,6 +332,7 @@ function layoutToRows(layout: BaseBlueprint | undefined, trainingShift?: Trainin
       title: titleFor(group, index),
       level: room.level,
       product: blueprintProductLabel(room),
+      ...(room.product ? { roomProduct: room.product } : {}),
       operators: operatorSlots.map((slot) => slot.name),
       operatorSlots,
       ...(positionSlots ? { positionSlots } : {}),
@@ -367,36 +345,40 @@ function layoutToRows(layout: BaseBlueprint | undefined, trainingShift?: Trainin
   return rows;
 }
 
-export function planToRows(
-  plan: MaaPlan | undefined,
-  shift?: RotationShift,
+export function shiftToRows(
+  shift: ContractScheduleShift | undefined,
   layout?: BaseBlueprint,
-  trainingShift?: TrainingRoomShift,
 ): RoomRow[] {
-  if (!plan) return layoutToRows(layout, trainingShift);
+  if (!shift) return layoutToRows(layout);
 
   const rows: RoomRow[] = [];
-  const efficiencyMap = efficiencyMapFor(shift);
-  const levelMap = levelMapFor(layout);
   const layoutRoomMap = roomMapFor(layout);
-  const roomsByGroup = plan.rooms && typeof plan.rooms === "object" ? plan.rooms : {};
+  const roomsByGroup = new Map<RoomGroup, ContractShiftRoom[]>();
+  for (const room of shift.rooms) {
+    const group = FACILITY_GROUP[room.facility];
+    if (!group) continue;
+    const list = roomsByGroup.get(group) ?? [];
+    list.push(room);
+    roomsByGroup.set(group, list);
+  }
+
   for (const group of GROUP_ORDER) {
     if (group === "training") {
+      const trainingShiftRoom = roomsByGroup.get("training")?.[0];
       const layoutRoom = layout?.rooms.find((room) => room.kind === "training_room");
-      if (!layoutRoom) continue;
-      const training = plan.rooms.training?.[0];
-      const positionSlots = trainingPositionSlots(trainingShift ?? (training ? {
-        trainee: training.operatorsB?.[0] ?? null, trainer: training.operatorsA?.[0] ?? null,
-      } : undefined));
-      const operatorSlots = positionSlots.flatMap((positionSlot) => positionSlot.slot ? [positionSlot.slot] : []);
+      if (!trainingShiftRoom && !layoutRoom) continue;
+      const trainee = trainingShiftRoom?.slots?.[0]?.operator ?? null;
+      const trainer = trainingShiftRoom?.slots?.[1]?.operator ?? shift.events?.training_assist ?? null;
+      const positionSlots = trainingPositionSlots(trainee, trainer);
+      const operatorSlots = positionSlots.flatMap((positionSlot) => (positionSlot.slot ? [positionSlot.slot] : []));
       rows.push({
-        key: "training-training_room",
+        key: `training-${trainingShiftRoom?.room_id ?? layoutRoom?.id ?? "training_room"}`,
         group,
         groupLabel: GROUP_LABELS[group],
         index: 0,
-        roomId: layoutRoom.id,
+        roomId: trainingShiftRoom?.room_id ?? layoutRoom?.id ?? "training_room",
         title: titleFor(group, 0),
-        level: layoutRoom.level,
+        level: trainingShiftRoom?.level ?? layoutRoom?.level,
         operators: operatorSlots.map((slot) => slot.name),
         operatorSlots,
         positionSlots,
@@ -406,41 +388,45 @@ export function planToRows(
       });
       continue;
     }
-    const rooms = Array.isArray(roomsByGroup[group]) ? roomsByGroup[group] : [];
-    rooms.forEach((room, index) => {
-      const operators = roomOperators(room);
-      const sourceOperatorSlots = roomOperatorSlots(room);
-      const defaultRoomId = roomIdFor(group, index);
-      const layoutRoom = (group === "recycle"
-        ? layout?.rooms.find((candidate) => candidate.kind === "recycle")
-        : undefined) ?? layoutRoomMap.get(defaultRoomId);
-      const roomId = layoutRoom?.id ?? defaultRoomId;
-      const sourceEfficiency = efficiencyMap.get(roomId);
+
+    const groupRooms = roomsByGroup.get(group) ?? [];
+    groupRooms.forEach((room, index) => {
+      const layoutRoom = layoutRoomMap.get(room.room_id);
+      const rawSlots = Array.isArray(room.slots) ? room.slots : [];
+      const sourceOperatorSlots = rawSlots.map(slotLabel).filter((slot): slot is RoomOperatorSlot => Boolean(slot));
+      const operators = sourceOperatorSlots.map((slot) => slot.label);
+      const plainNames = sourceOperatorSlots.map((slot) => slot.name);
+      const sourceEfficiency = contractEfficiencyToRoomEfficiency(room.efficiency, room.room_id, group);
       const missingLancetPowerEfficiency = group === "power"
         && sourceOperatorSlots.some((slot) => slot.name === "Lancet-2")
         && sourceEfficiency?.order_multiplier === 1
         && sourceEfficiency.total_efficiency === undefined
         && sourceEfficiency.final_efficiency === undefined;
       const operatorSlots = missingLancetPowerEfficiency
-        ? sourceOperatorSlots.map((slot) => slot.name === "Lancet-2"
-          ? { ...slot, portraitAlert: "missing-power-efficiency" as const }
-          : slot)
+        ? sourceOperatorSlots.map((slot) => (
+          slot.name === "Lancet-2" ? { ...slot, portraitAlert: "missing-power-efficiency" as const } : slot
+        ))
         : sourceOperatorSlots;
       const efficiency = missingLancetPowerEfficiency
         ? { ...sourceEfficiency, total_efficiency: 0 }
         : sourceEfficiency;
+      const resolvedProduct = contractProductFor(room.product, layoutRoom, group);
+      const resolvedProductKey = contractProductKey(room.product ?? layoutRoom?.product);
+      const usedManualOverride = room.efficiency?.used_manual_skill_override;
+
       rows.push({
         key: `${group}-${index}`,
         group,
         groupLabel: GROUP_LABELS[group],
         index,
-        roomId,
+        roomId: room.room_id,
         title: titleFor(group, index),
-        level: levelMap.get(roomId),
-        product: productLabel(room.product, group),
-        roomProduct: roomProductFor(room.product, group),
+        level: room.level ?? layoutRoom?.level,
+        product: productLabel(resolvedProductKey, group),
+        ...(resolvedProduct ? { roomProduct: resolvedProduct } : {}),
         operators,
         operatorSlots,
+        ...(room.autofill_slots?.length ? { autofillSlotIndices: [...room.autofill_slots] } : {}),
         autofill: maaRoomAutofill(room.autofill, {
           group,
           skip: room.skip,
@@ -449,11 +435,15 @@ export function planToRows(
           capacity: layoutRoom?.dorm_beds ?? 5,
         }),
         efficiency,
+        ...(typeof usedManualOverride === "number" && Number.isFinite(usedManualOverride)
+          ? { manualSkillEfficiencyPct: usedManualOverride }
+          : {}),
         efficiencyLabel: efficiencyLabel(group, efficiency),
-        rule: ruleFor(group, plainRoomOperators(room)),
+        rule: ruleFor(group, plainNames),
         suspicious: operators.length === 0 && group !== "dormitory",
       });
     });
   }
+
   return rows;
 }

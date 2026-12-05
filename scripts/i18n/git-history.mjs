@@ -1,4 +1,5 @@
 import { execFile, spawn } from "node:child_process";
+import { realpathSync } from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
 
@@ -48,8 +49,8 @@ async function readBlobs(root, ids) {
 export const messageGitHistory = {
   id: "riic-git",
   async load(ctx) {
-    const root = ctx.host.root;
-    const top = (await git(root, ["rev-parse", "--show-toplevel"])).trim();
+    const root = realpathSync.native(ctx.host.root);
+    const top = realpathSync.native((await git(root, ["rev-parse", "--show-toplevel"])).trim());
     if ((await git(root, ["rev-parse", "--is-shallow-repository"])).trim() === "true") {
       throw new Error("Translation history requires a full clone (fetch-depth: 0).");
     }

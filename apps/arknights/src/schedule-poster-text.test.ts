@@ -3,7 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { applyScheduleText, scheduleDraftToText } from "./schedule-poster-text.ts";
-import { createManualScheduleDraft, manualScheduleToMaa, reconcileManualScheduleDraft } from "./manual-schedule.ts";
+import { buildScheduleExportShiftsInput, createManualScheduleDraft, reconcileManualScheduleDraft } from "./manual-schedule.ts";
 import { evaluateManualSchedule } from "./manual-schedule-evaluator.ts";
 import type { BaseBlueprint, OperBoxEntry } from "@riic/arknights-domain/types";
 const layout = JSON.parse(readFileSync(new URL("../../../packages/arknights-domain/src/layouts/252.json", import.meta.url), "utf8")) as BaseBlueprint;
@@ -121,13 +121,14 @@ test("auto and Free retain individual slots and export fixed operators with faci
   assert.deepEqual(result.draft.shifts[0]!.rooms.control?.operators, ["能天使", "德克萨斯", "拉普兰德", null, null]);
   assert.deepEqual(result.draft.shifts[0]!.rooms.control?.autofillSlots, [3, 4]);
   assert.equal(result.draft.shifts[0]!.rooms.control?.autofill, true);
-  const maa = manualScheduleToMaa(result.draft, layout, false);
-  assert.deepEqual(maa.plans[0]?.rooms.control?.[0], {
-    operators: ["能天使", "德克萨斯", "拉普兰德"], sort: true, skip: false, autofill: true,
-  });
-  assert.deepEqual(maa.plans[2]?.rooms.control?.[0], {
-    operators: [], sort: true, skip: false, autofill: false,
-  });
+  const exportShifts = buildScheduleExportShiftsInput(result.draft, layout);
+  const shift0Control = exportShifts[0]?.rooms?.find((room) => room.room_id === "control");
+  const shift2Control = exportShifts[2]?.rooms?.find((room) => room.room_id === "control");
+  assert.deepEqual(shift0Control?.slots?.filter((slot) => slot.operator).map((slot) => slot.operator), ["能天使", "德克萨斯", "拉普兰德"]);
+  assert.equal(shift0Control?.autofill, true);
+  assert.deepEqual(shift0Control?.autofill_slots, [3, 4]);
+  assert.deepEqual(shift2Control?.slots?.filter((slot) => slot.operator).map((slot) => slot.operator), []);
+  assert.equal(shift2Control?.autofill, false);
   const text = scheduleDraftToText(layout, result.draft);
   assert.match(text, /中枢：能天使、德克萨斯、拉普兰德、auto、auto \|/);
   const roundTrip = applyScheduleText(text, layout, empty(), names);
@@ -147,11 +148,17 @@ test("dash clears eligible facilities while named-only teams stay manual", () =>
   assert.deepEqual(result.draft.shifts.map(shift => shift.rooms.control?.autofill), [false, false, false]);
   assert.deepEqual(result.draft.shifts.map(shift => shift.rooms.control?.operators), [[], [null], ["能天使"]]);
   assert.deepEqual(result.draft.shifts.map(shift => shift.rooms.control?.autofillSlots), [undefined, undefined, undefined]);
-  const maa = manualScheduleToMaa(result.draft, layout, false);
-  assert.deepEqual(maa.plans.map(plan => plan.rooms.control?.[0]), [
-    { operators: [], sort: true, skip: false, autofill: false },
-    { operators: [], sort: true, skip: false, autofill: false },
-    { operators: ["能天使"], sort: true, skip: false, autofill: false },
+  const exportShifts = buildScheduleExportShiftsInput(result.draft, layout);
+  assert.deepEqual(exportShifts.map((shift) => {
+    const control = shift.rooms?.find((room) => room.room_id === "control");
+    return {
+      operators: (control?.slots ?? []).filter((slot) => slot.operator).map((slot) => slot.operator),
+      autofill: control?.autofill,
+    };
+  }), [
+    { operators: [], autofill: false },
+    { operators: [], autofill: false },
+    { operators: ["能天使"], autofill: false },
   ]);
 });
 test("overwriting a production team without an efficiency directive clears its prior manual override", () => {

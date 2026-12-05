@@ -63,7 +63,7 @@ export function referenceInput(f: typeof fixtures.trajectories[number]): MoodSim
     fiammettaEnabled:true,
     settings:{...defaultMoodSettings(),cycles:f.cycles,idleEnabled:f.idle,
       fiammetta:{0:{enabled:true,mode:"specified",wait:true},1:{enabled:true,mode:"specified",wait:true}}},
-    draft:{version:3,scheduleMode:"sequential",externalOperatorNames:[],startTime:"04:00",activeShift:0,fiammettaEnabled:true,
+    draft:{version:4,scheduleMode:"sequential",externalOperatorNames:[],startTime:"04:00",activeShift:0,fiammettaEnabled:true,
       shifts:f.shifts.map((s,i) => ({durationHours:i===0?11.5:12.5,fiammettaTarget:f.target,droneTargetRoomId:null,
         rooms:Object.fromEntries(s.map((r,j) => [String(j),{operators:r.operators}]))}))},
   };
@@ -100,7 +100,7 @@ function recycleInput(names: string[], elite = 2): MoodSimulationInput {
     layout: { template: "test", drone_cap: 200, scenario: {}, rooms: [{ id: "recycle", kind: "recycle", level: 3 }] },
     operbox: names.map(name => ({ id: name, name, own: true, elite, level: 30, potential: 0, rarity: 5 })),
     draft: {
-      version: 3, scheduleMode: "sequential", externalOperatorNames: [], startTime: "08:00", activeShift: 0,
+      version: 4, scheduleMode: "sequential", externalOperatorNames: [], startTime: "08:00", activeShift: 0,
       fiammettaEnabled: false,
       shifts: [{ durationHours: 24, fiammettaTarget: null, droneTargetRoomId: null, rooms: { recycle: { operators: names } } }],
     },
@@ -115,7 +115,7 @@ function roomInput(kind: RoomKind, level: number, names: string[], dormBeds?: nu
     layout: { template: "test", drone_cap: 200, scenario: {}, rooms: [room] },
     operbox: names.map(name => ({ id: name, name, own: true, elite: 2, level: 30, potential: 0, rarity: 5 })),
     draft: {
-      version: 3, scheduleMode: "sequential", externalOperatorNames: [], startTime: "08:00", activeShift: 0,
+      version: 4, scheduleMode: "sequential", externalOperatorNames: [], startTime: "08:00", activeShift: 0,
       fiammettaEnabled: false,
       shifts: [{ durationHours: 24, fiammettaTarget: null, droneTargetRoomId: null, rooms: { room: { operators: names } } }],
     },
@@ -139,7 +139,7 @@ function lockedDormInput(lock?: string): MoodSimulationInput {
       { id: "char_123_fang", name: "芬", own: true, elite: 2, level: 30, potential: 0, rarity: 5 },
     ],
     draft: {
-      version: 3, scheduleMode: "sequential", externalOperatorNames: [], startTime: "08:00", activeShift: 0,
+      version: 4, scheduleMode: "sequential", externalOperatorNames: [], startTime: "08:00", activeShift: 0,
       fiammettaEnabled: false,
       shifts: [
         { durationHours: 12, fiammettaTarget: null, droneTargetRoomId: null,
@@ -169,7 +169,7 @@ function fiammettaLockInput(lock: string): MoodSimulationInput {
       { id: "char_300_phenxi", name: "菲亚梅塔", own: true, elite: 0, level: 30, potential: 0, rarity: 6 },
       { id: "char_002_amiya", name: "阿米娅", own: true, elite: 2, level: 30, potential: 0, rarity: 5 },
     ],
-    draft: { version: 3, scheduleMode: "sequential", externalOperatorNames: [], startTime: "08:00", activeShift: 0,
+    draft: { version: 4, scheduleMode: "sequential", externalOperatorNames: [], startTime: "08:00", activeShift: 0,
       fiammettaEnabled: true, shifts: [shift, shift] },
     settings: { ...defaultMoodSettings(), idleEnabled: false,
       fiammetta: { 0: { enabled: true, mode: "specified", wait: false }, 1: { enabled: true, mode: "specified", wait: false } } },
@@ -333,7 +333,7 @@ test("#830: engine accepts 24/36/48 hour cycles and rejects 64 hour cycles", () 
     fiammettaEnabled: false,
     settings: { ...defaultMoodSettings(), cycles: 1 },
     draft: {
-      version: 3,
+      version: 4,
       scheduleMode: "sequential",
       externalOperatorNames: [],
       startTime: "08:00",

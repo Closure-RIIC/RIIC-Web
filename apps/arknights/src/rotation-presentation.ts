@@ -2,7 +2,8 @@ import type { AppLocale } from "@riic/contracts/locale";
 import { createLocalizer } from "@riic/arknights-domain/i18n/localize";
 import type Messages from "../messages/zh-CN/RotationPresentation.json";
 const text = createLocalizer<typeof Messages>("RotationPresentation");
-import type { RotationProfile, RotationShift } from "@riic/arknights-domain/types";
+import { localize as rotationText } from "@riic/arknights-domain/i18n/helpers/RotationLabels";
+import type { RotationProfile } from "@riic/arknights-domain/types";
 
 export function formatPlanDuration(durationMs: number, locale: AppLocale = "zh-CN"): string {
   const safeDurationMs = Number.isFinite(durationMs) ? Math.max(0, durationMs) : 0;
@@ -16,7 +17,19 @@ function compactNumber(value: number, digits = 1): string {
   return Number.isInteger(value) ? String(value) : value.toFixed(digits).replace(/\.?0+$/, "");
 }
 
-export function rotationTeamLabel(profile: RotationProfile, team: string, locale: AppLocale = "zh-CN"): string {
+const EXTRA_ROTATION_LABELS: Partial<Record<string, Record<AppLocale, string>>> = {
+  single_24: { "zh-CN": "单班不换", "zh-TW": "單班不換", en: "Single shift" },
+  fiammetta_witch_12_12: { "zh-CN": "菲亚梅塔灵知轮换", "zh-TW": "菲亞梅塔靈知輪換", en: "Fiammetta Gnosis" },
+};
+
+export function rotationDisplayLabel(profile: RotationProfile | string, locale: AppLocale = "zh-CN"): string {
+  if (profile === "generic_single") return rotationText.text(locale, "generic_main_backup");
+  const extra = EXTRA_ROTATION_LABELS[profile];
+  if (extra) return extra[locale];
+  return rotationText.text(locale, profile as Exclude<RotationProfile, "single_24" | "generic_single" | "fiammetta_witch_12_12">);
+}
+
+export function rotationTeamLabel(profile: RotationProfile | string, team: string, locale: AppLocale = "zh-CN"): string {
   const normalized = team.trim().toLowerCase();
   const usesMainBackup = profile === "main_backup_12_12";
   if (normalized === "alpha") return usesMainBackup ? text.text(locale, "main") : "α";
@@ -25,15 +38,23 @@ export function rotationTeamLabel(profile: RotationProfile, team: string, locale
   return team;
 }
 
-export function shiftTabLabel(shift: RotationShift | undefined, index: number, locale: AppLocale = "zh-CN"): string {
+export function shiftTabLabel(
+  shift: { duration_hours: number } | undefined,
+  index: number,
+  locale: AppLocale = "zh-CN",
+): string {
   if (!shift) return text.text(locale, "shift", { index: index + 1 });
   return text.text(locale, "shiftDuration", { index: index + 1, hours: compactNumber(shift.duration_hours) });
 }
 
-export function shiftTeamSummary(shift: RotationShift | undefined, profile: RotationProfile, locale: AppLocale = "zh-CN"): string | null {
+export function shiftTeamSummary(
+  shift: { active_teams?: string[]; resting_team?: string | null } | undefined,
+  profile: RotationProfile | string,
+  locale: AppLocale = "zh-CN",
+): string | null {
   if (!shift) return null;
-  const active = shift.active_teams.map((team) => rotationTeamLabel(profile, team, locale)).filter(Boolean);
-  const resting = rotationTeamLabel(profile, shift.resting_team, locale);
+  const active = (shift.active_teams ?? []).map((team) => rotationTeamLabel(profile, team, locale)).filter(Boolean);
+  const resting = shift.resting_team ? rotationTeamLabel(profile, shift.resting_team, locale) : "";
   if (active.length === 0 && !resting) return null;
   if (active.length === 0) return text.text(locale, "resting", { team: resting });
   if (!resting) return text.text(locale, "working", { team: active.join("+") });

@@ -4,10 +4,11 @@ import test from "node:test";
 import { decodeRotationKey, encodeRotationKey, rotationShiftCountFromKey } from "./rotation-settings.ts";
 
 test("named profiles round-trip unchanged", () => {
-  for (const key of ["abc_12_6_6", "main_backup_12_12", "main_backup_24_24", "fiammetta_8_8_4_4", "abyssal_7_5_7_5", "auto"]) {
+  for (const key of ["single_24", "abc_12_6_6", "main_backup_12_12", "main_backup_24_24", "fiammetta_8_8_4_4", "abyssal_7_5_7_5", "auto"]) {
     assert.equal(encodeRotationKey(key), key);
     assert.equal(decodeRotationKey(key), key);
   }
+  assert.equal(rotationShiftCountFromKey("single_24"), 1);
   assert.equal(rotationShiftCountFromKey("abc_12_6_6"), 3);
   assert.equal(rotationShiftCountFromKey("main_backup_24_24"), 2);
   assert.equal(rotationShiftCountFromKey("auto"), 2);
@@ -17,6 +18,9 @@ test("named profiles round-trip unchanged", () => {
 });
 
 test("custom and explicit auto timings encode to compact keys and decode back", () => {
+  assert.equal(encodeRotationKey({ topology: "single", shift_hours: [24] }), "custom_single_24");
+  assert.deepEqual(decodeRotationKey("custom_single_24"), { topology: "single", shift_hours: [24] });
+  assert.equal(rotationShiftCountFromKey("custom_single_24"), 1);
   assert.equal(encodeRotationKey({ topology: "main_backup", shift_hours: [16, 8] }), "custom_zb_16_8");
   assert.equal(encodeRotationKey({ topology: "abc", shift_hours: [6, 12, 6] }), "custom_abc_6_12_6");
   assert.equal(encodeRotationKey({ topology: "auto", shift_hours: [24, 24] }), "auto_24_24");

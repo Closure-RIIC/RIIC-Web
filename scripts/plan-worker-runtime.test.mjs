@@ -100,8 +100,8 @@ function executionHarness(overrides = {}) {
       solverFinishedAt: "2026-09-02T00:00:00.025Z",
       artifactEnvelopePath: "private/run-envelope.json",
       solver: {
-        protocol_version: 1,
-        plan_schema_version: 7,
+        protocol_version: 2,
+        plan_schema_version: 100,
         solver_executable_sha256: "c".repeat(64),
         data_fingerprint: "d".repeat(64),
         observed_at: "2026-09-02T00:00:00.000Z",
@@ -170,16 +170,16 @@ test("a solver lease is cached and the artifact is promoted/queued only after at
     keyHmac: "cache-key",
     leaseOwner: "lease-owner",
     expectedSolver: {
-      protocolVersion: 1,
-      planSchemaVersion: 7,
+      protocolVersion: 2,
+      planSchemaVersion: 100,
       solverExecutableSha256: "c".repeat(64),
       dataFingerprint: "d".repeat(64),
     },
   };
   const { calls, dependencies } = executionHarness({
     getCacheSolverIdentity: async () => ({
-      protocol_version: 1,
-      plan_schema_version: 7,
+      protocol_version: 2,
+      plan_schema_version: 100,
       solver_executable_sha256: "c".repeat(64),
       data_fingerprint: "d".repeat(64),
       observed_at: "2026-09-02T00:00:00.000Z",
@@ -207,16 +207,16 @@ test("a recovered fallback releases the primary cache lease without publishing i
     keyHmac: "cache-key",
     leaseOwner: "lease-owner",
     expectedSolver: {
-      protocolVersion: 1,
-      planSchemaVersion: 7,
+      protocolVersion: 2,
+      planSchemaVersion: 100,
       solverExecutableSha256: "c".repeat(64),
       dataFingerprint: "d".repeat(64),
     },
   };
   const { calls, dependencies } = executionHarness({
     getCacheSolverIdentity: async () => ({
-      protocol_version: 1,
-      plan_schema_version: 7,
+      protocol_version: 2,
+      plan_schema_version: 100,
       solver_executable_sha256: "c".repeat(64),
       data_fingerprint: "d".repeat(64),
       observed_at: "2026-09-02T00:00:00.000Z",
@@ -293,6 +293,7 @@ test("a failed solver releases its cache lease before recording the terminal tas
 test("an unsuccessful solver response preserves its public error and queues the failure artifact", async () => {
   const unsuccessfulResult = {
     success: false,
+    contractVersion: 2,
     runId: "33333333-3333-4333-8333-333333333333",
     durationMs: 30,
     solverDurationMs: 25,
@@ -300,7 +301,7 @@ test("an unsuccessful solver response preserves its public error and queues the 
     error: "assignment room trade_1 exceeds capacity 2",
     solver: { solver_executable_sha256: "c".repeat(64) },
     profileJson: {
-      schema_version: 4,
+      schema_version: 5,
       rotation_profile: "abc_12_6_6",
       layout_label: "243",
       operbox_label: "fixture",
@@ -313,22 +314,39 @@ test("an unsuccessful solver response preserves its public error and queues the 
       flags: [],
       narration_hints: [],
     },
-    maaJson: {
-      title: "fixture",
-      plans: [
-        { name: "班次 1", rooms: { control: [{ operators: ["阿米娅"] }] } },
-        { name: "班次 2", rooms: { control: [{ operators: ["阿米娅"] }] } },
-        { name: "班次 3", rooms: { control: [{ operators: ["阿米娅"] }] } },
-      ],
-    },
-    rotationJson: {
-      profile: "abc_12_6_6",
-      shifts: [
-        { index: 0, duration_hours: 12, active_teams: ["alpha"], resting_team: "beta", scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 0, weighted_manu: 0, weighted_power: 0 },
-        { index: 1, duration_hours: 6, active_teams: ["beta"], resting_team: "gamma", scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 0, weighted_manu: 0, weighted_power: 0 },
-        { index: 2, duration_hours: 6, active_teams: ["gamma"], resting_team: "alpha", scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 0, weighted_manu: 0, weighted_power: 0 },
-      ],
-      daily: {},
+    scheduleJson: {
+      profile_key: "abc_12_6_6",
+      rotation_mode: "timed",
+      execution_complete: true,
+      daily_is_estimate: false,
+      daily: {
+        trade: 0,
+        manufacture: 0,
+        power: 0,
+        production: { lmd: 0, pure_gold: 0, battle_records: 0, originium_shards: 0, orundum: 0 },
+      },
+      drone_accounting: {
+        per_shift: [],
+        total_battle_records_per_day: 0,
+        total_lmd_per_day: 0,
+        total_pure_gold_per_day: 0,
+      },
+      warnings: [],
+      shifts: [12, 6, 6].map((duration_hours, index) => ({
+        index,
+        duration_hours,
+        efficiencies: {
+          manufacture_efficiency: 0,
+          power_efficiency: 0,
+          trade_efficiency: 0,
+          weighted_manufacture: 0,
+          weighted_power: 0,
+          weighted_trade: 0,
+        },
+        events: {},
+        warnings: [],
+        rooms: [{ room_id: "control", facility: "control_center", level: 5, slots: [{ operator: "阿米娅" }] }],
+      })),
     },
   };
   assert.doesNotThrow(() => toPublicPlanData(
@@ -379,12 +397,23 @@ test("failed artifact writes still publish terminal tasks and log redacted diagn
 });
 
 test("rejected finalizeAttempt drops staged artifacts without promoting or caching", async () => {
-  const lease = { kind: "lease", keyHmac: "cache-key", leaseOwner: "lease-owner" };
+  const lease = {
+    kind: "lease",
+    keyHmac: "cache-key",
+    leaseOwner: "lease-owner",
+    expectedSolver: {
+      protocolVersion: 2,
+      planSchemaVersion: 100,
+      solverExecutableSha256: "c".repeat(64),
+      dataFingerprint: "d".repeat(64),
+    },
+  };
   const { calls, dependencies } = executionHarness({
     getCacheSolverIdentity: async () => ({
-      protocol_version: 1,
-      plan_schema_version: 3,
+      protocol_version: 2,
+      plan_schema_version: 100,
       solver_executable_sha256: "c".repeat(64),
+      data_fingerprint: "d".repeat(64),
       observed_at: "2026-09-02T00:00:00.000Z",
     }),
     resolveCache: async () => lease,
@@ -841,8 +870,8 @@ test("finalizeAttempt errors reconcile PG outcome: committed_done promotes stage
       solverDurationMs: 10,
       runPath: `/tmp/staged/${options.runId}`,
       solver: {
-        protocol_version: 1,
-        plan_schema_version: 7,
+        protocol_version: 2,
+        plan_schema_version: 100,
         solver_executable_sha256: "c".repeat(64),
         data_fingerprint: "d".repeat(64),
         observed_at: "2026-09-02T00:00:00.000Z",
@@ -884,8 +913,8 @@ test("finalizeAttempt errors reconcile PG outcome: committed_done promotes stage
       solverDurationMs: 10,
       runPath: `/tmp/staged/${options.runId}`,
       solver: {
-        protocol_version: 1,
-        plan_schema_version: 7,
+        protocol_version: 2,
+        plan_schema_version: 100,
         solver_executable_sha256: "c".repeat(64),
         data_fingerprint: "d".repeat(64),
         observed_at: "2026-09-02T00:00:00.000Z",
@@ -988,8 +1017,8 @@ test("failure finalizeAttempt error reconciling as committed_failed preserves an
       runPath: `/tmp/staged/${options.runId}`,
       artifactEnvelopePath: `/tmp/staged/${options.runId}/run-envelope.json`,
       solver: {
-        protocol_version: 1,
-        plan_schema_version: 7,
+        protocol_version: 2,
+        plan_schema_version: 100,
         solver_executable_sha256: "c".repeat(64),
         data_fingerprint: "d".repeat(64),
         observed_at: "2026-09-02T00:00:00.000Z",
@@ -1060,10 +1089,11 @@ test("executePlanTask rejects sub-minute rotation keys (<1 min rounded) and sani
   assert.ok(subMinuteDeps.calls.includes("task:failed"));
 
   const dirtyCacheResult = {
+    contractVersion: 2,
     diagnosticId: "dirty-cache-diag",
     durationMs: 7,
     profile: {
-      schema_version: 4,
+      schema_version: 5,
       rotation_profile: "abc_12_6_6",
       layout_label: "243",
       operbox_label: "cached",
@@ -1078,57 +1108,53 @@ test("executePlanTask rejects sub-minute rotation keys (<1 min rounded) and sani
       backend_note: "leak-profile",
       nestedInternal: { cliPath: "/secret/cli" },
     },
-    maa: {
-      title: "排班",
-      plans: [
-        { name: "B1", rooms: { control: [{ operators: ["阿米娅"], backend_note: "leak-room" }] } },
-        { name: "B2", rooms: { control: [{ operators: ["阿米娅"] }] } },
-        { name: "B3", rooms: { control: [{ operators: ["阿米娅"] }] } },
-      ],
+    schedule: {
+      profile_key: "abc_12_6_6",
+      rotation_mode: "timed",
+      execution_complete: true,
+      daily_is_estimate: false,
+      daily: {
+        trade: 1,
+        manufacture: 0,
+        power: 0,
+        production: { lmd: 0, pure_gold: 0, battle_records: 0, originium_shards: 0, orundum: 0 },
+      },
+      drone_accounting: {
+        per_shift: [],
+        total_battle_records_per_day: 0,
+        total_lmd_per_day: 0,
+        total_pure_gold_per_day: 0,
+      },
+      warnings: [],
+      shifts: [12, 6, 6].map((duration_hours, index) => ({
+        index,
+        duration_hours,
+        efficiencies: {
+          manufacture_efficiency: 0,
+          power_efficiency: 0,
+          trade_efficiency: index === 0 ? 1 : 0,
+          weighted_manufacture: 0,
+          weighted_power: 0,
+          weighted_trade: index === 0 ? 0.5 : 0,
+        },
+        events: {},
+        warnings: [],
+        rooms: [{
+          room_id: "control",
+          facility: "control_center",
+          level: 5,
+          slots: [{ operator: "阿米娅" }],
+          backend_note: "leak-room",
+        }],
+      })),
+      backend_note: "leak-schedule",
       nestedInternal: { solver: { secret: true } },
-    },
-    rotation: {
-      profile: "abc_12_6_6",
-      shifts: [
-        {
-          index: 0,
-          duration_hours: 12,
-          active_teams: ["alpha"],
-          resting_team: "beta",
-          scores: { trade_score: 1, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] },
-          weighted_trade: 0.5,
-          weighted_manu: 0,
-          weighted_power: 0,
-        },
-        {
-          index: 1,
-          duration_hours: 6,
-          active_teams: ["beta"],
-          resting_team: "gamma",
-          scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] },
-          weighted_trade: 0,
-          weighted_manu: 0,
-          weighted_power: 0,
-        },
-        {
-          index: 2,
-          duration_hours: 6,
-          active_teams: ["gamma"],
-          resting_team: "alpha",
-          scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] },
-          weighted_trade: 0,
-          weighted_manu: 0,
-          weighted_power: 0,
-        },
-      ],
-      daily: { trade: 1, manufacture: 0, power: 0 },
-      backend_note: "leak-rotation",
     },
   };
   const cacheHitHarness = executionHarness({
     getCacheSolverIdentity: async () => ({
-      protocol_version: 1,
-      plan_schema_version: 7,
+      protocol_version: 2,
+      plan_schema_version: 100,
       solver_executable_sha256: "c".repeat(64),
       data_fingerprint: "d".repeat(64),
       observed_at: "2026-09-02T00:00:00.000Z",
@@ -1148,6 +1174,17 @@ test("executePlanTask rejects sub-minute rotation keys (<1 min rounded) and sani
   assert.ok(committedResult);
   const serialized = JSON.stringify(committedResult);
   assert.doesNotMatch(serialized, /nestedInternal|backend_note|cliPath/);
+});
+
+test("executePlanTask fails closed when sanitizePublicPlanOutput returns null instead of falling back to raw output", async () => {
+  const { calls, dependencies, finalizations, recordedRuns } = executionHarness({
+    sanitizePublicPlanOutput: () => null,
+  });
+  await executePlanTask(claimedTask("78787878-7878-4787-8787-787878787878"), 0, dependencies);
+  assert.equal(calls.includes("task:done"), false);
+  assert.ok(calls.includes("task:failed"));
+  assert.equal(finalizations[0]?.outcome?.status, "failed");
+  assert.equal(recordedRuns[0]?.errorCode, "AIC-PLAN-3004");
 });
 
 test("executePlanTask validates rotation key BEFORE cache lookup so invalid legacy task with cache hit fails instead of done", async () => {
@@ -1201,11 +1238,12 @@ test("executePlanTask hashes the exact final DTO for an 80-char layoutTemplate",
     sanitizePublicPlanOutput,
     runPlan: async (_input, options) => ({
       success: true,
+      contractVersion: 2,
       runId: options.runId,
       durationMs: 15,
       solverDurationMs: 10,
       profileJson: {
-        schema_version: 4,
+        schema_version: 5,
         rotation_profile: "abc_12_6_6",
         layout_label: "L".repeat(80),
         operbox_label: "fixture",
@@ -1218,53 +1256,43 @@ test("executePlanTask hashes the exact final DTO for an 80-char layoutTemplate",
         flags: [],
         narration_hints: [],
       },
-      maaJson: {
-        title: "ignored",
-        plans: [
-          { name: "B1", rooms: { control: [{ operators: ["阿米娅"] }] } },
-          { name: "B2", rooms: { control: [{ operators: ["阿米娅"] }] } },
-          { name: "B3", rooms: { control: [{ operators: ["阿米娅"] }] } },
-        ],
-      },
-      rotationJson: {
-        profile: "abc_12_6_6",
-        shifts: [
-          {
-            index: 0,
-            duration_hours: 12,
-            active_teams: ["alpha"],
-            resting_team: "beta",
-            scores: { trade_score: 1, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] },
-            weighted_trade: 0.5,
-            weighted_manu: 0,
+      scheduleJson: {
+        profile_key: "abc_12_6_6",
+        rotation_mode: "timed",
+        execution_complete: true,
+        daily_is_estimate: false,
+        daily: {
+          trade: 1,
+          manufacture: 0,
+          power: 0,
+          production: { lmd: 0, pure_gold: 0, battle_records: 0, originium_shards: 0, orundum: 0 },
+        },
+        drone_accounting: {
+          per_shift: [],
+          total_battle_records_per_day: 0,
+          total_lmd_per_day: 0,
+          total_pure_gold_per_day: 0,
+        },
+        warnings: [],
+        shifts: [12, 6, 6].map((duration_hours, index) => ({
+          index,
+          duration_hours,
+          efficiencies: {
+            manufacture_efficiency: 0,
+            power_efficiency: 0,
+            trade_efficiency: index === 0 ? 1 : 0,
+            weighted_manufacture: 0,
             weighted_power: 0,
+            weighted_trade: index === 0 ? 0.5 : 0,
           },
-          {
-            index: 1,
-            duration_hours: 6,
-            active_teams: ["beta"],
-            resting_team: "gamma",
-            scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] },
-            weighted_trade: 0,
-            weighted_manu: 0,
-            weighted_power: 0,
-          },
-          {
-            index: 2,
-            duration_hours: 6,
-            active_teams: ["gamma"],
-            resting_team: "alpha",
-            scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] },
-            weighted_trade: 0,
-            weighted_manu: 0,
-            weighted_power: 0,
-          },
-        ],
-        daily: { trade: 1, manufacture: 0, power: 0 },
+          events: {},
+          warnings: [],
+          rooms: [{ room_id: "control", facility: "control_center", level: 5, slots: [{ operator: "阿米娅" }] }],
+        })),
       },
       solver: {
-        protocol_version: 1,
-        plan_schema_version: 7,
+        protocol_version: 2,
+        plan_schema_version: 100,
         solver_executable_sha256: "c".repeat(64),
         data_fingerprint: "d".repeat(64),
         observed_at: "2026-09-02T00:00:00.000Z",
@@ -1275,7 +1303,7 @@ test("executePlanTask hashes the exact final DTO for an 80-char layoutTemplate",
   await executePlanTask(longLayoutTask, 0, dependencies);
   const storedOutcomeResult = finalizations[0]?.outcome?.result;
   assert.ok(storedOutcomeResult);
-  assert.equal(storedOutcomeResult.maa.title.length, 80);
+  assert.equal(storedOutcomeResult.profile.layout_label.length, 80);
   const persisted = normalizePersistedPlanData(storedOutcomeResult, longLayoutTask.payload.rotation);
   assert.ok(persisted);
   assert.equal(recordedRuns[0]?.publicResultSha256, publicPlanSha256(persisted));

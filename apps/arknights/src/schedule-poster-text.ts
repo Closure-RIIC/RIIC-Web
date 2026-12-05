@@ -133,6 +133,7 @@ export function applyScheduleText(text: string, layout: BaseBlueprint, draft: Ma
       if (names.length > manualRoomCapacity(room)) fail(errorText.text(locale, "capacity", { room: scheduleTextRoomLabel(room, layout), capacity: manualRoomCapacity(room), shift: index + 1, actual: names.length }));
       for (const name of names) if (name !== null && !knownNames.has(name)) fail(errorText.text(locale, "unknownOperator", { shift: index + 1, name }));
       const assignment: ManualRoomAssignment = { ...shift.rooms[room.id], operators: names };
+      delete assignment.implicitDefault;
       if (autofillSlots.length && !supportsMaaAutofill(room)) fail(errorText.text(locale, "autofill"));
       if (supportsMaaAutofill(room)) assignment.autofill = autofillSlots.length > 0;
       else delete assignment.autofill;

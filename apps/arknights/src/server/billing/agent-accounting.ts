@@ -7,8 +7,8 @@ import { DEFAULT_FILTER_POLICY, parseFilterPolicy, type FilterPolicy } from "../
 import { budgetPoints, defaultRatePolicy, parseRatePolicy, priceModelCall, tokenPoints, type MeasuredUsage, type RatePolicy } from "./rate-policy.ts";
 import { sumPoints, validPoints } from "./points.ts";
 
-type Run = { id: string; user_id: string; state: string; settlement: string; policy: RatePolicy; held_paid: number; held_monthly: number; tool_points: number; rate_version: string; delivered: boolean; monthly_expires_at: Date | null };
-type Wallet = { user_id: string; paid_points: number; monthly_points: number; held_paid_points: number; held_monthly_points: number; monthly_expires_at: Date | null };
+type Run = { id: string; user_id: string; state: string; settlement: string; policy: RatePolicy; held_paid: number; held_monthly: number; tool_points: number; rate_version: string; delivered: boolean; monthly_expires_at: Date | null; monthly_expired?: boolean };
+type Wallet = { user_id: string; paid_points: number; monthly_points: number; held_paid_points: number; held_monthly_points: number; monthly_expires_at: Date | null; monthly_expired?: boolean };
 export class AgentAccountingError extends Error {
   readonly code: string;
   constructor(code: string, message: string) { super(message); this.name = "AgentAccountingError"; this.code = code; }
@@ -38,23 +38,25 @@ export async function recordFilterEvent(input: { requestId: string; userId: stri
 }
 async function lockWallet(client: PoolClient, userId: string) {
   await client.query("INSERT INTO app.billing_wallet (user_id) VALUES ($1) ON CONFLICT DO NOTHING", [userId]);
-  const { rows: [wallet] } = await client.query<Wallet>("SELECT * FROM app.billing_wallet WHERE user_id=$1 FOR UPDATE", [userId]);
+  const { rows: [wallet] } = await client.query<Wallet>("SELECT *,(monthly_expires_at IS NOT NULL AND monthly_expires_at<=clock_timestamp()) AS monthly_expired FROM app.billing_wallet WHERE user_id=$1 FOR UPDATE", [userId]);
   return { ...wallet, paid_points: Number(wallet.paid_points), monthly_points: Number(wallet.monthly_points),
-    held_paid_points: Number(wallet.held_paid_points), held_monthly_points: Number(wallet.held_monthly_points) };
+    held_paid_points: Number(wallet.held_paid_points), held_monthly_points: Number(wallet.held_monthly_points),
+    monthly_expired: Boolean(wallet.monthly_expired) };
 }
 async function lockRun(client: PoolClient, id: string) {
   const { rows: [owner] } = await client.query<{ user_id: string | null }>("SELECT user_id FROM app.agent_run WHERE id=$1", [id]);
   if (!owner?.user_id) throw new Error("Unknown agent run owner");
   const wallet = await lockWallet(client, owner.user_id);
-  const { rows: [run] } = await client.query<Run>("SELECT * FROM app.agent_run WHERE id=$1 FOR UPDATE", [id]);
-  return { run: { ...run, held_paid: Number(run.held_paid), held_monthly: Number(run.held_monthly) }, wallet };
+  const { rows: [run] } = await client.query<Run>("SELECT *,(monthly_expires_at IS NOT NULL AND monthly_expires_at<=clock_timestamp()) AS monthly_expired FROM app.agent_run WHERE id=$1 FOR UPDATE", [id]);
+  return { run: { ...run, held_paid: Number(run.held_paid), held_monthly: Number(run.held_monthly), monthly_expired: Boolean(run.monthly_expired) }, wallet };
 }
 async function ensureHold(client: PoolClient, run: Run, wallet: Wallet, target: number) {
   if (!validPoints(target)) throw new AgentAccountingError("budget_limit", "本次请求预算超出限制，请检查模型费率。");
   if (run.settlement !== "reserved" || run.state !== "running") throw new AgentAccountingError("run_closed", "本次请求已结束，请重新发送。");
   const extra = Math.max(0, sumPoints(target, -run.held_paid, -run.held_monthly));
   if (!extra) return;
-  const monthlyAvailable = wallet.monthly_expires_at && wallet.monthly_expires_at > new Date() ? Math.max(0, sumPoints(wallet.monthly_points, -wallet.held_monthly_points)) : 0;
+  const monthlyActive = Boolean(wallet.monthly_expires_at) && !(wallet.monthly_expired ?? (wallet.monthly_expires_at! <= new Date()));
+  const monthlyAvailable = monthlyActive ? Math.max(0, sumPoints(wallet.monthly_points, -wallet.held_monthly_points)) : 0;
   const monthly = Math.min(extra, monthlyAvailable); const paid = sumPoints(extra, -monthly);
   if (sumPoints(wallet.paid_points, -wallet.held_paid_points) < paid) throw new AgentAccountingError("insufficient_points", "可用积分不足以继续本次请求，请充值或缩短对话后重试。");
   await client.query("UPDATE app.billing_wallet SET held_paid_points=held_paid_points+$2,held_monthly_points=held_monthly_points+$3,updated_at=now() WHERE user_id=$1", [run.user_id, paid, monthly]);
@@ -144,10 +146,13 @@ export async function settleAgentRun(id: string, state: "completed" | "failed" |
     const held = sumPoints(run.held_paid, run.held_monthly);
     const charged = Math.min(due, held);
     const monthly = Math.min(charged, run.held_monthly); const paid = sumPoints(charged, -monthly);
-    const expiredRelease = run.monthly_expires_at && run.monthly_expires_at <= new Date() ? sumPoints(run.held_monthly, -monthly) : 0;
+    const runExpired = run.monthly_expired ?? Boolean(run.monthly_expires_at && run.monthly_expires_at <= new Date());
+    const expiredRelease = run.monthly_expires_at && runExpired ? sumPoints(run.held_monthly, -monthly) : 0;
     const nextPaid = sumPoints(wallet.paid_points, -paid); const nextMonthly = sumPoints(wallet.monthly_points, -monthly, -expiredRelease);
     if (nextPaid < 0 || nextMonthly < 0 || wallet.held_paid_points < run.held_paid || wallet.held_monthly_points < run.held_monthly) throw new Error("Wallet reservation invariant failed");
-    await client.query(`UPDATE app.billing_wallet SET paid_points=$2,monthly_points=$3,held_paid_points=held_paid_points-$4,
+    await client.query(`UPDATE app.billing_wallet SET paid_points=$2,monthly_points=$3,
+      monthly_expires_at=CASE WHEN $3::numeric=0 AND monthly_expires_at IS NOT NULL AND monthly_expires_at<=now() THEN NULL ELSE monthly_expires_at END,
+      held_paid_points=held_paid_points-$4,
       held_monthly_points=held_monthly_points-$5,updated_at=now() WHERE user_id=$1`, [run.user_id, nextPaid, nextMonthly, run.held_paid, run.held_monthly]);
     const needsReview = incomplete || due > held;
     const metadata = { billingVersion: 5, rateVersion: run.rate_version, paidPoints: paid, monthlyPoints: monthly,

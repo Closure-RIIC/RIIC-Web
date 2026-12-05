@@ -1,12 +1,18 @@
-import type { MowerFacility, MowerPlanDocument } from "./mower-plan.ts";
+import type { MowerBackupPlan, MowerConf, MowerFacility, MowerPlanDocument } from "./mower-plan.ts";
 
 export const MOWER_EDITOR_STORAGE_KEY = "riic-web-mower-editor-v1";
 
-export interface MowerEditorDocument extends MowerPlanDocument {
+export interface MowerEditorBackupPlan extends MowerBackupPlan {
+  name: string;
+  trigger_timing: string;
+}
+
+export interface MowerEditorDocument extends Omit<MowerPlanDocument, "backup_plans"> {
   title: string;
   author: string;
   description: string;
   id: string;
+  backup_plans: MowerEditorBackupPlan[];
 }
 
 export const MOWER_PRODUCTION_KEYS = Array.from({ length: 9 }, (_, index) => (
@@ -101,14 +107,14 @@ export function parseMowerEditorDocument(text: string): MowerEditorDocument {
     description: typeof value.description === "string" ? value.description : "",
     id: typeof value.id === "string" || typeof value.id === "number" ? String(value.id) : "",
     plan1: structuredClone(value.plan1) as MowerPlanDocument["plan1"],
-    conf: { ...defaults.conf, ...(value.conf as MowerPlanDocument["conf"] ?? {}) },
+    conf: { ...defaults.conf, ...(value.conf as unknown as MowerConf ?? {}) },
     backup_plans: backups.map((backup) => ({
       ...backup,
       name: typeof backup.name === "string" ? backup.name : "Backup",
-      plan: backup.plan ?? {},
-      conf: isRecord(backup.conf) ? backup.conf : {},
-      task: isRecord(backup.task) ? backup.task : {},
-      trigger: isRecord(backup.trigger) ? backup.trigger : {},
+      plan: (backup.plan ?? {}) as MowerEditorBackupPlan["plan"],
+      conf: (isRecord(backup.conf) ? backup.conf : {}) as MowerEditorBackupPlan["conf"],
+      task: (isRecord(backup.task) ? backup.task : {}) as MowerEditorBackupPlan["task"],
+      trigger: (isRecord(backup.trigger) ? backup.trigger : {}) as MowerEditorBackupPlan["trigger"],
       trigger_timing: typeof backup.trigger_timing === "string" ? backup.trigger_timing : "AFTER_PLANNING",
     })),
   };

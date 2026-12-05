@@ -286,22 +286,19 @@ test("progression adjustments sync back to the schedule settings manual BOX", as
   await mockApis(page, { taskQueueEnabled: true });
   const adjustedPlanData = {
     ...planData,
-    maa: {
-      ...planData.maa,
-      plans: planData.maa.plans.map((plan, index) => index === 0 ? {
-        ...plan,
-        rooms: { ...plan.rooms, processing: [{ operators: [] }] },
-      } : plan),
-    },
-    rotation: {
-      ...planData.rotation,
+    schedule: {
+      ...planData.schedule,
       daily: {
-        ...planData.rotation.daily,
+        ...planData.schedule.daily,
         production: {
-          ...planData.rotation.daily.production,
+          ...planData.schedule.daily.production,
           lmd: 41_200,
         },
       },
+      shifts: planData.schedule.shifts.map((shift, index) => (index === 0 ? {
+        ...shift,
+        rooms: shift.rooms.map((room) => (room.room_id === "workshop" ? { ...room, slots: [] } : room)),
+      } : shift)),
     },
     diagnosticId: `${diagnosticId}-progression-adjustment`,
   };
@@ -628,18 +625,18 @@ test("setup exposes and persists only worker-supported rotation profiles", async
   expect(Math.abs((triggerBox?.x ?? 0) - (popupBox?.x ?? 0))).toBeLessThanOrEqual(1);
   expect(popupBox?.width).toBeCloseTo(triggerBox?.width ?? 0, 0);
   await expect(dialog.locator('[data-slot="select-trigger"]')).toHaveCount(0);
-  await expect(page.getByRole("option", { name: /自动轮换/ })).toHaveCount(0);
+  await expect(page.getByRole("option", { name: /自动轮换/ })).toHaveCount(1);
   await expect(page.getByRole("option", { name: /一天两换/ })).toHaveCount(1);
   await expect(page.getByRole("option", { name: /自定义/ })).toHaveCount(1);
-  await expect(page.getByRole("option")).toHaveCount(7);
+  await expect(page.getByRole("option")).toHaveCount(9);
   await expect(rotationTrigger).toHaveJSProperty("readOnly", true);
   await page.getByRole("option", { name: /一天两换/ }).click();
-  await expect(rotationTrigger).toHaveValue("一天两换 · 12/12/12");
+  await expect(rotationTrigger).toHaveValue("一天两换");
   await rotationTrigger.click();
   await expect(page.locator('[data-slot="combobox-content"]')).toBeVisible();
-  await expect(page.getByRole("option")).toHaveCount(7);
+  await expect(page.getByRole("option")).toHaveCount(9);
   await rotationTrigger.press("Escape");
-  await expect(rotationTrigger).toHaveValue("一天两换 · 12/12/12");
+  await expect(rotationTrigger).toHaveValue("一天两换");
   await expect(dialog.getByText("完整循环 24 小时")).toHaveCount(0);
   await expect(dialog.getByText("第 4 班 4h")).toHaveCount(0);
   await dialog.getByRole("button", { name: "检查设施", exact: true }).click();

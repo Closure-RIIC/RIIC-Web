@@ -1,4 +1,4 @@
-import type { MaaJson, MaaOperatorSlot, MaaPlan } from "@riic/arknights-domain/types";
+import type { ContractScheduleModel, ContractScheduleShift } from "@riic/contracts/solver-http";
 
 const PRELOAD_CONCURRENCY = 2;
 const IDLE_TIMEOUT_MS = 1_500;
@@ -17,48 +17,37 @@ export interface IdleTaskScheduler {
   clearTimeout: (handle: ReturnType<typeof setTimeout>) => void;
 }
 
-function operatorName(value: string | MaaOperatorSlot | null): string | null {
-  if (typeof value === "string") return value.trim() || null;
-  if (value && typeof value.name === "string") return value.name.trim() || null;
-  return null;
-}
-
-function planOperatorNames(plan: MaaPlan): string[] {
+function shiftOperatorNames(shift: ContractScheduleShift): string[] {
   const names = new Set<string>();
-  for (const rooms of Object.values(plan.rooms)) {
-    for (const room of rooms ?? []) {
-      for (const operator of Array.isArray(room.operators) ? room.operators : []) {
-        const name = operatorName(operator);
-        if (name) names.add(name);
-      }
-    }
-  }
-  if (plan.Fiammetta?.enable) {
-    const targets = plan.Fiammetta?.target;
-    for (const target of Array.isArray(targets) ? targets : targets ? [targets] : []) {
-      const name = target.trim();
+  for (const room of shift.rooms) {
+    for (const slot of Array.isArray(room.slots) ? room.slots : []) {
+      const name = typeof slot.operator === "string" ? slot.operator.trim() : "";
       if (name) names.add(name);
     }
   }
+  const fiammetta = shift.events?.fiammetta_target?.trim();
+  if (fiammetta) names.add(fiammetta);
+  const trainingAssist = shift.events?.training_assist?.trim();
+  if (trainingAssist) names.add(trainingAssist);
   return [...names];
 }
 
 export function nextShiftPortraitUrls(
-  maa: MaaJson,
+  schedule: Pick<ContractScheduleModel, "shifts">,
   activeShift: number,
   portraitFor: (name: string) => string | undefined,
 ): string[] {
-  const currentPlan = maa.plans[activeShift];
-  const nextPlan = maa.plans[activeShift + 1];
-  if (!currentPlan || !nextPlan) return [];
+  const currentShift = schedule.shifts[activeShift];
+  const nextShift = schedule.shifts[activeShift + 1];
+  if (!currentShift || !nextShift) return [];
 
   const currentUrls = new Set(
-    planOperatorNames(currentPlan)
+    shiftOperatorNames(currentShift)
       .map((name) => portraitFor(name))
       .filter((url): url is string => Boolean(url)),
   );
   return [...new Set(
-    planOperatorNames(nextPlan)
+    shiftOperatorNames(nextShift)
       .map((name) => portraitFor(name))
       .filter((url): url is string => typeof url === "string" && !currentUrls.has(url)),
   )];
@@ -141,26 +130,26 @@ function preloadImage(url: string, signal: AbortSignal): Promise<void> {
   });
 }
 
-async function preloadNextShiftPortraits(maa: MaaJson, activeShift: number, signal: AbortSignal) {
+async function preloadNextShiftPortraits(schedule: Pick<ContractScheduleModel, "shifts">, activeShift: number, signal: AbortSignal) {
   const { operatorPortraitFor } = await import("./operatorPortraits.ts");
   if (signal.aborted) return;
-  const urls = nextShiftPortraitUrls(maa, activeShift, operatorPortraitFor);
+  const urls = nextShiftPortraitUrls(schedule, activeShift, operatorPortraitFor);
   await preloadWithConcurrency(urls, (url) => preloadImage(url, signal), PRELOAD_CONCURRENCY, signal);
 }
 
-export function scheduleNextShiftPortraitPreload(maa: MaaJson, activeShift: number): () => void {
+export function scheduleNextShiftPortraitPreload(schedule: Pick<ContractScheduleModel, "shifts">, activeShift: number): () => void {
   if (typeof window === "undefined" || typeof Image === "undefined") return () => undefined;
   if (document.visibilityState !== "visible") return () => undefined;
 
   const connection = (navigator as Navigator & { connection?: PortraitConnection }).connection;
   if (!shouldPreloadPortraits(connection)) return () => undefined;
 
-  if (!maa.plans[activeShift] || !maa.plans[activeShift + 1]) return () => undefined;
+  if (!schedule.shifts[activeShift] || !schedule.shifts[activeShift + 1]) return () => undefined;
 
   const controller = new AbortController();
   const idleWindow = window as Window & Pick<IdleTaskScheduler, "requestIdleCallback" | "cancelIdleCallback">;
   const cancelIdle = scheduleIdleTask(
-    () => void preloadNextShiftPortraits(maa, activeShift, controller.signal),
+    () => void preloadNextShiftPortraits(schedule, activeShift, controller.signal),
     {
       requestIdleCallback: idleWindow.requestIdleCallback?.bind(window),
       cancelIdleCallback: idleWindow.cancelIdleCallback?.bind(window),

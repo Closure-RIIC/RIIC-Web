@@ -1,4 +1,5 @@
 import { describePlanArtifact, getPlanCacheSolverIdentity, runPlan } from "@riic/platform-server/infra";
+import { assertUniqueOperboxIdentities } from "@riic/platform-server/plan-solver-input";
 import { validateLayoutJson } from "@riic/arknights-domain/layout-validation";
 import { assertOperbox } from "@riic/arknights-domain/operbox";
 import { normalizePersistedPlanData } from "@riic/arknights-domain/persistence";
@@ -6,6 +7,7 @@ import {
   acquireAnonymousSamplePlanSlot,
   acquirePlanSlot,
   assertFiammettaEnableCompatible,
+  assertNoLegacyProtocolFields,
   assertPlanCollectionLimits,
   assertSameOrigin,
   createRequestId,
@@ -36,9 +38,8 @@ import { planOperboxContentHmac } from "@riic/platform-server/workspace-crypto";
 import type { AppErrorCode, PlanApiResponse } from "@riic/arknights-domain/types";
 import {
   commitPlanCacheHitBestEffort,
-  completePlanCache,
   doesSolverMatchCacheLease,
-  recordPlanCacheReferenceBestEffort,
+  publishPlanCacheWithReferenceBestEffort,
   releasePlanCacheLease,
   resolvePlanCache,
   type PlanCacheResolution,
@@ -108,7 +109,9 @@ export async function POST(request: Request) {
       boxSource?: unknown;
       fiammetta_enable?: unknown;
       supportCombinationsEnable?: unknown;
-    };
+    } | null;
+    if (!body) throw new PublicApiError("AIC-REQ-1001");
+    assertNoLegacyProtocolFields(body);
     let websiteUserId: string | null = null;
     let websiteAccountClass: "new" | "established" | null = null;
     const accessMode = planAccessMode(body.boxSource, body.operbox !== undefined);
@@ -181,6 +184,9 @@ export async function POST(request: Request) {
     let operbox: OperBoxEntry[];
     try {
       operbox = assertOperbox(body.operbox);
+      if (body.boxSource !== "skland") {
+        assertUniqueOperboxIdentities(body.operbox as OperBoxEntry[]);
+      }
     } catch (error) {
       throw new PublicApiError("AIC-BOX-1101", {
         fieldErrors: [{
@@ -194,7 +200,7 @@ export async function POST(request: Request) {
     const sourceName = safeDisplayName(body.sourceName, "已导入的干员数据");
     let dataOwnerTag: string | null = null;
     if (body.boxSource === "skland") {
-      const account = activeSklandAccount(await readSklandAccountStore());
+      const account = activeSklandAccount(await readSklandAccountStore(websiteUserId ?? undefined, request.headers));
       if (account) dataOwnerTag = sklandDataOwnerTag(account.session.userId);
     }
     const calculationContext = validateSavedPlanCalculationContext({
@@ -342,26 +348,14 @@ export async function POST(request: Request) {
         await releasePlanCacheLease(activeLease);
         cacheLease = undefined;
       } else {
-        try {
-          const referenceStored = await recordPlanCacheReferenceBestEffort({
-            cacheKeyHmac: activeLease.keyHmac,
-            diagnosticId: publicResult.diagnosticId,
-            userId: cacheReferenceUserId,
-            expectedLeaseOwner: activeLease.leaseOwner,
-          });
-          if (!referenceStored) {
-            await releasePlanCacheLease(activeLease);
-          } else {
-            // Publish only after the user reference is durable. Revocation takes
-            // the same account lock and may delete this lease before the update,
-            // in which case completePlanCache safely becomes a no-op.
-            await completePlanCache(activeLease, publicResult, runResult.solver);
-          }
-          cacheLease = undefined;
-        } catch {
-          await releasePlanCacheLease(activeLease);
-          cacheLease = undefined;
-        }
+        await publishPlanCacheWithReferenceBestEffort({
+          lease: activeLease,
+          diagnosticId: publicResult.diagnosticId,
+          cacheReferenceUserId,
+          result: publicResult,
+          actualSolver: runResult.solver,
+        });
+        cacheLease = undefined;
       }
     }
     return successResponse(

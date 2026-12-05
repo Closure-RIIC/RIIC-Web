@@ -1,16 +1,19 @@
 import type { DailyProductionAmount, DailyProductionEstimate } from "./daily-production.ts";
 import { PRODUCT_ICON_URLS } from "./product-assets.ts";
-import type { RotationJson } from "@riic/arknights-domain/types";
+import type { ContractDailyTotals } from "@riic/contracts/solver-http";
 
-type SolverDailyProduction = NonNullable<RotationJson["daily"]["production"]>;
+type SolverDailyProduction = ContractDailyTotals["production"];
+type SolverDroneProduction = ContractDailyTotals["drone_production"];
+const EMPTY_DRONE_PRODUCTION = { lmd: 0, pure_gold: 0, battle_records: 0 };
 const DAILY_GOLD_VALUE = 5_000;
 const DAILY_GOLD_UNITS = DAILY_GOLD_VALUE / 500;
 
 /** Shared value-domain accounting; equivalent gold is not physical factory output. */
 export function dailyProductionValueBreakdown(
   production: SolverDailyProduction,
-  drone: NonNullable<RotationJson["daily"]["drone_production"]> = { lmd: 0, pure_gold: 0, battle_records: 0 },
+  droneInput: SolverDroneProduction = EMPTY_DRONE_PRODUCTION,
 ) {
+  const drone = droneInput ?? EMPTY_DRONE_PRODUCTION;
   return {
     lmd: { natural: production.lmd, drones: drone.lmd, total: production.lmd + drone.lmd },
     experience: { natural: production.battle_records, drones: drone.battle_records, total: production.battle_records + drone.battle_records },
@@ -75,7 +78,8 @@ function originiumBottleneck(production: DailyProductionEstimate): string {
   return "产出数据不足";
 }
 
-function solverGroups(production: SolverDailyProduction, drone: NonNullable<RotationJson["daily"]["drone_production"]> = { lmd: 0, pure_gold: 0, battle_records: 0 }): DailyProductionGroup[] {
+function solverGroups(production: SolverDailyProduction, droneInput: SolverDroneProduction = EMPTY_DRONE_PRODUCTION): DailyProductionGroup[] {
+  const drone = droneInput ?? EMPTY_DRONE_PRODUCTION;
   const values = dailyProductionValueBreakdown(production, drone);
   const goldUnits = Math.floor(production.pure_gold / 500);
   const droneGoldUnits = Math.floor(drone.pure_gold / 500);
@@ -118,8 +122,9 @@ function solverGroups(production: SolverDailyProduction, drone: NonNullable<Rota
 
 export function estimateGroups(
   production: DailyProductionEstimate,
-  drone: NonNullable<RotationJson["daily"]["drone_production"]> = { lmd: 0, pure_gold: 0, battle_records: 0 },
+  droneInput: SolverDroneProduction = EMPTY_DRONE_PRODUCTION,
 ): DailyProductionGroup[] {
+  const drone = droneInput ?? EMPTY_DRONE_PRODUCTION;
   const amountWithDrones = (natural: DailyProductionAmount, drones: number): DailyProductionAmount => natural.value === null || natural.natural === null
     ? { value: null, natural: null, drones: null, ...(natural.unavailableReason ? { unavailableReason: natural.unavailableReason } : {}) }
     : { value: natural.natural + drones, natural: natural.natural, drones };
@@ -203,7 +208,7 @@ function withSolverTotal(product: ProductionDetailProduct, value: number): Produ
 function solverGroupsWithEstimate(
   production: SolverDailyProduction,
   estimate: DailyProductionEstimate,
-  drone?: NonNullable<RotationJson["daily"]["drone_production"]>,
+  drone?: SolverDroneProduction,
 ): DailyProductionGroup[] {
   const groups = solverGroups(production, drone);
   const estimated = estimateGroups(estimate);
@@ -224,7 +229,7 @@ function solverGroupsWithEstimate(
 export function dailyProductionGroups(
   estimate: DailyProductionEstimate | null,
   solverProduction: SolverDailyProduction | null,
-  droneProduction?: NonNullable<RotationJson["daily"]["drone_production"]>,
+  droneProduction?: SolverDroneProduction,
 ): DailyProductionGroup[] {
   if (solverProduction && estimate) return solverGroupsWithEstimate(solverProduction, estimate, droneProduction);
   if (solverProduction) return solverGroups(solverProduction, droneProduction);

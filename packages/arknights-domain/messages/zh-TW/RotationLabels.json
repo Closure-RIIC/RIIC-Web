@@ -5,7 +5,10 @@
   "abc_12_12_12": "一天兩換",
   "fiammetta_8_8_4_4": "菲亞梅塔輪換",
   "abyssal_7_5_7_5": "深海獵人輪換",
+  "generic_single": "自訂",
   "generic_main_backup": "自訂",
   "generic_abc": "自訂",
+  "single_24": "單班不換",
+  "fiammetta_witch_12_12": "菲亞梅塔靈知輪換",
   "auto": "自動輪換"
 }

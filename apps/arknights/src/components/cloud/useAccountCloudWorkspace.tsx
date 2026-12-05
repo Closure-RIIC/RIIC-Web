@@ -44,6 +44,7 @@ export interface AccountCloudWorkspaceInput {
   setFiammettaEnabled: Dispatch<SetStateAction<boolean>>;
   result: PublicPlanData | null;
   setResult: Dispatch<SetStateAction<PublicPlanData | null>>;
+  onLegacyResultRejected?: () => void;
   activeShift: number;
   setActiveShift: Dispatch<SetStateAction<number>>;
 }
@@ -64,6 +65,7 @@ export function useAccountCloudWorkspace(value: AccountCloudWorkspaceInput | nul
     setOperbox,
     setPreset,
     setResult,
+    onLegacyResultRejected,
     setRotationProfile,
     setRotationSelection,
   } = input;
@@ -105,9 +107,13 @@ export function useAccountCloudWorkspace(value: AccountCloudWorkspaceInput | nul
     }
     setFiammettaEnabled(state.fiammettaEnabled);
     setResult(cloud.result);
+    if (cloud.resultStatus === "legacy_recalculation_required" && !cloud.result) {
+      onLegacyResultRejected?.();
+    }
     setActiveShift(cloud.result ? state.activeShift : 0);
     setCloudWorkspaceData(cloud);
   }, [
+    onLegacyResultRejected,
     setActiveShift,
     setBoxSource,
     setFiammettaEnabled,

@@ -15,7 +15,8 @@ import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, Di
 import { StatusMark, type StatusMarkStatus } from "@/components/ui/status-mark";
 import { cn } from "@/lib/utils";
 import { MOTION_EASE_OUT } from "@/motion";
-import type { DisplayError, MaaJson } from "@riic/arknights-domain/types";
+import type { ContractScheduleModel } from "@riic/contracts/solver-http";
+import type { DisplayError } from "@riic/arknights-domain/types";
 import { solverDiagnosticFor } from "@/solver-diagnostic";
 import type { useSklandTrainingSync } from "@/hooks/use-skland-training-sync";
 import { TrainingSyncButton } from "@/components/workbench/TrainingSyncButton";
@@ -26,14 +27,11 @@ const STATUS_MARK_COLORS = "text-amber-600 [--status-mark-done:var(--color-emera
 
 const MAA_UNCERTAIN_OPERATOR_NAMES = ["红", "红隼"] as const;
 
-function maaUncertainOperators(maa: MaaJson): string[] {
-  const scheduledNames = maa.plans.flatMap((plan) => [
-    ...Object.values(plan.rooms).flatMap((rooms) => (rooms ?? []).flatMap((room: NonNullable<MaaJson["plans"][number]["rooms"]["trading"]>[number]) => room.operators ?? [])),
-    ...(plan.groups ?? []).flatMap((group) => group.operators),
-  ]).flatMap((operator) => {
-    if (typeof operator === "string") return [operator];
-    return operator?.name ? [operator.name] : [];
-  });
+function scheduleUncertainOperators(schedule: ContractScheduleModel): string[] {
+  const scheduledNames = schedule.shifts.flatMap((shift) => [
+    ...shift.rooms.flatMap((room) => room.slots.map((slot) => slot.operator).filter((name): name is string => Boolean(name))),
+    ...(shift.maa_groups ?? []).flatMap((group) => group.operators),
+  ]);
   return MAA_UNCERTAIN_OPERATOR_NAMES.filter((name) => scheduledNames.includes(name));
 }
 
@@ -66,31 +64,36 @@ export function usePlanActivity({
   loading,
   error,
   completed = false,
-  completedMaa = null,
+  completedSchedule = null,
   queued = false,
   queuePosition = null,
   etaSeconds = null,
   buffered = false,
   kind = "schedule",
+  submissionSeq = 0,
 }: {
   loading: boolean;
   error: DisplayError | null;
   /** 当前任务是否真正完成（由任务状态驱动，避免取消/旧结果误判成功）。 */
   completed?: boolean;
   /** Snapshot the completed task's warning, independent of later result edits or variant switches. */
-  completedMaa?: MaaJson | null;
+  completedSchedule?: ContractScheduleModel | null;
   queued?: boolean;
   queuePosition?: number | null;
   etaSeconds?: number | null;
   buffered?: boolean;
   kind?: "schedule" | "progression-adjustment";
+  /** Monotonic submission counter so sub-frame loading/failure pulses still transition to error. */
+  submissionSeq?: number;
 }) {
   const [activity, setActivity] = useState<Activity | null>(null);
   const wasLoading = useRef(false);
+  const lastSubmissionSeq = useRef(submissionSeq);
   const sequence = useRef(0);
 
-  useEffect(() => {
-    if (loading && !wasLoading.current) {
+  useLayoutEffect(() => {
+    const newSubmission = submissionSeq !== lastSubmissionSeq.current;
+    if (loading && (!wasLoading.current || newSubmission)) {
       sequence.current += 1;
       setActivity({
         id: sequence.current,
@@ -108,16 +111,20 @@ export function usePlanActivity({
           ? { ...current, phase: queued ? "queued" : "running", queuePosition, etaSeconds, buffered }
           : current,
       );
-    } else if (!loading && wasLoading.current) {
+    } else if (!loading && (wasLoading.current || newSubmission)) {
+      if (newSubmission && !wasLoading.current) {
+        sequence.current += 1;
+      }
       const id = sequence.current;
       setActivity(error
         ? { id, kind, phase: "error", error }
         : completed
-          ? { id, kind, phase: "success", error: null, queuePosition: null, etaSeconds: null, uncertainMaaOperators: completedMaa ? maaUncertainOperators(completedMaa) : [] }
+          ? { id, kind, phase: "success", error: null, queuePosition: null, etaSeconds: null, uncertainMaaOperators: completedSchedule ? scheduleUncertainOperators(completedSchedule) : [] }
           : null);
     }
     wasLoading.current = loading;
-  }, [buffered, completed, completedMaa, error, etaSeconds, kind, loading, queued, queuePosition]);
+    lastSubmissionSeq.current = submissionSeq;
+  }, [buffered, completed, completedSchedule, error, etaSeconds, kind, loading, queued, queuePosition, submissionSeq]);
 
   return activity;
 }

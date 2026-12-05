@@ -13,7 +13,7 @@ import {
   planTaskCancellationDecision,
   runPlanTaskPollAttempt,
 } from "@/plan-task-cancellation";
-import type { PublicPlanData } from "@riic/arknights-domain/types";
+import type { PublicPlanData, ResultStatus } from "@riic/arknights-domain/types";
 
 const STORAGE_KEY = "aic-plan-task-v1";
 const MANUAL_QUERY_INTERVAL_MS = 1_000;
@@ -31,6 +31,7 @@ export type PlanTaskUiState = {
 type PlanTaskOptions = {
   onDone: (result: PublicPlanData) => void;
   onFailed: (message: string) => void;
+  onLegacyRecalculationRequired?: () => void;
   /** Disable persistence for secondary task flows that cannot be restored without their local context. */
   storageKey?: string | null;
   /** Secondary flows can release their local wait when authentication expires. */
@@ -67,7 +68,13 @@ function clearStoredTaskId(storageKey: string | null) {
   }
 }
 
-export function usePlanTask({ onDone, onFailed, storageKey, rejectOnAuthPause = false }: PlanTaskOptions) {
+export function usePlanTask({
+  onDone,
+  onFailed,
+  onLegacyRecalculationRequired,
+  storageKey,
+  rejectOnAuthPause = false,
+}: PlanTaskOptions) {
   const taskStorageKey = storageKey === undefined ? STORAGE_KEY : storageKey;
   const [state, setState] = useState<PlanTaskUiState>({
     taskId: null,
@@ -86,6 +93,7 @@ export function usePlanTask({ onDone, onFailed, storageKey, rejectOnAuthPause = 
   const cooldownRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const onDoneRef = useRef(onDone);
   const onFailedRef = useRef(onFailed);
+  const onLegacyRef = useRef(onLegacyRecalculationRequired);
   const waiterRef = useRef<{
     resolve: (result: PublicPlanData) => void;
     reject: (reason: Error) => void;
@@ -103,6 +111,9 @@ export function usePlanTask({ onDone, onFailed, storageKey, rejectOnAuthPause = 
   useEffect(() => {
     onFailedRef.current = onFailed;
   }, [onFailed]);
+  useEffect(() => {
+    onLegacyRef.current = onLegacyRecalculationRequired;
+  }, [onLegacyRecalculationRequired]);
 
   const clearTimer = useCallback(() => {
     if (timerRef.current) {
@@ -196,7 +207,14 @@ export function usePlanTask({ onDone, onFailed, storageKey, rejectOnAuthPause = 
           startResumeCooldown(retryAfterUntilRef.current);
           return delay;
         },
-        finishDone: (result) => {
+        finishDone: (result, resultStatus?: ResultStatus) => {
+          if (resultStatus === "legacy_recalculation_required") {
+            const message = "自动排班旧结果已不兼容当前版本，您的 Box 与基建布局已完整保留，请点击重新计算";
+            finish({ status: "done", result: null, error: null });
+            onLegacyRef.current?.();
+            rejectWaiter(message);
+            return;
+          }
           if (!result) {
             const message = "排班任务已完成，但没有返回可用结果。";
             finish({ status: "failed", error: message });

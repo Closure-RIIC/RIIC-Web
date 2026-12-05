@@ -14,15 +14,15 @@ import {
   trainingReasonLabel,
   trainingScaleLabel,
 } from "./presentation.ts";
-import type { TrainingCombination, TrainingRecommendation } from "@riic/arknights-domain/types";
+import type { ProfileAction } from "@riic/contracts/solver-http";
+import type { OperBoxEntry, TrainingCombination, TrainingRecommendation } from "@riic/arknights-domain/types";
 import { parseTrainingAdviceReport } from "@riic/arknights-domain/training-advice-contract";
 import { legacyTrainingTarget, trainingAdviceSkillSummary } from "./skill-selection.ts";
 import { recommendationCurrentState, recommendationMessage } from "./recommendation-presentation.ts";
-import type { OperBoxEntry, UserProfileAction } from "@riic/arknights-domain/types";
 
 const target = { kind: "explicit" as const, elite: 1, level: 30 };
 
-const promotionAction: UserProfileAction = {
+const promotionAction: ProfileAction = {
   priority: "综合", kind: "promote_tier_up", operator: "乌有", domain_id: "general",
   message: "将「乌有」升至 tier_up（需精2）——贸易订单/源石钱参考组合成员，现5★精0 1级",
   current_elite: 0, tier_up_requirement: "精2",

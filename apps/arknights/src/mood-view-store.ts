@@ -1,25 +1,21 @@
 import { createContext, useCallback, useSyncExternalStore } from "react";
 import { normalizeOperboxEntries } from "@riic/arknights-domain/operbox-normalization";
 import type { BaseBlueprint, OperBoxEntry } from "@riic/arknights-domain/types";
-import type {
-  ManualRoomAssignmentInput,
-  ManualShiftInput,
-  MoodEventKind,
-  MoodFiammettaRuleInput,
-  MoodIdleRuleInput,
-  MoodOperatorRateLedger,
-  MoodSimulateRequest,
-  MoodSimulateResponse,
-  MoodTimelineEvent,
-  MoodTimelinePoint,
-  MoodTimelineSegment,
+import {
+  SOLVER_HTTP_CONTRACT_VERSION,
+  type MoodEventKind,
+  type MoodFiammettaRuleInput,
+  type MoodIdleRuleInput,
+  type MoodOperatorRateLedger,
+  type MoodSimulateRequest,
+  type MoodSimulateResponse,
+  type MoodTimelineEvent,
+  type MoodTimelinePoint,
+  type MoodTimelineSegment,
 } from "@riic/contracts/solver-http";
 import {
+  buildScheduleExportShiftsInput,
   expandDormLocksForCycles,
-  hasRecycleFacilityInLayout,
-  manualRoomCapacity,
-  manualRoomForShift,
-  normalizedAutofillSlots,
   type ManualScheduleDraft,
 } from "./manual-schedule.ts";
 import { resolveFiammettaRule } from "./mood-simulation/settings.ts";
@@ -396,21 +392,6 @@ export function detailAtBackend(simulation: AdaptedMoodSimulation, time: number,
   return ZERO_RATE;
 }
 
-function moodTrainingAssistFromShift(
-  shift: ManualScheduleDraft["shifts"][number],
-  layout: BaseBlueprint,
-): string | null {
-  const trainingRoom = layout.rooms.find((room) => room.kind === "training_room");
-  if (!trainingRoom) return null;
-  const trainingAssignment = shift.rooms[trainingRoom.id];
-  if (trainingAssignment) {
-    const slotTrainer = trainingAssignment.operators?.[1];
-    return typeof slotTrainer === "string" && slotTrainer.trim().length > 0 ? slotTrainer.trim() : null;
-  }
-  const maaTrainer = shift.maaTraining?.[0]?.operatorsA?.[0];
-  return typeof maaTrainer === "string" && maaTrainer.trim().length > 0 ? maaTrainer.trim() : null;
-}
-
 export function buildMoodSimulateRequest(input: {
   layout: BaseBlueprint;
   operbox: readonly OperBoxEntry[];
@@ -419,38 +400,8 @@ export function buildMoodSimulateRequest(input: {
   fiammettaEnabled: boolean;
   inputVersion: string;
 }): MoodSimulateRequest {
-  const layout = structuredClone(input.layout);
-  const hasRecycleRoom = hasRecycleFacilityInLayout(layout);
-  const shifts: ManualShiftInput[] = input.draft.shifts.map((shift) => {
-    const rooms: Record<string, ManualRoomAssignmentInput> = {};
-    for (const [roomId, assignment] of Object.entries(shift.rooms)) {
-      const room = layout.rooms.find((candidate) => candidate.id === roomId);
-      if (!room) continue;
-      const product = manualRoomForShift(room, assignment).product;
-      const capacity = manualRoomCapacity(room);
-      const autofillSlots = normalizedAutofillSlots(
-        assignment.autofillSlots,
-        capacity,
-        assignment.operators,
-        assignment.autofill,
-      );
-      rooms[roomId] = {
-        operators: [...assignment.operators],
-        ...(typeof assignment.autofill === "boolean" ? { autofill: assignment.autofill } : {}),
-        ...(autofillSlots.length ? { autofill_slots: autofillSlots } : {}),
-        ...(product ? { product } : {}),
-      };
-    }
-    const trainingAssist = moodTrainingAssistFromShift(shift, layout);
-    return {
-      duration_hours: shift.durationHours,
-      fiammetta_target: shift.fiammettaTarget ?? null,
-      drone_target_room_id: shift.droneTargetRoomId ?? null,
-      ...(hasRecycleRoom && typeof shift.emptyRecycle === "boolean" ? { empty_recycle: shift.emptyRecycle } : {}),
-      ...(trainingAssist ? { training_assist: trainingAssist } : {}),
-      rooms,
-    };
-  });
+  const layout = structuredClone(input.layout) as unknown as MoodSimulateRequest["layout"];
+  const shifts = buildScheduleExportShiftsInput(input.draft, input.layout, "schedule");
 
   const fiammettaRules: Record<string, MoodFiammettaRuleInput> = {};
   input.draft.shifts.forEach((shift, index) => {
@@ -478,6 +429,7 @@ export function buildMoodSimulateRequest(input: {
   );
 
   return {
+    contract_version: SOLVER_HTTP_CONTRACT_VERSION,
     input_version: input.inputVersion,
     layout,
     operbox: normalizeOperboxEntries([...input.operbox]),

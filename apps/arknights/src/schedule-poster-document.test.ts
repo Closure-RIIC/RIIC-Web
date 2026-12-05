@@ -2,7 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createPosterDocument, POSTER_MAX_BYTES, posterDraftForPersonalBox, readPosterFile, posterDataOnly, posterDraftForManual, SchedulePosterClientError, serializePosterDocument, serializePosterFileDownload } from "./schedule-poster-document.ts";
-import { assignManualOperator, createManualScheduleDraft, createManualScheduleDraftFromCalculator, manualScheduleToMaa, reconcileManualScheduleDraft, loadManualScheduleDraft } from "./manual-schedule.ts";
+import { assignManualOperator, buildScheduleExportShiftsInput, createManualScheduleDraft, createManualScheduleDraftFromScheduleModel, reconcileManualScheduleDraft, loadManualScheduleDraft } from "./manual-schedule.ts";
+import type { ContractScheduleModel } from "@riic/contracts/solver-http";
 import type { BaseBlueprint, OperBoxEntry } from "@riic/arknights-domain/types";
 import { defaultPosterOperator, mergePosterOperatorsWithPersonalBox, posterOperators, posterScheduledOperatorNames } from "./schedule-poster-operators.ts";
 import { OPERATOR_CATALOG } from "./operatorPortraits.ts";
@@ -27,11 +28,11 @@ test("editable work file preserves shift products, efficiency, training roles an
   };
   draft.shifts[1]!.rooms.trade_1 = { operators: ["能天使"], product: { trade: { order: "originium" } }, manualSkillEfficiencyPct: 100 };
   draft.shifts[0]!.rooms.training_room = { operators: ["银灰", "杜宾"] };
-  draft.shifts[0]!.maaTraining = [{ operatorsA: ["杜宾", "芬"], operatorsB: ["银灰"] }];
   draft.shifts[0]!.maaGroups = [{ name: "回收组", operators: ["克洛丝"] }];
   draft.shifts[0]!.rooms.recycling_station = {
     operators: ["克洛丝", null],
-    maaSource: { primary: ["克洛丝", null], operators: ["回收组"], useGroups: true, candidates: ["香草"] },
+    useGroups: true,
+    candidates: ["香草"],
   };
   draft.shifts[0]!.rooms.dorm_4 = { operators: ["德克萨斯"], autofill: false };
   const document = createPosterDocument(layout, draft);
@@ -213,15 +214,45 @@ test("external operators default to the highest training permitted by their rari
   }
   assert.equal(defaultPosterOperator("not-an-operator"), undefined);
 });
-test("per-shift products survive MAA conversion and reconciliation", () => {
+test("per-shift products survive schedule export DTO conversion and schedule model reconciliation", () => {
   const draft = createManualScheduleDraft([12, 12]);
   draft.shifts[1]!.rooms.trade_1 = { operators: [], product: { trade: { order: "originium" } } };
   draft.shifts[1]!.rooms.manu_1 = { operators: [], product: { factory: { recipe: "battle_record" } } };
-  const maa = manualScheduleToMaa(reconcileManualScheduleDraft(draft, layout), layout, false);
-  assert.equal(maa.plans[0]!.rooms.trading?.[0]?.product, "LMD");
-  assert.equal(maa.plans[1]!.rooms.trading?.[0]?.product, "Orundum");
-  assert.equal(maa.plans[1]!.rooms.manufacture?.[0]?.product, "Battle Record");
-  const imported = createManualScheduleDraftFromCalculator({ layout, maa, fallbackDurations: [], fiammettaEnabled: false, preferMaaTiming: true });
+  const exportShifts = buildScheduleExportShiftsInput(reconcileManualScheduleDraft(draft, layout), layout);
+  assert.deepEqual(exportShifts[0]!.rooms?.find((room) => room.room_id === "trade_1")?.product, { trade: { order: "gold" } });
+  assert.deepEqual(exportShifts[1]!.rooms?.find((room) => room.room_id === "trade_1")?.product, { trade: { order: "originium" } });
+  assert.deepEqual(exportShifts[1]!.rooms?.find((room) => room.room_id === "manu_1")?.product, { factory: { recipe: "battle_record" } });
+  const schedule: ContractScheduleModel = {
+    profile_key: "main_backup_12_12",
+    rotation_mode: "timed",
+    execution_complete: true,
+    daily_is_estimate: false,
+    daily: { trade: 0, manufacture: 0, power: 0, production: { lmd: 0, pure_gold: 0, battle_records: 0, originium_shards: 0, orundum: 0 } },
+    drone_accounting: {
+      total_lmd_per_day: 0,
+      total_pure_gold_per_day: 0,
+      total_battle_records_per_day: 0,
+      per_shift: [],
+    },
+    shifts: exportShifts.map((shift, index) => ({
+      index,
+      duration_hours: shift.duration_hours,
+      efficiencies: { trade_efficiency: 0, manufacture_efficiency: 0, power_efficiency: 0, weighted_trade: 0, weighted_manufacture: 0, weighted_power: 0 },
+      events: {},
+      rooms: (shift.rooms ?? []).map((room) => ({
+        room_id: room.room_id,
+        facility: room.facility!,
+        level: room.level ?? 3,
+        slots: room.slots ?? [],
+        ...(room.product ? { product: room.product } : {}),
+      })),
+    })),
+  };
+  const imported = createManualScheduleDraftFromScheduleModel({
+    layout,
+    schedule,
+    fiammettaEnabled: false,
+  });
   assert.deepEqual(imported.shifts[1]!.rooms.trade_1?.product, draft.shifts[1]!.rooms.trade_1?.product);
 });
 test("poster files may omit the first shift start time and use the default for timing", () => {
@@ -229,7 +260,7 @@ test("poster files may omit the first shift start time and use the default for t
   document.draft.startTime = "";
   const decoded = readPosterFile(JSON.stringify(posterDataOnly(document)));
   assert.equal(decoded.draft.startTime, "");
-  assert.equal(manualScheduleToMaa(decoded.draft, layout, false).plans[0]?.duration, 1440);
+  assert.equal(buildScheduleExportShiftsInput(decoded.draft, layout)[0]?.duration_hours, 24);
 });
 test("dorm hanger is poster-only and leaves the five-slot schedule unchanged", () => {
   const draft = createManualScheduleDraft([24]);

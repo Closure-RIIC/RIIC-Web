@@ -131,7 +131,7 @@ for (const sourceType of ["sample", "skland"]) test(`${sourceType}: an expired c
     const input = {
       layout: { template: "243", rooms: [] }, operbox: [],
       sourceType, sourceName: randomUUID(), rotation: "abc_12_6_6", fiammettaEnable: false,
-      solver: { solver_executable_sha256: "a".repeat(64), protocol_version: 1, plan_schema_version: 3, data_fingerprint: "fp-integration-v1" },
+      solver: { solver_executable_sha256: "a".repeat(64), protocol_version: 2, plan_schema_version: 100, data_fingerprint: "fp-integration-v1" },
     };
     const first = await resolvePlanCache(input);
     assert.equal(first.kind, "lease");
@@ -171,7 +171,7 @@ test("Skland shared cache reuses results across users, isolates diagnostics, and
       operbox: [{ id: "char_1", name: "测试干员", own: true, elite: 2, level: 90, potential: 1, rarity: 6 }],
       sourceType: "skland", sourceName: `森空岛同步-${randomUUID()}`,
       rotation: "abc_12_6_6", fiammettaEnable: false,
-      solver: { solver_executable_sha256: "a".repeat(64), protocol_version: 1, plan_schema_version: 3, data_fingerprint: "fp-integration-v1" },
+      solver: { solver_executable_sha256: "a".repeat(64), protocol_version: 2, plan_schema_version: 100, data_fingerprint: "fp-integration-v1" },
     };
     const key = createPlanCacheKey(input);
     assert.match(key, /^[a-f0-9]{64}$/);
@@ -182,10 +182,10 @@ test("Skland shared cache reuses results across users, isolates diagnostics, and
       { ...input, fiammettaEnable: true },
       { ...input, sourceName: "different source" },
       { ...input, solver: { ...input.solver, solver_executable_sha256: "b".repeat(64) } },
-      { ...input, solver: { ...input.solver, protocol_version: 2 } },
-      { ...input, solver: { ...input.solver, plan_schema_version: 4 } },
       { ...input, solver: { ...input.solver, data_fingerprint: "fp-integration-v2" } },
     ]) assert.notEqual(createPlanCacheKey(changed), key);
+    assert.equal(createPlanCacheKey({ ...input, solver: { ...input.solver, protocol_version: 1 } }), null);
+    assert.equal(createPlanCacheKey({ ...input, solver: { ...input.solver, plan_schema_version: 7 } }), null);
     assert.equal(createPlanCacheKey({ ...input, solver: {} }), null);
     assert.equal(createPlanCacheKey({ ...input, solver: { ...input.solver, data_fingerprint: undefined } }), null);
     assert.equal(createPlanCacheKey({ ...input, solver: { ...input.solver, data_fingerprint: null } }), null);
@@ -193,27 +193,46 @@ test("Skland shared cache reuses results across users, isolates diagnostics, and
     assert.equal((await resolvePlanCache({ ...input, solver: { ...input.solver, data_fingerprint: undefined } })).kind, "bypass");
     assert.equal((await lookupPlanCache({ ...input, solver: { ...input.solver, data_fingerprint: null } })).kind, "bypass");
 
+    const makeContractShift = (index, durationHours) => ({
+      index,
+      duration_hours: durationHours,
+      efficiencies: {
+        manufacture_efficiency: 0,
+        power_efficiency: 0,
+        trade_efficiency: 0,
+        weighted_manufacture: 0,
+        weighted_power: 0,
+        weighted_trade: 0,
+      },
+      events: {},
+      warnings: [],
+      rooms: [{ room_id: "control", facility: "control_center", level: 5, slots: [{ operator: "阿米娅" }] }],
+    });
     const result = {
-      profile: { schema_version: 4, rotation_profile: input.rotation, layout_label: "243",
+      contractVersion: 2,
+      profile: { schema_version: 5, rotation_profile: input.rotation, layout_label: "243",
         operbox_label: input.sourceName, baseline_label: "产品推荐基准",
         summary: { owned: 1, tier_up_owned: 1, trade_pool_ready: 1 },
         domains: [], rotation: {}, baseline_rotation: {}, actions: [], flags: [], narration_hints: [] },
-      maa: {
-        title: "排班",
-        plans: [
-          { name: "班次 1", rooms: { control: [{ operators: ["阿米娅"] }] } },
-          { name: "班次 2", rooms: { control: [{ operators: ["阿米娅"] }] } },
-          { name: "班次 3", rooms: { control: [{ operators: ["阿米娅"] }] } },
-        ],
-      },
-      rotation: {
-        profile: input.rotation,
-        shifts: [
-          { index: 0, duration_hours: 12, active_teams: ["alpha"], resting_team: "beta", scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 0, weighted_manu: 0, weighted_power: 0 },
-          { index: 1, duration_hours: 6, active_teams: ["beta"], resting_team: "gamma", scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 0, weighted_manu: 0, weighted_power: 0 },
-          { index: 2, duration_hours: 6, active_teams: ["gamma"], resting_team: "alpha", scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 0, weighted_manu: 0, weighted_power: 0 },
-        ],
-        daily: { trade: null, manufacture: null, power: null },
+      schedule: {
+        profile_key: input.rotation,
+        rotation_mode: "timed",
+        execution_complete: true,
+        daily_is_estimate: false,
+        daily: {
+          trade: 0,
+          manufacture: 0,
+          power: 0,
+          production: { lmd: 0, pure_gold: 0, battle_records: 0, originium_shards: 0, orundum: 0 },
+        },
+        drone_accounting: {
+          per_shift: [],
+          total_battle_records_per_day: 0,
+          total_lmd_per_day: 0,
+          total_pure_gold_per_day: 0,
+        },
+        warnings: [],
+        shifts: [makeContractShift(0, 12), makeContractShift(1, 6), makeContractShift(2, 6)],
       },
       diagnosticId: randomUUID(), durationMs: 700,
       debug: { command: "private-command", stdout: "private-token" },
@@ -223,9 +242,9 @@ test("Skland shared cache reuses results across users, isolates diagnostics, and
       const diagnosticId = leaseOrHit.result?.diagnosticId ?? randomUUID();
       runIds.push(diagnosticId);
       await pool.query(`INSERT INTO app.plan_run
-        (diagnostic_id,user_id,source_type,status,layout_template,room_count,operator_count,rotation,fiammetta_enable,execution_source,expires_at)
-        VALUES ($1,$2,$3,'success','243',0,1,'abc_12_6_6',false,$4,now()+interval '1 day')`,
-        [diagnosticId, userId, sourceType, executionSource]);
+        (diagnostic_id,user_id,source_type,status,layout_template,room_count,operator_count,rotation,fiammetta_enable,execution_source,created_at,expires_at)
+        VALUES ($1,$2,$3,'success','243',0,1,'abc_12_6_6',false,$4,$5,now()+interval '1 day')`,
+        [diagnosticId, userId, sourceType, executionSource, new Date()]);
       assert.equal(await recordPlanCacheReferenceBestEffort({ cacheKeyHmac: leaseOrHit.keyHmac, diagnosticId, userId }), true);
     }
 
@@ -275,7 +294,7 @@ test("Skland shared cache reuses results across users, isolates diagnostics, and
     assert.equal(workerHit.kind, "hit");
     assert.notEqual(hit.result.diagnosticId, result.diagnosticId);
     assert.notEqual(workerHit.result.diagnosticId, hit.result.diagnosticId);
-    assert.deepEqual(workerHit.result.maa, hit.result.maa);
+    assert.deepEqual(workerHit.result.schedule, hit.result.schedule);
     const stored = (await pool.query("SELECT public_result FROM app.plan_cache WHERE key_hmac=$1", [key])).rows[0].public_result;
     assert.equal(stored.diagnosticId, "cache-template");
     for (const value of [stored, hit.result, workerHit.result]) {
@@ -320,9 +339,10 @@ test("Skland shared cache reuses results across users, isolates diagnostics, and
     assert.match(auto168Key, /^[a-f0-9]{64}$/);
     cacheKeys.push(auto168Key);
     const makeAutoResult = (hours, shifts, diagId = randomUUID()) => ({
+      contractVersion: 2,
       profile: {
-        schema_version: 4,
-        rotation_profile: "auto",
+        schema_version: 5,
+        rotation_profile: "main_backup_24_24",
         layout_label: "243",
         operbox_label: auto168Input.sourceName,
         baseline_label: "产品推荐基准",
@@ -334,27 +354,37 @@ test("Skland shared cache reuses results across users, isolates diagnostics, and
         flags: [],
         narration_hints: [],
       },
-      maa: {
-        title: "排班",
-        plans: [
-          { name: "班次 1", rooms: { control: [{ operators: ["阿米娅"] }] } },
-          { name: "班次 2", rooms: { control: [{ operators: ["阿米娅"] }] } },
-        ],
-      },
-      rotation: {
-        profile: "auto",
+      schedule: {
+        profile_key: "auto",
         rotation_mode: "auto_rotation",
-        auto_rotation: { mode: "auto_rotation", timing: { shift_hours: hours }, rooms: [] },
+        execution_complete: true,
+        daily_is_estimate: true,
+        daily: {
+          trade: 1,
+          manufacture: 2,
+          power: 1,
+          production: { lmd: 0, pure_gold: 0, battle_records: 0, originium_shards: 0, orundum: 0 },
+        },
+        drone_accounting: {
+          per_shift: [],
+          total_battle_records_per_day: 0,
+          total_lmd_per_day: 0,
+          total_pure_gold_per_day: 0,
+        },
+        warnings: [],
+        auto_metadata: {
+          mode: "auto_rotation",
+          complete: true,
+          fiammetta: { enabled: false, exchanges: [] },
+          timing: { shift_hours: hours },
+          constant_dorm_support: [],
+        },
         shifts,
-        daily: { trade: 1, manufacture: 2, power: 1 },
       },
       diagnosticId: diagId,
       durationMs: 120,
     });
-    const badAuto24 = makeAutoResult([24, 24], [
-      { index: 0, duration_hours: 24, active_teams: [], resting_team: "", scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 0, weighted_manu: 0, weighted_power: 0 },
-      { index: 1, duration_hours: 24, active_teams: [], resting_team: "", scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 0, weighted_manu: 0, weighted_power: 0 },
-    ]);
+    const badAuto24 = makeAutoResult([24, 24], [makeContractShift(0, 24), makeContractShift(1, 24)]);
     const badAutoEmptyShifts = makeAutoResult([16, 8], []);
 
     for (const badPayload of [badAuto24, badAutoEmptyShifts]) {
@@ -403,16 +433,13 @@ test("Skland shared cache reuses results across users, isolates diagnostics, and
       await releasePlanCacheLease(evictedLease);
     }
 
-    const validAuto168 = makeAutoResult([16, 8], [
-      { index: 0, duration_hours: 16, active_teams: [], resting_team: "", scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 0, weighted_manu: 0, weighted_power: 0 },
-      { index: 1, duration_hours: 8, active_teams: [], resting_team: "", scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 0, weighted_manu: 0, weighted_power: 0 },
-    ]);
+    const validAuto168 = makeAutoResult([16, 8], [makeContractShift(0, 16), makeContractShift(1, 8)]);
     const validLease = await resolvePlanCache(auto168Input);
     assert.equal(validLease.kind, "lease");
     assert.equal(await completePlanCache(validLease, validAuto168, auto168Input.solver), true);
     const validHit = await lookupPlanCache(auto168Input);
     assert.equal(validHit.kind, "hit");
-    assert.deepEqual(validHit.result.rotation.auto_rotation?.timing.shift_hours, [16, 8]);
+    assert.deepEqual(validHit.result.schedule.auto_metadata?.timing.shift_hours, [16, 8]);
 
     process.env.PLAN_CACHE_ENABLED = "0";
     assert.equal(createPlanCacheKey(input), null);

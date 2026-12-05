@@ -172,6 +172,26 @@ function restoreDormRoomMetadataAfterClear(
   } else {
     delete assignment.autofillSlots;
   }
+  if (previous.candidates !== undefined) {
+    assignment.candidates = [...previous.candidates];
+  } else {
+    delete assignment.candidates;
+  }
+  if (previous.skip !== undefined) {
+    assignment.skip = previous.skip;
+  } else {
+    delete assignment.skip;
+  }
+  if (previous.useGroups !== undefined) {
+    assignment.useGroups = previous.useGroups;
+  } else {
+    delete assignment.useGroups;
+  }
+  if (previous.maaGroupName !== undefined) {
+    assignment.maaGroupName = previous.maaGroupName;
+  } else {
+    delete assignment.maaGroupName;
+  }
 }
 
 /**

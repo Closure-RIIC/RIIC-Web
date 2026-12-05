@@ -21,7 +21,7 @@ test.beforeEach(async ({page}) => {
       rotationProfile:"abc_12_6_6",fiammettaEnabled:true,result:null,activeShift:0,
     }));
     localStorage.setItem("arknights-infra-manual-schedule-v1",JSON.stringify({
-      version:3,scheduleMode:"sequential",externalOperatorNames:[],startTime:"08:00",activeShift:0,fiammettaEnabled:true,
+      version:4,scheduleMode:"sequential",externalOperatorNames:[],startTime:"08:00",activeShift:0,fiammettaEnabled:true,
       shifts:[{durationHours:12,fiammettaTarget:"阿米娅",droneTargetRoomId:null,rooms:{trade_1:{operators:["阿米娅"]},dorm_1:{operators:["菲亚梅塔","锡兰"]}}},
         {durationHours:12,fiammettaTarget:"锡兰",droneTargetRoomId:null,rooms:{trade_1:{operators:["锡兰"]},dorm_1:{operators:["菲亚梅塔"]}}}],
     }));

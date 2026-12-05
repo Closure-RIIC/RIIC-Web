@@ -2,14 +2,17 @@
 // DO NOT EDIT MANUALLY.
 
 export const SOLVER_HTTP_API_VERSION = "v1" as const;
+export const SOLVER_HTTP_CONTRACT_VERSION = 2 as const;
+export const SOLVER_SCHEDULE_MODEL = "isomorphic_shifts_v1" as const;
 
-export type SolverJsonValue =
-  | null
-  | boolean
-  | number
-  | string
-  | SolverJsonValue[]
-  | { [key: string]: SolverJsonValue };
+export interface AcquisitionInfo {
+  detail: string;
+  kind: AcquisitionKind;
+}
+
+export type AcquisitionKind = "shop" | "public_recruitment" | "event" | "redeem_code" | "integrated_strategy";
+
+export type ActionKind = "promote_tier_up" | "acquire" | "note";
 
 export interface ApiErrorResponse {
   code: string;
@@ -17,37 +20,116 @@ export interface ApiErrorResponse {
   retryable: boolean;
 }
 
+export interface BoxProfile {
+  actions: ProfileAction[];
+  baseline_label: string;
+  baseline_rotation: RotationSnapshot;
+  daily_is_estimate?: boolean | null;
+  domains: DomainMetric[];
+  flags: string[];
+  layout_label: string;
+  narration_hints: string[];
+  operbox_label: string;
+  rotation: RotationSnapshot;
+  rotation_profile: TimedRotationProfile;
+  schema_version: number;
+  summary: OperboxSummary;
+}
+
 export interface CapabilitiesResponse {
+  contract_version: number;
   data_fingerprint: string;
   features: string[];
   http_api_version: string;
   lanes: LanesStatusDto;
-  protocol_version: number;
+  schedule_model: string;
   solver_built_at?: string | null;
   solver_executable_sha256: string;
   solver_git_commit?: string | null;
-  supported_plan_schema_versions: number[];
 }
 
-export interface ContractAutoRoomSummary {
-  backup: SolverJsonValue;
-  backup_complete: boolean;
-  backup_missing_seats: number;
-  facility: ContractFacilityKind;
-  main: SolverJsonValue;
-  main_complete: boolean;
-  main_missing_seats: number;
+export interface CombinationMemberProgress {
+  counts_toward_completion: boolean;
+  current?: OperatorTrainingState | null;
+  operator: string;
+  owned: boolean;
+  progress: MemberProgress;
+  role: KnowledgeRole;
+  target: KnowledgeTarget;
+  target_met: boolean;
+}
+
+export interface CombinationProgress {
+  completed_slots: number;
+  completion_percent: number;
+  consumer_products?: ProductBucket[];
+  facilities: string[];
+  id: string;
+  members: CombinationMemberProgress[];
+  missing_core?: string[];
+  missing_important?: string[];
+  name: string;
+  product?: ProductBucket | null;
+  scale: CombinationScale;
+  selected_alternative?: number | null;
+  state: CombinationProgressState;
+  tier?: CombinationTier | null;
+  total_slots: number;
+  untrained_core?: string[];
+  untrained_important?: string[];
+}
+
+export type CombinationProgressState = "complete" | "needs_training" | "missing_core" | "missing_important" | "needs_review";
+
+export type CombinationScale = "small" | "system";
+
+export type CombinationTier = "high_efficiency" | "low_efficiency";
+
+export interface ComboSnapshot {
+  final_efficiency: Efficiency;
+  mechanic_equivalent_efficiency?: Efficiency | null;
+  operators: string[];
+}
+
+export type ConditionKind = "layout" | "facility" | "same_station" | "dormitory" | "engineering_robots" | "custom";
+
+export interface ContractAutoDormSupport {
+  operators: string[];
   room_id: string;
 }
 
-export interface ContractAutoRotationMetadata {
-  assignment_plans: SolverJsonValue[];
+export interface ContractAutoFiammettaConfig {
+  available: boolean;
+  dorm_room_id?: string | null;
+  enabled: boolean;
+  exchanges: ContractAutoFiammettaExchange[];
+  priority: string[];
+  recovery_per_hour: number;
+  service_period_hours: number;
+  targets: ContractAutoFiammettaTarget[];
+}
+
+export interface ContractAutoFiammettaExchange {
+  at_hours: number;
+  fiammetta_mood_after: number;
+  fiammetta_mood_before: number;
+  ready_after_hours: number;
+  target: string;
+  target_mood_after: number;
+  target_mood_before: number;
+}
+
+export interface ContractAutoFiammettaTarget {
+  room_id: string;
+  state: string;
+  target: string;
+}
+
+export interface ContractAutoRotationMeta {
   complete: boolean;
-  constant_dorm_support: [string, string[]][];
-  fiammetta: SolverJsonValue;
-  maa_execution_complete: boolean;
+  constant_dorm_support: ContractAutoDormSupport[];
+  fiammetta: ContractAutoFiammettaConfig;
   mode: string;
-  rooms: ContractAutoRoomSummary[];
   timing: ContractAutoRotationTiming;
 }
 
@@ -55,20 +137,20 @@ export interface ContractAutoRotationTiming {
   shift_hours: [number, number];
 }
 
-export interface ContractBaseBlueprint {
+export type ContractBaseBlueprint = {
   drone_cap?: number;
   rooms: ContractRoomBlueprint[];
   scenario?: ContractBlueprintScenario;
   template?: string | null;
-}
+};
 
-export interface ContractBlueprintScenario {
+export type ContractBlueprintScenario = {
   base_workforce?: string[];
   dorm_occupant_count?: number | null;
   elite_facility_count?: number | null;
   initial_global?: Record<string, number>;
   sui_facility_count?: number | null;
-}
+};
 
 export interface ContractDailyProduction {
   battle_records: number;
@@ -95,55 +177,66 @@ export interface ContractDroneProduction {
 
 export type ContractFacilityKind = "control_center" | "trade_post" | "factory" | "power_plant" | "dormitory" | "office" | "meeting_room" | "training_room" | "workshop" | "recycle";
 
-export interface ContractFactoryProductSpec {
+export type ContractFactoryProductSpec = {
   recipe: ContractFactoryRecipeKind;
-}
+};
 
 export type ContractFactoryRecipeKind = "all" | "battle_record" | "gold" | "originium";
 
+export type ContractFactoryRoomProduct = {
+  factory: ContractFactoryProductSpec;
+};
+
 export type ContractJobState = "queued" | "running" | "succeeded" | "failed" | "cancelled";
 
-export interface ContractMaaDrones {
+export type ContractMaaDetailedOperator = {
+  name: string;
+  skill?: number | null;
+};
+
+export type ContractMaaDrones = {
   enable: boolean;
   index: number;
   order: string;
   room: string;
   rule?: string | null;
-}
+};
 
-export interface ContractMaaFiammetta {
+export type ContractMaaFiammetta = {
   enable: boolean;
   order: string;
   target: string;
-}
-
-export type ContractMaaOperatorEntry = string | {
-  name: string;
-  skill?: number | null;
 };
 
-export interface ContractMaaPlan {
+export type ContractMaaGroup = {
+  name: string;
+  operators: Array<string | null>;
+};
+
+export type ContractMaaOperatorEntry = string | ContractMaaDetailedOperator;
+
+export type ContractMaaPlan = {
   Fiammetta: ContractMaaFiammetta;
   description?: string | null;
   drones?: ContractMaaDrones | null;
   duration?: number | null;
-  groups?: SolverJsonValue;
+  groups?: ContractMaaGroup[];
   name: string;
   period?: [string, string][];
   rooms: ContractMaaRooms;
-}
+};
 
-export interface ContractMaaRecycleSlot {
-  autofill: boolean;
+export type ContractMaaRecycleSlot = {
+  autofill?: boolean | null;
   candidates?: string[];
   operators: Array<ContractMaaOperatorEntry | null>;
   skip?: boolean | null;
   sort?: boolean | null;
   use_operator_groups?: boolean | null;
-}
+};
 
-export interface ContractMaaRoomSlot {
-  autofill: boolean;
+export type ContractMaaRoomSlot = {
+  autofill?: boolean | null;
   autofill_slots?: number[];
   candidates?: string[];
   operators: Array<ContractMaaOperatorEntry | null>;
@@ -151,9 +244,9 @@ export interface ContractMaaRoomSlot {
   skip: boolean;
   sort: boolean;
   use_operator_groups?: boolean | null;
-}
+};
 
-export interface ContractMaaRooms {
+export type ContractMaaRooms = {
   control?: ContractMaaRoomSlot[];
   dormitory?: ContractMaaRoomSlot[];
   hire?: ContractMaaRoomSlot[];
@@ -164,7 +257,7 @@ export interface ContractMaaRooms {
   recycle?: ContractMaaRecycleSlot[];
   trading?: ContractMaaRoomSlot[];
   training?: ContractMaaTrainingSlot[];
-}
+};
 
 export interface ContractMaaSchedule {
   author?: string | null;
@@ -176,13 +269,54 @@ export interface ContractMaaSchedule {
   title?: string | null;
 }
 
-export interface ContractMaaTrainingSlot {
+export type ContractMaaTrainingSlot = {
   operatorsA?: string[];
   operatorsB?: string[];
   skip?: boolean | null;
+};
+
+export interface ContractMowerBackupPlan {
+  conf?: Record<string, ContractMowerConfigScalar>;
+  name: string;
+  plan?: Record<string, ContractMowerFacility | null>;
+  task?: Record<string, string[]>;
+  trigger?: Record<string, ContractMowerConfigScalar>;
+  trigger_timing: string;
 }
 
-export interface ContractOperBoxEntry {
+export interface ContractMowerConf {
+  exhaust_require: string;
+  ling_xi: number;
+  ope_resting_priority: string;
+  refresh_drained: string;
+  refresh_trading: string;
+  rest_in_full: string;
+  resting_priority: string;
+  workaholic: string;
+}
+
+export type ContractMowerConfigScalar = boolean | number | string;
+
+export interface ContractMowerFacility {
+  name?: string | null;
+  plans?: ContractMowerPlanEntry[];
+  product?: string | null;
+}
+
+export interface ContractMowerPlanDocument {
+  backup_plans?: ContractMowerBackupPlan[];
+  conf: ContractMowerConf;
+  default?: string;
+  plan1: Record<string, ContractMowerFacility | null>;
+}
+
+export interface ContractMowerPlanEntry {
+  agent: string;
+  group?: string | null;
+  replacement?: string[];
+}
+
+export type ContractOperBoxEntry = {
   elite: number;
   id: string;
   level?: number;
@@ -190,7 +324,7 @@ export interface ContractOperBoxEntry {
   own: boolean;
   potential?: number;
   rarity?: number;
-}
+};
 
 export interface ContractPlanComputeError {
   code: string;
@@ -198,71 +332,46 @@ export interface ContractPlanComputeError {
   stage: string;
 }
 
-export interface ContractPlanLabels {
+export type ContractPlanLabels = {
   layout?: string | null;
   operbox?: string | null;
-}
+};
 
-export interface ContractRoomBlueprint {
+export type ContractRoomBlueprint = {
   dorm_ambience_level?: number | null;
   dorm_beds?: number | null;
   id: string;
   kind: ContractFacilityKind;
   level: number;
   product?: ContractRoomProduct | null;
-}
-
-export interface ContractRoomEfficiencyLine {
-  base_efficiency?: number;
-  combined_output_value?: number;
-  equivalent_efficiency?: number;
-  global_efficiency?: number;
-  gold_equivalent_efficiency?: number;
-  manufacture_efficiency?: number;
-  manufacture_output_per_day?: number;
-  manufacture_skill_efficiency?: number;
-  manufacture_unit_output_per_day?: number;
-  operator_count: number;
-  operator_efficiency?: number;
-  order_multiplier?: number;
-  power_efficiency?: number;
-  power_skill_efficiency?: number;
-  room_id: string;
-  station_efficiency?: number;
-  total_efficiency?: number;
-  trade_efficiency?: number;
-  trade_equivalent_efficiency?: number;
-  trade_output_per_day?: number;
-  trade_rule_id?: string | null;
-  trade_skill_efficiency?: number;
-  unit_gold_per_day?: number;
-  unit_originium_per_day?: number;
-  unit_trade_per_day?: number;
-}
-
-export type ContractRoomProduct = {
-  trade: ContractTradeProductSpec;
-} | {
-  factory: ContractFactoryProductSpec;
 };
 
-export type ContractRotationMode = "auto_rotation" | "timed";
-
-export type ContractRotationPreset = "abc_12_6_6" | "abc_12_12_12" | "main_backup_12_12" | "main_backup_24_24" | "fiammetta_8_8_4_4" | "abyssal_7_5_7_5" | "auto";
-
-export interface ContractRotationShiftSummary {
-  active_teams?: string[];
-  assignment: SolverJsonValue;
-  duration_hours: number;
-  efficiencies: ContractShiftEfficiencies;
-  index: number;
-  resting_team?: string | null;
-  weighted_manufacture: number;
-  weighted_power: number;
-  weighted_trade: number;
+export interface ContractRoomEfficiencyDetail {
+  base_efficiency: number;
+  daily_output?: number | null;
+  final_efficiency: number;
+  global_efficiency: number;
+  gold_equivalent_efficiency: number;
+  gold_output_multiplier?: number | null;
+  order_multiplier: number;
+  output_kind?: ManualOutputKind | null;
+  rule_id?: string | null;
+  skill_efficiency: number;
+  total_efficiency: number;
+  trade_equivalent_efficiency?: number | null;
+  used_manual_skill_override?: number | null;
 }
 
+export type ContractRoomProduct = ContractTradeRoomProduct | ContractFactoryRoomProduct;
+
+export type ContractRotationMode = "auto_rotation" | "timed" | "manual";
+
+export type ContractRotationPreset = "single_24" | "abc_12_6_6" | "abc_12_12_12" | "main_backup_12_12" | "main_backup_24_24" | "fiammetta_8_8_4_4" | "abyssal_7_5_7_5" | "auto";
+
 export type ContractRotationTopologySpec = {
+  shift_hours: [number];
+  topology: "single";
+} | {
   shift_hours: [number, number];
   topology: "main_backup";
 } | {
@@ -273,14 +382,169 @@ export type ContractRotationTopologySpec = {
   topology: "auto";
 };
 
+export interface ContractScheduleDraft {
+  external_operator_names?: string[];
+  schedule_mode: ManualScheduleMode;
+  shifts: ContractScheduleExportShiftInput[];
+  start_time?: string | null;
+}
+
+export type ContractScheduleExportOptions = {
+  allow_replacement_sort?: boolean;
+  author?: string | null;
+  description?: string | null;
+  strict_operator_order?: boolean;
+  title?: string | null;
+};
+
+export type ContractScheduleExportRoomInput = {
+  autofill?: boolean | null;
+  autofill_slots?: number[];
+  candidates?: string[];
+  facility?: ContractFacilityKind | null;
+  level?: number | null;
+  maa_group_name?: string | null;
+  manual_skill_efficiency_pct?: number | null;
+  product?: ContractRoomProduct | null;
+  room_id: string;
+  skip?: boolean;
+  slots?: ContractShiftSlotAssignment[];
+  use_groups?: boolean | null;
+};
+
+export type ContractScheduleExportShiftInput = {
+  drone_target_room_id?: string | null;
+  duration_hours: number;
+  empty_recycle?: boolean;
+  fiammetta_target?: string | null;
+  maa_groups?: ContractMaaGroup[];
+  name?: string | null;
+  periods?: [string, string][];
+  rooms?: ContractScheduleExportRoomInput[];
+  training_assist?: string | null;
+};
+
+export type ContractScheduleImportContext = {
+  author?: string | null;
+  building_type?: number | null;
+  description?: string | null;
+  id?: number | null;
+  plan_times?: string | null;
+  plans?: ContractMaaPlan[];
+  shift_baselines?: ContractScheduleImportShiftBaseline[];
+  shift_room_baselines?: ContractScheduleImportRoomBaseline[][];
+  source_indexes?: Array<number | null>;
+  title?: string | null;
+};
+
+export type ContractScheduleImportRoomBaseline = {
+  autofill?: boolean | null;
+  autofill_slots?: number[];
+  candidates?: string[];
+  locked?: boolean;
+  maa_group_name?: string | null;
+  operators?: Array<string | null>;
+  product?: ContractRoomProduct | null;
+  room_id: string;
+  skill_indexes?: Array<number | null>;
+  skip?: boolean;
+  use_groups?: boolean | null;
+};
+
+export type ContractScheduleImportShiftBaseline = {
+  drone_target_room_id?: string | null;
+  duration_hours: number;
+  empty_recycle?: boolean;
+  fiammetta_target?: string | null;
+  maa_groups?: ContractMaaGroup[];
+  name?: string | null;
+  periods?: [string, string][];
+  training_assist?: string | null;
+};
+
+export interface ContractScheduleModel {
+  auto_metadata?: ContractAutoRotationMeta | null;
+  daily: ContractDailyTotals;
+  daily_is_estimate: boolean;
+  dorm_locks?: string[];
+  drone_accounting: ManualDroneAccounting;
+  execution_complete: boolean;
+  profile_key: string;
+  rotation_mode: ContractRotationMode;
+  schedule_mode?: ManualScheduleMode | null;
+  shifts: ContractScheduleShift[];
+  start_time?: string | null;
+  warnings?: ContractScheduleWarning[];
+}
+
+export interface ContractScheduleShift {
+  active_teams?: string[];
+  duration_hours: number;
+  efficiencies: ContractShiftEfficiencies;
+  events: ContractShiftEvents;
+  index: number;
+  maa_groups?: ContractMaaGroup[];
+  name?: string | null;
+  periods?: [string, string][];
+  resting_team?: string | null;
+  rooms: ContractShiftRoom[];
+  warnings?: ContractScheduleWarning[];
+}
+
+export interface ContractScheduleWarning {
+  code: string;
+  message: string;
+  operator?: string | null;
+  operators?: string[];
+  room_id?: string | null;
+  shift_index?: number | null;
+}
+
 export interface ContractShiftEfficiencies {
   manufacture_efficiency: number;
   power_efficiency: number;
-  room_lines: ContractRoomEfficiencyLine[];
   trade_efficiency: number;
+  weighted_manufacture: number;
+  weighted_power: number;
+  weighted_trade: number;
 }
 
-export interface ContractSolveOptions {
+export interface ContractShiftEvents {
+  drone_summary?: ManualShiftDroneSummary | null;
+  drone_target_facility?: ContractFacilityKind | null;
+  drone_target_room_id?: string | null;
+  empty_recycle?: boolean;
+  fiammetta_applied?: boolean;
+  fiammetta_target?: string | null;
+  training_assist?: string | null;
+}
+
+export interface ContractShiftRoom {
+  autofill?: boolean | null;
+  autofill_slots?: number[];
+  candidates?: string[];
+  efficiency?: ContractRoomEfficiencyDetail | null;
+  facility: ContractFacilityKind;
+  level: number;
+  maa_group_name?: string | null;
+  missing_seats?: number | null;
+  product?: ContractRoomProduct | null;
+  room_id: string;
+  seat_complete?: boolean | null;
+  skip?: boolean;
+  slots: ContractShiftSlotAssignment[];
+  use_groups?: boolean | null;
+}
+
+export type ContractShiftSlotAssignment = {
+  is_autofill?: boolean;
+  is_external?: boolean;
+  is_locked?: boolean;
+  operator?: string | null;
+  skill_index?: number | null;
+};
+
+export type ContractSolveOptions = {
   assert_invariants?: boolean;
   fiammetta_enable?: boolean;
   maa_title?: string | null;
@@ -288,25 +552,40 @@ export interface ContractSolveOptions {
   support_combinations_enable?: boolean;
   system_preferences?: Record<string, string>;
   top?: number;
-}
-
-export interface ContractSolveRotation {
-  auto_rotation?: ContractAutoRotationMetadata | null;
-  daily: ContractDailyTotals;
-  daily_is_estimate: boolean;
-  profile: string;
-  rotation_mode: ContractRotationMode;
-  shifts: ContractRotationShiftSummary[];
-  warnings?: string[];
-}
+};
 
 export type ContractSolveRotationInput = ContractRotationPreset | ContractRotationTopologySpec;
 
 export type ContractTradeOrderKind = "gold" | "originium";
 
-export interface ContractTradeProductSpec {
+export type ContractTradeProductSpec = {
   order: ContractTradeOrderKind;
+};
+
+export type ContractTradeRoomProduct = {
+  trade: ContractTradeProductSpec;
+};
+
+export interface DomainMetric {
+  baseline: ComboSnapshot;
+  current: ComboSnapshot;
+  gap_ratio: number;
+  id: string;
+  label: string;
+  severity: GapSeverity;
 }
+
+export type Efficiency = number;
+
+export interface EfficiencyFact {
+  note?: string | null;
+  unit: EfficiencyUnit;
+  value: number;
+}
+
+export type EfficiencyUnit = "order_percent" | "production_percent";
+
+export type GapSeverity = "ok" | "warn" | "critical";
 
 export interface HealthResponse {
   data_fingerprint: string;
@@ -325,10 +604,10 @@ export interface JobStatusResponse {
   task_id: string;
 }
 
-export interface JobSubmitRequest {
+export type JobSubmitRequest = {
   client_job_key: string;
   request: SolveRequest;
-}
+};
 
 export interface JobSubmitResponse {
   attempt: number;
@@ -336,6 +615,23 @@ export interface JobSubmitResponse {
   job_id: string;
   status: ContractJobState;
   task_id: string;
+}
+
+export interface KnowledgeCondition {
+  description: string;
+  key: string;
+  kind: ConditionKind;
+  value?: KnowledgeConditionValue | null;
+}
+
+export type KnowledgeConditionValue = boolean | number | string;
+
+export type KnowledgeRole = "core" | "important" | "secondary" | "hanger";
+
+export interface KnowledgeTarget {
+  elite?: number | null;
+  kind: TargetKind;
+  level?: number | null;
 }
 
 export interface LaneStatusDto {
@@ -359,33 +655,25 @@ export interface ManualDroneAccounting {
 
 export type ManualEvaluateMode = "schedule" | "efficiency";
 
-export interface ManualEvaluateRequest {
+export type ManualEvaluateRequest = {
+  contract_version: number;
   cycles?: number | null;
   dorm_locks?: string[];
-  export_cycle?: number | null;
   external_operator_names?: string[];
   fiammetta_enabled?: boolean;
   layout: ContractBaseBlueprint;
-  maa_import?: ManualMaaImportMeta | null;
-  maa_title?: string | null;
   mode: ManualEvaluateMode;
   operbox: ContractOperBoxEntry[];
   schedule_mode?: ManualScheduleMode | null;
-  shifts: ManualShiftInput[];
+  shifts: ContractScheduleExportShiftInput[];
   start_time?: string | null;
-}
+};
 
 export interface ManualEvaluateResponse {
-  daily: ContractDailyTotals;
-  drone_accounting: ManualDroneAccounting;
-  effective_dorm_locks: string[];
+  contract_version: number;
   elapsed_ms: number;
-  maa_lossy_notes: string[];
-  maa_plan: ContractMaaSchedule;
-  maa_plans_by_cycle?: ContractMaaSchedule[];
   mode: ManualEvaluateMode;
-  rooms_by_shift: ManualRoomEvaluation[][];
-  shifts: ManualShiftSummary[];
+  schedule: ContractScheduleModel;
   warnings: ManualEvaluationWarning[];
 }
 
@@ -398,43 +686,7 @@ export interface ManualEvaluationWarning {
   shift_index?: number | null;
 }
 
-export interface ManualMaaImportMeta {
-  author?: string | null;
-  description?: string | null;
-  raw_json?: string | null;
-  title?: string | null;
-}
-
-export type ManualOutputKind = "lmd" | "pure_gold" | "battle_records" | "originium_shards" | "power";
-
-export interface ManualRoomAssignmentInput {
-  autofill?: boolean | null;
-  autofill_slots?: number[];
-  candidates?: string[];
-  manual_skill_efficiency_pct?: number | null;
-  operators?: Array<string | null>;
-  product?: ContractRoomProduct | null;
-  skip?: boolean | null;
-  use_groups?: boolean | null;
-}
-
-export interface ManualRoomEvaluation {
-  base_efficiency: number;
-  daily_output?: number | null;
-  facility: ContractFacilityKind;
-  final_efficiency: number;
-  global_efficiency: number;
-  gold_equivalent_efficiency: number;
-  gold_output_multiplier?: number | null;
-  members: string[];
-  order_multiplier: number;
-  output_kind?: ManualOutputKind | null;
-  room_id: string;
-  rule_id?: string | null;
-  skill_efficiency: number;
-  total_efficiency: number;
-  trade_equivalent_efficiency?: number | null;
-}
+export type ManualOutputKind = "lmd" | "pure_gold" | "battle_records" | "originium_shards" | "orundum" | "power";
 
 export type ManualScheduleMode = "sequential" | "period";
 
@@ -447,35 +699,17 @@ export interface ManualShiftDroneSummary {
   target_room_id?: string | null;
 }
 
-export interface ManualShiftInput {
-  drone_target_room_id?: string | null;
-  duration_hours: number;
-  empty_recycle?: boolean | null;
-  fiammetta_target?: string | null;
-  rooms?: Record<string, ManualRoomAssignmentInput>;
-  training_assist?: string | null;
-}
-
-export interface ManualShiftSummary {
-  duration_hours: number;
-  index: number;
-  manufacture_efficiency: number;
-  power_efficiency: number;
-  trade_efficiency: number;
-  weighted_manufacture: number;
-  weighted_power: number;
-  weighted_trade: number;
-}
+export type MemberProgress = "missing" | "owned_needs_training" | "ready" | "needs_review";
 
 export type MoodEventKind = "entry" | "idle" | "skipped" | "shift_change" | "mood_zero" | "mood_full";
 
 export type MoodFiammettaMode = "specified" | "previous" | "auto";
 
-export interface MoodFiammettaRuleInput {
+export type MoodFiammettaRuleInput = {
   enabled: boolean;
   mode: MoodFiammettaMode;
   wait: boolean;
-}
+};
 
 export interface MoodIdleCandidate {
   cycle: number;
@@ -497,11 +731,11 @@ export interface MoodIdleDormOption {
   room: string;
 }
 
-export interface MoodIdleRuleInput {
+export type MoodIdleRuleInput = {
   dorm?: string | null;
   enabled: boolean;
   target?: string | null;
-}
+};
 
 export interface MoodOperatorRateLedger {
   consume: number;
@@ -523,30 +757,31 @@ export interface MoodRateItem {
 
 export type MoodRateSide = "consume" | "recover";
 
-export interface MoodRatesSnapshotRequest {
+export type MoodRatesSnapshotRequest = {
   layout: ContractBaseBlueprint;
   moods?: Record<string, number>;
   operbox: ContractOperBoxEntry[];
   rooms: Record<string, string[]>;
-}
+};
 
 export interface MoodRatesSnapshotResponse {
   rates: Record<string, MoodOperatorRateLedger>;
   warnings: string[];
 }
 
-export interface MoodSimulateRequest {
+export type MoodSimulateRequest = {
+  contract_version: number;
   cycles?: number;
   dorm_locks?: string[];
   fiammetta_enabled?: boolean;
   fiammetta_rules?: Record<string, MoodFiammettaRuleInput>;
   idle_enabled?: boolean;
   idle_rules?: Record<string, MoodIdleRuleInput>;
-  input_version: string;
+  input_version?: string | null;
   layout: ContractBaseBlueprint;
   operbox: ContractOperBoxEntry[];
-  shifts: ManualShiftInput[];
-}
+  shifts: ContractScheduleExportShiftInput[];
+};
 
 export interface MoodSimulateResponse {
   breakpoints: number[];
@@ -594,25 +829,164 @@ export interface MoodTimelineSegment {
   start: number;
 }
 
-export interface SolveRequest {
+export interface NewbieProgress {
+  acquisition?: AcquisitionInfo | null;
+  action: PlayerAction;
+  current?: OperatorTrainingState | null;
+  operator: string;
+  product: ProductBucket;
+  target: KnowledgeTarget;
+}
+
+export interface OperatorTrainingState {
+  elite: number;
+  level?: number | null;
+}
+
+export interface OperboxSummary {
+  manufacture_pool_ready: number;
+  owned: number;
+  tier_up_owned: number;
+  trade_pool_ready: number;
+}
+
+export type PlayerAction = "acquire" | "train";
+
+export interface PlayerAdviceContext {
+  dormitory_level_sum?: number | null;
+  engineering_robot_count?: number | null;
+  has_originium_shard_factory?: boolean | null;
+  manufacturing_average_efficiency_percent?: number | null;
+  meeting_room_max_level?: number | null;
+  trade_average_efficiency_percent?: number | null;
+}
+
+export interface PlayerConditionEvaluation {
+  condition: KnowledgeCondition;
+  status: PlayerConditionStatus;
+}
+
+export type PlayerConditionStatus = "satisfied" | "unsatisfied" | "unknown";
+
+export type PlayerNewbieSectionStatus = "shown" | "complete" | "skipped_by_efficiency";
+
+export interface PlayerRecommendation {
+  acquisition?: AcquisitionInfo | null;
+  action: PlayerAction;
+  combination_id?: string | null;
+  combination_name?: string | null;
+  conditions?: PlayerConditionEvaluation[];
+  current?: OperatorTrainingState | null;
+  efficiency?: EfficiencyFact | null;
+  operator: string;
+  priority: PlayerRecommendationPriority;
+  priority_rank: number;
+  product?: ProductBucket | null;
+  reason: PlayerRecommendationReason;
+  target: KnowledgeTarget;
+}
+
+export type PlayerRecommendationPriority = "newbie_four_star_elite_one" | "flagship_newbie" | "other_newbie" | "owned_tailor" | "automation_must_train" | "small_high_efficiency_core" | "small_high_efficiency_important" | "system_single_core_gap" | "other_important" | "lower_priority_core" | "high_efficiency_standalone";
+
+export type PlayerRecommendationReason = "newbie_required" | "combination_core" | "combination_important" | "standalone";
+
+export interface PlayerTrainingAdviceReport {
+  combinations: CombinationProgress[];
+  context: PlayerAdviceContext;
+  incomplete_newbie: NewbieProgress[];
+  newbie_section_status: PlayerNewbieSectionStatus;
+  recommendations: PlayerRecommendation[];
+  schema_version: number;
+}
+
+export type ProductBucket = "trade" | "gold" | "experience" | "general_manufacturing" | "originium_shards";
+
+export interface ProfileAction {
+  current_elite?: number | null;
+  domain_id: string;
+  kind: ActionKind;
+  message: string;
+  operator: string;
+  priority: string;
+  tier_up_requirement?: string | null;
+}
+
+export interface RotationSnapshot {
+  daily_manufacture_efficiency: Efficiency;
+  daily_power_efficiency: Efficiency;
+  daily_trade_efficiency: Efficiency;
+}
+
+export type ScheduleExportRequest = {
+  active_shift?: number | null;
+  contract_version: number;
+  cycles?: number | null;
+  dorm_locks?: string[];
+  execution_complete?: boolean | null;
+  export_cycle?: number | null;
+  fiammetta_enabled?: boolean;
+  import_context?: ContractScheduleImportContext | null;
+  layout: ContractBaseBlueprint;
+  options?: ContractScheduleExportOptions;
+  preserve_fresh_candidates?: boolean;
+  profile_key?: string | null;
+  rotation_mode?: ContractRotationMode;
+  schedule_mode?: ManualScheduleMode | null;
+  shifts: ContractScheduleExportShiftInput[];
+  source_kind?: ScheduleExportSourceKind;
+  start_time?: string | null;
+  target_format: ScheduleExternalFormat;
+};
+
+export interface ScheduleExportResponse {
+  lossy_notes?: string[];
+  maa_document?: ContractMaaSchedule | null;
+  maa_documents_by_cycle?: ContractMaaSchedule[];
+  mower_document?: ContractMowerPlanDocument | null;
+  target_format: ScheduleExternalFormat;
+}
+
+export type ScheduleExportSourceKind = "calculator" | "manual";
+
+export type ScheduleExternalFormat = "maa" | "mower";
+
+export type ScheduleImportFormatHint = "auto" | "maa" | "mower";
+
+export type ScheduleImportRequest = {
+  contract_version: number;
+  current_layout?: ContractBaseBlueprint | null;
+  format_hint?: ScheduleImportFormatHint | null;
+  operbox?: ContractOperBoxEntry[];
+  raw_text: string;
+};
+
+export interface ScheduleImportResponse {
+  detected_format: ScheduleExternalFormat;
+  import_context?: ContractScheduleImportContext | null;
+  layout: ContractBaseBlueprint;
+  lossy_notes?: string[];
+  schedule: ContractScheduleDraft;
+}
+
+export type SolveRequest = {
+  contract_version: number;
   labels?: ContractPlanLabels;
   layout: ContractBaseBlueprint;
   operbox: ContractOperBoxEntry[];
   options?: ContractSolveOptions;
-  schema_version?: number;
-}
+};
 
 export interface SolveResponse {
-  daily_is_estimate: boolean;
+  contract_version: number;
   error?: ContractPlanComputeError | null;
-  maa?: ContractMaaSchedule | null;
-  maa_execution_complete: boolean;
-  profile?: SolverJsonValue;
-  rotation?: ContractSolveRotation | null;
-  rotation_mode: ContractRotationMode;
-  schema_version: number;
-  training_advice?: SolverJsonValue;
+  profile?: BoxProfile | null;
+  schedule?: ContractScheduleModel | null;
+  training_advice?: PlayerTrainingAdviceReport | null;
 }
+
+export type TargetKind = "explicit" | "no_requirement" | "derive_from_skill_binding" | "needs_review";
+
+export type TimedRotationProfile = "single_24" | "generic_single" | "abc_12_6_6" | "abc_12_12_12" | "main_backup_12_12" | "main_backup_24_24" | "generic_main_backup" | "generic_abc" | "fiammetta_witch_12_12" | "fiammetta_8_8_4_4" | "abyssal_7_5_7_5";
 
 export interface HttpV1ContractBundle {
   capabilities: CapabilitiesResponse;
@@ -627,6 +1001,10 @@ export interface HttpV1ContractBundle {
   mood_rates_snapshot_response: MoodRatesSnapshotResponse;
   mood_simulate_request: MoodSimulateRequest;
   mood_simulate_response: MoodSimulateResponse;
+  schedule_export_request: ScheduleExportRequest;
+  schedule_export_response: ScheduleExportResponse;
+  schedule_import_request: ScheduleImportRequest;
+  schedule_import_response: ScheduleImportResponse;
   solve_request: SolveRequest;
   solve_response: SolveResponse;
 }

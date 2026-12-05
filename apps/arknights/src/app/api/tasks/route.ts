@@ -5,6 +5,7 @@ import { encodeRotationKey, isSubmittableRotationTiming } from "@riic/arknights-
 import type { RotationTiming } from "@riic/arknights-domain/types";
 import {
   assertFiammettaEnableCompatible,
+  assertNoLegacyProtocolFields,
   assertPlanCollectionLimits,
   assertSameOrigin,
   createRequestId,
@@ -22,6 +23,7 @@ import { requireWebsiteSession } from "@riic/platform-server/auth/authorization"
 import { isAccountCloudSyncEnabled, isPlanTaskQueueEnabled, planCacheHmacKey, workspaceMasterKeys } from "@riic/platform-server/business-config";
 import { accountDataConsent } from "@riic/platform-server/data-consent";
 import { getPlanCacheSolverIdentity, getSampleOperbox } from "@riic/platform-server/infra";
+import { assertUniqueOperboxIdentities } from "@riic/platform-server/plan-solver-input";
 import {
   commitPlanCacheHitBestEffort,
   lookupPlanCache,
@@ -70,6 +72,7 @@ export async function POST(request: Request) {
 
     const body = await readJsonBody(request, 2 * 1024 * 1024) as SubmitBody | null;
     if (!body) throw new PublicApiError("AIC-REQ-1001");
+    assertNoLegacyProtocolFields(body);
 
     let session: Awaited<ReturnType<typeof readWebsiteSession>> | null = null;
     if (planAccessMode(body.boxSource, body.operbox !== undefined) === "trusted-sample") {
@@ -131,6 +134,9 @@ export async function POST(request: Request) {
     let operbox: OperBoxEntry[];
     try {
       operbox = assertOperbox(body.operbox);
+      if (body.boxSource !== "skland") {
+        assertUniqueOperboxIdentities(body.operbox as OperBoxEntry[]);
+      }
     } catch (error) {
       throw new PublicApiError("AIC-BOX-1101", {
         fieldErrors: [{
@@ -148,7 +154,7 @@ export async function POST(request: Request) {
     const cacheReferenceUserId = sourceType === "sample" ? null : userId;
     let dataOwnerTag: string | null = null;
     if (body.boxSource === "skland") {
-      const account = activeSklandAccount(await readSklandAccountStore());
+      const account = activeSklandAccount(await readSklandAccountStore(userId ?? undefined, request.headers));
       if (account) dataOwnerTag = sklandDataOwnerTag(account.session.userId);
     }
 

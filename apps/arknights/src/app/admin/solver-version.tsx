@@ -3,7 +3,7 @@ import { useTranslations } from "use-intl";
 
 import { ChevronDown } from "lucide-react";
 
-import type { SolverPingFingerprint } from "@riic/arknights-domain/types";
+import type { SolverHttpHealth } from "@riic/arknights-domain/types";
 
 function FingerprintValue({ value, dataAttribute, unavailable }: { value: string | number | null; dataAttribute?: string; unavailable: string }) {
   return (
@@ -18,16 +18,16 @@ function FingerprintValue({ value, dataAttribute, unavailable }: { value: string
 
 export function SolverVersion({
   plannerReady,
-  solverFingerprint,
+  solverHealth,
 }: {
   plannerReady: boolean;
-  solverFingerprint: SolverPingFingerprint | null;
+  solverHealth: SolverHttpHealth | null;
 }) {
   const intl = useTranslations();
 
   const unavailable = intl("app_admin_solver_version.unavailable");
-  const executableSha256 = solverFingerprint?.pong
-    ? solverFingerprint.solverExecutableSha256
+  const executableSha256 = solverHealth?.ok
+    ? solverHealth.solverExecutableSha256
     : null;
 
   return (
@@ -75,20 +75,20 @@ export function SolverVersion({
               <h3 className="text-xs font-medium uppercase tracking-wider text-muted-foreground">{intl("app_admin_solver_version.buildIdentity")}</h3>
               <dl className="mt-3 grid gap-x-6 gap-y-4 sm:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2">
                 <div>
-                  <dt className="text-xs text-muted-foreground">solver.git_commit</dt>
-                  <dd><FingerprintValue value={solverFingerprint?.envelopeSolverGitCommit ?? null} dataAttribute="data-solver-envelope-git-commit" unavailable={unavailable} /></dd>
+                  <dt className="text-xs text-muted-foreground">http_api_version</dt>
+                  <dd><FingerprintValue value={solverHealth?.httpApiVersion ?? null} dataAttribute="data-solver-envelope-git-commit" unavailable={unavailable} /></dd>
                 </div>
                 <div>
-                  <dt className="text-xs text-muted-foreground">solver.built_at</dt>
-                  <dd><FingerprintValue value={solverFingerprint?.envelopeSolverBuiltAt ?? null} unavailable={unavailable} /></dd>
+                  <dt className="text-xs text-muted-foreground">schedule_model</dt>
+                  <dd><FingerprintValue value={solverHealth?.scheduleModel ?? null} unavailable={unavailable} /></dd>
                 </div>
                 <div>
                   <dt className="text-xs text-muted-foreground">result.solver_git_commit</dt>
-                  <dd><FingerprintValue value={solverFingerprint?.solverGitCommit ?? null} dataAttribute="data-solver-git-commit" unavailable={unavailable} /></dd>
+                  <dd><FingerprintValue value={solverHealth?.solverGitCommit ?? null} dataAttribute="data-solver-git-commit" unavailable={unavailable} /></dd>
                 </div>
                 <div>
                   <dt className="text-xs text-muted-foreground">result.solver_built_at</dt>
-                  <dd><FingerprintValue value={solverFingerprint?.solverBuiltAt ?? null} unavailable={unavailable} /></dd>
+                  <dd><FingerprintValue value={solverHealth?.solverBuiltAt ?? null} unavailable={unavailable} /></dd>
                 </div>
               </dl>
             </div>
@@ -97,27 +97,27 @@ export function SolverVersion({
               <h3 className="text-xs font-medium uppercase tracking-wider text-muted-foreground">{intl("app_admin_solver_version.protocolCapabilities")}</h3>
               <dl className="mt-3 grid grid-cols-2 gap-x-6 gap-y-4">
                 <div>
-                  <dt className="text-xs text-muted-foreground">pong</dt>
-                  <dd className="mt-1 text-sm font-medium">{solverFingerprint ? String(solverFingerprint.pong) : unavailable}</dd>
+                  <dt className="text-xs text-muted-foreground">ok</dt>
+                  <dd className="mt-1 text-sm font-medium">{solverHealth ? String(solverHealth.ok) : unavailable}</dd>
                 </div>
                 <div>
                   <dt className="text-xs text-muted-foreground">elapsed_ms</dt>
-                  <dd><FingerprintValue value={solverFingerprint?.elapsedMs ?? null} unavailable={unavailable} /></dd>
+                  <dd><FingerprintValue value={solverHealth?.elapsedMs ?? null} unavailable={unavailable} /></dd>
                 </div>
                 <div>
-                  <dt className="text-xs text-muted-foreground">protocol_version</dt>
-                  <dd><FingerprintValue value={solverFingerprint?.protocolVersion ?? null} unavailable={unavailable} /></dd>
+                  <dt className="text-xs text-muted-foreground">contract_version</dt>
+                  <dd><FingerprintValue value={solverHealth?.contractVersion ?? null} unavailable={unavailable} /></dd>
                 </div>
                 <div>
-                  <dt className="text-xs text-muted-foreground">plan_schema_version</dt>
-                  <dd><FingerprintValue value={solverFingerprint?.planSchemaVersion ?? null} unavailable={unavailable} /></dd>
+                  <dt className="text-xs text-muted-foreground">data_fingerprint</dt>
+                  <dd><FingerprintValue value={solverHealth?.dataFingerprint ?? null} unavailable={unavailable} /></dd>
                 </div>
               </dl>
-              <p className="mt-4 text-xs text-muted-foreground">supported_plan_schema_versions</p>
+              <p className="mt-4 text-xs text-muted-foreground">features</p>
               <div className="mt-2 flex flex-wrap gap-1.5">
-                {solverFingerprint?.supportedPlanSchemaVersions.length
-                  ? solverFingerprint.supportedPlanSchemaVersions.map((version) => (
-                    <code key={version} className="rounded-md bg-muted px-2 py-1 font-mono text-xs">v{version}</code>
+                {solverHealth?.features.length
+                  ? solverHealth.features.map((feature) => (
+                    <code key={feature} className="rounded-md bg-muted px-2 py-1 font-mono text-xs">{feature}</code>
                   ))
                   : <span className="text-xs text-muted-foreground">{unavailable}</span>}
               </div>
@@ -125,21 +125,20 @@ export function SolverVersion({
 
             <div className="border-t pt-5 lg:col-span-2">
               <h3 className="text-xs font-medium uppercase tracking-wider text-muted-foreground">{intl("app_admin_solver_version.planContract")}</h3>
-              <p className="mt-3 text-xs text-muted-foreground">plan_contract_sha256</p>
-              <FingerprintValue value={solverFingerprint?.planContractSha256 ?? null} dataAttribute="data-plan-contract-sha256" unavailable={unavailable} />
+              <p className="mt-3 text-xs text-muted-foreground">data_fingerprint</p>
+              <FingerprintValue value={solverHealth?.dataFingerprint ?? null} dataAttribute="data-plan-contract-sha256" unavailable={unavailable} />
               <div className="mt-3 overflow-hidden rounded-xl border">
-                {solverFingerprint?.planContractSha256ByVersion.length
-                  ? solverFingerprint.planContractSha256ByVersion.map(({ version, sha256 }, index) => (
-                    <div
-                      key={version}
-                      className={`grid grid-cols-[auto_1fr] gap-3 px-3 py-2.5 ${index ? "border-t" : ""}`}
-                      data-plan-contract-version={version}
-                    >
-                      <span className="text-xs font-medium text-muted-foreground">v{version}</span>
-                      <code className="min-w-0 break-all text-right font-mono text-xs leading-5">{sha256}</code>
-                    </div>
-                  ))
-                  : <p className="px-3 py-2.5 text-xs text-muted-foreground">{intl("app_admin_solver_version.theWorkerDidNotReturnPerVersionContractFingerprints")}</p>}
+                {solverHealth?.contractVersion !== null && solverHealth?.contractVersion !== undefined ? (
+                  <div
+                    className="grid grid-cols-[auto_1fr] gap-3 px-3 py-2.5"
+                    data-plan-contract-version={solverHealth.contractVersion}
+                  >
+                    <span className="text-xs font-medium text-muted-foreground">v{solverHealth.contractVersion}</span>
+                    <code className="min-w-0 break-all text-right font-mono text-xs leading-5">{solverHealth.dataFingerprint ?? unavailable}</code>
+                  </div>
+                ) : (
+                  <p className="px-3 py-2.5 text-xs text-muted-foreground">{intl("app_admin_solver_version.theWorkerDidNotReturnPerVersionContractFingerprints")}</p>
+                )}
               </div>
             </div>
           </div>

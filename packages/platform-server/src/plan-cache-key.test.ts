@@ -4,6 +4,7 @@ import test from "node:test";
 import type { BaseBlueprint, OperBoxEntry } from "@riic/arknights-domain/types";
 import { encodeRotationKey } from "../../arknights-domain/src/rotation-settings.ts";
 import { PUBLIC_PLAN_PROJECTION_VERSION, stablePlanCacheHmac, type StablePlanCacheKeyInput } from "./plan-cache-key.ts";
+import { createPlanCacheKey, doesSolverMatchCacheLease } from "./plan-cache.ts";
 import { normalizeSolverOperbox } from "./plan-solver-input.ts";
 
 const key = Buffer.alloc(32, 3);
@@ -115,4 +116,61 @@ test("solver operbox projection strips skills/mainSkillLevel and keeps cache key
     stablePlanCacheHmac(key, { ...base, operbox: normalizeSolverOperbox(withTrainingFields) }),
     stablePlanCacheHmac(key, base),
   );
+});
+
+test("doesSolverMatchCacheLease and createPlanCacheKey reject partial or inconsistent solver identities safely", () => {
+  const prevEnabled = process.env.PLAN_CACHE_ENABLED;
+  const prevDbEnabled = process.env.BETA_BUSINESS_DB_ENABLED;
+  const prevKey = process.env.PLAN_CACHE_HMAC_KEY;
+  process.env.PLAN_CACHE_ENABLED = "1";
+  process.env.BETA_BUSINESS_DB_ENABLED = "1";
+  process.env.PLAN_CACHE_HMAC_KEY = "test-plan-cache-hmac-key-at-least-32-bytes";
+  try {
+    const validSolver = {
+      solver_executable_sha256: "a".repeat(64),
+      protocol_version: 2,
+      plan_schema_version: 100,
+      data_fingerprint: "fp-1",
+      observed_at: "2026-12-04T00:00:00.000Z",
+    };
+    const partialLease = {
+      expectedSolver: {
+        solverExecutableSha256: "a".repeat(64),
+        protocolVersion: 2,
+        planSchemaVersion: 100,
+        dataFingerprint: undefined as unknown as string,
+      },
+    };
+    assert.equal(doesSolverMatchCacheLease(partialLease, validSolver), false);
+    assert.equal(doesSolverMatchCacheLease({ expectedSolver: { ...partialLease.expectedSolver, dataFingerprint: "" } }, validSolver), false);
+    assert.equal(doesSolverMatchCacheLease({ expectedSolver: { ...partialLease.expectedSolver, dataFingerprint: "fp-1" } }, validSolver), true);
+
+    assert.equal(createPlanCacheKey({
+      layout,
+      operbox,
+      sourceType: "maa",
+      sourceName: "box.json",
+      rotation: "abc_12_6_6",
+      fiammettaEnable: false,
+      solver: validSolver,
+      dataFingerprint: "fp-mismatch",
+    }), null);
+    assert.ok(createPlanCacheKey({
+      layout,
+      operbox,
+      sourceType: "maa",
+      sourceName: "box.json",
+      rotation: "abc_12_6_6",
+      fiammettaEnable: false,
+      solver: validSolver,
+      dataFingerprint: "fp-1",
+    }));
+  } finally {
+    if (prevEnabled === undefined) delete process.env.PLAN_CACHE_ENABLED;
+    else process.env.PLAN_CACHE_ENABLED = prevEnabled;
+    if (prevDbEnabled === undefined) delete process.env.BETA_BUSINESS_DB_ENABLED;
+    else process.env.BETA_BUSINESS_DB_ENABLED = prevDbEnabled;
+    if (prevKey === undefined) delete process.env.PLAN_CACHE_HMAC_KEY;
+    else process.env.PLAN_CACHE_HMAC_KEY = prevKey;
+  }
 });

@@ -124,7 +124,7 @@ test("durable reservations, settlement, refunds and policy concurrency", async (
     assert.equal((await pool.query("SELECT rate_version FROM app.agent_run WHERE id=$1",[run])).rows[0].rate_version,policies.rates.id);
     assert.ok((await admin.billingRunDetail(run)).calls.length===1);
     assert.ok((await admin.listBilling("wallets",new URLSearchParams({q:userId}))).total===1);
-    assert.ok((await admin.billingOverview(new Date(Date.now()-86400_000),new Date())).runs>0);
+    assert.ok((await admin.billingOverview(new Date(Date.now()-86400_000))).runs>0);
 
     // Exercise the real AI SDK + gateway middleware, including a tool step and a split blocked word.
     const { streamText, tool, stepCountIs } = await import("ai");

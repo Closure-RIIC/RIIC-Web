@@ -33,7 +33,7 @@ function PreviewContent({ section }: { section: string }) {
   return <main id="admin-content" className={adminPageClass}>
     <AdminPageHeader title="overview" description="overviewHint" />
     <AdminSolverMetrics />
-    <SolverVersion plannerReady={true} solverFingerprint={null} />
+    <SolverVersion plannerReady={true} solverHealth={null} />
     <DiagnosticsPanel />
   </main>;
 }

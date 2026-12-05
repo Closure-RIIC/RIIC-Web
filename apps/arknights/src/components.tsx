@@ -100,10 +100,7 @@ import {
 } from "./schedule-list-layout";
 import {
   BaseBlueprint,
-  MaaJson,
-  MaaPlan,
   PresetDef,
-  RotationJson,
   RoomProduct,
 } from "@riic/arknights-domain/types";
 
@@ -585,9 +582,16 @@ export function RunButton({
   );
 }
 
+export interface ShiftTabItem {
+  duration_hours: number;
+  name?: string | null;
+  active_teams?: string[];
+  resting_team?: string | null;
+}
+
 export function ShiftTabs({
-  maaJson,
-  rotation,
+  shifts,
+  profile,
   durations,
   labels,
   wrap = false,
@@ -596,8 +600,8 @@ export function ShiftTabs({
   onChange,
   control = "tabs",
 }: {
-  maaJson?: MaaJson;
-  rotation?: RotationJson;
+  shifts?: readonly ShiftTabItem[];
+  profile?: string;
   durations?: readonly number[];
   labels?: readonly { content: ReactNode; ariaLabel: string }[];
   wrap?: boolean;
@@ -609,9 +613,11 @@ export function ShiftTabs({
   const intl = useTranslations();
   const locale = useLocale();
   const en = locale;
-  const plans = maaJson?.plans ?? [];
+  const items: ShiftTabItem[] = shifts
+    ? [...shifts]
+    : (durations ?? []).map((duration_hours, index) => ({ duration_hours, name: `shift-${index + 1}` }));
 
-  if (plans.length === 0) {
+  if (items.length === 0) {
     return (
       <Button type="button" variant="outline" disabled size="sm">
         {intl("components.awaitingResult")}
@@ -620,7 +626,7 @@ export function ShiftTabs({
   }
 
   const labelForShift = (index: number) => {
-    const shift = rotation?.shifts[index];
+    const shift = items[index];
     const durationHours = shift?.duration_hours ?? durations?.[index];
     return localize_components.text(en, "additional1", { hasDuration: durationHours !== undefined ? "yes" : "no", index: index + 1, hours: durationHours !== undefined ? compactNumber(durationHours) : "", label: shiftTabLabel(shift, index, en) });
   };
@@ -635,9 +641,9 @@ export function ShiftTabs({
           className="h-9 max-w-full rounded-md border border-input bg-background px-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
           aria-label={uiText.text(en, "shift")}
         >
-          {plans.map((plan, index) => {
+          {items.map((shift, index) => {
             const label = labelForShift(index);
-            return <option key={`${plan.name}-${index}`} value={String(index)}>{label}</option>;
+            return <option key={`${shift.name ?? "shift"}-${index}`} value={String(index)}>{label}</option>;
           })}
         </select>
       </label>
@@ -656,14 +662,13 @@ export function ShiftTabs({
         data-shift-tabs
         data-ui-number-font
       >
-        {plans.map((plan, index) => {
-          const shift = rotation?.shifts[index];
+        {items.map((shift, index) => {
           const label = labelForShift(index);
-          const teamSummary = shiftTeamSummary(shift, rotation?.profile ?? DEFAULT_ROTATION_PROFILE, en);
+          const teamSummary = shiftTeamSummary(shift, profile ?? DEFAULT_ROTATION_PROFILE, en);
           const customLabel = labels?.[index];
           return (
             <TabsTrigger
-              key={`${plan.name}-${index}`}
+              key={`${shift.name ?? "shift"}-${index}`}
               value={String(index)}
               aria-label={customLabel?.ariaLabel ?? (teamSummary ? `${label}${intl("components.label")}${teamSummary}` : label)}
             >
@@ -1396,7 +1401,6 @@ function ScheduleBoardImpl({
   shiftTabsSlot,
   activeShift,
   shiftDirection = 0,
-  activePlan,
   searchQuery = "",
   animateInitialView = false,
   onIssue,
@@ -1440,7 +1444,6 @@ function ScheduleBoardImpl({
   toolbarNoticeSlot?: ReactNode;
   activeShift: number;
   shiftDirection?: ShiftDirection;
-  activePlan?: MaaPlan;
   searchQuery?: string;
   animateInitialView?: boolean;
   onIssue?: (row: RoomRow) => void;
@@ -1896,7 +1899,6 @@ function ScheduleBoardImpl({
               eliteByOperator={eliteByOperator}
               levelByOperator={levelByOperator}
               activeShift={activeShift}
-              activePlan={activePlan}
               roomProducts={roomProducts}
               compactProductControls={compactProductControls}
               onFactoryRecipeChange={simulation ? undefined : onFactoryRecipeChange}
@@ -1926,7 +1928,7 @@ function ScheduleBoardImpl({
         </SkeletonSwap>
 
   ), [simulation, highlightNoLayoutSkill, noRoomSkillOperators, CompactScheduleView, visibleRows, layout, eliteByOperator, levelByOperator,
-    activeShift, activePlan, shiftDirection, onIssue, feedbackDisabled, hideImages,
+    activeShift, shiftDirection, onIssue, feedbackDisabled, hideImages,
     onSlotClick, sortRoomId, sortSelection, onSortToggle, onSortSlotClick, onClearRoom,
     onDormAutofillChange, droneTargetRoomId, onDroneTargetChange, onManualSkillEfficiencyChange, onFactoryRecipeChange, onTradeOrderChange, roomProducts, compactProductControls, compactScheduleLoadFailed, intl]);
 

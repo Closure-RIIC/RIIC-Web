@@ -151,40 +151,64 @@ test("RotationSettings, PlanTelemetry, and PlanResultSummary enforce auto vs mai
 
     // 2. PlanTelemetry keeps auto_rotation isolated from main_backup_24_24 even if profile came back normalized
     const layout = { template: "243", drone_cap: 235, scenario: {}, rooms: [{ id: "trade_1", kind: "trade_post", level: 3, product: { trade: { order: "gold" } } }] };
-    const rotation = {
-      profile: "main_backup_24_24",
+    const schedule = {
+      profile_key: "main_backup_24_24",
       rotation_mode: "auto_rotation",
-      auto_rotation: {
+      execution_complete: false,
+      daily_is_estimate: false,
+      auto_metadata: {
         mode: "auto_rotation",
         complete: false,
-        maa_execution_complete: false,
-        rooms: [],
+        constant_dorm_support: [],
+        fiammetta: { available: false, enabled: false, priority: [], targets: [], exchanges: [], recovery_per_hour: 0, service_period_hours: 0 },
         timing: { shift_hours: [16, 8] },
       },
-      warnings: ["未满足两班完全闭环，已输出最优单轮排班。", "训练室干员已忽略自动化补位。"],
-      shifts: [
-        { index: 0, duration_hours: 16, active_teams: [], resting_team: "", scores: { trade_score: 1.5, manu_prod_sum: 2, power_charge_sum: 1.1, room_lines: [{ room_id: "trade_1", total_efficiency: 1.5, final_efficiency: 1.5, order_multiplier: 1 }] } },
-        { index: 1, duration_hours: 8, active_teams: [], resting_team: "", scores: { trade_score: 1.4, manu_prod_sum: 1.9, power_charge_sum: 1.1, room_lines: [{ room_id: "trade_1", total_efficiency: 1.4, final_efficiency: 1.4, order_multiplier: 1 }] } },
+      warnings: [
+        { code: "AUTO_UNCLOSED", message: "未满足两班完全闭环，已输出最优单轮排班。" },
+        { code: "TRAINING_IGNORED", message: "训练室干员已忽略自动化补位。" },
       ],
-      daily: { trade: 1.46, manufacture: 1.96, power: 1.1 },
+      shifts: [
+        {
+          index: 0,
+          duration_hours: 16,
+          efficiencies: { trade_efficiency: 1.5, manufacture_efficiency: 2, power_efficiency: 1.1, weighted_trade: 1, weighted_manufacture: 1.3, weighted_power: 0.7 },
+          events: {},
+          rooms: [{
+            room_id: "trade_1",
+            facility: "trade_post",
+            level: 3,
+            slots: [],
+            product: { trade: { order: "gold" } },
+            efficiency: { base_efficiency: 1, skill_efficiency: 0.5, global_efficiency: 0, total_efficiency: 1.5, order_multiplier: 1, final_efficiency: 1.5, gold_equivalent_efficiency: 1.5 },
+          }],
+        },
+        {
+          index: 1,
+          duration_hours: 8,
+          efficiencies: { trade_efficiency: 1.4, manufacture_efficiency: 1.9, power_efficiency: 1.1, weighted_trade: 0.46, weighted_manufacture: 0.63, weighted_power: 0.36 },
+          events: {},
+          rooms: [{
+            room_id: "trade_1",
+            facility: "trade_post",
+            level: 3,
+            slots: [],
+            product: { trade: { order: "gold" } },
+            efficiency: { base_efficiency: 1, skill_efficiency: 0.4, global_efficiency: 0, total_efficiency: 1.4, order_multiplier: 1, final_efficiency: 1.4, gold_equivalent_efficiency: 1.4 },
+          }],
+        },
+      ],
+      daily: { trade: 1.46, manufacture: 1.96, power: 1.1, production: { lmd: 0, pure_gold: 0, battle_records: 0, originium_shards: 0, orundum: 0 } },
+      drone_accounting: { per_shift: [], total_lmd_per_day: 0, total_pure_gold_per_day: 0, total_battle_records_per_day: 0 },
     };
-    const telemetryHtml = render(React.createElement(PlanTelemetry, { layout, rotation, activeShift: 0 }));
+    const telemetryHtml = render(React.createElement(PlanTelemetry, { layout, schedule, activeShift: 0 }));
     assert.match(telemetryHtml, /data-rotation-mode="auto_rotation"/);
     assert.match(telemetryHtml, /自动轮换/);
     assert.doesNotMatch(telemetryHtml, /主备轮换/);
 
-    // 3. PlanResultSummary renders rotation.warnings verbatim and displays auto_rotation completeness
+    // 3. PlanResultSummary renders schedule.warnings verbatim and displays auto_rotation completeness
     const summaryHtml = render(React.createElement(PlanResultSummary, {
       layout,
-      rotation,
-      maa: {
-        title: "test",
-        description: "",
-        plans: [
-          { name: "1", description: "", rooms: { trading: [{ operators: [], product: "LMD" }] } },
-          { name: "2", description: "", rooms: { trading: [{ operators: [], product: "LMD" }] } },
-        ],
-      },
+      schedule,
       activeShift: 0,
       comparison: null,
       durationMs: 120,

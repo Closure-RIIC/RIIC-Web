@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { readMaaImport } from "./maa-import-export.ts";
+import type { ContractScheduleImportContext } from "@riic/contracts/solver-http";
 import { createManualScheduleDraft, manualRoomCapacity, reconcileManualScheduleDraft, type ManualScheduleDraft } from "./manual-schedule.ts";
 import { manualEditableRooms } from "./recycling-room.ts";
 import { validateLayoutJson } from "@riic/arknights-domain/layout-validation";
@@ -25,6 +25,11 @@ const product = z.union([
 ]);
 const assignment = z.object({
   operators: z.array(text(80).nullable()).max(5),
+  skillIndexes: z.array(z.number().int().min(1).max(3).nullable()).max(5).optional(),
+  candidates: z.array(text(80)).optional(),
+  skip: z.boolean().optional(),
+  useGroups: z.boolean().optional(),
+  maaGroupName: text(80).nullable().optional(),
   maaSource: z.object({
     primary: z.array(text(80).nullable()).max(5),
     operators: z.array(z.union([text(80), z.object({ name: text(80).optional(), skill: z.number().optional() }), z.null()])).optional(),
@@ -50,8 +55,9 @@ const schema = z.object({
     rooms: z.array(z.object({ id: text(60), kind: z.enum(["control_center", "trade_post", "factory", "power_plant", "dormitory", "office", "meeting_room", "workshop", "training_room", "recycle"]), level: z.number().int().min(1).max(5), product: product.optional(), dorm_beds: z.number().int().min(1).max(5).optional() })).min(1).max(25),
   }),
   draft: z.object({
-    version: z.literal(3), scheduleMode: z.enum(["sequential", "period"]),
+    version: z.union([z.literal(3), z.literal(4)]), scheduleMode: z.enum(["sequential", "period"]),
     maaImport: z.string().optional(),
+    importContext: z.record(z.string(), z.unknown()).nullable().optional(),
     externalOperatorNames: z.array(text(80)).max(1000), startTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).or(z.literal("")),
     activeShift: z.number().int().min(0).max(3), fiammettaEnabled: z.boolean(),
     dormLocks: z.array(z.string()).optional(),
@@ -102,9 +108,24 @@ export interface SchedulePosterDocument {
   meta: { title: string; author: string; instructions: string; notes: string };
   efficiencyMode: "native" | "manual";
   layout: BaseBlueprint;
-  draft: ManualScheduleDraft & { dormLocks?: string[] };
+  draft: ManualScheduleDraft & { dormLocks?: string[]; importContext?: ContractScheduleImportContext | null };
   operators: OperBoxEntry[];
   presentation: { hiddenFacilities: string[]; backgroundColor: string; showInstructions: boolean; dormHangerOperators: (string | null)[] };
+}
+
+function validateLegacyMaaImportJson(raw: string): void {
+  if (new TextEncoder().encode(raw).byteLength > POSTER_MAX_BYTES) {
+    throw new SchedulePosterClientError("MAA 排班内容过大。", 400);
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new SchedulePosterClientError("MAA 排班内容无效。", 400);
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new SchedulePosterClientError("MAA 排班内容无效。", 400);
+  }
 }
 
 /** Files contain editable data only. Portraits, background images and computed results are not embedded. */
@@ -114,11 +135,7 @@ export function parsePosterDocument(value: unknown): SchedulePosterDocument {
   const doc = parsed.data;
   const errors = validateLayoutJson(doc.layout);
   if (doc.draft.maaImport) {
-    try {
-      readMaaImport(doc.draft.maaImport);
-    } catch (error) {
-      throw new SchedulePosterClientError(error instanceof Error ? error.message : "MAA 排班内容无效。", 400);
-    }
+    validateLegacyMaaImportJson(doc.draft.maaImport);
   }
   const rooms = manualEditableRooms(doc.layout);
   if (doc.layout.rooms.filter(room => room.kind === "trade_post" || room.kind === "factory").length > 7) errors.push("单页最多支持 7 个生产设施。");
@@ -137,7 +154,7 @@ export function parsePosterDocument(value: unknown): SchedulePosterDocument {
       }
       if (assignment.autofillSlots?.length && assignment.autofill === false) errors.push(`${id} 设置了 AUTO 槽位但关闭了设施自动填充。`);
       for (const name of assignment.operators.filter(Boolean)) {
-        if (!doc.draft.maaImport && used.has(name!)) errors.push(`第 ${index + 1} 班的 ${name} 重复入驻。`);
+        if (!doc.draft.maaImport && !doc.draft.importContext && used.has(name!)) errors.push(`第 ${index + 1} 班的 ${name} 重复入驻。`);
         used.add(name!);
       }
       const p = assignment.product;
@@ -147,7 +164,7 @@ export function parsePosterDocument(value: unknown): SchedulePosterDocument {
     }
   }
   if (errors.length) throw new SchedulePosterClientError(errors.join("\n"), 400);
-  return doc;
+  return doc as unknown as SchedulePosterDocument;
 }
 
 export function readPosterFile(content: string): SchedulePosterDocument {
@@ -160,7 +177,7 @@ export function readPosterFile(content: string): SchedulePosterDocument {
   }
   const doc = parsePosterDocument(parsed);
   serializePosterDocument(doc);
-  return doc;
+  return doc as unknown as SchedulePosterDocument;
 }
 
 export function serializePosterDocument(doc: SchedulePosterDocument): string {

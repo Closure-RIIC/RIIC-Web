@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { createHmac, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { register } from "node:module";
@@ -82,6 +82,7 @@ const {
 } = planTaskModule;
 
 const { getDatabasePool } = await import("@riic/platform-server/db");
+const { getAgentPlanArtifact, projectPlanResult, saveAgentPlanArtifact } = await import("./agent/plan-artifact.ts");
 const {
   commitPlanCacheHitBestEffort,
   completePlanCache,
@@ -110,69 +111,70 @@ test.after(async () => {
   }
 });
 
+function makeContractShiftForTest(index: number, duration_hours: number) {
+  return {
+    index,
+    duration_hours,
+    efficiencies: {
+      manufacture_efficiency: 0,
+      power_efficiency: 0,
+      trade_efficiency: 0,
+      weighted_manufacture: 0,
+      weighted_power: 0,
+      weighted_trade: 0,
+    },
+    events: {},
+    warnings: [],
+    rooms: [{ room_id: "control", facility: "control_center", level: 5, slots: [{ operator: "阿米娅" }] }],
+  };
+}
+
 function makePublicPlanResult(diagnosticId: string, marker: string): PublicPlanData {
   return {
+    contractVersion: 2,
     diagnosticId,
     durationMs: 42,
     profile: {
-      schema_version: 4,
+      schema_version: 5,
       rotation_profile: "abc_12_6_6",
       layout_label: "243",
       operbox_label: marker,
-      baseline_label: "baseline",
+      baseline_label: "产品推荐基准",
       summary: { owned: 1, tier_up_owned: 1, trade_pool_ready: 1 },
       domains: [],
-      rotation: {},
-      baseline_rotation: {},
+      rotation: {
+        daily_trade_efficiency: 1,
+        daily_manufacture_efficiency: 2,
+        daily_power_efficiency: 1,
+      },
+      baseline_rotation: {
+        daily_trade_efficiency: 0,
+        daily_manufacture_efficiency: 0,
+        daily_power_efficiency: 0,
+      },
       actions: [],
       flags: [],
       narration_hints: [],
     },
-    maa: {
-      title: `plan-${marker}`,
-      description: marker,
-      planTimes: 3,
-      plans: [
-        { name: "shift-1", rooms: { control: [{ operators: ["阿米娅"] }] } },
-        { name: "shift-2", rooms: { control: [{ operators: ["阿米娅"] }] } },
-        { name: "shift-3", rooms: { control: [{ operators: ["阿米娅"] }] } },
-      ],
-    },
-    rotation: {
-      profile: "abc_12_6_6",
-      shifts: [
-        {
-          index: 0,
-          duration_hours: 12,
-          active_teams: ["alpha"],
-          resting_team: "beta",
-          scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] },
-          weighted_trade: 0,
-          weighted_manu: 0,
-          weighted_power: 0,
-        },
-        {
-          index: 1,
-          duration_hours: 6,
-          active_teams: ["beta"],
-          resting_team: "gamma",
-          scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] },
-          weighted_trade: 0,
-          weighted_manu: 0,
-          weighted_power: 0,
-        },
-        {
-          index: 2,
-          duration_hours: 6,
-          active_teams: ["gamma"],
-          resting_team: "alpha",
-          scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] },
-          weighted_trade: 0,
-          weighted_manu: 0,
-          weighted_power: 0,
-        },
-      ],
-      daily: { trade: 1, manufacture: 2, power: 1 },
+    schedule: {
+      profile_key: "abc_12_6_6",
+      rotation_mode: "timed",
+      execution_complete: true,
+      daily_is_estimate: false,
+      daily: {
+        trade: 1,
+        manufacture: 2,
+        power: 1,
+        production: { lmd: 0, pure_gold: 0, battle_records: 0, originium_shards: 0, orundum: 0 },
+      },
+      drone_accounting: {
+        per_shift: [],
+        total_battle_records_per_day: 0,
+        total_lmd_per_day: 0,
+        total_pure_gold_per_day: 0,
+      },
+      warnings: [],
+      shifts: [makeContractShiftForTest(0, 12), makeContractShiftForTest(1, 6), makeContractShiftForTest(2, 6)],
     },
   } as unknown as PublicPlanData;
 }
@@ -189,8 +191,9 @@ const sampleOperbox = [
 ] as OperBoxEntry[];
 
 const dummySolver = {
-  protocol_version: 1,
-  plan_schema_version: 7,
+  contract_version: 2,
+  protocol_version: 2,
+  plan_schema_version: 100,
   plan_contract_sha256: null,
   solver_executable_sha256: "e".repeat(64),
   observed_at: "2026-12-01T00:00:00.000Z",
@@ -1877,16 +1880,19 @@ test(
       const url = req.url ?? "/";
       if (req.method === "GET" && url === "/healthz") {
         res.writeHead(200, { "content-type": "application/json" });
-        res.end(JSON.stringify({ ok: true, data_fingerprint: dummySolver.data_fingerprint, solver_executable_sha256: dummySolver.solver_executable_sha256 }));
+        res.end(JSON.stringify({ ok: true, http_api_version: "v1", data_fingerprint: dummySolver.data_fingerprint, solver_executable_sha256: dummySolver.solver_executable_sha256 }));
         return;
       }
       if (req.method === "GET" && url === "/v1/capabilities") {
         res.writeHead(200, { "content-type": "application/json" });
         res.end(JSON.stringify({
-          protocol_version: dummySolver.protocol_version,
+          http_api_version: "v1",
+          contract_version: 2,
+          schedule_model: "isomorphic_shifts_v1",
           solver_executable_sha256: dummySolver.solver_executable_sha256,
           data_fingerprint: dummySolver.data_fingerprint,
-          supported_plan_schema_versions: [1, 2, 3, 4, 5, 6, 7],
+          features: ["solve"],
+          lanes: { fast: { busy: 0, total: 1 }, slow: { busy: 0, total: 1 } },
         }));
         return;
       }
@@ -1919,8 +1925,8 @@ test(
       const dirtyPublicResult = makePublicPlanResult("legacy-cache-diag", legacySourceName) as unknown as Record<string, unknown>;
       (dirtyPublicResult.profile as Record<string, unknown>).nestedInternal = { cliPath: "C:\\secret\\cli.exe" };
       (dirtyPublicResult.profile as Record<string, unknown>).backend_note = "strip-legacy-profile";
-      (dirtyPublicResult.maa as Record<string, unknown>).nestedInternal = { solver: { secret: true } };
-      (((dirtyPublicResult.maa as Record<string, unknown>).plans as Array<Record<string, unknown>>)[0]!.rooms as Record<string, Array<Record<string, unknown>>>).control![0]!.backend_note = "strip-legacy-room";
+      (dirtyPublicResult.schedule as Record<string, unknown>).nestedInternal = { solver: { secret: true } };
+      ((dirtyPublicResult.schedule as Record<string, unknown>).shifts as Array<Record<string, unknown>>)[0]!.backend_note = "strip-legacy-shift";
       dirtyPublicResult.trainingAdvice = {
         schema_version: 2,
         context: { engineering_robot_count: 16 },
@@ -2013,7 +2019,7 @@ test(
       assert.equal(legacyTaskRow.result.trainingAdvice?.recommendations[0]?.conditions?.[0]?.condition.value, 64);
       assert.equal(legacyTaskRow.result.trainingAdvice?.recommendations[0]?.conditions?.[1]?.condition.value, undefined);
 
-      // 1b. Corrupt cache row with invalid auto_rotation.rooms/facility MUST be rejected (not return complete:true with dropped rooms) and evicted for recompute.
+      // 1b. Corrupt cache row with invalid auto_metadata MUST be rejected and evicted for recompute.
       const corruptAutoSourceName = `corrupt-auto-cache-${randomUUID()}`;
       const corruptAutoKey = createPlanCacheKey({
         layout: sampleLayout,
@@ -2028,18 +2034,17 @@ test(
       assert.ok(corruptAutoKey);
       cacheKeys.push(corruptAutoKey);
       const corruptAutoCachedResult = makePublicPlanResult("corrupt-auto-diag", corruptAutoSourceName) as unknown as Record<string, unknown>;
-      (corruptAutoCachedResult.profile as Record<string, unknown>).rotation_profile = "auto";
-      corruptAutoCachedResult.rotation = {
-        profile: "auto",
+      corruptAutoCachedResult.schedule = {
+        ...(corruptAutoCachedResult.schedule as Record<string, unknown>),
+        profile_key: "auto",
         rotation_mode: "auto_rotation",
-        auto_rotation: {
+        auto_metadata: {
           mode: "auto_rotation",
-          timing: { shift_hours: [24, 24] },
           complete: true,
-          rooms: [{ room_id: "trade_1", facility: "bad_facility" }],
+          fiammetta: { enabled: false, exchanges: [] },
+          timing: { shift_hours: [24, 24] },
+          constant_dorm_support: [{ room_id: 123, operators: "bad" }],
         },
-        shifts: (corruptAutoCachedResult.rotation as Record<string, unknown>).shifts,
-        daily: { trade: 1, manufacture: 2, power: 1 },
       };
       await pool.query(
         `INSERT INTO app.plan_cache
@@ -2072,38 +2077,27 @@ test(
       const { releasePlanCacheLease } = await import("@riic/platform-server/plan-cache");
       await releasePlanCacheLease(corruptResolve);
 
-      // 1c. Legacy-generation cache row using the exact 80a4de2b unversioned HMAC (no publicProjectionVersion)
-      //     with non-empty legacy room_lines (old efficiency shape) MUST NOT hit current v2 cache, and
-      //     current resolvePlanCache isolates and populates the new v2 key.
+      // 1c. Legacy-generation cache row (protocol_version=1, plan_schema_version=7, v2/legacy-stdio-v7)
+      //     derived explicitly via stablePlanCacheHmac MUST NOT hit current 2/100 cache, and active leases isolate across generations.
+      const { stablePlanCacheHmac } = await import("@riic/platform-server/plan-cache-key");
       const { normalizeSolverOperbox } = await import("@riic/platform-server/plan-solver-input");
+      const { planCacheHmacKey } = await import("@riic/platform-server/business-config");
       const legacyCacheSourceName = "legacy-proj-cache-80a4de2b-fixture";
-      const canonical80a4de2b = (val: unknown): string => {
-        if (Array.isArray(val)) return `[${val.map(canonical80a4de2b).join(",")}]`;
-        if (val && typeof val === "object") {
-          return `{${Object.entries(val as Record<string, unknown>)
-            .sort(([left], [right]) => left.localeCompare(right))
-            .map(([key, child]) => `${JSON.stringify(key)}:${canonical80a4de2b(child)}`)
-            .join(",")}}`;
-        }
-        return JSON.stringify(val);
-      };
-      const expected80a4de2bLegacyProjKey = createHmac("sha256", Buffer.alloc(32, 22))
-        .update(canonical80a4de2b({
-          layout: sampleLayout,
-          operbox: normalizeSolverOperbox(sampleOperbox),
-          sourceType: "maa",
-          sourceName: legacyCacheSourceName,
-          rotation: "auto",
-          fiammettaEnable: false,
-          supportCombinationsEnable: false,
-          dataFingerprint: dummySolver.data_fingerprint,
-          solverExecutableSha256: dummySolver.solver_executable_sha256,
-          protocolVersion: dummySolver.protocol_version,
-          planSchemaVersion: dummySolver.plan_schema_version,
-        }))
-        .digest("hex");
-      const legacyProjKey = "742f579342d2b99b5599e671bfb564cdc9f6985b3dacfdee2ab453bc8010b4c8";
-      assert.equal(legacyProjKey, expected80a4de2bLegacyProjKey);
+      const legacyProjKey = stablePlanCacheHmac(planCacheHmacKey(), {
+        layout: sampleLayout,
+        operbox: normalizeSolverOperbox(sampleOperbox),
+        sourceType: "maa",
+        sourceName: legacyCacheSourceName,
+        rotation: "auto",
+        fiammettaEnable: false,
+        supportCombinationsEnable: false,
+        dataFingerprint: dummySolver.data_fingerprint,
+        publicProjectionVersion: "v2",
+        contractNamespace: "legacy-stdio-v7",
+        solverExecutableSha256: dummySolver.solver_executable_sha256,
+        protocolVersion: 1,
+        planSchemaVersion: 7,
+      });
       const currentProjKey = createPlanCacheKey({
         layout: sampleLayout,
         operbox: sampleOperbox,
@@ -2118,71 +2112,12 @@ test(
       assert.notEqual(legacyProjKey, currentProjKey);
       cacheKeys.push(legacyProjKey, currentProjKey);
       await pool.query(`DELETE FROM app.plan_cache WHERE key_hmac = ANY($1::text[])`, [[legacyProjKey, currentProjKey]]);
-      const legacyStaleCachedResult = {
-        ...makePublicPlanResult("legacy-proj-diag", legacyCacheSourceName),
-        profile: {
-          ...makePublicPlanResult("legacy-proj-diag", legacyCacheSourceName).profile,
-          rotation_profile: "auto",
-        },
-        maa: {
-          title: "排班",
-          plans: [
-            { name: "shift-1", rooms: { control: [{ operators: ["阿米娅"] }] } },
-            { name: "shift-2", rooms: { control: [{ operators: ["阿米娅"] }] } },
-          ],
-        },
-        rotation: {
-          profile: "auto",
-          rotation_mode: "auto_rotation",
-          auto_rotation: {
-            mode: "auto_rotation",
-            timing: { shift_hours: [24, 24] },
-            rooms: [],
-            assignment_plans: [{ mode: "peak", activated: [{ system_id: "control_pick", priority: 100, tier: "core", slots: [{ kind: "pick_one", candidates: ["迷迭香", "清流"], elite: 2, facility: "control_center" }] }] }],
-          },
-          shifts: [
-            {
-              index: 0,
-              duration_hours: 24,
-              active_teams: [],
-              resting_team: "",
-              scores: {
-                trade_score: 0,
-                manu_prod_sum: 180,
-                power_charge_sum: 0,
-                room_lines: [
-                  { room_id: "trade_1", final_efficiency: 0, trade_score: 0 },
-                  { room_id: "manu_1", final_efficiency: 1.8, manu_score: 180 },
-                ],
-              },
-              weighted_trade: 0,
-              weighted_manu: 1.8,
-              weighted_power: 0,
-            },
-            {
-              index: 1,
-              duration_hours: 24,
-              active_teams: [],
-              resting_team: "",
-              scores: {
-                trade_score: 0,
-                manu_prod_sum: 0,
-                power_charge_sum: 0,
-                room_lines: [{ room_id: "trade_1", final_efficiency: 0, trade_score: 0 }],
-              },
-              weighted_trade: 0,
-              weighted_manu: 0,
-              weighted_power: 0,
-            },
-          ],
-          daily: { trade: 0, manufacture: 1.8, power: 0 },
-        },
-      };
+      const legacyActiveOwner = `legacy-lease-${randomUUID()}`;
       await pool.query(
         `INSERT INTO app.plan_cache
-          (key_hmac, solver_executable_sha256, protocol_version, plan_schema_version, public_result, created_at, updated_at, expires_at, hit_count)
-         VALUES ($1, $2, $3, $4, $5::jsonb, now(), now(), now() + interval '1 hour', 0)`,
-        [legacyProjKey, dummySolver.solver_executable_sha256, dummySolver.protocol_version, dummySolver.plan_schema_version, JSON.stringify(legacyStaleCachedResult)],
+          (key_hmac, solver_executable_sha256, protocol_version, plan_schema_version, lease_owner, lease_expires_at, public_result, created_at, updated_at, expires_at, hit_count)
+         VALUES ($1, $2, 1, 7, $3, now() + interval '1 hour', NULL, now(), now(), now() + interval '1 hour', 0)`,
+        [legacyProjKey, dummySolver.solver_executable_sha256, legacyActiveOwner],
       );
       const legacyProjLookup = await lookupPlanCache({
         layout: sampleLayout,
@@ -2207,39 +2142,42 @@ test(
       });
       assert.equal(legacyProjResolve.kind, "lease");
       assert.equal(legacyProjResolve.keyHmac, currentProjKey);
+      // Old-generation lease row remains isolated when completing or releasing current-generation lease.
+      const legacyLeaseSnapshot = await pool.query<{ lease_owner: string | null }>(
+        `SELECT lease_owner FROM app.plan_cache WHERE key_hmac = $1`,
+        [legacyProjKey],
+      );
+      assert.equal(legacyLeaseSnapshot.rows[0]?.lease_owner, legacyActiveOwner);
+      const legacyStaleCachedResult = {
+        diagnosticId: "legacy-proj-diag",
+        durationMs: 42,
+        profile: { schema_version: 4, rotation_profile: "auto", layout_label: "243", operbox_label: legacyCacheSourceName, baseline_label: "baseline", summary: { owned: 1 }, domains: [] },
+        maa: { title: "排班", plans: [{ name: "shift-1", rooms: { control: [{ operators: ["阿米娅"] }] } }, { name: "shift-2", rooms: { control: [{ operators: ["阿米娅"] }] } }] },
+        rotation: { profile: "auto", rotation_mode: "auto_rotation", auto_rotation: { mode: "auto_rotation", timing: { shift_hours: [24, 24] }, rooms: [] }, shifts: [{ index: 0, duration_hours: 24 }, { index: 1, duration_hours: 24 }], daily: { trade: 0, manufacture: 1.8, power: 0 } },
+      };
+      await pool.query(
+        `UPDATE app.plan_cache SET public_result = $2::jsonb, lease_owner = NULL, lease_expires_at = NULL WHERE key_hmac = $1`,
+        [legacyProjKey, JSON.stringify(legacyStaleCachedResult)],
+      );
       const rebuiltAutoResult = {
-        ...legacyStaleCachedResult,
-        diagnosticId: "rebuilt-proj-diag",
-        rotation: {
-          ...legacyStaleCachedResult.rotation,
-          auto_rotation: {
-            ...legacyStaleCachedResult.rotation.auto_rotation,
-            assignment_plans: [{
-              mode: "peak",
-              activated: [{
-                system_id: "control_pick",
-                priority: 100,
-                tier: "core",
-                slots: [{ kind: "pick_one", candidates: ["令", "迷迭香"], elite: 2, facility: "control_center" }],
-              }],
-            }],
+        ...makePublicPlanResult("rebuilt-proj-diag", legacyCacheSourceName),
+        profile: {
+          ...makePublicPlanResult("rebuilt-proj-diag", legacyCacheSourceName).profile,
+          rotation_profile: "main_backup_24_24",
+        },
+        schedule: {
+          ...makePublicPlanResult("rebuilt-proj-diag", legacyCacheSourceName).schedule,
+          profile_key: "auto",
+          rotation_mode: "auto_rotation",
+          daily_is_estimate: true,
+          auto_metadata: {
+            mode: "auto_rotation",
+            complete: true,
+            fiammetta: { enabled: false, exchanges: [] },
+            timing: { shift_hours: [24, 24] },
+            constant_dorm_support: [{ room_id: "dorm_1", operators: ["闪灵"] }],
           },
-          shifts: [
-            {
-              ...legacyStaleCachedResult.rotation.shifts[0]!,
-              scores: {
-                ...legacyStaleCachedResult.rotation.shifts[0]!.scores,
-                manu_prod_sum: 210,
-                room_lines: [
-                  { room_id: "trade_1", final_efficiency: 0, trade_score: 0 },
-                  { room_id: "manu_1", final_efficiency: 2.1, manu_score: 210 },
-                ],
-              },
-              weighted_manu: 2.1,
-            },
-            legacyStaleCachedResult.rotation.shifts[1]!,
-          ],
-          daily: { trade: 0, manufacture: 2.1, power: 0 },
+          shifts: [makeContractShiftForTest(0, 24), makeContractShiftForTest(1, 24)],
         },
       } as unknown as PublicPlanData;
       assert.equal(await completePlanCache(legacyProjResolve, rebuiltAutoResult, dummySolver), true);
@@ -2260,128 +2198,19 @@ test(
       });
       assert.equal(rebuiltHit.kind, "hit");
       assert.equal(rebuiltHit.keyHmac, currentProjKey);
-      assert.equal(rebuiltHit.result.rotation.shifts[0]?.scores.room_lines[1]?.final_efficiency, 2.1);
-      assert.deepEqual(
-        ((rebuiltHit.result.rotation.auto_rotation?.assignment_plans?.[0] as Record<string, unknown>)?.activated as Array<Record<string, unknown>>)?.[0]?.slots,
-        [{ kind: "pick_one", candidates: ["令", "迷迭香"], elite: 2, facility: "control_center", room_id: null }],
-      );
+      assert.deepEqual(rebuiltHit.result.schedule.auto_metadata?.timing.shift_hours, [24, 24]);
+      assert.deepEqual(rebuiltHit.result.schedule.auto_metadata?.constant_dorm_support, [
+        { room_id: "dorm_1", operators: ["闪灵"] },
+      ]);
 
-      // 1d. Corrupt cache rows with malformed maa.plans (missing rooms, plans:[], empty rooms:{}, missing plan.name,
-      //     bad operator slots, wrong operators field) MUST NOT throw or hit as empty schedules; readCacheState evicts
-      //     them and re-acquires 'lease' on the same key, while valid empty operators: [] still hits.
-      for (const badMaa of [
-        { title: "排班", plans: [{ name: "B1" }] },
-        { title: "排班", plans: [] },
-        { title: "排班", plans: [{ name: "B1", rooms: {} }] },
-        { title: "排班", plans: [{ name: "", rooms: { control: [{ operators: ["阿米娅"] }] } }] },
-        { title: "排班", plans: [{ rooms: { control: [{ operators: ["阿米娅"] }] } }] },
-        { title: "排班", plans: [{ name: "B1", rooms: { trading: [{ operators: [{ skill: 1 }] }] } }] },
-        { title: "排班", plans: [{ name: "B1", rooms: { trading: [{ operators: [{ name: "泡普卡", skill: -1 }] }] } }] },
-        { title: "排班", plans: [{ name: "B1", rooms: { control: [{ operators: "阿米娅" }] } }] },
-        { title: "排班", plans: [{ name: "B1", rooms: { recycle: [{ operators: "阿米娅" }] } }] },
-        { title: "排班", plans: [{ name: "B1", rooms: { training: [{ operatorsA: "阿米娅" }] } }] },
+      // 1d. Corrupt cache rows with malformed schedule.shifts (empty shifts, empty rooms, shift count mismatch)
+      //     MUST NOT hit as empty schedules; readCacheState evicts them and re-acquires 'lease', while valid empty slots: [] still hits.
+      const baseV2Result = makePublicPlanResult("bad-sched-diag", "bad-sched");
+      for (const badSchedule of [
+        { ...baseV2Result.schedule, shifts: [] },
+        { ...baseV2Result.schedule, shifts: [{ ...baseV2Result.schedule.shifts[0]!, rooms: [] }, baseV2Result.schedule.shifts[1]!, baseV2Result.schedule.shifts[2]!] },
+        { ...baseV2Result.schedule, shifts: [baseV2Result.schedule.shifts[0]!, baseV2Result.schedule.shifts[1]!] },
       ]) {
-        const corruptMaaSourceName = `corrupt-maa-cache-${randomUUID()}`;
-        const corruptMaaKey = createPlanCacheKey({
-          layout: sampleLayout,
-          operbox: sampleOperbox,
-          sourceType: "maa",
-          sourceName: corruptMaaSourceName,
-          rotation: "abc_12_6_6",
-          fiammettaEnable: false,
-          supportCombinationsEnable: false,
-          solver: dummySolver,
-        });
-        assert.ok(corruptMaaKey);
-        cacheKeys.push(corruptMaaKey);
-        const corruptMaaCachedResult = makePublicPlanResult("corrupt-maa-diag", corruptMaaSourceName) as unknown as Record<string, unknown>;
-        corruptMaaCachedResult.maa = badMaa;
-        await pool.query(
-          `INSERT INTO app.plan_cache
-            (key_hmac, solver_executable_sha256, protocol_version, plan_schema_version, public_result, created_at, updated_at, expires_at, hit_count)
-           VALUES ($1, $2, $3, $4, $5::jsonb, now(), now(), now() + interval '1 hour', 0)`,
-          [corruptMaaKey, dummySolver.solver_executable_sha256, dummySolver.protocol_version, dummySolver.plan_schema_version, JSON.stringify(corruptMaaCachedResult)],
-        );
-        const corruptMaaResolve = await resolvePlanCache({
-          layout: sampleLayout,
-          operbox: sampleOperbox,
-          sourceType: "maa",
-          sourceName: corruptMaaSourceName,
-          rotation: "abc_12_6_6",
-          fiammettaEnable: false,
-          supportCombinationsEnable: false,
-          solver: dummySolver,
-        });
-        assert.equal(corruptMaaResolve.kind, "lease");
-        assert.equal(corruptMaaResolve.keyHmac, corruptMaaKey);
-        const evictedAndLeasedRow = await pool.query<{ public_result: unknown; lease_owner: string | null }>(
-          `SELECT public_result, lease_owner FROM app.plan_cache WHERE key_hmac = $1`,
-          [corruptMaaKey],
-        );
-        assert.equal(evictedAndLeasedRow.rows[0]?.public_result, null);
-        assert.equal(evictedAndLeasedRow.rows[0]?.lease_owner, corruptMaaResolve.leaseOwner);
-        await releasePlanCacheLease(corruptMaaResolve);
-      }
-
-      const emptyOpsSourceName = `empty-ops-maa-cache-${randomUUID()}`;
-      const emptyOpsKey = createPlanCacheKey({
-        layout: sampleLayout,
-        operbox: sampleOperbox,
-        sourceType: "maa",
-        sourceName: emptyOpsSourceName,
-        rotation: "abc_12_6_6",
-        fiammettaEnable: false,
-        supportCombinationsEnable: false,
-        solver: dummySolver,
-      });
-      assert.ok(emptyOpsKey);
-      cacheKeys.push(emptyOpsKey);
-      const validEmptyOpsResult = makePublicPlanResult("valid-empty-ops-diag", emptyOpsSourceName) as unknown as Record<string, unknown>;
-      validEmptyOpsResult.maa = {
-        title: "排班",
-        plans: [
-          { name: "B1", rooms: { control: [{ operators: [] }], recycle: [{ operators: [] }], training: [{ operatorsA: [], operatorsB: [] }] } },
-          { name: "B2", rooms: { control: [{ operators: [] }] } },
-          { name: "B3", rooms: { control: [{ operators: [] }] } },
-        ],
-      };
-      await pool.query(
-        `INSERT INTO app.plan_cache
-          (key_hmac, solver_executable_sha256, protocol_version, plan_schema_version, public_result, created_at, updated_at, expires_at, hit_count)
-         VALUES ($1, $2, $3, $4, $5::jsonb, now(), now(), now() + interval '1 hour', 0)`,
-        [emptyOpsKey, dummySolver.solver_executable_sha256, dummySolver.protocol_version, dummySolver.plan_schema_version, JSON.stringify(validEmptyOpsResult)],
-      );
-      const validEmptyOpsHit = await lookupPlanCache({
-        layout: sampleLayout,
-        operbox: sampleOperbox,
-        sourceType: "maa",
-        sourceName: emptyOpsSourceName,
-        rotation: "abc_12_6_6",
-        fiammettaEnable: false,
-        supportCombinationsEnable: false,
-        solver: dummySolver,
-      });
-      assert.equal(validEmptyOpsHit.kind, "hit");
-
-      // 1d-2. 3 班 abc_12_6_6 配 2 班 MAA（缺第 3 班）与仅含旧私有 training.operators（脱敏后变 rooms:{}）均拒写、驱逐并重获同 HMAC 租约
-      const mismatchTwoPlanPayload = makePublicPlanResult("mismatch-2-plan-diag", "mismatch-2-plan") as unknown as Record<string, unknown>;
-      mismatchTwoPlanPayload.maa = {
-        title: "排班",
-        plans: [
-          { name: "B1", rooms: { control: [{ operators: ["阿米娅"] }] } },
-          { name: "B2", rooms: { control: [{ operators: ["阿米娅"] }] } },
-        ],
-      };
-      const trainingOnlyCollapsePayload = makePublicPlanResult("training-only-diag", "training-only") as unknown as Record<string, unknown>;
-      trainingOnlyCollapsePayload.maa = {
-        title: "排班",
-        plans: [
-          { name: "B1", rooms: { training: [{ operators: ["阿米娅"] }] } },
-          { name: "B2", rooms: { control: [{ operators: ["阿米娅"] }] } },
-          { name: "B3", rooms: { control: [{ operators: ["阿米娅"] }] } },
-        ],
-      };
-      for (const badCachePayload of [mismatchTwoPlanPayload, trainingOnlyCollapsePayload]) {
         const badSourceName = `bad-cache-r9-${randomUUID()}`;
         const badCacheInput = {
           layout: sampleLayout,
@@ -2397,6 +2226,7 @@ test(
         assert.ok(badKey);
         cacheKeys.push(badKey);
 
+        const badCachePayload = { ...baseV2Result, schedule: badSchedule };
         const writeLease = await resolvePlanCache(badCacheInput);
         assert.equal(writeLease.kind, "lease");
         assert.equal(await completePlanCache(writeLease, badCachePayload as unknown as PublicPlanData, dummySolver), false);
@@ -2429,6 +2259,42 @@ test(
         await releasePlanCacheLease(reacquiredLease);
       }
 
+      const emptyOpsSourceName = `empty-ops-cache-${randomUUID()}`;
+      const emptyOpsKey = createPlanCacheKey({
+        layout: sampleLayout,
+        operbox: sampleOperbox,
+        sourceType: "maa",
+        sourceName: emptyOpsSourceName,
+        rotation: "abc_12_6_6",
+        fiammettaEnable: false,
+        supportCombinationsEnable: false,
+        solver: dummySolver,
+      });
+      assert.ok(emptyOpsKey);
+      cacheKeys.push(emptyOpsKey);
+      const validEmptyOpsResult = makePublicPlanResult("valid-empty-ops-diag", emptyOpsSourceName);
+      validEmptyOpsResult.schedule.shifts = validEmptyOpsResult.schedule.shifts.map((shift) => ({
+        ...shift,
+        rooms: [{ room_id: "control", facility: "control_center", level: 5, slots: [] }],
+      }));
+      await pool.query(
+        `INSERT INTO app.plan_cache
+          (key_hmac, solver_executable_sha256, protocol_version, plan_schema_version, public_result, created_at, updated_at, expires_at, hit_count)
+         VALUES ($1, $2, $3, $4, $5::jsonb, now(), now(), now() + interval '1 hour', 0)`,
+        [emptyOpsKey, dummySolver.solver_executable_sha256, dummySolver.protocol_version, dummySolver.plan_schema_version, JSON.stringify(validEmptyOpsResult)],
+      );
+      const validEmptyOpsHit = await lookupPlanCache({
+        layout: sampleLayout,
+        operbox: sampleOperbox,
+        sourceType: "maa",
+        sourceName: emptyOpsSourceName,
+        rotation: "abc_12_6_6",
+        fiammettaEnable: false,
+        supportCombinationsEnable: false,
+        solver: dummySolver,
+      });
+      assert.equal(validEmptyOpsHit.kind, "hit");
+
       // 1e. UTF-16 surrogate pair at char 80 boundary ("A".repeat(68) + "𠮷") MUST NOT produce lone surrogate
       //     when finalizing public result into PG JSONB app.plan_task.result.
       const { toPublicPlanData } = await import("@riic/platform-server/public-plan");
@@ -2443,16 +2309,16 @@ test(
       const surrogatePublic = toPublicPlanData(
         {
           success: true,
+          contractVersion: 2,
           durationMs: 12,
           runId: surrogateDiagId,
           profileJson: makePublicPlanResult(surrogateDiagId, "surrogate").profile,
-          maaJson: { title: "ignored", plans: makePublicPlanResult(surrogateDiagId, "surrogate").maa.plans },
-          rotationJson: makePublicPlanResult(surrogateDiagId, "surrogate").rotation as never,
+          scheduleJson: makePublicPlanResult(surrogateDiagId, "surrogate").schedule,
         },
         { layoutLabel: surrogateLayoutLabel, sourceName: "surrogate-box", rotationKey: "abc_12_6_6" },
         surrogateDiagId,
       );
-      assert.equal(surrogatePublic.maa.title, `可露希尔基建终端 · ${"A".repeat(68)}`);
+      assert.equal(surrogatePublic.profile.layout_label, surrogateLayoutLabel);
       const finalizedSurrogate = await finalizePlanTaskAttempt({
         taskId: claimedSurrogate.id,
         leaseOwner: claimedSurrogate.leaseOwner,
@@ -2462,13 +2328,7 @@ test(
       assert.equal(finalizedSurrogate.committed, true);
       const storedSurrogateTask = await getPlanTask(claimedSurrogate.id);
       assert.equal(storedSurrogateTask?.status, "done");
-      assert.equal(storedSurrogateTask?.result?.maa.title, `可露希尔基建终端 · ${"A".repeat(68)}`);
-      const rawSurrogateDbRow = await pool.query<{ title: string; layout_label: string }>(
-        `SELECT result->'maa'->>'title' AS title, result->'profile'->>'layout_label' AS layout_label FROM app.plan_task WHERE id = $1`,
-        [claimedSurrogate.id],
-      );
-      assert.equal(rawSurrogateDbRow.rows[0]?.title, `可露希尔基建终端 · ${"A".repeat(68)}`);
-      assert.equal(rawSurrogateDbRow.rows[0]?.layout_label, surrogateLayoutLabel);
+      assert.equal(storedSurrogateTask?.result?.profile.layout_label, surrogateLayoutLabel);
 
       const localLegacyTaskId = randomUUID();
       createdTaskIds.push(localLegacyTaskId);
@@ -2479,36 +2339,37 @@ test(
         [localLegacyTaskId, legacyRouteUserId, "f".repeat(64), JSON.stringify(dirtyPublicResult)],
       );
 
-      // 历史 done 任务（无显式 rotation.profile，仅通过 profile.rotation_profile="auto" 或 rotation.rotation="auto" 标识）：
-      // 缺少 auto_rotation 或 shifts:[] 时 getPlanTask 与 GET /api/tasks/[id] 一致拒绝；带合法 auto_rotation 与 2 班时幂等返回 200。
-      const legacyAutoBadTaskId = randomUUID();
-      const legacyAutoEmptyShiftsTaskId = randomUUID();
-      const legacyAutoGoodTaskId = randomUUID();
-      createdTaskIds.push(legacyAutoBadTaskId, legacyAutoEmptyShiftsTaskId, legacyAutoGoodTaskId);
-      const legacyAutoBadResult = structuredClone(dirtyPublicResult);
-      delete (legacyAutoBadResult.rotation as Record<string, unknown>).profile;
-      (legacyAutoBadResult.profile as Record<string, unknown>).rotation_profile = "auto";
-      (legacyAutoBadResult.maa as Record<string, unknown>).plans = (legacyAutoBadResult.maa as { plans: unknown[] }).plans.slice(0, 2);
-      (legacyAutoBadResult.rotation as Record<string, unknown>).shifts = [
-        { index: 0, duration_hours: 16, active_teams: [], resting_team: "", scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 0, weighted_manu: 0, weighted_power: 0 },
-        { index: 1, duration_hours: 8, active_teams: [], resting_team: "", scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 0, weighted_manu: 0, weighted_power: 0 },
-      ];
-      const legacyAutoGoodResult = structuredClone(dirtyPublicResult);
-      delete (legacyAutoGoodResult.rotation as Record<string, unknown>).profile;
-      (legacyAutoGoodResult.profile as Record<string, unknown>).rotation_profile = "abc_12_6_6";
-      (legacyAutoGoodResult.maa as Record<string, unknown>).plans = (legacyAutoGoodResult.maa as { plans: unknown[] }).plans.slice(0, 2);
-      (legacyAutoGoodResult.rotation as Record<string, unknown>).rotation = "auto";
-      (legacyAutoGoodResult.rotation as Record<string, unknown>).auto_rotation = {
-        mode: "auto_rotation",
-        timing: { shift_hours: [16, 8] },
-        rooms: [],
+      // P0 task compatibility: retired dual-track task returns done + result: null + resultStatus: "legacy_recalculation_required" (200),
+      // corrupted task returns resultStatus: "corrupted" (500 on GET /api/tasks/[id]), and valid v2 auto_rotation returns 200.
+      const legacyRetiredTaskId = randomUUID();
+      const corruptedTaskId = randomUUID();
+      const v2AutoGoodTaskId = randomUUID();
+      createdTaskIds.push(legacyRetiredTaskId, corruptedTaskId, v2AutoGoodTaskId);
+      const legacyRetiredResult = {
+        diagnosticId: "legacy-retired-task",
+        durationMs: 20,
+        profile: { schema_version: 4, rotation_profile: "auto", layout_label: "243", operbox_label: "legacy" },
+        maa: { title: "old", plans: [{ name: "B1", rooms: {} }, { name: "B2", rooms: {} }] },
+        rotation: { profile: "auto", rotation_mode: "auto_rotation", auto_rotation: { mode: "auto_rotation", timing: { shift_hours: [16, 8] }, rooms: [] }, shifts: [{ index: 0, duration_hours: 16 }, { index: 1, duration_hours: 8 }] },
       };
-      (legacyAutoGoodResult.rotation as Record<string, unknown>).shifts = [
-        { index: 0, duration_hours: 16, active_teams: [], resting_team: "", scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 0, weighted_manu: 0, weighted_power: 0 },
-        { index: 1, duration_hours: 8, active_teams: [], resting_team: "", scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] }, weighted_trade: 0, weighted_manu: 0, weighted_power: 0 },
-      ];
-      const legacyAutoEmptyShiftsResult = structuredClone(legacyAutoGoodResult);
-      (legacyAutoEmptyShiftsResult.rotation as Record<string, unknown>).shifts = [];
+      const corruptedResult = { garbage: true };
+      const v2AutoGoodResult = {
+        ...makePublicPlanResult("v2-auto-task", "v2-auto"),
+        schedule: {
+          ...makePublicPlanResult("v2-auto-task", "v2-auto").schedule,
+          profile_key: "auto",
+          rotation_mode: "auto_rotation",
+          daily_is_estimate: true,
+          auto_metadata: {
+            mode: "auto_rotation",
+            complete: true,
+            fiammetta: { enabled: false, exchanges: [] },
+            timing: { shift_hours: [16, 8] },
+            constant_dorm_support: [],
+          },
+          shifts: [makeContractShiftForTest(0, 16), makeContractShiftForTest(1, 8)],
+        },
+      };
       await pool.query(
         `INSERT INTO app.plan_task
           (id, user_id, account_class, request_ip_hmac, status, result, attempts, created_at, finished_at, expires_at)
@@ -2517,25 +2378,28 @@ test(
           ($2, $4, 'established', $7, 'done', $8::jsonb, 1, now(), now(), now() + interval '1 hour'),
           ($3, $4, 'established', $9, 'done', $10::jsonb, 1, now(), now(), now() + interval '1 hour')`,
         [
-          legacyAutoBadTaskId,
-          legacyAutoEmptyShiftsTaskId,
-          legacyAutoGoodTaskId,
+          legacyRetiredTaskId,
+          corruptedTaskId,
+          v2AutoGoodTaskId,
           legacyRouteUserId,
           "e".repeat(64),
-          JSON.stringify(legacyAutoBadResult),
+          JSON.stringify(legacyRetiredResult),
           "c".repeat(64),
-          JSON.stringify(legacyAutoEmptyShiftsResult),
+          JSON.stringify(corruptedResult),
           "d".repeat(64),
-          JSON.stringify(legacyAutoGoodResult),
+          JSON.stringify(v2AutoGoodResult),
         ],
       );
-      const badLegacyTaskRow = await getPlanTask(legacyAutoBadTaskId);
-      assert.equal(badLegacyTaskRow?.result, null);
-      const emptyAutoShiftsTaskRow = await getPlanTask(legacyAutoEmptyShiftsTaskId);
-      assert.equal(emptyAutoShiftsTaskRow?.result, null);
-      const goodLegacyTaskRow = await getPlanTask(legacyAutoGoodTaskId);
-      assert.equal(goodLegacyTaskRow?.result?.rotation.profile, "auto");
-      assert.equal(goodLegacyTaskRow?.result?.rotation.rotation_mode, "auto_rotation");
+      const retiredTaskRow = await getPlanTask(legacyRetiredTaskId);
+      assert.equal(retiredTaskRow?.result, null);
+      assert.equal(retiredTaskRow?.resultStatus, "legacy_recalculation_required");
+      const corruptedTaskRow = await getPlanTask(corruptedTaskId);
+      assert.equal(corruptedTaskRow?.result, null);
+      assert.equal(corruptedTaskRow?.resultStatus, "none");
+      const goodV2TaskRow = await getPlanTask(v2AutoGoodTaskId);
+      assert.equal(goodV2TaskRow?.resultStatus, "ready");
+      assert.equal(goodV2TaskRow?.result?.schedule.profile_key, "auto");
+      assert.equal(goodV2TaskRow?.result?.schedule.rotation_mode, "auto_rotation");
 
       // 2. Cache TTL expires mid-transaction between initial check and reference write -> full rollback with 0 orphaned plan_run.
       const ttlSourceName = `mid-tx-ttl-${randomUUID()}`;
@@ -2770,8 +2634,9 @@ test(
         const layout = ${JSON.stringify(routeLayout)};
         const operbox = ${JSON.stringify(validatedAuthOperbox)};
         const localLegacyTaskId = ${JSON.stringify(localLegacyTaskId)};
-        const legacyAutoEmptyShiftsTaskId = ${JSON.stringify(legacyAutoEmptyShiftsTaskId)};
-        const legacyAutoGoodTaskId = ${JSON.stringify(legacyAutoGoodTaskId)};
+        const legacyRetiredTaskId = ${JSON.stringify(legacyRetiredTaskId)};
+        const corruptedTaskId = ${JSON.stringify(corruptedTaskId)};
+        const v2AutoGoodTaskId = ${JSON.stringify(v2AutoGoodTaskId)};
         const authSourceName = ${JSON.stringify(authSourceName)};
         const loginRes = await getAuth().handler(new Request("http://127.0.0.1:5174/api/auth/sign-in/email", {
           method: "POST",
@@ -2804,8 +2669,8 @@ test(
         );
         const taskGetJson = await taskGetRes.json();
 
-        const legacyAutoEmptyGetRes = await tasksIdRoute.GET(
-          new Request("http://127.0.0.1:5174/api/tasks/" + legacyAutoEmptyShiftsTaskId, {
+        const legacyRetiredGetRes = await tasksIdRoute.GET(
+          new Request("http://127.0.0.1:5174/api/tasks/" + legacyRetiredTaskId, {
             method: "GET",
             headers: {
               host: "127.0.0.1:5174",
@@ -2813,12 +2678,12 @@ test(
               cookie: sessionCookie,
             },
           }),
-          { params: Promise.resolve({ id: legacyAutoEmptyShiftsTaskId }) },
+          { params: Promise.resolve({ id: legacyRetiredTaskId }) },
         );
-        const legacyAutoEmptyGetJson = await legacyAutoEmptyGetRes.json();
+        const legacyRetiredGetJson = await legacyRetiredGetRes.json();
 
-        const legacyAutoGoodGetRes = await tasksIdRoute.GET(
-          new Request("http://127.0.0.1:5174/api/tasks/" + legacyAutoGoodTaskId, {
+        const corruptedGetRes = await tasksIdRoute.GET(
+          new Request("http://127.0.0.1:5174/api/tasks/" + corruptedTaskId, {
             method: "GET",
             headers: {
               host: "127.0.0.1:5174",
@@ -2826,9 +2691,22 @@ test(
               cookie: sessionCookie,
             },
           }),
-          { params: Promise.resolve({ id: legacyAutoGoodTaskId }) },
+          { params: Promise.resolve({ id: corruptedTaskId }) },
         );
-        const legacyAutoGoodGetJson = await legacyAutoGoodGetRes.json();
+        const corruptedGetJson = await corruptedGetRes.json();
+
+        const v2AutoGoodGetRes = await tasksIdRoute.GET(
+          new Request("http://127.0.0.1:5174/api/tasks/" + v2AutoGoodTaskId, {
+            method: "GET",
+            headers: {
+              host: "127.0.0.1:5174",
+              origin: "http://127.0.0.1:5174",
+              cookie: sessionCookie,
+            },
+          }),
+          { params: Promise.resolve({ id: v2AutoGoodTaskId }) },
+        );
+        const v2AutoGoodGetJson = await v2AutoGoodGetRes.json();
 
         const planSubMinRes = await planRoute.POST(new Request("http://127.0.0.1:5174/api/plan", {
           method: "POST",
@@ -2934,11 +2812,14 @@ test(
           taskGetOk: taskGetJson?.success,
           taskGetHasData: Boolean(taskGetJson?.data?.result),
           taskGetSerialized: JSON.stringify(taskGetJson?.data?.result ?? null),
-          legacyAutoEmptyStatus: legacyAutoEmptyGetRes.status,
-          legacyAutoEmptyCode: legacyAutoEmptyGetJson?.error?.code,
-          legacyAutoGoodStatus: legacyAutoGoodGetRes.status,
-          legacyAutoGoodProfile: legacyAutoGoodGetJson?.data?.result?.rotation?.profile,
-          legacyAutoGoodMode: legacyAutoGoodGetJson?.data?.result?.rotation?.rotation_mode,
+          legacyRetiredStatus: legacyRetiredGetRes.status,
+          legacyRetiredResult: legacyRetiredGetJson?.data?.result,
+          legacyRetiredResultStatus: legacyRetiredGetJson?.data?.resultStatus,
+          corruptedStatus: corruptedGetRes.status,
+          corruptedCode: corruptedGetJson?.error?.code,
+          v2AutoGoodStatus: v2AutoGoodGetRes.status,
+          v2AutoGoodProfile: v2AutoGoodGetJson?.data?.result?.schedule?.profile_key,
+          v2AutoGoodMode: v2AutoGoodGetJson?.data?.result?.schedule?.rotation_mode,
           planSubMinStatus: planSubMinRes.status,
           planSubMinCode: planSubMinJson?.error?.code,
           tasksSubMinStatus: tasksSubMinRes.status,
@@ -2974,11 +2855,14 @@ test(
       assert.equal(probeOutcome.taskGetOk, true);
       assert.equal(probeOutcome.taskGetHasData, true);
       assert.doesNotMatch(String(probeOutcome.taskGetSerialized ?? ""), /nestedInternal|backend_note|access_token|visible/);
-      assert.equal(probeOutcome.legacyAutoEmptyStatus, 500);
-      assert.equal(probeOutcome.legacyAutoEmptyCode, "AIC-SYS-5000");
-      assert.equal(probeOutcome.legacyAutoGoodStatus, 200);
-      assert.equal(probeOutcome.legacyAutoGoodProfile, "auto");
-      assert.equal(probeOutcome.legacyAutoGoodMode, "auto_rotation");
+      assert.equal(probeOutcome.legacyRetiredStatus, 200);
+      assert.equal(probeOutcome.legacyRetiredResult, null);
+      assert.equal(probeOutcome.legacyRetiredResultStatus, "legacy_recalculation_required");
+      assert.equal(probeOutcome.corruptedStatus, 500);
+      assert.equal(probeOutcome.corruptedCode, "AIC-SYS-5000");
+      assert.equal(probeOutcome.v2AutoGoodStatus, 200);
+      assert.equal(probeOutcome.v2AutoGoodProfile, "auto");
+      assert.equal(probeOutcome.v2AutoGoodMode, "auto_rotation");
 
       assert.equal(probeOutcome.planSubMinStatus, 503);
       assert.equal(probeOutcome.planSubMinCode, "AIC-PLAN-3001");
@@ -3008,6 +2892,268 @@ test(
         diagnosticIds,
         cacheKeys,
       });
+    }
+  },
+);
+
+test(
+  "PG behavior: publishPlanCacheAndRecordReferenceInTx leaves zero references on same-owner expired lease and rolls back completePlanCacheInTx when reference write fails",
+  { skip: !pgDatabaseUrl ? "AUTH_INTEGRATION_DATABASE_URL not set" : false },
+  async () => {
+    const {
+      createPlanCacheKey,
+      publishPlanCacheAndRecordReferenceInTx,
+      resolvePlanCache,
+    } = await import("@riic/platform-server/plan-cache");
+    const { getDatabase } = await import("@riic/platform-server/db");
+
+    const pool = getDatabasePool();
+    const [consentedUserId, revokedUserId] = await seedTestUsers(2, "cache-tx-consistency");
+    const { PRIVACY_VERSION, TERMS_VERSION } = await import("@riic/platform/legal-policy");
+    await pool.query(
+      `INSERT INTO app.policy_consent (id, user_id, terms_version, privacy_version, accepted_at, revoked_at)
+       VALUES
+         ($1, $2, $3, $4, now(), null),
+         ($5, $6, $3, $4, now() - interval '1 minute', now())`,
+      [randomUUID(), consentedUserId, TERMS_VERSION, PRIVACY_VERSION, randomUUID(), revokedUserId],
+    );
+    const cacheKeys: string[] = [];
+    const diagnosticIds: string[] = [];
+
+    try {
+      // Case A: Same owner with expired lease_expires_at cannot publish and leaves zero plan_cache_reference rows.
+      const expiredSourceName = `expired-owner-${randomUUID()}`;
+      const expiredInput = {
+        layout: sampleLayout,
+        operbox: sampleOperbox,
+        sourceType: "maa" as const,
+        sourceName: expiredSourceName,
+        rotation: "abc_12_6_6",
+        fiammettaEnable: false,
+        supportCombinationsEnable: false,
+        solver: dummySolver,
+      };
+      const expiredLease = await resolvePlanCache(expiredInput);
+      assert.equal(expiredLease.kind, "lease");
+      cacheKeys.push(expiredLease.keyHmac);
+
+      await pool.query(
+        `UPDATE app.plan_cache SET lease_expires_at = clock_timestamp() - interval '5 seconds' WHERE key_hmac = $1`,
+        [expiredLease.keyHmac],
+      );
+      const expiredDiagId = randomUUID();
+      diagnosticIds.push(expiredDiagId);
+      await pool.query(
+        `INSERT INTO app.plan_run (diagnostic_id, user_id, source_type, status, layout_template, room_count, operator_count, rotation, fiammetta_enable, execution_source, expires_at)
+         VALUES ($1, $2, 'maa', 'success', '243', 1, 1, 'abc_12_6_6', false, 'solver', now() + interval '1 day')`,
+        [expiredDiagId, consentedUserId],
+      );
+
+      const expiredOutcome = await getDatabase().transaction((tx) =>
+        publishPlanCacheAndRecordReferenceInTx(tx, {
+          lease: expiredLease,
+          diagnosticId: expiredDiagId,
+          cacheReferenceUserId: consentedUserId,
+          result: makePublicPlanResult(expiredDiagId, expiredSourceName),
+          actualSolver: dummySolver,
+        }),
+      );
+      assert.equal(expiredOutcome.status, "lease_rejected");
+      const expiredCacheRow = await pool.query<{ public_result: unknown }>(
+        `SELECT public_result FROM app.plan_cache WHERE key_hmac = $1`,
+        [expiredLease.keyHmac],
+      );
+      assert.equal(expiredCacheRow.rows.length, 0);
+      const expiredRefCount = await pool.query<{ cnt: string }>(
+        `SELECT count(*)::text AS cnt FROM app.plan_cache_reference WHERE cache_key_hmac = $1`,
+        [expiredLease.keyHmac],
+      );
+      assert.equal(Number(expiredRefCount.rows[0]?.cnt ?? 0), 0);
+
+      // Case B: Revoked user consent causes reference write failure -> savepoint rolls back completePlanCacheInTx (public_result stays NULL) and leaves 0 references.
+      const rollbackSourceName = `ref-rollback-${randomUUID()}`;
+      const rollbackInput = {
+        ...expiredInput,
+        sourceName: rollbackSourceName,
+      };
+      const rollbackKey = createPlanCacheKey(rollbackInput);
+      assert.ok(rollbackKey);
+      cacheKeys.push(rollbackKey);
+      const rollbackLease = await resolvePlanCache(rollbackInput);
+      assert.equal(rollbackLease.kind, "lease");
+      const rollbackDiagId = randomUUID();
+      diagnosticIds.push(rollbackDiagId);
+      await pool.query(
+        `INSERT INTO app.plan_run (diagnostic_id, user_id, source_type, status, layout_template, room_count, operator_count, rotation, fiammetta_enable, execution_source, expires_at)
+         VALUES ($1, $2, 'maa', 'success', '243', 1, 1, 'abc_12_6_6', false, 'solver', now() + interval '1 day')`,
+        [rollbackDiagId, revokedUserId],
+      );
+
+      const rollbackOutcome = await getDatabase().transaction((tx) =>
+        publishPlanCacheAndRecordReferenceInTx(tx, {
+          lease: rollbackLease,
+          diagnosticId: rollbackDiagId,
+          cacheReferenceUserId: revokedUserId,
+          result: makePublicPlanResult(rollbackDiagId, rollbackSourceName),
+          actualSolver: dummySolver,
+        }),
+      );
+      assert.equal(rollbackOutcome.status, "reference_failed");
+      const rolledBackRow = await pool.query<{ public_result: unknown; lease_owner: string | null }>(
+        `SELECT public_result, lease_owner FROM app.plan_cache WHERE key_hmac = $1`,
+        [rollbackKey],
+      );
+      assert.equal(rolledBackRow.rows.length, 0);
+      const rollbackRefCount = await pool.query<{ cnt: string }>(
+        `SELECT count(*)::text AS cnt FROM app.plan_cache_reference WHERE cache_key_hmac = $1`,
+        [rollbackKey],
+      );
+      assert.equal(Number(rollbackRefCount.rows[0]?.cnt ?? 0), 0);
+    } finally {
+      await cleanupTestArtifacts({
+        userIds: [consentedUserId, revokedUserId],
+        diagnosticIds,
+        cacheKeys,
+      });
+    }
+  },
+);
+
+test(
+  "PG behavior: getAgentPlanArtifact strips 7-day retired dual-track session.result while preserving layout/operbox and keeping valid contractVersion 2 session",
+  { skip: !pgDatabaseUrl ? "AUTH_INTEGRATION_DATABASE_URL not set" : false },
+  async () => {
+    const pool = getDatabasePool();
+    const [userId] = await seedTestUsers(1, "agent-artifact-p0");
+    const artifactIds: string[] = [];
+
+    try {
+      const v2Result = makePublicPlanResult(randomUUID(), "agent-v2");
+      const v2Id = await saveAgentPlanArtifact(
+        userId,
+        projectPlanResult(v2Result),
+        {
+          layoutPreset: "243",
+          boxSource: "maa",
+          factoryRecipes: ["gold"],
+          operatorCount: sampleOperbox.length,
+        },
+        {
+          presetLabel: "243",
+          layout: sampleLayout,
+          operbox: sampleOperbox,
+          sourceName: "Agent Box",
+          boxSource: "maa",
+          rotationProfile: "abc_12_6_6",
+          fiammettaEnabled: false,
+          result: v2Result,
+          activeShift: 1,
+        },
+      );
+      artifactIds.push(v2Id);
+
+      const loadedV2 = await getAgentPlanArtifact(v2Id, userId);
+      assert.ok(loadedV2?.session);
+      assert.equal(loadedV2.session.legacyResultRejected, undefined);
+      assert.equal(loadedV2.session.activeShift, 1);
+      assert.equal((loadedV2.session.result as PublicPlanData | null)?.contractVersion, 2);
+
+      const legacyArtifactId = randomUUID();
+      artifactIds.push(legacyArtifactId);
+      const now = new Date();
+      const expiresAt = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
+      await pool.query(
+        `INSERT INTO app.agent_plan_artifact (id, user_id, plan, meta, created_at, expires_at)
+         VALUES ($1, $2, $3::jsonb, $4::jsonb, $5, $6)`,
+        [
+          legacyArtifactId,
+          userId,
+          JSON.stringify({
+            version: 2,
+            projection: loadedV2.plan,
+            meta: loadedV2.meta,
+            session: {
+              presetLabel: "243",
+              layout: sampleLayout,
+              operbox: sampleOperbox,
+              sourceName: "7天遗留Agent产物",
+              boxSource: "maa",
+              rotationProfile: "abc_12_6_6",
+              fiammettaEnabled: false,
+              result: {
+                diagnosticId: randomUUID(),
+                durationMs: 30,
+                profile: { schema_version: 4, rotation_profile: "abc_12_6_6" },
+                maa: {
+                  title: "旧排班",
+                  plans: [
+                    { name: "B1", rooms: {} },
+                    { name: "B2", rooms: {} },
+                    { name: "B3", rooms: {} },
+                  ],
+                },
+                rotation: {
+                  profile: "abc_12_6_6",
+                  shifts: [{ index: 0 }, { index: 1 }, { index: 2 }],
+                },
+              },
+              activeShift: 2,
+            },
+          }),
+          JSON.stringify(loadedV2.meta),
+          now,
+          expiresAt,
+        ],
+      );
+
+      const loadedLegacy = await getAgentPlanArtifact(legacyArtifactId, userId);
+      assert.ok(loadedLegacy?.session);
+      assert.equal(loadedLegacy.session.result, null);
+      assert.equal(loadedLegacy.session.legacyResultRejected, true);
+      assert.equal(loadedLegacy.session.activeShift, 0);
+      assert.deepEqual(loadedLegacy.session.layout, sampleLayout);
+      assert.deepEqual(loadedLegacy.session.operbox, sampleOperbox);
+
+      // Corrupted (non-dual-track) agent artifact strips result to null WITHOUT setting legacyResultRejected.
+      const corruptedArtifactId = randomUUID();
+      artifactIds.push(corruptedArtifactId);
+      await pool.query(
+        `INSERT INTO app.agent_plan_artifact (id, user_id, plan, meta, created_at, expires_at)
+         VALUES ($1, $2, $3::jsonb, $4::jsonb, $5, $6)`,
+        [
+          corruptedArtifactId,
+          userId,
+          JSON.stringify({
+            version: 2,
+            projection: loadedV2.plan,
+            meta: loadedV2.meta,
+            session: {
+              presetLabel: "243",
+              layout: sampleLayout,
+              operbox: sampleOperbox,
+              sourceName: "损坏Agent产物",
+              boxSource: "maa",
+              rotationProfile: "abc_12_6_6",
+              fiammettaEnabled: false,
+              result: { garbage: true },
+              activeShift: 1,
+            },
+          }),
+          JSON.stringify(loadedV2.meta),
+          now,
+          expiresAt,
+        ],
+      );
+      const loadedCorrupted = await getAgentPlanArtifact(corruptedArtifactId, userId);
+      assert.ok(loadedCorrupted?.session);
+      assert.equal(loadedCorrupted.session.result, null);
+      assert.equal(loadedCorrupted.session.legacyResultRejected, undefined);
+      assert.equal(loadedCorrupted.session.activeShift, 0);
+    } finally {
+      for (const artifactId of artifactIds) {
+        await pool.query(`DELETE FROM app.agent_plan_artifact WHERE id = $1`, [artifactId]).catch(() => undefined);
+      }
+      await cleanupTestArtifacts({ userIds: [userId] });
     }
   },
 );

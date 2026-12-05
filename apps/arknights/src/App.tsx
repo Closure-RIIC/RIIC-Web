@@ -56,9 +56,11 @@ import type { SklandTrainingSyncOptions } from "@/hooks/use-skland-training-sync
 import type { TrainingSyncSnapshot } from "@/components/workbench/SklandTrainingSyncBridge";
 
 import {
+  ApiClientError,
   computePlan,
   deleteAllSklandAccountData,
   deleteSklandAccount,
+  exportSchedule,
   getHealth,
   getSampleOperbox,
   getSklandAccounts,
@@ -68,6 +70,11 @@ import {
   selectSklandRole,
   toDisplayError,
 } from "./api";
+import type {
+  ContractScheduleModel,
+  ContractShiftSlotAssignment,
+  ScheduleExportRequest,
+} from "@riic/contracts/solver-http";
 import {
   buildBlueprint,
   computePowerBudget,
@@ -95,10 +102,8 @@ import {
   type OnboardingVisitPage,
 } from "./onboarding";
 import { normalizeOperboxEntries } from "@riic/arknights-domain/operbox-normalization";
-import { droneStoragePlanIndex } from "@riic/arknights-domain/drone-plan-mapping";
 import { AGENT_BROADCAST_CHANNEL, consumeAgentArtifactHandoff, isAgentArtifactHandoff, receiveAgentArtifactMessage, type AgentArtifactHandoff } from "./agent-artifact-bridge";
 import { sameAgentPageContext, type AgentPageContext } from "./agent-page-context-shared";
-import { prepareMaaForExport } from "@riic/arknights-domain/maa-safety";
 import { upgradeSimulationBoxSource } from "./upgrade-simulation";
 import {
   DEFAULT_MANUAL_SHIFT_DURATIONS,
@@ -109,6 +114,7 @@ import {
 import {
   canonicalJsonStringify,
   manualScheduleDraftContentEqual,
+  scheduleModelToExportShifts,
   type ManualScheduleDraft,
   type ManualScheduleMode,
 } from "./manual-schedule";
@@ -134,6 +140,7 @@ import {
   clearLocalProductData,
   loadPersistedSession,
   persistSession,
+  resolveRestoredSessionAssets,
   RESULT_CLEAR_WARNING_DISMISSED_KEY,
 } from "@riic/arknights-domain/persistence";
 import type { RoomRow } from "./schedule";
@@ -161,7 +168,6 @@ import {
   FeedbackData,
   FeedbackKind,
   OperBoxEntry,
-  MaaJson,
   PublicPlanData,
   PresetDef,
   RotationProfile,
@@ -174,6 +180,11 @@ import {
   SklandScheduleSnapshot,
   SklandStatusSnapshot,
 } from "@riic/arknights-domain/types";
+
+type ScheduleDisplayOverride = {
+  roomSlots?: Record<number, Record<string, ContractShiftSlotAssignment[]>>;
+  droneTargets?: Record<number, string | null>;
+};
 
 const CLIENT_SKLAND_ENABLED = process.env.APP_CLIENT_SKLAND_ENABLED === "1";
 const CLIENT_ACCOUNT_CLOUD_SYNC_ENABLED = process.env.APP_CLIENT_ACCOUNT_CLOUD_SYNC_ENABLED === "1";
@@ -536,6 +547,7 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
     prevPersonalManualDraftRef.current = nextDraft;
   }, [invalidatePersonalManualEval]);
   const [pendingManualDraftReplacement, setPendingManualDraftReplacement] = useState<ManualScheduleDraft | null>(null);
+  const [pendingManualReplaceLegacy, setPendingManualReplaceLegacy] = useState(false);
   const [inputMode, setInputMode] = useState<"skland" | "maa" | "manual">(CLIENT_SKLAND_ENABLED ? "skland" : "maa");
   const [maaPaste, setMaaPaste] = useState("");
   const [sklandScheduleSnapshot, setSklandScheduleSnapshot] = useState<SklandScheduleSnapshot | null>(null);
@@ -604,21 +616,21 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
   const canonicalResultRef = useRef<PublicPlanData | null>(null);
   const workspaceMutationEpochRef = useRef(0);
   const [comparisonBaseline, setComparisonBaseline] = useState<PublicPlanData | null>(null);
-  const [maaDisplayOverrides, setMaaDisplayOverrides] = useState<Record<string, MaaJson>>({});
+  const [scheduleDisplayOverrides, setScheduleDisplayOverrides] = useState<Record<string, ScheduleDisplayOverride>>({});
   const [agentArtifactNotice, setAgentArtifactNotice] = useState<AgentArtifactHandoff | null>(null);
   const [agentArtifactLoading, setAgentArtifactLoading] = useState(false);
   const [agentArtifactApplied, setAgentArtifactApplied] = useState<{ preset: string } | null>(null);
   const [agentArtifactError, setAgentArtifactError] = useState(false);
   const [manualDroneShifts, setManualDroneShifts] = useState<Record<number, boolean>>({});
-  const automaticMaaRef = useRef<{ diagnosticId: string; maa: MaaJson } | null>(null);
   const [scheduleVariant, setScheduleVariant] = useState<"baseline" | "trial">("baseline");
   const [loading, setLoading] = useState(false);
+  const [planSubmissionSeq, setPlanSubmissionSeq] = useState(0);
   const [progressionAdjustmentActivity, setProgressionAdjustmentActivity] = useState<{
     active: boolean;
     loading: boolean;
     completed: boolean;
     error: DisplayError | null;
-    maa?: MaaJson;
+    schedule?: ContractScheduleModel;
   }>({
     active: false,
     loading: false,
@@ -677,11 +689,33 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
 
   function presentPlanResult(
     source: PublicPlanData | null,
-    overrides: Readonly<Record<string, MaaJson>>,
+    overrides: Readonly<Record<string, ScheduleDisplayOverride>>,
   ): PublicPlanData | null {
     if (!source) return null;
-    const overrideMaa = overrides[source.diagnosticId];
-    return withDefaultDormAutofill(overrideMaa ? { ...source, maa: overrideMaa } : source);
+    const override = overrides[source.diagnosticId];
+    if (!override) return withDefaultDormAutofill(source);
+    const nextSchedule = structuredClone(source.schedule);
+    if (override.roomSlots) {
+      for (const [shiftIndexKey, roomMap] of Object.entries(override.roomSlots)) {
+        const shift = nextSchedule.shifts[Number(shiftIndexKey)];
+        if (!shift) continue;
+        for (const [roomId, slots] of Object.entries(roomMap)) {
+          const room = shift.rooms.find((candidate) => candidate.room_id === roomId);
+          if (room) room.slots = structuredClone(slots);
+        }
+      }
+    }
+    if (override.droneTargets) {
+      for (const [shiftIndexKey, droneTargetRoomId] of Object.entries(override.droneTargets)) {
+        const shift = nextSchedule.shifts[Number(shiftIndexKey)];
+        if (!shift) continue;
+        shift.events = {
+          ...(shift.events ?? {}),
+          drone_target_room_id: droneTargetRoomId,
+        };
+      }
+    }
+    return withDefaultDormAutofill({ ...source, schedule: nextSchedule });
   }
 
   function commitCanonicalResult(
@@ -692,9 +726,8 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
     setCanonicalResult(next);
     setComparisonBaseline(options?.baseline ?? null);
     setScheduleVariant(options?.variant ?? "baseline");
-    setMaaDisplayOverrides({});
+    setScheduleDisplayOverrides({});
     setManualDroneShifts({});
-    automaticMaaRef.current = next ? { diagnosticId: next.diagnosticId, maa: structuredClone(next.maa) } : null;
   }
 
   const applyCloudResult = useCallback<Dispatch<SetStateAction<PublicPlanData | null>>>((next) => {
@@ -702,12 +735,11 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
     setCanonicalResult((current) => {
       const resolved = typeof next === "function" ? next(current) : next;
       canonicalResultRef.current = resolved;
-      automaticMaaRef.current = resolved ? { diagnosticId: resolved.diagnosticId, maa: structuredClone(resolved.maa) } : null;
       return resolved;
     });
     setComparisonBaseline(null);
     setScheduleVariant("baseline");
-    setMaaDisplayOverrides({});
+    setScheduleDisplayOverrides({});
     setManualDroneShifts({});
   }, []);
 
@@ -730,6 +762,12 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
         durationMs: typeof rawResult.durationMs === "number" ? rawResult.durationMs : undefined,
       });
     },
+    onLegacyRecalculationRequired: () => {
+      setLoading(false);
+      commitCanonicalResult(null);
+      setActiveShift(0);
+      setResultClearNotice("自动排班旧结果已不兼容当前版本，您的 Box 与基建布局已完整保留，请点击重新计算");
+    },
     onFailed: (message) => {
       setLoading(false);
       setApiError(displayError("AIC-PLAN-3004", message));
@@ -751,32 +789,26 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
   }, [planTask.taskId]);
 
   const displayCanonical = useMemo(
-    () => presentPlanResult(canonicalResult, maaDisplayOverrides),
-    [canonicalResult, maaDisplayOverrides],
+    () => presentPlanResult(canonicalResult, scheduleDisplayOverrides),
+    [canonicalResult, scheduleDisplayOverrides],
   );
   const displayBaseline = useMemo(
-    () => presentPlanResult(comparisonBaseline, maaDisplayOverrides),
-    [comparisonBaseline, maaDisplayOverrides],
+    () => presentPlanResult(comparisonBaseline, scheduleDisplayOverrides),
+    [comparisonBaseline, scheduleDisplayOverrides],
   );
   // 调整练度试算原子晋升为当前权威结果，原方案仅保留在内存用于切换对比。
   const scheduleResult = scheduleVariant === "baseline" && displayBaseline
     ? displayBaseline
     : displayCanonical;
-  const activePlan = scheduleResult?.maa.plans?.[activeShift];
-  const activeDronePlan = (() => {
-    const plans = scheduleResult?.maa.plans ?? [];
-    return plans[droneStoragePlanIndex(activeShift, plans.length)];
-  })();
-  const activeRotationShift = scheduleResult?.rotation.shifts?.[activeShift];
-  const activeTrainingRoomShift = scheduleResult?.trainingRoom?.shifts[activeShift];
+  const activeShiftModel = scheduleResult?.schedule.shifts?.[activeShift];
   const [baseRows, setBaseRows] = useState<RoomRow[]>([]);
   useEffect(() => {
     let cancelled = false;
-    void import("./schedule").then(({ planToRows }) => {
-      if (!cancelled) setBaseRows(planToRows(activePlan, activeRotationShift, layout, activeTrainingRoomShift));
+    void import("./schedule").then(({ shiftToRows }) => {
+      if (!cancelled) setBaseRows(shiftToRows(activeShiftModel, layout));
     });
     return () => { cancelled = true; };
-  }, [activePlan, activeRotationShift, activeTrainingRoomShift, layout]);
+  }, [activeShiftModel, layout]);
   const [presentedRows, setPresentedRows] = useState<{ source: RoomRow[]; rows: RoomRow[] } | null>(null);
   useEffect(() => {
     if (!baseRows.some((row) => row.operatorSlots.length > 0)) {
@@ -864,9 +896,9 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
   ]);
   const [closestComparison, setClosestComparison] = useState<ShiftComparison | null>(null);
   useEffect(() => {
-    const maa = scheduleResult?.maa;
+    const schedule = scheduleResult?.schedule;
     const infrastructure = sklandScheduleSnapshot?.infrastructure;
-    if (!CLIENT_SKLAND_ENABLED || !maa || !infrastructure) {
+    if (!CLIENT_SKLAND_ENABLED || !schedule || !infrastructure) {
       setClosestComparison(null);
       return;
     }
@@ -874,10 +906,10 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
     let cancelled = false;
     setClosestComparison(null);
     void import("./skland").then(({ closestShift, compareShifts }) => {
-      if (!cancelled) setClosestComparison(closestShift(compareShifts(maa, infrastructure)));
+      if (!cancelled) setClosestComparison(closestShift(compareShifts(schedule, infrastructure)));
     });
     return () => { cancelled = true; };
-  }, [scheduleResult?.maa, sklandScheduleSnapshot?.infrastructure]);
+  }, [scheduleResult?.schedule, sklandScheduleSnapshot?.infrastructure]);
   const sklandLayoutMatches = useMemo(() => {
     if (!CLIENT_SKLAND_ENABLED) return false;
     const suggestion = sklandScheduleSnapshot?.infrastructure.layoutSuggestion;
@@ -982,6 +1014,9 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
     setFiammettaEnabled,
     result: canonicalResult,
     setResult: applyCloudResult,
+    onLegacyResultRejected: () => {
+      setResultClearNotice("自动排班旧结果已不兼容当前版本，您的 Box 与基建布局已完整保留，请点击重新计算");
+    },
     activeShift,
     setActiveShift,
   } : null);
@@ -1089,28 +1124,34 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
         const restoredOperbox = restored.operbox ? normalizeOperboxEntries(restored.operbox) : null;
         setPreset(restoredPreset);
         setLayout(restoredLayout);
-        const restoreAsLocalImport = !CLIENT_SKLAND_ENABLED && restored.boxSource === "skland";
-        const restoredBoxSource = restoreAsLocalImport ? "maa" : restored.boxSource;
-        const restoredSourceName = restoreAsLocalImport ? (languageEffectRef.current.intl("App.savedOperatorData")) : restored.sourceName;
-        const restoredLayoutSource = CLIENT_SKLAND_ENABLED ? restored.layoutSource : "local";
-        const restoredResult = restoreAsLocalImport ? null : restored.result;
+        const restoredAssets = resolveRestoredSessionAssets(restored, {
+          clientSklandEnabled: CLIENT_SKLAND_ENABLED,
+          fallbackSklandSourceName: languageEffectRef.current.intl("App.savedOperatorData"),
+        });
+        const restoredBoxSource = restoredAssets.boxSource;
+        const restoredSourceName = restoredAssets.sourceName;
+        const restoredLayoutSource = restoredAssets.layoutSource;
+        const restoredResult = restoredAssets.result;
         workspaceMutationEpochRef.current += 1;
         setOperbox(restoredOperbox);
         setFileName(restoredSourceName);
         setBoxSource(restoredBoxSource);
         setLayoutDirty(restored.layoutDirty);
         setLayoutSource(restoredLayoutSource);
-        setLocalLayoutBackup(CLIENT_SKLAND_ENABLED ? restored.localLayoutBackup : null);
+        setLocalLayoutBackup(restoredAssets.localLayoutBackup);
         // 选中值与自定义时长一起恢复，避免刷新后回到默认换班方式。
         setRotationKey(restored.rotationSelection ?? restored.rotationProfile);
         setFiammettaEnabled(Boolean(restored.fiammettaEnabled));
         commitCanonicalResult(restoredResult);
         setActiveShift(restoredResult ? restored.activeShift : 0);
+        if (restored.legacyResultRejected) {
+          setResultClearNotice("自动排班旧结果已不兼容当前版本，您的 Box 与基建布局已完整保留，请点击重新计算");
+        }
         initialLayoutForRestore.current = restoredLayout;
         initialBoxSource.current = restoredBoxSource;
         initialOperbox.current = restoredOperbox;
         initialLayoutSource.current = restoredLayoutSource;
-        initialLocalLayoutBackup.current = CLIENT_SKLAND_ENABLED ? restored.localLayoutBackup : null;
+        initialLocalLayoutBackup.current = restoredAssets.localLayoutBackup;
       }
     } catch {
       setStorageNotice(displayError("AIC-LOCAL-7001", languageEffectRef.current.intl("App.theBrowserCouldNotReadLocalDataButSchedules")));
@@ -1980,6 +2021,7 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
       return false;
     }
     void import("@/product-assets").then(({ preloadProductIcons }) => preloadProductIcons());
+    setPlanSubmissionSeq((current) => current + 1);
     setLoading(true);
     setResultClearNotice(null);
     setInputError(null);
@@ -2059,7 +2101,7 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
         setActiveShift(0);
         setLayout((current) => resolvePlanPresentationLayout(current, response));
       }
-      setProgressionAdjustmentActivity({ active: true, loading: false, completed: true, error: null, maa: response.maa });
+      setProgressionAdjustmentActivity({ active: true, loading: false, completed: true, error: null, schedule: response.schedule });
       trackTelemetry({ type: "interaction", name: "upgrade_simulation_response", page: "calculator" });
       return response;
     } catch (error) {
@@ -2107,36 +2149,83 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
   }
 
   async function handleDownloadMaa() {
-    if (!scheduleResult?.maa) return;
-    const { downloadJson } = await import("./download");
-    downloadJson("arknights-infra-schedule-maa.json", prepareMaaForExport(
-      scheduleResult.maa,
-      userSettings.strictMaaOperatorOrder,
-      userSettings.allowReplacementOperatorSort,
-    ));
+    if (!scheduleResult?.schedule) return;
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      setApiError(displayError("AIC-PLAN-3004", "当前处于离线状态，无法导出排班文件，请联网后重试"));
+      return;
+    }
+    try {
+      const response = await exportSchedule({
+        target_format: "maa",
+        source_kind: "calculator",
+        layout: layout as unknown as ScheduleExportRequest["layout"],
+        shifts: scheduleModelToExportShifts(scheduleResult.schedule),
+        rotation_mode: scheduleResult.schedule.rotation_mode,
+        execution_complete: scheduleResult.schedule.execution_complete,
+        ...(scheduleResult.schedule.profile_key ? { profile_key: scheduleResult.schedule.profile_key } : {}),
+        preserve_fresh_candidates: true,
+        ...(scheduleResult.schedule.schedule_mode ? { schedule_mode: scheduleResult.schedule.schedule_mode } : {}),
+        ...(scheduleResult.schedule.start_time !== undefined && scheduleResult.schedule.start_time !== null
+          ? { start_time: scheduleResult.schedule.start_time }
+          : {}),
+        fiammetta_enabled: scheduleResult.schedule.shifts.some((shift) => Boolean(shift.events?.fiammetta_applied || shift.events?.fiammetta_target)),
+        ...(scheduleResult.schedule.dorm_locks?.length ? { dorm_locks: scheduleResult.schedule.dorm_locks } : {}),
+        options: {
+          strict_operator_order: userSettings.strictMaaOperatorOrder,
+          allow_replacement_sort: userSettings.allowReplacementOperatorSort,
+        },
+      });
+      if (!response.maa_document) {
+        throw new Error("Schedule export response missing MAA document.");
+      }
+      const { downloadJson } = await import("./download");
+      downloadJson("arknights-infra-schedule-maa.json", response.maa_document);
+    } catch (error) {
+      const offline = (typeof navigator !== "undefined" && navigator.onLine === false)
+        || (error instanceof ApiClientError && Boolean(error.isNetworkError))
+        || (!(error instanceof ApiClientError) && error instanceof TypeError);
+      setApiError(
+        offline
+          ? displayError("AIC-PLAN-3004", "当前处于离线状态，无法导出排班文件，请联网后重试")
+          : toDisplayError(error, intl("App.theScheduleRequestFailedTryAgainLater")),
+      );
+    }
   }
 
   function handleSwapCalculatorOperators(row: RoomRow, firstSlotIndex: number, secondSlotIndex: number) {
     if (row.group !== "trading" && row.group !== "manufacture") return;
     const target = scheduleResult;
     if (!target || firstSlotIndex === secondSlotIndex) return;
-    const group = row.group;
-    setMaaDisplayOverrides((current) => {
-      const baseMaa = current[target.diagnosticId] ?? target.maa;
-      const nextMaa = structuredClone(baseMaa);
-      const rooms = nextMaa.plans[activeShift]?.rooms[group];
-      const room = rooms?.[row.index];
-      if (!room || !room.operators[firstSlotIndex] || !room.operators[secondSlotIndex]) return current;
-      [room.operators[firstSlotIndex], room.operators[secondSlotIndex]] = [
-        room.operators[secondSlotIndex],
-        room.operators[firstSlotIndex],
+    setScheduleDisplayOverrides((current) => {
+      const existing = current[target.diagnosticId] ?? {};
+      const currentShiftRooms = existing.roomSlots?.[activeShift] ?? {};
+      const shiftModel = target.schedule.shifts[activeShift];
+      const baseRoom = shiftModel?.rooms.find((candidate) => candidate.room_id === row.roomId);
+      const baseSlots = currentShiftRooms[row.roomId] ?? baseRoom?.slots;
+      if (!baseSlots || !baseSlots[firstSlotIndex]?.operator || !baseSlots[secondSlotIndex]?.operator) return current;
+      const nextSlots = structuredClone(baseSlots);
+      [nextSlots[firstSlotIndex], nextSlots[secondSlotIndex]] = [
+        nextSlots[secondSlotIndex]!,
+        nextSlots[firstSlotIndex]!,
       ];
-      return { ...current, [target.diagnosticId]: nextMaa };
+      return {
+        ...current,
+        [target.diagnosticId]: {
+          ...existing,
+          roomSlots: {
+            ...(existing.roomSlots ?? {}),
+            [activeShift]: {
+              ...currentShiftRooms,
+              [row.roomId]: nextSlots,
+            },
+          },
+        },
+      };
     });
   }
 
   async function handleDownloadScheduleImage() {
-    if (!scheduleResult?.maa?.plans?.length) throw new Error("Schedule result is not ready");
+    if (!scheduleResult?.schedule?.shifts?.length) throw new Error("Schedule result is not ready");
     const { downloadScheduleImage } = await import("./schedule-image");
     const board = document.querySelector<HTMLElement>("[data-plan-board]");
     if (!board) throw new Error("Schedule board is not ready");
@@ -2166,6 +2255,7 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
     draft: ManualScheduleDraft;
     layout?: BaseBlueprint;
     operbox?: OperBoxEntry[];
+    cycles?: number | null;
     evaluationKey?: string;
     persistCache?: boolean;
   }): Promise<ManualPlanResult | void> {
@@ -2175,6 +2265,7 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
         draft: input.draft,
         layout: input.layout ?? layout,
         operbox: input.operbox ?? operbox,
+        cycles: input.cycles,
         evaluationKey: input.evaluationKey,
       });
     }
@@ -2186,6 +2277,7 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
         draft: input.draft,
         layout: input.layout ?? layout,
         operbox: input.operbox ?? operbox,
+        cycles: input.cycles,
         evaluationKey: input.evaluationKey,
       });
       if (!canCommitManualEvaluation(personalManualEvalGuardRef.current, token)) {
@@ -2218,6 +2310,7 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
     draft: ManualScheduleDraft;
     layout?: BaseBlueprint;
     operbox?: OperBoxEntry[];
+    cycles?: number | null;
     evaluationKey?: string;
     persistCache?: boolean;
   }): Promise<ManualPlanResult | void> {
@@ -2227,6 +2320,7 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
         draft: input.draft,
         layout: input.layout ?? layout,
         operbox: input.operbox ?? operbox,
+        cycles: input.cycles,
         evaluationKey: input.evaluationKey,
       });
     }
@@ -2238,6 +2332,7 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
         draft: input.draft,
         layout: input.layout ?? layout,
         operbox: input.operbox ?? operbox,
+        cycles: input.cycles,
         evaluationKey: input.evaluationKey,
       });
       if (!canCommitManualEvaluation(personalManualEvalGuardRef.current, token)) {
@@ -2286,6 +2381,7 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
     invalidateManualEvaluation(personalManualEvalGuardRef.current, { bumpContextRevision: true });
     prevPersonalManualDraftRef.current = draft;
     setPendingManualDraftReplacement(null);
+    setPendingManualReplaceLegacy(false);
     clearManualEvaluation();
     setManualShiftDurations(draft.shifts.map((shift) => shift.durationHours));
     setManualShiftStartTime(draft.startTime);
@@ -2311,6 +2407,7 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
    */
   function rejectBeforeSubmit(error: DisplayError) {
     setApiError(error);
+    setPlanSubmissionSeq((current) => current + 1);
     setLoading(true);
     queueMicrotask(() => setLoading(false));
     return false;
@@ -2323,13 +2420,13 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
     }
     const {
       DEFAULT_MANUAL_SHIFT_START_TIME,
-      createManualScheduleDraftFromCalculator,
-      loadManualScheduleDraft,
+      createManualScheduleDraftFromScheduleModel,
+      inspectManualScheduleStorage,
       manualScheduleDraftContentEqual,
       reconcileManualScheduleDraft,
     } = await import("./manual-schedule");
     // 时长优先取求解器返回的每班时长；缺失时按换班方式的预设时长兜底。
-    const resultDurations = scheduleResult.rotation.shifts
+    const resultDurations = scheduleResult.schedule.shifts
       .map((shift) => shift.duration_hours)
       .filter((duration) => Number.isFinite(duration) && duration > 0);
     const durations = resultDurations.length ? resultDurations : rotationDurations(activeRotationProfile);
@@ -2342,17 +2439,21 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
       ));
       return;
     }
-    // 每班等长 → 顺序轮换；不等长 → 自定义时间区间（起始时间固定 08:00）。
+    // auto_rotation 转为可编辑定时草稿；其余情况每班等长 → 顺序轮换，不等长 → 自定义时间区间。
     const equalDurations = durations.every((duration) => Math.abs(duration - durations[0]!) < 0.000_001);
-    const draft = reconcileManualScheduleDraft(createManualScheduleDraftFromCalculator({
+    const timingOverride = scheduleResult.schedule.rotation_mode === "auto_rotation"
+      ? {
+          scheduleMode: "period" as const,
+          startTime: scheduleResult.schedule.start_time ?? DEFAULT_MANUAL_SHIFT_START_TIME,
+        }
+      : equalDurations
+        ? { scheduleMode: "sequential" as const }
+        : { scheduleMode: "period" as const, startTime: DEFAULT_MANUAL_SHIFT_START_TIME };
+    const draft = reconcileManualScheduleDraft(createManualScheduleDraftFromScheduleModel({
       layout,
-      maa: scheduleResult.maa,
-      fallbackDurations: durations,
-      timingOverride: equalDurations
-        ? { scheduleMode: "sequential" }
-        : { scheduleMode: "period", startTime: DEFAULT_MANUAL_SHIFT_START_TIME },
+      schedule: scheduleResult.schedule,
       fiammettaEnabled: effectiveFiammettaEnabled,
-      trainingRoomShifts: scheduleResult.trainingRoom?.shifts,
+      timingOverride,
       source: {
         kind: "calculator",
         variant: displayBaseline && scheduleVariant === "trial"
@@ -2362,13 +2463,14 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
       },
     }), layout, operbox);
 
-    let existingDraft: ManualScheduleDraft | null = null;
-    try {
-      existingDraft = loadManualScheduleDraft(window.localStorage);
-    } catch {
-      existingDraft = null;
+    const inspected = inspectManualScheduleStorage(window.localStorage);
+    if (inspected.kind === "legacy_incompatible") {
+      setPendingManualReplaceLegacy(true);
+      setPendingManualDraftReplacement(draft);
+      return;
     }
-    if (existingDraft && !manualScheduleDraftContentEqual(existingDraft, draft)) {
+    if (inspected.kind === "valid" && !manualScheduleDraftContentEqual(inspected.draft, draft)) {
+      setPendingManualReplaceLegacy(false);
       setPendingManualDraftReplacement(draft);
       return;
     }
@@ -2637,19 +2739,25 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
   function handleScheduleDroneTargetChange(row: RoomRow) {
     const target = scheduleResult;
     if (!target) return;
+    const room = layout.rooms.find((candidate) => candidate.id === row.roomId);
+    if (!room || (room.kind !== "trade_post" && room.kind !== "factory")) return;
     setManualDroneShifts((current) => ({ ...current, [activeShift]: true }));
-    setMaaDisplayOverrides((current) => {
-      const room = layout.rooms.find((candidate) => candidate.id === row.roomId);
-      if (!room || (room.kind !== "trade_post" && room.kind !== "factory")) return current;
-      const group = room.kind === "trade_post" ? "trading" : "manufacture";
-      const index = layout.rooms.filter((candidate) => candidate.kind === room.kind).findIndex((candidate) => candidate.id === room.id) + 1;
-      const nextMaa = structuredClone(current[target.diagnosticId] ?? target.maa);
-      const plan = nextMaa.plans[droneStoragePlanIndex(activeShift, nextMaa.plans.length)];
-      if (!plan) return current;
-      plan.drones = plan.drones?.room === group && plan.drones.index === index
-        ? undefined
-        : { enable: true, room: group, index, rule: "all", order: "pre" };
-      return { ...current, [target.diagnosticId]: nextMaa };
+    setScheduleDisplayOverrides((current) => {
+      const existing = current[target.diagnosticId] ?? {};
+      const currentTarget = existing.droneTargets && activeShift in existing.droneTargets
+        ? existing.droneTargets[activeShift]
+        : target.schedule.shifts[activeShift]?.events?.drone_target_room_id ?? null;
+      const nextTarget = currentTarget === room.id ? null : room.id;
+      return {
+        ...current,
+        [target.diagnosticId]: {
+          ...existing,
+          droneTargets: {
+            ...(existing.droneTargets ?? {}),
+            [activeShift]: nextTarget,
+          },
+        },
+      };
     });
   }
 
@@ -2661,17 +2769,18 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
     const target = scheduleResult;
     setManualDroneShifts((current) => ({ ...current, [activeShift]: false }));
     if (!target) return;
-    const canonicalSource = target === displayBaseline ? comparisonBaseline : canonicalResult;
-    setMaaDisplayOverrides((current) => {
-      const baseMaa = current[target.diagnosticId];
-      if (!baseMaa) return current;
-      const nextMaa = structuredClone(baseMaa);
-      const planIndex = droneStoragePlanIndex(activeShift, nextMaa.plans.length);
-      const plan = nextMaa.plans[planIndex];
-      const automaticPlan = canonicalSource?.maa.plans[planIndex];
-      if (!plan || !automaticPlan) return current;
-      plan.drones = structuredClone(automaticPlan.drones);
-      return { ...current, [target.diagnosticId]: nextMaa };
+    setScheduleDisplayOverrides((current) => {
+      const existing = current[target.diagnosticId];
+      if (!existing?.droneTargets || !(activeShift in existing.droneTargets)) return current;
+      const nextDroneTargets = { ...existing.droneTargets };
+      delete nextDroneTargets[activeShift];
+      return {
+        ...current,
+        [target.diagnosticId]: {
+          ...existing,
+          droneTargets: nextDroneTargets,
+        },
+      };
     });
   }
 
@@ -3374,11 +3483,12 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
     loading: progressionAdjustmentActivity.active
       ? progressionAdjustmentActivity.loading && !progressionAdjustmentTask.pollStopped
       : loading,
+    submissionSeq: progressionAdjustmentActivity.active ? 0 : planSubmissionSeq,
     error: progressionAdjustmentActivity.active
       ? progressionAdjustmentPollError ?? progressionAdjustmentActivity.error
       : statusError,
     completed: progressionAdjustmentActivity.active ? progressionAdjustmentActivity.completed : planTask.status === "done",
-    completedMaa: progressionAdjustmentActivity.active ? progressionAdjustmentActivity.maa : planTask.result?.maa,
+    completedSchedule: progressionAdjustmentActivity.active ? progressionAdjustmentActivity.schedule : planTask.result?.schedule,
     kind: progressionAdjustmentActivity.active ? "progression-adjustment" : "schedule",
     queued: progressionAdjustmentActivity.active
       ? progressionAdjustmentActivity.loading && (
@@ -3395,17 +3505,17 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
     buffered: progressionAdjustmentActivity.active ? progressionAdjustmentTask.status === "buffered" : planTask.status === "buffered",
   });
   useEffect(() => {
-    if (page !== "calculator" || !scheduleResult?.maa) return;
+    if (page !== "calculator" || !scheduleResult?.schedule) return;
     let cancelled = false;
     let cancelPreload: (() => void) | undefined;
     void import("@/schedule-portrait-preload").then((module) => {
-      if (!cancelled) cancelPreload = module.scheduleNextShiftPortraitPreload(scheduleResult.maa, activeShift);
+      if (!cancelled) cancelPreload = module.scheduleNextShiftPortraitPreload(scheduleResult.schedule, activeShift);
     });
     return () => {
       cancelled = true;
       cancelPreload?.();
     };
-  }, [activeShift, page, scheduleResult?.maa]);
+  }, [activeShift, page, scheduleResult?.schedule]);
   const animateEmptyScheduleEntrance = page === "calculator" && hasRenderedCalculator.current;
   const healthOperators = useMemo(() => boxSource === "skland"
     ? sklandStatusSnapshot && sklandStatusSnapshot.player.uid === activeSklandAccount?.selectedUid
@@ -3428,8 +3538,6 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
       scheduleResult,
       activeShift,
       rows,
-      activePlan,
-      activeDronePlan,
       closestComparison,
       resultClearNotice,
       feedbackResult,
@@ -3495,10 +3603,7 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
       onFactoryRecipeChange: handleScheduleFactoryRecipeChange,
       onTradeOrderChange: handleScheduleTradeOrderChange,
       onSwapOperators: handleSwapCalculatorOperators,
-      droneTargetRoomId: activeDronePlan?.drones?.enable ? (() => {
-        const kind = activeDronePlan.drones.room === "trading" ? "trade_post" : "factory";
-        return layout.rooms.filter((room) => room.kind === kind)[activeDronePlan.drones.index - 1]?.id ?? null;
-      })() : null,
+      droneTargetRoomId: activeShiftModel?.events?.drone_target_room_id ?? null,
       onDroneTargetChange: handleScheduleDroneTargetChange,
       onEditManualSchedule: handleProtectedEditManualSchedule,
       onDownloadMaa: handleDownloadMaa,
@@ -3524,6 +3629,7 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
       onRequireWebsiteAccount: () => requestWebsiteAccount("account"),
       sourceName: manualPosterBox ? intl("Common.copiedTraining") : accountCanUseCurrentBox ? fileName : null,
       onPosterWorkingDocumentChange: handlePosterWorkingDocumentChange,
+      posterWorkingBox: manualPosterBox,
       posterWorkingLayout: manualPosterLayout,
       onPosterWorkingBoxChange: handlePosterWorkingBoxChange,
       onPosterWorkingLayoutChange: setManualPosterLayoutGuarded,
@@ -3637,6 +3743,11 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
           workspaceMutationEpochRef.current += 1;
           commitCanonicalResult(saved.result);
           setActiveShift(0);
+          if (saved.resultStatus === "legacy_recalculation_required" && !saved.result) {
+            setResultClearNotice("云端保存的旧版排班结果已不兼容当前版本，已为您恢复 Box 与基建设置，请点击重新计算");
+          } else {
+            setResultClearNotice(null);
+          }
           router.push(workbenchHref("calculator"));
         },
         onCloudDataChanged: accountCloudWorkspace.refreshCloudData,
@@ -3991,7 +4102,11 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
       /></Suspense> : null}
       {pendingManualDraftReplacement ? <Suspense fallback={null}><ManualDraftReplaceDialog
         draft={pendingManualDraftReplacement}
-        onCancel={() => setPendingManualDraftReplacement(null)}
+        legacyIncompatible={pendingManualReplaceLegacy}
+        onCancel={() => {
+          setPendingManualDraftReplacement(null);
+          setPendingManualReplaceLegacy(false);
+        }}
         onConfirm={confirmManualDraftReplacement}
       /></Suspense> : null}
       </SidebarInset>

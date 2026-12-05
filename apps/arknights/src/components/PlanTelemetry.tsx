@@ -1,13 +1,13 @@
 import { useTranslations, useLocale } from "use-intl";
 import { motion, useReducedMotion } from "motion/react";
 import { AnimatedNumber, AnimatedText } from "./AnimatedText";
-import { localize as rotationText } from "@riic/arknights-domain/i18n/helpers/RotationLabels";
 import { manufacturePoolReady, profileEfficiency } from "@riic/arknights-domain/efficiency";
-import { relativeMetricDelta, rotationMetricValue, shiftTeamSummary, type RotationMetricKind } from "../rotation-presentation";
+import { relativeMetricDelta, rotationDisplayLabel, rotationMetricValue, shiftTeamSummary, type RotationMetricKind } from "../rotation-presentation";
 import { DEFAULT_ROTATION_PROFILE } from "@riic/arknights-domain/rotation-settings";
 import { MOTION_DURATION, MOTION_EASE_OUT } from "../motion";
 import { cn } from "../lib/utils";
-import type { UserProfile, RotationJson, BaseBlueprint } from "@riic/arknights-domain/types";
+import type { BoxProfile, ContractScheduleModel } from "@riic/contracts/solver-http";
+import type { BaseBlueprint } from "@riic/arknights-domain/types";
 
 function compactNumber(value: number, digits = 1): string {
   if (!Number.isFinite(value)) return "—";
@@ -22,13 +22,13 @@ function profileSeverityClass(severity: "ok" | "warn" | "critical") {
 
 export function PlanTelemetry({
   profile,
-  rotation,
+  schedule,
   layout,
   activeShift,
   planRevision,
 }: {
-  profile?: UserProfile;
-  rotation?: RotationJson;
+  profile?: BoxProfile;
+  schedule?: ContractScheduleModel;
   layout: BaseBlueprint;
   activeShift: number;
   planRevision?: string;
@@ -37,17 +37,15 @@ export function PlanTelemetry({
   const shouldReduceMotion = useReducedMotion();
   const locale = useLocale();
   const en = locale;
-  if (!profile && !rotation) return null;
+  if (!profile && !schedule) return null;
 
-  const active = rotation?.shifts?.[activeShift];
-  const isAutoRotation = rotation?.rotation_mode === "auto_rotation"
-    || rotation?.auto_rotation?.mode === "auto_rotation"
-    || rotation?.profile === "auto"
-    || profile?.rotation_profile === "auto";
+  const active = schedule?.shifts?.[activeShift];
+  const isAutoRotation = schedule?.rotation_mode === "auto_rotation"
+    || schedule?.profile_key === "auto";
   const rotationProfile = isAutoRotation
     ? "auto"
-    : (rotation?.profile ?? profile?.rotation_profile ?? DEFAULT_ROTATION_PROFILE);
-  const selectedRotationLabel = rotationText.text(en, rotationProfile);
+    : (schedule?.profile_key ?? profile?.rotation_profile ?? DEFAULT_ROTATION_PROFILE);
+  const selectedRotationLabel = rotationDisplayLabel(rotationProfile, en);
   const activeTeamSummary = shiftTeamSummary(active, rotationProfile, en);
   const summary = profile?.summary;
   const manufactureReady = summary ? manufacturePoolReady(summary) : undefined;
@@ -57,22 +55,22 @@ export function PlanTelemetry({
     {
       kind: "trade" as const,
       label: intl("components.24hTrading"),
-      value: rotation?.daily.trade ?? currentProfileRotation?.daily_trade_efficiency ?? currentProfileRotation?.daily_trade,
-      baseline: baselineProfileRotation?.daily_trade_efficiency ?? baselineProfileRotation?.daily_trade,
+      value: schedule?.daily.trade ?? currentProfileRotation?.daily_trade_efficiency,
+      baseline: baselineProfileRotation?.daily_trade_efficiency,
       suffix: "×",
     },
     {
       kind: "manu" as const,
       label: intl("components.24hManufacturing"),
-      value: rotation?.daily.manufacture ?? currentProfileRotation?.daily_manufacture_efficiency ?? currentProfileRotation?.daily_manu,
-      baseline: baselineProfileRotation?.daily_manufacture_efficiency ?? baselineProfileRotation?.daily_manu,
+      value: schedule?.daily.manufacture ?? currentProfileRotation?.daily_manufacture_efficiency,
+      baseline: baselineProfileRotation?.daily_manufacture_efficiency,
       suffix: "%",
     },
     {
       kind: "power" as const,
       label: intl("components.24hPower"),
-      value: rotation?.daily.power ?? currentProfileRotation?.daily_power_efficiency ?? currentProfileRotation?.daily_power,
-      baseline: baselineProfileRotation?.daily_power_efficiency ?? baselineProfileRotation?.daily_power,
+      value: schedule?.daily.power ?? currentProfileRotation?.daily_power_efficiency,
+      baseline: baselineProfileRotation?.daily_power_efficiency,
       suffix: "%",
     },
   ].filter((metric): metric is {
@@ -90,7 +88,7 @@ export function PlanTelemetry({
       aria-label={intl("components.efficiencyOverview")}
       data-plan-summary
       data-plan-revision={planRevision}
-      data-rotation-mode={isAutoRotation ? "auto_rotation" : (rotation?.rotation_mode ?? "fixed")}
+      data-rotation-mode={isAutoRotation ? "auto_rotation" : (schedule?.rotation_mode ?? "fixed")}
       initial={{
         opacity: 0,
         y: shouldReduceMotion ? 0 : 8,
@@ -117,7 +115,7 @@ export function PlanTelemetry({
             <span className="font-number">{layout.template}</span> · <span className="font-number">{layout.rooms.length}</span> {intl("components.facilities")}
           </span>
           <span className="mt-0.5 text-xs text-white/62">
-            {selectedRotationLabel} · <span className="font-number">{rotation?.shifts.length ?? 0}</span> {intl("components.shifts")}
+            {selectedRotationLabel} · <span className="font-number">{schedule?.shifts.length ?? 0}</span> {intl("components.shifts")}
           </span>
         </div>
         <div className="grid grid-cols-[repeat(auto-fit,minmax(112px,1fr))] divide-x divide-[#313131]/10 max-sm:divide-x-0 max-sm:grid-cols-2">
@@ -218,13 +216,13 @@ export function PlanTelemetry({
                       <div className="min-w-0">
                         <strong className="block truncate font-medium text-[#313131]">{domain.label}</strong>
                         {domain.current.operators.length ? <span className="block truncate text-xs text-[#313131]/52">{domain.current.operators.join(" / ")}</span> : null}
-                        {domain.current.mechanic_equivalent_efficiency !== undefined
-                          || domain.baseline.mechanic_equivalent_efficiency !== undefined ? (
+                        {domain.current.mechanic_equivalent_efficiency != null
+                          || domain.baseline.mechanic_equivalent_efficiency != null ? (
                             <span className="mt-0.5 block truncate text-[10px] tabular-nums text-[#313131]/48">
-                              {intl("components.mechanicEquivalentCurrent")} {domain.current.mechanic_equivalent_efficiency === undefined
+                              {intl("components.mechanicEquivalentCurrent")} {domain.current.mechanic_equivalent_efficiency == null
                                 ? "—"
                                 : compactNumber(domain.current.mechanic_equivalent_efficiency, 3)}
-                              {" · "}{intl("components.reference")} {domain.baseline.mechanic_equivalent_efficiency === undefined
+                              {" · "}{intl("components.reference")} {domain.baseline.mechanic_equivalent_efficiency == null
                                 ? "—"
                                 : compactNumber(domain.baseline.mechanic_equivalent_efficiency, 3)}
                             </span>

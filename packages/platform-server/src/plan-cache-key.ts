@@ -2,7 +2,8 @@ import { createHmac } from "node:crypto";
 
 import type { BaseBlueprint, OperBoxEntry } from "@riic/arknights-domain/types";
 
-export const PUBLIC_PLAN_PROJECTION_VERSION = "v2";
+export const PUBLIC_PLAN_PROJECTION_VERSION = "v3-shifts";
+export const HTTP_CONTRACT_NAMESPACE = "http-v1-shifts-v1";
 
 export type StablePlanCacheKeyInput = {
   layout: BaseBlueprint;
@@ -14,6 +15,7 @@ export type StablePlanCacheKeyInput = {
   supportCombinationsEnable?: boolean;
   dataFingerprint?: string | null;
   publicProjectionVersion?: string;
+  contractNamespace?: string;
   solverExecutableSha256: string;
   protocolVersion: number;
   planSchemaVersion: number;
@@ -40,6 +42,10 @@ export function stablePlanCacheHmac(key: Buffer, input: StablePlanCacheKeyInput)
       typeof input.publicProjectionVersion === "string" && input.publicProjectionVersion.trim().length > 0
         ? input.publicProjectionVersion.trim()
         : PUBLIC_PLAN_PROJECTION_VERSION,
+    contractNamespace:
+      typeof input.contractNamespace === "string" && input.contractNamespace.trim().length > 0
+        ? input.contractNamespace.trim()
+        : HTTP_CONTRACT_NAMESPACE,
   };
   return createHmac("sha256", key).update(canonical(normalized)).digest("hex");
 }

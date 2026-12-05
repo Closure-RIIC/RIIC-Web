@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
@@ -10,7 +10,7 @@ import { gunzipSync } from "node:zlib";
 import { archiveStream, prepareArchiveRoot } from "./archive-journals.mjs";
 
 test("journal archives retain original lines and previous segments without pruning",async()=>{
-  const directory=await mkdtemp(path.join(tmpdir(),"riic-journal-test-"));
+  const directory=await mkdtemp(path.join(await realpath(tmpdir()),"riic-journal-test-"));
   try {
     await prepareArchiveRoot(directory);
     const unit="arknights-infra.service";

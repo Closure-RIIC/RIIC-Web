@@ -12,14 +12,13 @@ import {
   describePlanArtifact,
   discardStagedPlanArtifact,
   enqueuePlanArtifactFinalization,
+  getHealth,
   getPlanCacheSolverIdentity,
   promoteStagedPlanArtifact,
   resumePendingPlanArtifactFinalizations,
   runPlan,
   savePlanFailureArtifact,
-  stopInfraServeClients,
   waitForPlanArtifactFinalizers,
-  warmPlanServeLane,
 } from "@riic/platform-server/infra";
 import {
   doesSolverMatchCacheLease,
@@ -400,9 +399,14 @@ export async function executePlanTask(
       id,
     );
     const sanitizeOutcome = dependencies.sanitizePublicPlanOutput;
-    const publicResult = (sanitizeOutcome
+    const publicResult = sanitizeOutcome
       ? sanitizeOutcome(rawPublicResult, { rotationKey: payload.rotation })
-      : null) ?? rawPublicResult;
+      : rawPublicResult;
+    if (!publicResult) {
+      throw new PublicApiError("AIC-PLAN-3004", {
+        cause: new Error("Solver output failed public whitelist sanitization."),
+      });
+    }
     const persistedResult = dependencies.normalizePersisted(publicResult, payload.rotation);
     const savedPlanContext = persistedResult && payload.operboxContentHmac && payload.operboxHmacKeyVersion
       ? dependencies.resolveCalculationContext(payload.calculationContext, persistedResult)
@@ -825,10 +829,10 @@ export async function runPlanWorker(options: RunPlanWorkerOptions = {}): Promise
 
   const workerId = createWorkerInstanceId();
   const startedAt = new Date();
-  await Promise.all(Array.from(
-    { length: PLAN_TASK_WORKER_CONCURRENCY },
-    (_, serveLane) => warmPlanServeLane(serveLane),
-  ));
+  const solverHealth = await getHealth();
+  if (!solverHealth.cliReady) {
+    throw new Error(`HTTP solver backend is not ready: ${solverHealth.solver?.error ?? "unknown reason"}`);
+  }
   const recovery = await recoverStaleRunningTasks(startedAt);
   await cleanupExpiredPlanTasks(startedAt);
   const dispatcherState: DispatcherState = { inFlight: 0, serviceTimeEwmaMs: null };
@@ -1019,7 +1023,6 @@ export async function runPlanWorker(options: RunPlanWorkerOptions = {}): Promise
   }
   if (!executionUpdatesDrained) console.warn("[plan-worker] timing updates exceeded the 30s shutdown budget");
   if (!artifactsDrained) console.warn("[plan-worker] artifact finalizers exceeded the 30s shutdown budget; pending envelopes will resume on startup");
-  stopInfraServeClients("计划任务 Worker 正在退出。");
   await getDatabasePool().end().catch(() => undefined);
   console.log("[plan-worker] stopped");
 }

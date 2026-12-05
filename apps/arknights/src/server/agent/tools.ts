@@ -34,7 +34,7 @@ export interface AgentToolContext {
   resources?: AgentResourcePolicy;
 }
 
-const ROTATION_PROFILES: RotationProfile[] = ["abc_12_6_6", "abc_12_12_12", "main_backup_12_12", "fiammetta_8_8_4_4", "abyssal_7_5_7_5"];
+const ROTATION_PROFILES: RotationProfile[] = ["single_24", "abc_12_6_6", "abc_12_12_12", "main_backup_12_12", "fiammetta_8_8_4_4", "abyssal_7_5_7_5"];
 const SOLVE_TIMEOUT_MS = 180_000;
 
 function logToolCall(userId: string, name: string, input: unknown, startedAt: number, failed: boolean) {
@@ -400,7 +400,7 @@ export function buildAgentTools(ctx: AgentToolContext) {
         layoutPreset: z.enum(["243", "153", "333", "252", "342"]).optional().describe("布局预设：贸易/制造/发电站数量。省略则自动推断（游戏内布局 → 最近排班 → 默认 243）"),
         boxSource: z.enum(["skland", "maa", "sample"]).optional().describe("干员数据来源：skland=用户森空岛同步，maa=最近上传的 MAA 文件，sample=243 全精二示例。省略则按森空岛 → MAA → 示例 Box 三级降级"),
         scene: z.enum(["balanced", "orundum", "money"]).optional().describe("场景默认配方：balanced=常规（沿用布局默认配方）、orundum=搓玉（仅 243/333/342 默认配齐碎片线+贸易线两条；153/252 无搓玉默认，沿用布局默认配方且不含碎片线）、money=纯产钱（全贸易站龙门商法+全制造站赤金）。用户提到搓玉/合成玉必选 orundum；提到纯产钱/产龙门币必选 money。省略为 balanced"),
-        rotation: z.enum(["abc_12_6_6", "abc_12_12_12", "main_backup_12_12"]).optional().describe(
+        rotation: z.enum(["single_24", "abc_12_6_6", "abc_12_12_12", "main_backup_12_12"]).optional().describe(
           "换班节奏：abc_12_12_12=一天两换（三班 12/12/12 小时，默认）、abc_12_6_6=一天三换（三班 12/6/6 小时）、main_backup_12_12=主备轮换（两班 12/12 小时）。省略为 abc_12_12_12"
         ),
         manufactureRecipes: z.array(z.enum(["gold", "battle_record", "originium"])).optional().describe(

@@ -98,8 +98,8 @@ export function SchedulePoster(props: Props) {
   const singles = visible.filter(room => ["power_plant", "office", "workshop"].includes(room.kind)).sort((a, b) => ["power_plant", "office", "workshop"].indexOf(a.kind) - ["power_plant", "office", "workshop"].indexOf(b.kind));
   const pairs = visible.filter(room => ["meeting_room", "training_room", "recycle"].includes(room.kind));
   const dorm = visible.find(room => room.kind === "dormitory");
-  const total = result?.rotation.daily.production;
-  const values = total ? dailyProductionValueBreakdown(total, result?.rotation.daily.drone_production) : null;
+  const total = result?.schedule.daily.production;
+  const values = total ? dailyProductionValueBreakdown(total, result?.schedule.daily.drone_production) : null;
   const hasOriginiumDrones = shifts.some(shift => {
     const base = doc.layout.rooms.find(room => room.id === shift.droneTargetRoomId);
     const product = base ? manualRoomForShift(base, shift.rooms[base.id]).product : undefined;
@@ -147,36 +147,34 @@ export function SchedulePoster(props: Props) {
           const members = assignment?.operators ?? [];
           const facilityAutofill = assignment?.autofill === true || Boolean(assignment?.autofillSlots?.length);
           const capacity = variant === "control" ? 5 : manualRoomCapacity(room);
-          const evaluation = result?.roomsByShift[index]?.find(item => item.roomId === room.id);
+          const evaluation = result?.schedule.shifts[index]?.rooms.find(item => item.room_id === room.id)?.efficiency;
           const skillEfficiency = evaluation
-            ? `${Math.round(evaluation.skillEfficiency * 1000) / 10}%`
+            ? `${Math.round(evaluation.skill_efficiency * 1000) / 10}%`
             : doc.efficiencyMode === "manual" && shift.rooms[room.id]?.manualSkillEfficiencyPct !== undefined
               ? `${shift.rooms[room.id]?.manualSkillEfficiencyPct}%`
               : rawText.text(rawLocale, "waiting");
-          const equivalentEfficiency = typeof evaluation?.tradeEquivalentEfficiency === "number"
-            ? `${Math.round(evaluation.tradeEquivalentEfficiency * 1000) / 10}%`
+          const equivalentEfficiency = typeof evaluation?.trade_equivalent_efficiency === "number"
+            ? `${Math.round(evaluation.trade_equivalent_efficiency * 1000) / 10}%`
             : rawText.text(rawLocale, "waiting");
-          const goldEquivalentEfficiency = typeof evaluation?.goldEquivalentEfficiency === "number"
-            ? `${Math.round(evaluation.goldEquivalentEfficiency * 1000) / 10}%`
+          const goldEquivalentEfficiency = typeof evaluation?.gold_equivalent_efficiency === "number"
+            ? `${Math.round(evaluation.gold_equivalent_efficiency * 1000) / 10}%`
             : rawText.text(rawLocale, "waiting");
           const hasOrderMultiplierShift = room.kind === "trade_post" && Boolean(evaluation)
-            && Number.isFinite(evaluation!.orderMultiplier) && Math.abs(evaluation!.orderMultiplier - 1) >= EFFICIENCY_EPSILON;
-          const showTradeEquivalent = hasOrderMultiplierShift && Number.isFinite(evaluation!.tradeEquivalentEfficiency);
+            && Number.isFinite(evaluation!.order_multiplier) && Math.abs(evaluation!.order_multiplier - 1) >= EFFICIENCY_EPSILON;
+          const showTradeEquivalent = hasOrderMultiplierShift && typeof evaluation!.trade_equivalent_efficiency === "number" && Number.isFinite(evaluation!.trade_equivalent_efficiency);
           const showGoldEquivalent = room.kind === "trade_post" && Boolean(evaluation)
-            && Number.isFinite(evaluation!.goldEquivalentEfficiency) && evaluation!.goldEquivalentEfficiency >= EFFICIENCY_EPSILON;
+            && Number.isFinite(evaluation!.gold_equivalent_efficiency) && evaluation!.gold_equivalent_efficiency >= EFFICIENCY_EPSILON;
           const hasEquivalent = showTradeEquivalent || showGoldEquivalent;
-          const isSpecialTrade = Boolean(evaluation?.specialTradeAnchor) || hasOrderMultiplierShift || showGoldEquivalent;
+          const isSpecialTrade = hasOrderMultiplierShift || showGoldEquivalent;
           const efficiencyDetail = evaluation
             ? [
-                evaluation.specialTradeAnchor
-                  ? rawText.text(rawLocale, "specialOrder", { label: evaluation.specialTradeAnchor.label, special: detailNumber(evaluation.specialTradeAnchor.tradeUnitOutputPerDay), regular: detailNumber(evaluation.specialTradeAnchor.regularTradeOutputPerDay), multiplier: evaluation.orderMultiplier, daily: detailNumber(evaluation.specialTradeAnchor.tradeUnitOutputPerDay), goldNote: evaluation.specialTradeAnchor.goldUnitOutputPerDay > 0 ? rawText.text(rawLocale, "goldAnchor", { daily: detailNumber(evaluation.specialTradeAnchor.goldUnitOutputPerDay) }) : "" })
-                  : isSpecialTrade
-                    ? rawText.text(rawLocale, "specialOrders")
-                    : rawText.text(rawLocale, "regularOrders"),
-                rawText.text(rawLocale, "totalEfficiency", { base: Math.round(evaluation.baseEfficiency * 1000) / 10, skill: Math.round(evaluation.skillEfficiency * 1000) / 10, global: Math.round(evaluation.globalEfficiency * 1000) / 10, total: Math.round(evaluation.totalEfficiency * 1000) / 10 }),
-                rawText.text(rawLocale, "finalEfficiency", { multiplier: evaluation.orderMultiplier, final: Math.round(evaluation.finalEfficiency * 1000) / 10 }),
-                ...(showTradeEquivalent ? [rawText.text(rawLocale, "tradeEquivalent", { value: Math.round((evaluation.tradeEquivalentEfficiency ?? 0) * 1000) / 10 })] : []),
-                ...(showGoldEquivalent ? [rawText.text(rawLocale, "goldEquivalent", { efficiency: Math.round(evaluation.goldEquivalentEfficiency * 1000) / 10, daily: number(evaluation.goldEquivalentEfficiency * 10_000) })] : []),
+                isSpecialTrade
+                  ? rawText.text(rawLocale, "specialOrders")
+                  : rawText.text(rawLocale, "regularOrders"),
+                rawText.text(rawLocale, "totalEfficiency", { base: Math.round(evaluation.base_efficiency * 1000) / 10, skill: Math.round(evaluation.skill_efficiency * 1000) / 10, global: Math.round(evaluation.global_efficiency * 1000) / 10, total: Math.round(evaluation.total_efficiency * 1000) / 10 }),
+                rawText.text(rawLocale, "finalEfficiency", { multiplier: evaluation.order_multiplier, final: Math.round(evaluation.final_efficiency * 1000) / 10 }),
+                ...(showTradeEquivalent ? [rawText.text(rawLocale, "tradeEquivalent", { value: Math.round((evaluation.trade_equivalent_efficiency ?? 0) * 1000) / 10 })] : []),
+                ...(showGoldEquivalent ? [rawText.text(rawLocale, "goldEquivalent", { efficiency: Math.round(evaluation.gold_equivalent_efficiency * 1000) / 10, daily: number(evaluation.gold_equivalent_efficiency * 10_000) })] : []),
               ].join("；")
             : rawText.text(rawLocale, "explainEfficiency");
           const timing = timingFor(index);

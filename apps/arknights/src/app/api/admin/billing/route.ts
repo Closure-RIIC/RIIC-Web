@@ -11,7 +11,7 @@ async function handle(request: Request) {
     const section = params.get("section") ?? "summary";
     let data: unknown;
     if (request.method === "GET") {
-      if (section === "summary") { const { from, to } = billingRange(params); data = await billingOverview(from, to); }
+      if (section === "summary") { const { from, to, hasExplicitTo } = billingRange(params); data = await billingOverview(from, hasExplicitTo === false ? undefined : to); }
       else if (section === "policies") data = await getAgentPolicies();
       else if (section === "referral") data = await getReferralCampaign();
       else if (section === "run") data = await billingRunDetail((params.get("id") ?? "").slice(0, 128));

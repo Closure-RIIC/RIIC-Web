@@ -1,5 +1,5 @@
 "use client";
-import { localize as rotationText } from "@riic/arknights-domain/i18n/helpers/RotationLabels";
+import { rotationDisplayLabel } from "@/rotation-presentation";
 
 import { useTranslations, useLocale } from "use-intl";
 
@@ -98,11 +98,11 @@ export function RotationSettings({
   const [draftHours, setDraftHours] = useState<Record<number, string>>({});
   const [draftAutoHours, setDraftAutoHours] = useState<Record<number, string>>({});
   const customLabel = intl("components_RotationSettings.custom");
-  const autoLabel = `${rotationText.text(en, AUTO_OPTION)} · ${DEFAULT_AUTO_SHIFT_HOURS.join("/")}`;
+  const autoLabel = `${rotationDisplayLabel(AUTO_OPTION, en)} · ${DEFAULT_AUTO_SHIFT_HOURS.join("/")}`;
   const rotationComboboxOptions = [
     ...ROTATION_OPTIONS.map((option) => ({
       value: option.profile as string,
-      label: `${rotationText.text(en, option.profile)} · ${option.durations.join("/")}`,
+      label: rotationDisplayLabel(option.profile, en),
     })),
     { value: AUTO_OPTION, label: autoLabel },
     ...(allowCustom ? [{ value: CUSTOM_OPTION, label: customLabel }] : []),

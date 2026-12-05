@@ -594,6 +594,39 @@ export function assertFiammettaEnableCompatible(fiammettaEnable: boolean, rotati
   }
 }
 
+export function assertNoLegacyProtocolFields(
+  body: unknown,
+  extraForbiddenFields: readonly string[] = [],
+): void {
+  if (!body || typeof body !== "object" || Array.isArray(body)) return;
+  const record = body as Record<string, unknown>;
+  const forbidden = ["method", "schema_version", "maa_import", ...extraForbiddenFields];
+  for (const field of forbidden) {
+    if (Object.prototype.hasOwnProperty.call(record, field) && record[field] !== undefined) {
+      throw new PublicApiError("AIC-REQ-1001", {
+        fieldErrors: [{
+          path: field,
+          code: "retired_protocol_field",
+          message: `已退役旧版协议字段 ${field}，请升级至新版契约。`,
+        }],
+      });
+    }
+  }
+  if (
+    Object.prototype.hasOwnProperty.call(record, "contract_version")
+    && record.contract_version !== undefined
+    && record.contract_version !== 2
+  ) {
+    throw new PublicApiError("AIC-REQ-1001", {
+      fieldErrors: [{
+        path: "contract_version",
+        code: "unsupported_contract_version",
+        message: "contract_version 必须为 2。",
+      }],
+    });
+  }
+}
+
 export function __resetRequestGuardsForTests(): void {
   guardState.rates.clear();
   guardState.planAccounts.clear();

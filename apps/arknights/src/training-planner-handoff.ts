@@ -1,10 +1,11 @@
+import type { KnowledgeTarget } from "@riic/contracts/solver-http";
 import { manualLevelFor, maxEliteForRarity } from "@riic/arknights-domain/manual-operbox";
 import type { TrainingPlannerHandoff } from "./training-planner-store.ts";
 import type { TrainingAdviceTarget } from "@riic/arknights-domain/types";
 
 export function trainingPlannerTargetFromAdvice(
   operator: { id: string; rarity: number } | undefined,
-  target: TrainingAdviceTarget,
+  target: KnowledgeTarget | TrainingAdviceTarget,
 ): TrainingPlannerHandoff[number] | null {
   if (!operator || target.kind !== "explicit" || !Number.isInteger(target.elite)) return null;
   const elite = target.elite!;

@@ -20,9 +20,9 @@ import { Combobox, ComboboxContent, ComboboxInput, ComboboxItem, ComboboxList } 
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogBody } from "@/components/ui/dialog";
 import { ChartContainer, ChartLegend, ChartLegendContent, ChartTooltip, ChartTooltipContent } from "@/components/ui/chart";
 import { Skeleton } from "@/components/ui/skeleton";
-import { manualScheduleToMaa, type ManualScheduleDraft } from "@/manual-schedule";
+import { buildManualEditorRows, type ManualScheduleDraft } from "@/manual-schedule";
 import { DEFAULT_MANUAL_SHIFT_START_TIME } from "@/manual-schedule-config";
-import { planToRows, type RoomRow } from "@/schedule";
+import type { RoomRow } from "@/schedule";
 import { addOperatorPresentations } from "@/schedule-presentation";
 import { localizedBuildingSkill, localizedOperatorName, localizedRoomTitle } from "@/i18n/game-data";
 import { useGameCatalog } from "@/i18n/game-data-client";
@@ -251,6 +251,7 @@ export default function MoodSimulationPanel({
   isOffline,
   persistSettings = true,
   simulateRunner,
+  onCyclesChange,
 }: {
   layout: BaseBlueprint; operbox: OperBoxEntry[]; draft: ManualScheduleDraft; fiammettaEnabled: boolean;
   onFiammettaEnabledChange: (enabled: boolean) => void;
@@ -267,6 +268,7 @@ export default function MoodSimulationPanel({
   isOffline?: boolean;
   persistSettings?: boolean;
   simulateRunner?: (payload: MoodSimulateRequest, options?: { signal?: AbortSignal }) => Promise<MoodSimulateResponse>;
+  onCyclesChange?: (cycles: number) => void;
 }) {
   const rawLocale = useRawLocale();
   const t=useTranslations("MoodSimulation"),locale=useLocale(),gameCatalog=useGameCatalog();
@@ -318,6 +320,10 @@ export default function MoodSimulationPanel({
     if (!ready || !persistSettings) return;
     try {localStorage.setItem(MOOD_STORAGE_KEY,JSON.stringify({signature,settings}));} catch {setStorageWarning(true);}
   },[persistSettings,ready,signature,settings]);
+  useEffect(() => {
+    if (!ready) return;
+    onCyclesChange?.(settings.cycles);
+  },[onCyclesChange,ready,settings.cycles]);
   const input=useMemo<MoodSimulationInput>(() => ({layout,operbox,draft,settings,fiammettaEnabled}),[layout,operbox,draft,settings,fiammettaEnabled]);
   const fallbackTotal=useMemo(() => draft.shifts.reduce((sum,shift) => sum + shift.durationHours, 0) * settings.cycles,[draft.shifts,settings.cycles]);
   // The active editor tab and display start clock must not trigger a new calculation.
@@ -379,7 +385,6 @@ export default function MoodSimulationPanel({
   // shifts is then a map lookup instead of rebuilding MAA rows during playback.
   const rowsBySegment=useMemo(() => {
     const map=new Map<number,RoomRow[]>(), cache=new Map<string,RoomRow[]>(), rowCache=new Map<string,RoomRow>();
-    const training=layout.rooms.find(r => r.kind==="training_room");
     for (const item of result?.segments ?? []) {
       const key=JSON.stringify(item.rooms);
       const cached=cache.get(key);
@@ -387,9 +392,7 @@ export default function MoodSimulationPanel({
       const s=draft.shifts[item.shift];
       if (!s) {map.set(item.start,[]);continue;}
       const snapshot={...draft,shifts:[{...s,rooms:Object.fromEntries(Object.entries(item.rooms).map(([id,operators]) => [id,{operators,autofill:false}]))}]};
-      const maa=manualScheduleToMaa(snapshot,layout,false);
-      const occupants=training ? item.rooms[training.id] ?? [] : [];
-      const built=addOperatorPresentations(planToRows(maa.plans[0],undefined,layout,training ? {trainee:occupants[0] ?? null,trainer:occupants[1] ?? null}:undefined));
+      const built=addOperatorPresentations(buildManualEditorRows({layout,draft:snapshot,activeShift:0}));
       const reused=built.map(row => {
         const rowKey=JSON.stringify(row), existing=rowCache.get(rowKey);
         if (existing) return existing;

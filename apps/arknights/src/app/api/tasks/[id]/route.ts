@@ -58,9 +58,17 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
       }, requestId);
     }
     if (task.status === "done") {
+      if (task.resultStatus === "legacy_recalculation_required") {
+        return successResponse({
+          taskId,
+          status: "done",
+          result: null,
+          resultStatus: "legacy_recalculation_required" as const,
+        }, requestId);
+      }
       const publicResult = task.result ? sanitizePublicPlanOutput(task.result) : null;
       if (!publicResult) throw new PublicApiError("AIC-SYS-5000");
-      return successResponse({ taskId, status: "done", result: publicResult }, requestId);
+      return successResponse({ taskId, status: "done", result: publicResult, resultStatus: "ready" as const }, requestId);
     }
     return successResponse({
       taskId,

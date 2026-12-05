@@ -648,16 +648,29 @@ function validSampleHttpResponse() {
   const shifts = [24, 24].map((duration, index) => ({
     index,
     duration_hours: duration,
-    rooms: {},
-    scores: { trade: 1, manufacture: 2, power: 1, room_lines: [] },
+    efficiencies: {
+      manufacture_efficiency: 2,
+      power_efficiency: 1,
+      trade_efficiency: 1,
+      weighted_manufacture: 2,
+      weighted_power: 1,
+      weighted_trade: 1,
+    },
+    events: {},
+    warnings: [],
+    rooms: [
+      {
+        room_id: "control",
+        facility: "control_center",
+        level: 5,
+        slots: [{ operator: "阿米娅" }],
+      },
+    ],
   }));
   return {
-    schema_version: 7,
-    rotation_mode: "timed",
-    daily_is_estimate: false,
-    maa_execution_complete: true,
+    contract_version: 2,
     profile: {
-      schema_version: 4,
+      schema_version: 5,
       rotation_profile: "main_backup_24_24",
       layout_label: "243",
       operbox_label: "sample",
@@ -670,26 +683,33 @@ function validSampleHttpResponse() {
       flags: [],
       narration_hints: [],
     },
-    maa: {
-      title: "sample",
-      description: "desc",
-      planTimes: 2,
-      plans: shifts.map((shift, index) => ({
-        name: `shift-${index + 1}`,
-        period: [["00:00", "23:59"]],
-        rooms: { control: [{ operators: ["阿米娅"] }] },
-        duration_hours: shift.duration_hours,
-      })),
-    },
-    rotation: {
-      profile: "main_backup_24_24",
+    schedule: {
+      profile_key: "main_backup_24_24",
       rotation_mode: "timed",
-      auto_rotation: null,
+      execution_complete: true,
       daily_is_estimate: false,
-      maa_execution_complete: true,
+      daily: {
+        trade: 2,
+        manufacture: 4,
+        power: 2,
+        production: { lmd: 0, pure_gold: 0, battle_records: 0, originium_shards: 0, orundum: 0 },
+      },
+      drone_accounting: {
+        per_shift: [],
+        total_battle_records_per_day: 0,
+        total_lmd_per_day: 0,
+        total_pure_gold_per_day: 0,
+      },
       warnings: [],
       shifts,
-      daily: { trade: 2, manufacture: 4, power: 2 },
+    },
+    training_advice: {
+      schema_version: 2,
+      context: {},
+      newbie_section_status: "complete",
+      incomplete_newbie: [],
+      combinations: [],
+      recommendations: [],
     },
   };
 }
@@ -757,14 +777,17 @@ test("POST /api/plan permits anonymous trusted samples on synchronous bounded pa
   const server = createServer(async (req, res) => {
     const url = req.url ?? "/";
     if (req.method === "GET" && url === "/healthz") {
-      return sendContractJson(res, 200, { ok: true, data_fingerprint: "fp-contract", solver_executable_sha256: "f".repeat(64) });
+      return sendContractJson(res, 200, { ok: true, http_api_version: "v1", data_fingerprint: "fp-contract", solver_executable_sha256: "f".repeat(64) });
     }
     if (req.method === "GET" && url === "/v1/capabilities") {
       return sendContractJson(res, 200, {
-        protocol_version: 1,
+        http_api_version: "v1",
+        contract_version: 2,
+        schedule_model: "isomorphic_shifts_v1",
         solver_executable_sha256: "f".repeat(64),
         data_fingerprint: "fp-contract",
-        supported_plan_schema_versions: [1, 2, 3, 4, 5, 6, 7],
+        features: ["solve"],
+        lanes: { fast: { busy: 0, total: 1 }, slow: { busy: 0, total: 1 } },
       });
     }
     if (req.method === "POST" && url === "/v1/solve") {
@@ -893,8 +916,8 @@ test("worker finalization passes saved-plan bindings and cache ownership atomica
     keyHmac: "c".repeat(64),
     leaseOwner: "lease-contract",
     expectedSolver: {
-      protocolVersion: 1,
-      planSchemaVersion: 7,
+      protocolVersion: 2,
+      planSchemaVersion: 100,
       solverExecutableSha256: "f".repeat(64),
       dataFingerprint: "fp-contract",
     },
@@ -939,8 +962,8 @@ test("worker finalization passes saved-plan bindings and cache ownership atomica
 
   const makeDeps = () => ({
     getCacheSolverIdentity: async () => ({
-      protocol_version: 1,
-      plan_schema_version: 7,
+      protocol_version: 2,
+      plan_schema_version: 100,
       solver_executable_sha256: "f".repeat(64),
       data_fingerprint: "fp-contract",
       observed_at: "2026-12-03T00:00:00.000Z",
@@ -967,8 +990,8 @@ test("worker finalization passes saved-plan bindings and cache ownership atomica
         durationMs: 12,
         solverDurationMs: 10,
         solver: {
-          protocol_version: 1,
-          plan_schema_version: 7,
+          protocol_version: 2,
+          plan_schema_version: 100,
           solver_executable_sha256: "f".repeat(64),
           data_fingerprint: "fp-contract",
           observed_at: "2026-12-03T00:00:00.000Z",

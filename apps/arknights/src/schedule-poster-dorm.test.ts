@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import type { BaseBlueprint } from "@riic/arknights-domain/types";
-import { createManualScheduleDraft, manualScheduleToMaa } from "./manual-schedule.ts";
+import { buildScheduleExportShiftsInput, createManualScheduleDraft } from "./manual-schedule.ts";
 import { applyScheduleText, scheduleDraftToText } from "./schedule-poster-text.ts";
 import {
   assignPosterDormOperator,
@@ -68,10 +68,11 @@ test("standard 4-dorm vertical read/write compacts empty beds and round-trips th
     const actualBeds = Array.from({ length: 5 }, (_, slot) => roundTrip.draft.shifts[0]!.rooms[roomId]?.operators[slot] ?? null);
     assert.deepEqual(actualBeds, expectedBeds, `${roomId} mismatch after text round-trip`);
   }
-  const exportedMaa = manualScheduleToMaa(roundTrip.draft, layout252, false);
-  assert.equal(exportedMaa.plans[0]!.rooms.dormitory?.length, 4);
+  const exportShifts = buildScheduleExportShiftsInput(roundTrip.draft, layout252);
+  const dormRooms = (exportShifts[0]!.rooms ?? []).filter((room) => room.facility === "dormitory");
+  assert.equal(dormRooms.length, 4);
   assert.deepEqual(
-    exportedMaa.plans[0]!.rooms.dormitory?.map(room => room.operators),
+    dormRooms.map((room) => (room.slots ?? []).filter((slot) => slot.operator).map((slot) => slot.operator)),
     [[names[0], names[4]], [names[1], names[5]], [names[2]], [names[3]]],
   );
 
@@ -120,50 +121,43 @@ test("editing poster cards with >6 dorm occupants preserves occupants #7+ and do
   assert.doesNotThrow(() => readPosterFile(JSON.stringify(posterDataOnly(createPosterDocument(layout252, cleared.draft)))));
 });
 
-test("editing or clearing non-full dorms preserves autofill: false, unrelated autofillSlots, and maaSource", () => {
+test("editing or clearing non-full dorms preserves autofill: false, unrelated autofillSlots, and import metadata", () => {
   const draft = createManualScheduleDraft([12, 12]);
-  const dorm1MaaSource = {
-    primary: ["森蚺", null, null, null, null],
-    operators: ["森蚺"],
-    candidates: ["香草"],
-    skip: false,
-  };
-  const dorm2MaaSource = {
-    primary: ["塑心", "爱丽丝", null, null, null],
-    operators: ["塑心", "爱丽丝"],
-    useGroups: true,
-  };
   draft.shifts[0]!.rooms.dorm_1 = {
     operators: ["森蚺", null, null, null, null],
     autofill: false,
-    maaSource: dorm1MaaSource,
+    candidates: ["香草"],
+    skip: false,
   };
   draft.shifts[0]!.rooms.dorm_2 = {
     operators: ["塑心", "爱丽丝", null, null, null],
     autofill: true,
     autofillSlots: [2, 3, 4],
-    maaSource: dorm2MaaSource,
+    useGroups: true,
+    maaGroupName: "宿舍组",
   };
   draft.shifts[0]!.rooms.dorm_3 = {
     operators: [null, null, null, null, null],
     autofill: false,
   };
 
-  // Clear card 0 (dorm_1[0]): dorm_1 keeps autofill: false and maaSource; dorm_2 & dorm_3 stay untouched.
+  // Clear card 0 (dorm_1[0]): dorm_1 keeps autofill: false and metadata; dorm_2 & dorm_3 stay untouched.
   const clearedDorm1 = assignPosterDormOperator({ layout: layout252, draft, shiftIndex: 0, posterSlot: 0, operator: null });
   assert.equal(clearedDorm1.conflict, null);
   assert.equal(clearedDorm1.draft.shifts[0]!.rooms.dorm_1?.autofill, false);
-  assert.deepEqual(clearedDorm1.draft.shifts[0]!.rooms.dorm_1?.maaSource, dorm1MaaSource);
+  assert.deepEqual(clearedDorm1.draft.shifts[0]!.rooms.dorm_1?.candidates, ["香草"]);
+  assert.equal(clearedDorm1.draft.shifts[0]!.rooms.dorm_1?.skip, false);
   assert.equal(clearedDorm1.draft.shifts[0]!.rooms.dorm_1?.autofillSlots, undefined);
   assert.deepEqual(clearedDorm1.draft.shifts[0]!.rooms.dorm_2, draft.shifts[0]!.rooms.dorm_2);
   assert.deepEqual(clearedDorm1.draft.shifts[0]!.rooms.dorm_3, draft.shifts[0]!.rooms.dorm_3);
 
-  // Clear card 0 of clearedDorm1 (which is now dorm_2[0]: 塑心): dorm_2 keeps autofill: true, autofillSlots [2,3,4], maaSource.
+  // Clear card 0 of clearedDorm1 (which is now dorm_2[0]: 塑心): dorm_2 keeps autofill: true, autofillSlots [2,3,4], group metadata.
   const clearedDorm2 = assignPosterDormOperator({ layout: layout252, draft: clearedDorm1.draft, shiftIndex: 0, posterSlot: 0, operator: null });
   assert.equal(clearedDorm2.conflict, null);
   assert.equal(clearedDorm2.draft.shifts[0]!.rooms.dorm_2?.autofill, true);
   assert.deepEqual(clearedDorm2.draft.shifts[0]!.rooms.dorm_2?.autofillSlots, [2, 3, 4]);
-  assert.deepEqual(clearedDorm2.draft.shifts[0]!.rooms.dorm_2?.maaSource, dorm2MaaSource);
+  assert.equal(clearedDorm2.draft.shifts[0]!.rooms.dorm_2?.useGroups, true);
+  assert.equal(clearedDorm2.draft.shifts[0]!.rooms.dorm_2?.maaGroupName, "宿舍组");
   assert.deepEqual(clearedDorm2.draft.shifts[0]!.rooms.dorm_2?.operators, [null, "爱丽丝", null, null, null]);
 
   // Assign card 3 (empty dorm_3[0]) preserves dorm_3.autofill === false.

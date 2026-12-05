@@ -23,11 +23,16 @@ import type {
   SklandInventoryData,
 } from "@riic/arknights-domain/types";
 import type { RotationTiming } from "@riic/arknights-domain/types";
-import type {
-  ManualEvaluateRequest,
-  ManualEvaluateResponse,
-  MoodSimulateRequest,
-  MoodSimulateResponse,
+import {
+  SOLVER_HTTP_CONTRACT_VERSION,
+  type ManualEvaluateRequest,
+  type ManualEvaluateResponse,
+  type MoodSimulateRequest,
+  type MoodSimulateResponse,
+  type ScheduleExportRequest,
+  type ScheduleExportResponse,
+  type ScheduleImportRequest,
+  type ScheduleImportResponse,
 } from "@riic/contracts/solver-http";
 import type { SklandPolicyConsentRequest } from "@riic/platform/legal-policy";
 import type { GameReportRecord, GameReportSource } from "@riic/arknights-domain/game-report";
@@ -407,4 +412,34 @@ export function updateAccountSavedPlan(id: string, pinned: boolean): Promise<Sav
 
 export function deleteAccountSavedPlan(id: string): Promise<{ deleted: true }> {
   return requestData(`/api/account/saved-plans/${encodeURIComponent(id)}`, { method: "DELETE" });
+}
+
+export function importSchedule(
+  payload: Omit<ScheduleImportRequest, "contract_version"> & { contract_version?: number },
+  signal?: AbortSignal,
+): Promise<ScheduleImportResponse> {
+  return requestData("/api/schedule/import", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      ...payload,
+      contract_version: payload.contract_version ?? SOLVER_HTTP_CONTRACT_VERSION,
+    }),
+    signal,
+  });
+}
+
+export function exportSchedule(
+  payload: Omit<ScheduleExportRequest, "contract_version"> & { contract_version?: number },
+  signal?: AbortSignal,
+): Promise<ScheduleExportResponse> {
+  return requestData("/api/schedule/export", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      ...payload,
+      contract_version: payload.contract_version ?? SOLVER_HTTP_CONTRACT_VERSION,
+    }),
+    signal,
+  });
 }

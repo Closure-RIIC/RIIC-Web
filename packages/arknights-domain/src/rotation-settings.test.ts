@@ -29,18 +29,21 @@ registerMessages("zh-CN", {
   rotation_settings: JSON.parse(readFileSync(path.join(domainRoot, "messages/zh-CN/rotation_settings.json"), "utf8")),
 });
 
-test("exposes the selectable rotation profiles accepted by plan.compute v7", () => {
+test("exposes the selectable rotation profiles accepted by solver http contract", () => {
   assert.deepEqual(ROTATION_OPTIONS.map(({ profile }) => profile), [
     "abc_12_6_6",
     "main_backup_12_12",
     "abc_12_12_12",
     "main_backup_24_24",
+    "single_24",
     "fiammetta_8_8_4_4",
     "abyssal_7_5_7_5",
   ]);
   assert.equal(isRotationProfile("abc_12_6_6"), true);
   assert.equal(isRotationProfile("abc_12_12_12"), true);
   assert.equal(isRotationProfile("main_backup_24_24"), true);
+  assert.equal(isRotationProfile("single_24"), true);
+  assert.equal(isRotationProfile("generic_single"), true);
   assert.equal(isRotationProfile("auto"), true);
   // 四班专用 profile 仍在选择器里，且旧会话可继续读取。
   assert.equal(isRotationProfile("fiammetta_8_8_4_4"), true);
@@ -93,12 +96,20 @@ test("separates readable output-only generic profiles from submittable solver in
   assert.equal(decodeRotationKey("generic_main_backup"), "generic_main_backup");
   assert.equal(decodeRotationKey("generic_abc"), "generic_abc");
 
+  assert.equal(isSubmittableRotationProfile("generic_single"), false);
   assert.equal(isSubmittableRotationProfile("generic_main_backup"), false);
   assert.equal(isSubmittableRotationProfile("generic_abc"), false);
+  assert.equal(isRotationTiming("generic_single"), false);
   assert.equal(isRotationTiming("generic_main_backup"), false);
   assert.equal(isRotationTiming("generic_abc"), false);
+  assert.equal(decodeSubmittableRotationKey("generic_single"), null);
   assert.equal(decodeSubmittableRotationKey("generic_main_backup"), null);
   assert.equal(decodeSubmittableRotationKey("generic_abc"), null);
+
+  assert.equal(isRotationTiming("single_24"), true);
+  assert.equal(isRotationTiming({ topology: "single", shift_hours: [24] }), true);
+  assert.equal(isSubmittableRotationTiming({ topology: "single", shift_hours: [24] }), true);
+  assert.deepEqual(decodeSubmittableRotationKey("custom_single_24"), { topology: "single", shift_hours: [24] });
 
   assert.equal(isRotationTiming("main_backup_24_24"), true);
   assert.equal(isRotationTiming("auto"), true);

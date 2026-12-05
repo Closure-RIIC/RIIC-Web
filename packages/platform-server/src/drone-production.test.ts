@@ -1,46 +1,98 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import type { ContractRoomEfficiencyDetail, ContractScheduleModel, ContractScheduleShift } from "@riic/contracts/solver-http";
 import {
-  applyDroneAllocationsToMaa,
+  applyDroneAllocationsToSchedule,
   chooseDroneAllocations,
+  droneProductionForSchedule,
   droneProductionForShift,
   droneTradeOutputForEfficiency,
   droneTradeOutputForShift,
-  equivalentGoldForRotation,
+  equivalentGoldForSchedule,
   powerEfficiencyForShift,
+  powerStationsFromScheduleShift,
 } from "./drone-production.ts";
 
-test("automatic allocation selects the highest-value trade room", () => {
+function makeEfficiency(overrides: Partial<ContractRoomEfficiencyDetail> = {}): ContractRoomEfficiencyDetail {
+  return {
+    base_efficiency: 1,
+    final_efficiency: 1,
+    global_efficiency: 0,
+    gold_equivalent_efficiency: 0,
+    order_multiplier: 1,
+    skill_efficiency: 0,
+    total_efficiency: 1,
+    ...overrides,
+  };
+}
+
+function makeShift(index: number, durationHours: number, rooms: ContractScheduleShift["rooms"]): ContractScheduleShift {
+  return {
+    index,
+    duration_hours: durationHours,
+    efficiencies: {
+      manufacture_efficiency: 0,
+      power_efficiency: 0,
+      trade_efficiency: 0,
+      weighted_manufacture: 0,
+      weighted_power: 0,
+      weighted_trade: 0,
+    },
+    events: {},
+    warnings: [],
+    rooms,
+  };
+}
+
+function makeSchedule(shifts: ContractScheduleShift[], lmd = 0, pureGold = 0, equivalentGold = 0): ContractScheduleModel {
+  return {
+    profile_key: "abc_12_6_6",
+    rotation_mode: "timed",
+    execution_complete: true,
+    daily_is_estimate: false,
+    daily: {
+      trade: 0,
+      manufacture: 0,
+      power: 0,
+      production: {
+        lmd,
+        pure_gold: pureGold,
+        battle_records: 0,
+        originium_shards: 0,
+        orundum: 0,
+        equivalent_gold: equivalentGold,
+      },
+    },
+    drone_accounting: {
+      per_shift: [],
+      total_battle_records_per_day: 0,
+      total_lmd_per_day: 0,
+      total_pure_gold_per_day: 0,
+    },
+    warnings: [],
+    shifts,
+  };
+}
+
+test("automatic allocation selects the highest-value trade room from schedule.shifts", () => {
   const layout = {
-    template: "153", drone_cap: 0, scenario: {}, rooms: [
+    template: "153",
+    drone_cap: 0,
+    scenario: {},
+    rooms: [
       { id: "trade_1", kind: "trade_post" as const, level: 3, product: { trade: { order: "gold" as const } } },
       { id: "trade_2", kind: "trade_post" as const, level: 1, product: { trade: { order: "gold" as const } } },
       { id: "power_1", kind: "power_plant" as const, level: 3 },
     ],
   };
-  const plan = { name: "A", rooms: {
-    trading: [
-      { product: "LMD", operators: ["但书", "龙舌兰"] },
-      { product: "LMD", operators: ["但书"] },
-    ],
-    power: [{ operators: ["雷蛇"] }],
-  } };
-  // 求解器会为每座贸易站输出房间行：倍率来自实际命中的特殊机制。
-  // 3 级「但书+龙舌兰」单位产出 14771.57，1 级「但书」单位产出 20000，后者更高。
-  const shift = {
-    index: 0, duration_hours: 12, active_teams: [], resting_team: "", weighted_trade: 0, weighted_manu: 0, weighted_power: 0,
-    scores: {
-      trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0,
-      room_lines: [
-        { room_id: "power_1", equivalent_efficiency: 0.2 },
-        { room_id: "trade_1", total_efficiency: 1.4, order_multiplier: 1.439 },
-        { room_id: "trade_2", total_efficiency: 1.1, order_multiplier: 1.9484 },
-      ],
-    },
-  };
-  const [allocation] = chooseDroneAllocations({ layout, plans: [plan], shifts: [shift], dailyProduction: { lmd: 0, pure_gold: 0 } });
-  assert.equal(allocation.target.roomId, "trade_2");
+  const shift = makeShift(0, 12, [
+    { room_id: "power_1", facility: "power_plant", level: 3, slots: [{ operator: "雷蛇" }], efficiency: makeEfficiency({ total_efficiency: 0.2, final_efficiency: 0.2 }) },
+    { room_id: "trade_1", facility: "trade_post", level: 3, slots: [{ operator: "但书" }, { operator: "龙舌兰" }], efficiency: makeEfficiency({ total_efficiency: 1.4, order_multiplier: 1.439 }) },
+    { room_id: "trade_2", facility: "trade_post", level: 1, slots: [{ operator: "但书" }], efficiency: makeEfficiency({ total_efficiency: 1.1, order_multiplier: 1.9484 }) },
+  ]);
+  const [allocation] = chooseDroneAllocations({ layout, schedule: makeSchedule([shift]) });
+  assert.equal(allocation?.target.roomId, "trade_2");
 });
 
 test("power efficiency includes one shared base, working-operator bonuses, and station efficiency", () => {
@@ -67,27 +119,13 @@ test("twelve hours at 1.735 efficiency produces 208.2 drones and 0.43375 equival
 });
 
 test("equivalent gold is weighted by each shift and normalized to one day", () => {
-  const rotation = {
-    profile: "abc_12_12_12" as const,
-    daily: { trade: null, manufacture: null, power: null },
-    shifts: [0, 1, 2].map((index) => ({
-      index,
-      duration_hours: 12,
-      active_teams: [],
-      resting_team: "",
-      weighted_trade: 0,
-      weighted_manu: 0,
-      weighted_power: 0,
-      scores: {
-        trade_score: 0,
-        manu_prod_sum: 0,
-        power_charge_sum: 0,
-        room_lines: [{ room_id: `trade_${index + 1}`, gold_equivalent_efficiency: 0.5 }],
-      },
-    })),
-  };
+  const schedule = makeSchedule([0, 1, 2].map((index) =>
+    makeShift(index, 12, [
+      { room_id: `trade_${index + 1}`, facility: "trade_post", level: 3, slots: [{ operator: "龙舌兰" }], efficiency: makeEfficiency({ gold_equivalent_efficiency: 0.5 }) },
+    ]),
+  ));
   // 3 × (0.5 × 10,000 × 12 / 24), then 24 / 36 = 5,000.
-  assert.equal(equivalentGoldForRotation(rotation), 5_000);
+  assert.equal(equivalentGoldForSchedule(schedule), 5_000);
 });
 
 test("trade target conversion supports normal, dantshu, tequila, and closure", () => {
@@ -125,75 +163,56 @@ test("a complete shift conversion reproduces the stated tequila example", () => 
   assert.ok(Math.abs(result.goldValue - 1010.1) < 0.1);
 });
 
-test("zero or missing equivalent efficiency does not receive the working-station bonus", async () => {
-  const { powerStationsFromRotation } = await import("./drone-production.ts");
+test("zero or missing equivalent efficiency does not receive the working-station bonus", () => {
   const layout = {
-    template: "243", drone_cap: 0, scenario: {}, rooms: [
+    template: "243",
+    drone_cap: 0,
+    scenario: {},
+    rooms: [
       { id: "power_1", kind: "power_plant" as const, level: 3 },
       { id: "power_2", kind: "power_plant" as const, level: 3 },
     ],
   };
-  const shift = {
-    index: 0, duration_hours: 12, active_teams: [], resting_team: "", weighted_trade: 0, weighted_manu: 0, weighted_power: 0,
-    scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [
-      { room_id: "power_1", equivalent_efficiency: 0 },
-      { room_id: "power_2" },
-    ] },
-  };
-  const plan = { name: "A", rooms: { power: [{ operators: ["Lancet-2"] }, { operators: ["Lancet-2"] }] } };
-  const stations = powerStationsFromRotation(layout, shift, plan);
+  const shift = makeShift(0, 12, [
+    { room_id: "power_1", facility: "power_plant", level: 3, slots: [{ operator: "Lancet-2" }], efficiency: makeEfficiency({ total_efficiency: 0, final_efficiency: 0 }) },
+    { room_id: "power_2", facility: "power_plant", level: 3, slots: [{ operator: "Lancet-2" }] },
+  ]);
+  const stations = powerStationsFromScheduleShift(layout, shift);
   assert.deepEqual(stations.map(({ working }) => working), [false, false]);
   assert.equal(powerEfficiencyForShift({ powerStations: stations }), 1);
 });
 
 test("allocation enumerates shifts, counts special-trade gold, and prefers the closest balance", () => {
   const layout = {
-    template: "243", drone_cap: 0, scenario: {}, rooms: [
+    template: "243",
+    drone_cap: 0,
+    scenario: {},
+    rooms: [
       { id: "trade_1", kind: "trade_post" as const, level: 3, product: { trade: { order: "gold" as const } } },
       { id: "factory_1", kind: "factory" as const, level: 3, product: { factory: { recipe: "gold" as const } } },
       { id: "power_1", kind: "power_plant" as const, level: 3 },
     ],
   };
-  const plans = [0, 1].map((index) => ({
-    name: `shift-${index}`,
-    rooms: {
-      trading: [{ product: "LMD", operators: ["龙舌兰"] }],
-      manufacture: [{ product: "Gold", operators: ["砾"] }],
-      power: [{ operators: ["雷蛇"] }],
-    },
-  }));
-  const shifts = [0, 1].map((index) => ({
-    index, duration_hours: 12, active_teams: [], resting_team: "", weighted_trade: 0, weighted_manu: 0, weighted_power: 0,
-    scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [
-      { room_id: "power_1", equivalent_efficiency: 0.2 },
-    ] },
-  }));
-  const allocations = chooseDroneAllocations({ layout, plans, shifts, dailyProduction: { lmd: 25_000, pure_gold: 20_000 } });
+  const schedule = makeSchedule(
+    [0, 1].map((index) =>
+      makeShift(index, 12, [
+        { room_id: "trade_1", facility: "trade_post", level: 3, slots: [{ operator: "龙舌兰" }] },
+        { room_id: "factory_1", facility: "factory", level: 3, product: { factory: { recipe: "gold" } }, slots: [{ operator: "砾" }] },
+        { room_id: "power_1", facility: "power_plant", level: 3, slots: [{ operator: "雷蛇" }], efficiency: makeEfficiency({ total_efficiency: 0.2, final_efficiency: 0.2 }) },
+      ]),
+    ),
+    25_000,
+    20_000,
+  );
+  const allocations = chooseDroneAllocations({ layout, schedule });
   assert.equal(allocations.length, 2);
   assert.ok(allocations.some(({ target }) => target.product === "gold"));
   assert.ok(allocations.some(({ target }) => target.product === "lmd"));
 });
 
 test("153 always accelerates experience and falls back to trade when no experience factory exists", () => {
-  const baseRooms = [
-    { id: "trade_1", kind: "trade_post" as const, level: 3, product: { trade: { order: "gold" as const } } },
-    { id: "power_1", kind: "power_plant" as const, level: 3 },
-  ];
-  const shift = {
-    index: 0, duration_hours: 12, active_teams: [], resting_team: "", weighted_trade: 0, weighted_manu: 0, weighted_power: 0,
-    scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [{ room_id: "power_1", equivalent_efficiency: 0.2 }] },
-  };
-  const plan = { name: "A", rooms: { trading: [{ product: "LMD", operators: [] }], power: [{ operators: ["雷蛇"] }] } };
-  const [fallback] = chooseDroneAllocations({
-    layout: { template: "153", drone_cap: 0, scenario: {}, rooms: baseRooms },
-    plans: [plan], shifts: [shift], dailyProduction: { lmd: 0, pure_gold: 0 },
-  });
-  assert.equal(fallback.target.product, "lmd");
-});
-
-test("automatic drone allocations store each target in the next plan with pre order", () => {
   const layout = {
-    template: "153" as const,
+    template: "153",
     drone_cap: 0,
     scenario: {},
     rooms: [
@@ -201,47 +220,34 @@ test("automatic drone allocations store each target in the next plan with pre or
       { id: "power_1", kind: "power_plant" as const, level: 3 },
     ],
   };
-  const shift = (index: number) => ({
-    index,
-    duration_hours: 12,
-    active_teams: [],
-    resting_team: "",
-    weighted_trade: 0,
-    weighted_manu: 0,
-    weighted_power: 0,
-    scores: {
-      trade_score: 0,
-      manu_prod_sum: 0,
-      power_charge_sum: 0,
-      room_lines: [{ room_id: "power_1", equivalent_efficiency: 0.2 }],
-    },
-  });
-  const maa = {
-    title: "drone mapping",
-    plans: [
-      {
-        name: "A",
-        drones: { enable: true, room: "trading" as const, index: 1, order: "pre" as const },
-        rooms: { trading: [{ product: "LMD", operators: [] }], power: [{ operators: ["雷蛇"] }] },
-      },
-      {
-        name: "B",
-        drones: { enable: true, room: "trading" as const, index: 1, order: "pre" as const },
-        rooms: { trading: [{ product: "LMD", operators: [] }], power: [{ operators: ["雷蛇"] }] },
-      },
+  const shift = makeShift(0, 12, [
+    { room_id: "trade_1", facility: "trade_post", level: 3, slots: [] },
+    { room_id: "power_1", facility: "power_plant", level: 3, slots: [{ operator: "雷蛇" }], efficiency: makeEfficiency({ total_efficiency: 0.2, final_efficiency: 0.2 }) },
+  ]);
+  const [fallback] = chooseDroneAllocations({ layout, schedule: makeSchedule([shift]) });
+  assert.equal(fallback?.target.product, "lmd");
+});
+
+test("automatic drone allocations store targets in schedule shift events without mutating input", () => {
+  const layout = {
+    template: "153",
+    drone_cap: 0,
+    scenario: {},
+    rooms: [
+      { id: "trade_1", kind: "trade_post" as const, level: 3, product: { trade: { order: "gold" as const } } },
+      { id: "power_1", kind: "power_plant" as const, level: 3 },
     ],
   };
-  const result = applyDroneAllocationsToMaa({
-    layout,
-    maa,
-    rotation: {
-      profile: "main_backup_12_12",
-      daily: { trade: null, manufacture: null, power: null, production: { lmd: 0, pure_gold: 0, battle_records: 0, originium_shards: 0, orundum: 0, equivalent_gold: 0 } },
-      shifts: [shift(0), shift(1)],
-    },
-  });
-
-  assert.deepEqual(maa.plans[0]?.drones, { enable: true, room: "trading", index: 1, order: "pre" });
-  assert.deepEqual(maa.plans[1]?.drones, { enable: true, room: "trading", index: 1, order: "pre" });
-  assert.deepEqual(result.plans.map((plan) => plan.drones?.order), ["pre", "pre"]);
+  const schedule = makeSchedule([0, 1].map((index) =>
+    makeShift(index, 12, [
+      { room_id: "trade_1", facility: "trade_post", level: 3, slots: [] },
+      { room_id: "power_1", facility: "power_plant", level: 3, slots: [{ operator: "雷蛇" }], efficiency: makeEfficiency({ total_efficiency: 0.2, final_efficiency: 0.2 }) },
+    ]),
+  ));
+  const updated = applyDroneAllocationsToSchedule({ layout, schedule });
+  assert.equal(schedule.shifts[0]?.events.drone_target_room_id, undefined);
+  assert.equal(updated.shifts[0]?.events.drone_target_room_id, "trade_1");
+  assert.equal(updated.shifts[1]?.events.drone_target_room_id, "trade_1");
+  const daily = droneProductionForSchedule({ layout, schedule });
+  assert.ok(daily.lmd > 0);
 });

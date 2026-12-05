@@ -1,4 +1,22 @@
 import { expect, type Locator, type Page } from "@playwright/test";
+import type {
+  ContractFacilityKind,
+  ContractRoomEfficiencyDetail,
+  ContractScheduleShift,
+  ContractShiftRoom,
+  ContractShiftSlotAssignment,
+  ManualEvaluateRequest,
+  MoodOperatorRateLedger,
+  MoodIdleCandidate,
+  MoodSimulateRequest,
+  MoodSimulateResponse,
+  MoodTimelinePoint,
+  MoodTimelineSegment,
+  ScheduleExportRequest,
+  ScheduleImportRequest,
+} from "@riic/contracts/solver-http";
+import type { PublicPlanData } from "@riic/arknights-domain/types";
+import { droneTargetShiftIndex } from "@riic/arknights-domain/drone-plan-mapping";
 import { installMockSessionRefresh } from "./mock-session-refresh";
 import operatorCatalog from "@riic/arknights-domain/generated/arkntools/operator-catalog.json" with { type: "json" };
 
@@ -336,40 +354,125 @@ export const profile = {
   narration_hints: [],
 };
 
-export function maaPlan(index: number) {
+type SlotInput = string | { name: string; skill?: number | null } | null;
+
+export function contractSlot(
+  entry: SlotInput,
+  options: { autofill?: boolean } = {},
+): ContractShiftSlotAssignment {
+  if (entry === null) {
+    return options.autofill ? { operator: null, is_autofill: true } : { operator: null };
+  }
+  if (typeof entry === "string") {
+    return { operator: entry };
+  }
   return {
+    operator: entry.name,
+    ...(entry.skill !== null && entry.skill !== undefined ? { skill_index: entry.skill } : {}),
+  };
+}
+
+export function contractDetail(
+  totalEfficiency: number,
+  skillEfficiency: number,
+  overrides: Partial<ContractRoomEfficiencyDetail> = {},
+): ContractRoomEfficiencyDetail {
+  return {
+    base_efficiency: 1,
+    skill_efficiency: skillEfficiency,
+    global_efficiency: Math.max(0, Number((totalEfficiency - 1 - skillEfficiency).toFixed(4))),
+    total_efficiency: totalEfficiency,
+    order_multiplier: 1,
+    final_efficiency: totalEfficiency,
+    gold_equivalent_efficiency: 0,
+    ...overrides,
+  };
+}
+
+export function contractRoom(
+  room_id: string,
+  facility: ContractFacilityKind,
+  slots: ContractShiftSlotAssignment[] = [],
+  overrides: Partial<ContractShiftRoom> = {},
+): ContractShiftRoom {
+  return {
+    room_id,
+    facility,
+    level: facility === "control_center" || facility === "dormitory" ? 5 : 3,
+    skip: false,
+    slots,
+    ...overrides,
+  };
+}
+
+export function scheduleShift(
+  index: number,
+  duration_hours: number,
+  rooms: ContractShiftRoom[] = [contractRoom("workshop", "workshop", [contractSlot("阿米娅")])],
+  overrides: Partial<ContractScheduleShift> = {},
+): ContractScheduleShift {
+  return {
+    index,
     name: `班次 ${index + 1}`,
-    description: `固定测试班次 ${index + 1}`,
-    rooms: {
-      processing: [{ operators: ["阿米娅"] }],
+    duration_hours,
+    active_teams: index % 2 === 0 ? ["alpha"] : ["beta"],
+    resting_team: index % 2 === 0 ? "beta" : "alpha",
+    efficiencies: {
+      trade_efficiency: 0,
+      manufacture_efficiency: 0,
+      power_efficiency: 0,
+      weighted_trade: 0,
+      weighted_manufacture: 0,
+      weighted_power: 0,
+    },
+    events: {},
+    rooms,
+    ...overrides,
+  };
+}
+
+export function updateScheduleRooms(
+  result: PublicPlanData,
+  updater: (rooms: ContractShiftRoom[], shiftIndex: number) => ContractShiftRoom[],
+): PublicPlanData {
+  return {
+    ...result,
+    schedule: {
+      ...result.schedule,
+      shifts: result.schedule.shifts.map((shift, index) => ({
+        ...shift,
+        rooms: updater(shift.rooms, index),
+      })),
     },
   };
 }
 
-export const planData = {
+export const planData: PublicPlanData = {
+  contractVersion: 2,
   profile,
-  maa: {
-    title: "明日方舟基建排班助手 · 243",
-    plans: [maaPlan(0), maaPlan(1), maaPlan(2)],
-  },
-  rotation: {
-    profile: "abc_12_6_6",
-    shifts: [0, 1, 2].map((index) => ({
-      index,
-      duration_hours: index === 0 ? 12 : 6,
-      active_teams: ["A"],
-      resting_team: "B",
-      scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] },
-      weighted_trade: 0,
-      weighted_manu: 0,
-      weighted_power: 0,
-    })),
+  schedule: {
+    profile_key: "abc_12_6_6",
+    rotation_mode: "timed",
+    execution_complete: true,
+    daily_is_estimate: false,
     daily: {
       trade: 0,
       manufacture: 0,
       power: 0,
       production: { lmd: 34_254, pure_gold: 53_000, battle_records: 22_400, originium_shards: 48, orundum: 360 },
     },
+    drone_accounting: {
+      per_shift: [],
+      total_battle_records_per_day: 0,
+      total_lmd_per_day: 0,
+      total_pure_gold_per_day: 0,
+    },
+    shifts: [0, 1, 2].map((index) => scheduleShift(index, index === 0 ? 12 : 6, [
+      contractRoom("workshop", "workshop", [contractSlot("阿米娅")]),
+    ], {
+      active_teams: ["A"],
+      resting_team: "B",
+    })),
   },
   durationMs: 42,
   diagnosticId,
@@ -383,7 +486,7 @@ export function rotationResultData({
   rotationProfile: "abc_12_6_6" | "main_backup_12_12" | "fiammetta_8_8_4_4" | "abyssal_7_5_7_5";
   durations: number[];
   profileOverrides?: Record<string, unknown>;
-}) {
+}): PublicPlanData {
   return {
     ...planData,
     profile: {
@@ -391,23 +494,16 @@ export function rotationResultData({
       rotation_profile: rotationProfile,
       ...profileOverrides,
     },
-    maa: {
-      ...planData.maa,
-      plans: durations.map((_, index) => maaPlan(index)),
-    },
-    rotation: {
-      profile: rotationProfile,
-      shifts: durations.map((duration, index) => ({
-        index,
-        duration_hours: duration,
-        active_teams: index % 2 === 0 ? ["alpha"] : ["beta"],
-        resting_team: index % 2 === 0 ? "beta" : "alpha",
-        scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: [] },
-        weighted_trade: 0,
-        weighted_manu: 0,
-        weighted_power: 0,
-      })),
-      daily: { trade: 5.288, manufacture: 9.175, power: 3.552 },
+    schedule: {
+      ...planData.schedule,
+      profile_key: rotationProfile,
+      shifts: durations.map((duration, index) => scheduleShift(index, duration)),
+      daily: {
+        trade: 5.288,
+        manufacture: 9.175,
+        power: 3.552,
+        production: { ...planData.schedule.daily.production },
+      },
     },
   };
 }
@@ -454,162 +550,136 @@ export const twoShiftPlanBase = rotationResultData({
   },
 });
 
-export const twoShiftPlanData = {
+export const twoShiftPlanData: PublicPlanData = {
   ...twoShiftPlanBase,
-  maa: {
-    ...twoShiftPlanBase.maa,
-    plans: twoShiftPlanBase.maa.plans.map((plan, index) => ({
-      ...plan,
-      drones: { enable: true, room: "manufacture" as const, index: index === 0 ? 1 : 3, order: "pre" as const },
-      rooms: {
-        ...plan.rooms,
-        trading: [
-          { product: "LMD", operators: [], sort: true, autofill: false },
-          { product: "Originium Shard", operators: [], sort: true, autofill: false },
-        ],
-        manufacture: [
-          { product: "Gold", operators: [], sort: true, autofill: false },
-          { product: "Gold", operators: [], sort: true, autofill: false },
-          { product: "Battle Record", operators: [], sort: true, autofill: false },
-          { product: "Originium Shard", operators: [], sort: true, autofill: false },
-        ],
-        power: [0, 1, 2].map(() => ({ operators: [] })),
-      },
-    })),
-  },
-  rotation: {
-    ...twoShiftPlanBase.rotation,
+  schedule: {
+    ...twoShiftPlanBase.schedule,
     daily: {
-      ...twoShiftPlanBase.rotation.daily,
+      ...twoShiftPlanBase.schedule.daily,
       production: { lmd: 34_254, pure_gold: 53_000, battle_records: 22_400, originium_shards: 48, orundum: 360 },
     },
-    shifts: twoShiftPlanBase.rotation.shifts.map((shift) => ({
+    shifts: twoShiftPlanBase.schedule.shifts.map((shift, index) => ({
       ...shift,
-      scores: {
-        ...shift.scores,
-        room_lines: [
-          { room_id: "trade_1", final_efficiency: 3.337, trade_score: 3.337, trade_pct: 135, trade_skill_pct: 132, trade_gold_pct: 42 },
-          { room_id: "trade_2", final_efficiency: 1.5, trade_score: 1.5, trade_pct: 50, trade_skill_pct: 50 },
-          { room_id: "manu_1", final_efficiency: 2.36, manu_score: 236, manu_prod_skill: 130, manu_display_pct: 136 },
-          { room_id: "manu_2", final_efficiency: 2, manu_prod_total: 100, manu_prod_skill: 94 },
-          { room_id: "manu_3", final_efficiency: 2, manu_prod_total: 100, manu_prod_skill: 94 },
-          { room_id: "manu_4", final_efficiency: 2, manu_prod_total: 100, manu_prod_skill: 94 },
-          { room_id: "power_1", final_efficiency: 1.2, power_charge_speed_pct: 20 },
-          { room_id: "power_2", final_efficiency: 1.2, power_charge_speed_pct: 20 },
-          { room_id: "power_3", final_efficiency: 1.2, power_charge_speed_pct: 20 },
-        ],
+      events: {
+        ...shift.events,
+        drone_target_facility: "factory",
+        drone_target_room_id: index === 0 ? "manu_1" : "manu_3",
       },
+      rooms: [
+        contractRoom("trade_1", "trade_post", [], {
+          product: { trade: { order: "gold" } },
+          efficiency: contractDetail(2.35, 1.32, {
+            order_multiplier: 1.42,
+            final_efficiency: 3.337,
+            gold_equivalent_efficiency: 0.42,
+          }),
+        }),
+        contractRoom("trade_2", "trade_post", [], {
+          product: { trade: { order: "originium" } },
+          efficiency: contractDetail(1.5, 0.5),
+        }),
+        contractRoom("manu_1", "factory", [], {
+          product: { factory: { recipe: "gold" } },
+          efficiency: contractDetail(2.36, 1.3),
+        }),
+        contractRoom("manu_2", "factory", [], {
+          product: { factory: { recipe: "gold" } },
+          efficiency: contractDetail(2.0, 0.94),
+        }),
+        contractRoom("manu_3", "factory", [], {
+          product: { factory: { recipe: "battle_record" } },
+          efficiency: contractDetail(2.0, 0.94),
+        }),
+        contractRoom("manu_4", "factory", [], {
+          product: { factory: { recipe: "originium" } },
+          efficiency: contractDetail(2.0, 0.94),
+        }),
+        contractRoom("power_1", "power_plant", [], { efficiency: contractDetail(1.2, 0.2) }),
+        contractRoom("power_2", "power_plant", [], { efficiency: contractDetail(1.2, 0.2) }),
+        contractRoom("power_3", "power_plant", [], { efficiency: contractDetail(1.2, 0.2) }),
+        contractRoom("workshop", "workshop", [contractSlot("阿米娅")]),
+      ],
     })),
   },
 };
 
-export const fourShiftPlanData = rotationResultData({
+export const fourShiftPlanData: PublicPlanData = rotationResultData({
   rotationProfile: "fiammetta_8_8_4_4",
   durations: [8, 8, 4, 4],
 });
 
-export const scheduleVisualPlanData = {
-  ...planData,
-  maa: {
-    ...planData.maa,
-    plans: [0, 1, 2].map((index) => ({
-      ...maaPlan(index),
-      rooms: {
-        trading: [{
-          product: "LMD",
-          operators: [{ name: "阿米娅", skill: 1 }, { name: "凯尔希", skill: 99 }, "贝洛内"],
-          sort: true,
-          autofill: false,
-        }],
-        processing: [{ operators: [{ name: "阿米娅", skill: 2 }] }],
-      },
-    })),
-  },
-};
+export const scheduleVisualPlanData: PublicPlanData = updateScheduleRooms(planData, (_, index) => [
+  contractRoom("trade_1", "trade_post", [
+    contractSlot({ name: "阿米娅", skill: 1 }),
+    contractSlot({ name: "凯尔希", skill: 99 }),
+    contractSlot("贝洛内"),
+  ], { product: { trade: { order: "gold" } } }),
+  contractRoom("workshop", "workshop", [contractSlot({ name: "阿米娅", skill: 2 })]),
+  ...(index === 0 ? [] : []),
+]);
 
 export const adjacentPortraitOperators = ["阿米娅", "凯尔希", "贝洛内"] as const;
 
-export const adjacentPortraitPlanData = {
-  ...scheduleVisualPlanData,
-  maa: {
-    ...scheduleVisualPlanData.maa,
-    plans: scheduleVisualPlanData.maa.plans.map((plan, index) => ({
-      ...plan,
-      rooms: {
-        trading: [{
-          product: "LMD",
-          operators: [adjacentPortraitOperators[index] ?? adjacentPortraitOperators[0]],
-          sort: true,
-          autofill: false,
-        }],
-      },
-    })),
-  },
-};
+export const adjacentPortraitPlanData: PublicPlanData = updateScheduleRooms(scheduleVisualPlanData, (_, index) => [
+  contractRoom("trade_1", "trade_post", [
+    contractSlot(adjacentPortraitOperators[index] ?? adjacentPortraitOperators[0]),
+  ], { product: { trade: { order: "gold" } } }),
+]);
 
-export const lazyPortraitPlanData = {
-  ...scheduleVisualPlanData,
-  maa: {
-    ...scheduleVisualPlanData.maa,
-    plans: scheduleVisualPlanData.maa.plans.map((plan) => ({
-      ...plan,
-      rooms: {
-        ...plan.rooms,
-        processing: [{ operators: [{ name: "嘉辛塔", skill: 1 }] }],
-      },
-    })),
-  },
-};
+export const lazyPortraitPlanData: PublicPlanData = updateScheduleRooms(scheduleVisualPlanData, (rooms) => rooms.map((room) => (
+  room.room_id === "workshop"
+    ? { ...room, slots: [contractSlot({ name: "嘉辛塔", skill: 1 })] }
+    : room
+)));
 
-export const productChangePlanData = {
-  ...scheduleVisualPlanData,
-  maa: {
-    ...scheduleVisualPlanData.maa,
-    plans: scheduleVisualPlanData.maa.plans.map((plan) => ({
-      ...plan,
-      rooms: {
-        ...plan.rooms,
-        trading: [0, 1].map(() => ({ product: "LMD", operators: [], sort: true, autofill: false })),
-        manufacture: [0, 1, 2, 3].map(() => ({ product: "Gold", operators: [], sort: true, autofill: false })),
-      },
-    })),
-  },
-};
+export const productChangePlanData: PublicPlanData = updateScheduleRooms(scheduleVisualPlanData, (rooms) => [
+  ...rooms.filter((room) => room.facility !== "trade_post" && room.facility !== "factory"),
+  contractRoom("trade_1", "trade_post", [], { product: { trade: { order: "gold" } } }),
+  contractRoom("trade_2", "trade_post", [], { product: { trade: { order: "gold" } } }),
+  contractRoom("manu_1", "factory", [], { product: { factory: { recipe: "gold" } } }),
+  contractRoom("manu_2", "factory", [], { product: { factory: { recipe: "gold" } } }),
+  contractRoom("manu_3", "factory", [], { product: { factory: { recipe: "gold" } } }),
+  contractRoom("manu_4", "factory", [], { product: { factory: { recipe: "gold" } } }),
+]);
 
 export const motionPlanBase = rotationResultData({
   rotationProfile: "abc_12_6_6",
   durations: [12, 6, 6],
 });
 
-export const motionPlanData = {
+export const motionPlanData: PublicPlanData = {
   ...motionPlanBase,
-  trainingRoom: {
-    schema_version: 1 as const,
-    shifts: [
-      { trainee: "Training-A", trainer: "Trainer-A" },
-      { trainee: "Training-B", trainer: null },
-      { trainee: null, trainer: "Trainer-C" },
-    ],
-  },
-  maa: {
-    ...motionPlanBase.maa,
-    plans: [0, 1, 2].map((index) => ({
-      ...maaPlan(index),
-      rooms: {
-        control: [{ operators: [] }],
-        trading: [0, 1].map((roomIndex) => ({
-          product: "LMD",
-          operators: roomIndex === 0 ? [{ name: ["阿米娅", "凯尔希", "贝洛内"][index], skill: 2 }] : [],
-          sort: true,
-          autofill: false,
-        })),
-        manufacture: [0, 1, 2, 3].map(() => ({ product: "Gold", operators: [], sort: true, autofill: false })),
-        power: [0, 1, 2].map(() => ({ operators: [] })),
-        dormitory: [0, 1, 2, 3].map(() => ({ operators: [], autofill: true })),
-        meeting: [{ operators: [] }],
-        hire: [{ operators: [] }],
-        processing: [{ operators: [{ name: ["阿米娅", "凯尔希", "贝洛内"][index], skill: 2 }] }],
-      },
+  schedule: {
+    ...motionPlanBase.schedule,
+    shifts: motionPlanBase.schedule.shifts.map((shift, index) => ({
+      ...shift,
+      rooms: [
+        contractRoom("control", "control_center", []),
+        contractRoom("trade_1", "trade_post", [
+          contractSlot({ name: ["阿米娅", "凯尔希", "贝洛内"][index]!, skill: 2 }),
+        ], { product: { trade: { order: "gold" } } }),
+        contractRoom("trade_2", "trade_post", [], { product: { trade: { order: "gold" } } }),
+        contractRoom("manu_1", "factory", [], { product: { factory: { recipe: "gold" } } }),
+        contractRoom("manu_2", "factory", [], { product: { factory: { recipe: "gold" } } }),
+        contractRoom("manu_3", "factory", [], { product: { factory: { recipe: "gold" } } }),
+        contractRoom("manu_4", "factory", [], { product: { factory: { recipe: "gold" } } }),
+        contractRoom("power_1", "power_plant", []),
+        contractRoom("power_2", "power_plant", []),
+        contractRoom("power_3", "power_plant", []),
+        contractRoom("dorm_1", "dormitory", [], { autofill: true }),
+        contractRoom("dorm_2", "dormitory", [], { autofill: true }),
+        contractRoom("dorm_3", "dormitory", [], { autofill: true }),
+        contractRoom("dorm_4", "dormitory", [], { autofill: true }),
+        contractRoom("meeting", "meeting_room", []),
+        contractRoom("hire", "office", []),
+        contractRoom("training_room", "training_room", [
+          { operator: ["Training-A", "Training-B", null][index] ?? null },
+          { operator: ["Trainer-A", null, "Trainer-C"][index] ?? null },
+        ]),
+        contractRoom("workshop", "workshop", [
+          contractSlot({ name: ["阿米娅", "凯尔希", "贝洛内"][index]!, skill: 2 }),
+        ]),
+      ],
     })),
   },
 };
@@ -1103,6 +1173,762 @@ export async function mockApis(
       contentType: "application/json",
       headers: { "X-Request-Id": requestId },
       body: JSON.stringify({ success: true, data: { accepted: events.length }, requestId }),
+    });
+  });
+
+  await page.route("**/api/manual/evaluate", async (route) => {
+    const req = route.request().postDataJSON() as ManualEvaluateRequest;
+    const shifts = req.shifts.map((shift, index) => {
+      const rooms: ContractShiftRoom[] = (shift.rooms ?? []).map((room) => {
+        const slots = (room.slots ?? []).map((s) => ({ ...s }));
+        const hasOps = slots.some((s) => Boolean(s.operator) && !s.is_autofill);
+        const opNames = slots.map((s) => s.operator).filter((op): op is string => Boolean(op));
+        const hasWitchTequila = opNames.includes("巫恋") && opNames.includes("龙舌兰");
+        const manualPct = room.manual_skill_efficiency_pct;
+        const skillEff = typeof manualPct === "number" && Number.isFinite(manualPct)
+          ? manualPct / 100
+          : (hasOps ? 0.9 : 0);
+        const facility: ContractFacilityKind = room.facility
+          ?? (room.room_id === "control" ? "control_center"
+            : room.room_id.startsWith("trade_") ? "trade_post"
+              : room.room_id.startsWith("manu_") ? "factory"
+                : room.room_id.startsWith("power_") ? "power_plant"
+                  : room.room_id.startsWith("dorm_") ? "dormitory"
+                    : room.room_id === "meeting" ? "meeting_room"
+                      : room.room_id === "hire" ? "office"
+                        : room.room_id === "workshop" ? "workshop"
+                          : room.room_id === "training_room" ? "training_room"
+                            : "recycle");
+        const isProd = facility === "trade_post" || facility === "factory" || facility === "power_plant";
+        const efficiency: ContractRoomEfficiencyDetail | undefined = isProd
+          ? {
+              base_efficiency: 1,
+              skill_efficiency: skillEff,
+              global_efficiency: 0,
+              total_efficiency: 1 + skillEff,
+              order_multiplier: 1,
+              final_efficiency: 1 + skillEff,
+              gold_equivalent_efficiency: facility === "trade_post" && hasWitchTequila ? 0.25 : 0,
+              ...(typeof manualPct === "number" && Number.isFinite(manualPct)
+                ? { used_manual_skill_override: manualPct }
+                : {}),
+            }
+          : undefined;
+        return {
+          room_id: room.room_id,
+          facility,
+          level: room.level ?? 3,
+          product: room.product ?? null,
+          skip: Boolean(room.skip),
+          autofill: room.autofill ?? null,
+          autofill_slots: room.autofill_slots,
+          candidates: room.candidates,
+          slots,
+          ...(efficiency ? { efficiency } : {}),
+        };
+      });
+      return {
+        index,
+        name: shift.name ?? `班次 ${index + 1}`,
+        duration_hours: shift.duration_hours,
+        periods: shift.periods ?? [],
+        efficiencies: {
+          trade_efficiency: 2,
+          manufacture_efficiency: 4,
+          power_efficiency: 3,
+          weighted_trade: 2,
+          weighted_manufacture: 4,
+          weighted_power: 3,
+        },
+        events: {
+          drone_target_room_id: shift.drone_target_room_id ?? null,
+          fiammetta_target: shift.fiammetta_target ?? null,
+          training_assist: shift.training_assist ?? null,
+          empty_recycle: Boolean(shift.empty_recycle),
+        },
+        rooms,
+      };
+    });
+    return route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      headers: { "X-Request-Id": requestId },
+      body: JSON.stringify({
+        success: true,
+        data: {
+          contract_version: 2,
+          mode: req.mode,
+          elapsed_ms: 5,
+          warnings: [],
+          effective_dorm_locks: req.dorm_locks ?? [],
+          schedule: {
+            profile_key: "manual",
+            rotation_mode: "manual",
+            execution_complete: true,
+            daily_is_estimate: false,
+            daily: {
+              trade: 2,
+              manufacture: 4,
+              power: 3,
+              production: { lmd: 34_254, pure_gold: 53_000, battle_records: 22_400, originium_shards: 48, orundum: 0 },
+            },
+            drone_accounting: {
+              per_shift: [],
+              total_battle_records_per_day: 0,
+              total_lmd_per_day: 0,
+              total_pure_gold_per_day: 0,
+            },
+            warnings: [],
+            shifts,
+          },
+        },
+        requestId,
+      }),
+    });
+  });
+
+  await page.route("**/api/mood/simulate", async (route) => {
+    const req = route.request().postDataJSON() as MoodSimulateRequest;
+    const cycles = Math.max(1, req.cycles ?? 1);
+    const reqShifts = req.shifts?.length ? req.shifts : [{ duration_hours: 24, rooms: [] }];
+    const names = Array.from(new Set([
+      ...(req.operbox ?? []).filter((entry) => entry.own).map((entry) => entry.name),
+      ...reqShifts.flatMap((shift) => (shift.rooms ?? []).flatMap((room) => (
+        (room.slots ?? []).map((slot) => slot.operator).filter((op): op is string => Boolean(op))
+      ))),
+    ]));
+    const currentMoods: Record<string, number> = Object.fromEntries(names.map((name) => [name, 24]));
+    const segments: MoodTimelineSegment[] = [];
+    const points: MoodTimelinePoint[] = [];
+    const idleCandidates: MoodIdleCandidate[] = [];
+    const breakpoints: number[] = [0];
+    const cycleEnds: Record<string, number>[] = [];
+    const dormIds = (req.layout?.rooms ?? []).filter((room) => room.kind === "dormitory").map((room) => room.id);
+    let cursor = 0;
+
+    for (let cycle = 0; cycle < cycles; cycle++) {
+      for (let shiftIndex = 0; shiftIndex < reqShifts.length; shiftIndex++) {
+        const shift = reqShifts[shiftIndex]!;
+        const duration = Math.max(0.25, shift.duration_hours || 12);
+        const start = cursor;
+        const end = Number((start + duration).toFixed(6));
+        cursor = end;
+        const rooms: Record<string, string[]> = {};
+        const working = new Set<string>();
+        const resting = new Set<string>();
+        for (const room of shift.rooms ?? []) {
+          const ops = (room.slots ?? []).map((slot) => slot.operator).filter((op): op is string => Boolean(op));
+          if (ops.length) rooms[room.room_id] = ops;
+          for (const op of ops) {
+            if (room.room_id.startsWith("dorm_")) resting.add(op);
+            else working.add(op);
+          }
+        }
+        for (const name of names) {
+          if (working.has(name) || resting.has(name)) continue;
+          const mood = currentMoods[name] ?? 24;
+          if (mood < 24 && dormIds.length > 0) {
+            idleCandidates.push({
+              cycle,
+              shift: shiftIndex,
+              operator: name,
+              mood,
+              room: null,
+              options: dormIds.map((dormId) => {
+                const ops = rooms[dormId] ?? [];
+                return {
+                  room: dormId,
+                  free: ops.length < 5,
+                  operators: ops.map((op) => ({ name: op, mood: currentMoods[op] ?? 24 })),
+                };
+              }),
+            });
+          }
+        }
+        const rates: Record<string, MoodOperatorRateLedger> = Object.fromEntries(names.map((name) => {
+          if (resting.has(name)) {
+            return [name, {
+              consume: 0,
+              recover: 2,
+              net: 2,
+              items: [{ applied: true, delta: 2, label: "宿舍恢复", owner: name, rule_id: "dorm_base", scope: "dorm", side: "recover", skill: null }],
+            }];
+          }
+          if (working.has(name)) {
+            return [name, {
+              consume: 1,
+              recover: 0,
+              net: -1,
+              items: [{ applied: true, delta: 1, label: "进驻消耗", owner: name, rule_id: "work_base", scope: "room", side: "consume", skill: null }],
+            }];
+          }
+          return [name, {
+            consume: 0,
+            recover: 0,
+            net: 0,
+            items: [{ applied: false, delta: 0, label: "未进驻", owner: name, rule_id: "idle", scope: "idle", side: "consume", skill: null }],
+          }];
+        }));
+        points.push({
+          time: start,
+          moods: { ...currentMoods },
+          rates,
+        });
+        for (const name of names) {
+          currentMoods[name] = Math.max(0, Math.min(24, Number((currentMoods[name]! + rates[name]!.net * duration).toFixed(4))));
+        }
+        segments.push({ cycle, shift: shiftIndex, start, end, rooms, rates });
+        breakpoints.push(end);
+      }
+      cycleEnds.push({ ...currentMoods });
+    }
+    if (segments.length > 0) {
+      points.push({
+        time: cursor,
+        moods: { ...currentMoods },
+        rates: segments[segments.length - 1]!.rates,
+      });
+    }
+    const data: MoodSimulateResponse = {
+      breakpoints,
+      cycle_ends: cycleEnds,
+      effective_dorm_locks: req.dorm_locks ?? [],
+      elapsed_ms: 1.5,
+      events: [],
+      idle_candidates: idleCandidates,
+      input_version: req.input_version,
+      names,
+      points,
+      segments,
+      total_hours: cursor,
+      warnings: [],
+    };
+    return route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      headers: { "X-Request-Id": requestId },
+      body: JSON.stringify({ success: true, data, requestId }),
+    });
+  });
+
+  await page.route("**/api/schedule/import", async (route) => {
+    const body = route.request().postDataJSON() as ScheduleImportRequest;
+    const stripped = body.raw_text.replace(/^\uFEFF/, "").replace(/^\s*\/\/.*$/gm, "").trim();
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = JSON.parse(stripped) as Record<string, unknown>;
+    } catch {
+      return route.fulfill({
+        status: 422,
+        contentType: "application/json",
+        headers: { "X-Request-Id": requestId },
+        body: JSON.stringify({
+          success: false,
+          error: { code: "AIC-PLAN-3004", message: "排班文件不是有效的 JSON。", retryable: false },
+          requestId,
+        }),
+      });
+    }
+
+    if ("plan1" in parsed && parsed.plan1 && typeof parsed.plan1 === "object") {
+      const layout = body.current_layout ?? layout243;
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        headers: { "X-Request-Id": requestId },
+        body: JSON.stringify({
+          success: true,
+          data: {
+            detected_format: "mower",
+            layout,
+            lossy_notes: [],
+            import_context: null,
+            schedule: {
+              schedule_mode: "sequential",
+              start_time: "08:00",
+              external_operator_names: [],
+              shifts: [{
+                duration_hours: 12,
+                rooms: [],
+              }, {
+                duration_hours: 12,
+                rooms: [],
+              }],
+            },
+          },
+          requestId,
+        }),
+      });
+    }
+
+    const plans = Array.isArray(parsed.plans) ? (parsed.plans as Array<Record<string, unknown>>) : [];
+    const hasInvalidPlan = plans.some(
+      (plan) => !plan || typeof plan !== "object" || !plan.rooms || typeof plan.rooms !== "object" || Array.isArray(plan.rooms),
+    );
+    if (plans.length === 0 || hasInvalidPlan) {
+      return route.fulfill({
+        status: 422,
+        contentType: "application/json",
+        headers: { "X-Request-Id": requestId },
+        body: JSON.stringify({
+          success: false,
+          error: { code: "AIC-PLAN-3004", message: "排班文件中没有有效的班次。", retryable: false },
+          requestId,
+        }),
+      });
+    }
+
+    const toMinutes = (hhmm: string) => {
+      const [h, m] = hhmm.split(":").map(Number);
+      return ((Number.isFinite(h) ? h : 0) * 60) + (Number.isFinite(m) ? m : 0);
+    };
+    const parsePeriods = (rawPeriods: unknown): [string, string][] => {
+      if (!Array.isArray(rawPeriods)) return [];
+      return rawPeriods.filter((item): item is [string, string] => (
+        Array.isArray(item) && item.length === 2 && typeof item[0] === "string" && typeof item[1] === "string"
+      ));
+    };
+
+    const nonEmptyPlans = plans
+      .map((plan, sourceIndex) => ({ plan, sourceIndex }))
+      .filter(({ plan }) => {
+        const rooms = (plan.rooms && typeof plan.rooms === "object") ? Object.values(plan.rooms as Record<string, unknown[]>) : [];
+        return rooms.some((list) => Array.isArray(list) && list.length > 0) || Boolean(plan.period);
+      });
+    const activeEntries = nonEmptyPlans.length ? nonEmptyPlans : plans.map((plan, sourceIndex) => ({ plan, sourceIndex }));
+    const periodMinutes = new Array<number>(activeEntries.length).fill(0);
+    const hasPeriods = activeEntries.every(({ plan }) => parsePeriods(plan.period).length > 0);
+    if (hasPeriods && activeEntries.length > 1) {
+      const owners = new Array<number>(1440).fill(0);
+      for (let minute = 0; minute < 1440; minute += 1) {
+        const matched = activeEntries.findIndex(({ plan }) => parsePeriods(plan.period).some(([start, end]) => {
+          const s = toMinutes(start);
+          const e = toMinutes(end);
+          return s <= e ? (minute >= s && minute <= e) : (minute >= s || minute <= e);
+        }));
+        owners[minute] = matched >= 0 ? matched : 0;
+      }
+      for (const owner of owners) periodMinutes[owner] = (periodMinutes[owner] ?? 0) + 1;
+    }
+
+    let maxTrading = 0;
+    let maxManufacture = 0;
+    let maxPower = 0;
+    let maxDorm = 0;
+    let hasControl = false;
+    let hasMeeting = false;
+    let hasHire = false;
+    let hasProcessing = false;
+    for (const { plan } of activeEntries) {
+      const r = (plan.rooms ?? {}) as Record<string, unknown[]>;
+      if (Array.isArray(r.trading)) maxTrading = Math.max(maxTrading, r.trading.length);
+      if (Array.isArray(r.manufacture)) maxManufacture = Math.max(maxManufacture, r.manufacture.length);
+      if (Array.isArray(r.power)) maxPower = Math.max(maxPower, r.power.length);
+      if (Array.isArray(r.dormitory)) maxDorm = Math.max(maxDorm, r.dormitory.length);
+      if (Array.isArray(r.control) && r.control.length) hasControl = true;
+      if (Array.isArray(r.meeting) && r.meeting.length) hasMeeting = true;
+      if (Array.isArray(r.hire) && r.hire.length) hasHire = true;
+      if (Array.isArray(r.processing) && r.processing.length) hasProcessing = true;
+    }
+
+    const baseLayout = body.current_layout ?? layout243;
+    const baseRooms = baseLayout.rooms.filter((room) => (
+      room.kind !== "trade_post" && room.kind !== "factory" && room.kind !== "power_plant" && room.kind !== "dormitory"
+    ));
+    const tradeCount = Math.max(maxTrading, baseLayout.rooms.filter((r) => r.kind === "trade_post").length);
+    const factoryCount = Math.max(maxManufacture, baseLayout.rooms.filter((r) => r.kind === "factory").length);
+    const powerCount = Math.max(maxPower, baseLayout.rooms.filter((r) => r.kind === "power_plant").length);
+    const dormCount = Math.max(maxDorm, baseLayout.rooms.filter((r) => r.kind === "dormitory").length);
+
+    const mapMaaProduct = (facility: ContractFacilityKind, rawProduct: unknown) => {
+      if (facility === "trade_post") {
+        if (rawProduct === "Originium Shard") return { trade: { order: "originium" as const } };
+        if (rawProduct === "LMD") return { trade: { order: "gold" as const } };
+      }
+      if (facility === "factory") {
+        if (rawProduct === "Gold") return { factory: { recipe: "gold" as const } };
+        if (rawProduct === "Battle Record") return { factory: { recipe: "battle_record" as const } };
+        if (rawProduct === "Originium Shard") return { factory: { recipe: "originium" as const } };
+      }
+      return undefined;
+    };
+
+    const roomProducts = new Map<string, ReturnType<typeof mapMaaProduct>>();
+    const collectRoomProducts = (
+      list: unknown,
+      idPrefix: string | null,
+      facility: ContractFacilityKind,
+    ) => {
+      if (!Array.isArray(list)) return;
+      list.forEach((room, roomIdx) => {
+        if (!room || typeof room !== "object") return;
+        const roomId = idPrefix ? `${idPrefix}_${roomIdx + 1}` : "control";
+        if (roomProducts.has(roomId)) return;
+        const mapped = mapMaaProduct(facility, (room as { product?: unknown }).product);
+        if (mapped) roomProducts.set(roomId, mapped);
+      });
+    };
+    for (const { plan } of activeEntries) {
+      const r = (plan.rooms ?? {}) as Record<string, unknown>;
+      collectRoomProducts(r.trading, "trade", "trade_post");
+      collectRoomProducts(r.manufacture, "manu", "factory");
+    }
+
+    const baseRoomProduct = (id: string) => baseLayout.rooms.find((room) => room.id === id)?.product;
+    const importedLayout = {
+      ...baseLayout,
+      template: `${tradeCount}${factoryCount}${powerCount}`,
+      rooms: [
+        ...(hasControl || baseRooms.some((r) => r.kind === "control_center") ? [] : [{ id: "control", kind: "control_center" as const, level: 5 }]),
+        ...Array.from({ length: tradeCount }, (_, idx) => {
+          const id = `trade_${idx + 1}`;
+          const existing = baseRoomProduct(id);
+          const product = roomProducts.get(id) ?? (existing && "trade" in existing ? existing : { trade: { order: "gold" as const } });
+          return { id, kind: "trade_post" as const, level: 3, product };
+        }),
+        ...Array.from({ length: factoryCount }, (_, idx) => {
+          const id = `manu_${idx + 1}`;
+          const existing = baseRoomProduct(id);
+          const product = roomProducts.get(id) ?? (existing && "factory" in existing ? existing : { factory: { recipe: "gold" as const } });
+          return { id, kind: "factory" as const, level: 3, product };
+        }),
+        ...Array.from({ length: powerCount }, (_, idx) => ({ id: `power_${idx + 1}`, kind: "power_plant" as const, level: 3 })),
+        ...Array.from({ length: dormCount }, (_, idx) => ({ id: `dorm_${idx + 1}`, kind: "dormitory" as const, level: 5 })),
+        ...(hasMeeting || baseRooms.some((r) => r.kind === "meeting_room") ? [] : [{ id: "meeting", kind: "meeting_room" as const, level: 3 }]),
+        ...(hasHire || baseRooms.some((r) => r.kind === "office") ? [] : [{ id: "hire", kind: "office" as const, level: 3 }]),
+        ...(hasProcessing || baseRooms.some((r) => r.kind === "workshop") ? [] : [{ id: "workshop", kind: "workshop" as const, level: 3 }]),
+        ...baseRooms,
+      ],
+    };
+
+    const externalNames = new Set<string>();
+    const ownedNames = new Set((body.operbox ?? []).filter((entry) => entry.own).map((entry) => entry.name));
+    const shifts = activeEntries.map(({ plan }, shiftIndex) => {
+      const periods = parsePeriods(plan.period);
+      const durationHours = hasPeriods && activeEntries.length > 1
+        ? Number(((periodMinutes[shiftIndex] ?? 720) / 60).toFixed(6))
+        : (activeEntries.length === 1 ? 24 : Number((24 / activeEntries.length).toFixed(6)));
+      const roomsMap = (plan.rooms ?? {}) as Record<string, Array<Record<string, unknown>>>;
+      const groupMap = new Map<string, string[]>();
+      if (Array.isArray(plan.groups)) {
+        for (const group of plan.groups as Array<{ name?: string; operators?: string[] }>) {
+          if (typeof group?.name === "string" && Array.isArray(group.operators)) {
+            groupMap.set(group.name, group.operators.filter((op): op is string => typeof op === "string"));
+          }
+        }
+      }
+      const convertRooms = (key: string, idPrefix: string | null, facility: ContractFacilityKind) => {
+        const list = Array.isArray(roomsMap[key]) ? roomsMap[key] : [];
+        return list.map((room, roomIdx) => {
+          const roomId = idPrefix ? `${idPrefix}_${roomIdx + 1}` : (key === "recycle" ? "recycling_station" : key === "processing" ? "workshop" : key);
+          const rawOps = Array.isArray(room.operators) ? room.operators : [];
+          const useGroups = Boolean(room.use_operator_groups);
+          const resolvedEntries: Array<{ name: string | null; skillIndex: number | null }> = useGroups && typeof rawOps[0] === "string" && groupMap.has(rawOps[0])
+            ? groupMap.get(rawOps[0])!.map((name) => ({ name, skillIndex: null }))
+            : rawOps.map((op) => {
+                if (typeof op === "string") return { name: op, skillIndex: null };
+                if (op && typeof op === "object" && typeof (op as { name?: unknown }).name === "string") {
+                  const detail = op as { name: string; skill_index?: unknown };
+                  return {
+                    name: detail.name,
+                    skillIndex: typeof detail.skill_index === "number" && Number.isInteger(detail.skill_index) ? detail.skill_index : null,
+                  };
+                }
+                return { name: null, skillIndex: null };
+              });
+          const resolvedOps = resolvedEntries.map((entry) => entry.name);
+          const skillIndexes = resolvedEntries.map((entry) => entry.skillIndex);
+          const hasSkillIndexes = skillIndexes.some((idx) => idx !== null);
+          const locked = typeof room.locked === "boolean" ? room.locked : undefined;
+          for (const op of resolvedOps) {
+            if (op && !ownedNames.has(op)) externalNames.add(op);
+          }
+          const product = mapMaaProduct(facility, room.product);
+          return {
+            room_id: roomId,
+            facility,
+            product: product ?? null,
+            skip: Boolean(room.skip),
+            autofill: typeof room.autofill === "boolean" ? room.autofill : null,
+            candidates: Array.isArray(room.candidates) ? room.candidates.filter((c): c is string => typeof c === "string") : undefined,
+            use_groups: useGroups ? true : undefined,
+            maa_group_name: useGroups && typeof rawOps[0] === "string" ? rawOps[0] : null,
+            ...(hasSkillIndexes ? { skill_indexes: skillIndexes } : {}),
+            ...(locked !== undefined ? { locked } : {}),
+            slots: resolvedEntries.map((entry) => ({
+              operator: entry.name ?? null,
+              ...(entry.skillIndex !== null ? { skill_index: entry.skillIndex } : {}),
+              ...(locked === true ? { is_locked: true } : {}),
+            })),
+          };
+        });
+      };
+
+      const rooms = [
+        ...convertRooms("control", null, "control_center"),
+        ...convertRooms("trading", "trade", "trade_post"),
+        ...convertRooms("manufacture", "manu", "factory"),
+        ...convertRooms("power", "power", "power_plant"),
+        ...convertRooms("dormitory", "dorm", "dormitory"),
+        ...convertRooms("meeting", null, "meeting_room"),
+        ...convertRooms("hire", null, "office"),
+        ...convertRooms("processing", null, "workshop"),
+        ...convertRooms("recycle", null, "recycle"),
+      ];
+      return {
+        name: typeof plan.name === "string" ? plan.name : `班次 ${shiftIndex + 1}`,
+        duration_hours: durationHours,
+        periods,
+        drone_target_room_id: null as string | null,
+        maa_groups: Array.isArray(plan.groups) ? (plan.groups as Array<{ name: string; operators: Array<string | null> }>) : undefined,
+        rooms,
+      };
+    });
+
+    activeEntries.forEach(({ plan }, planIndex) => {
+      const drones = plan.drones as { enable?: boolean; room?: string; index?: number } | undefined;
+      if (!drones || drones.enable === false) return;
+      const targetShift = shifts[droneTargetShiftIndex(planIndex, shifts.length)];
+      if (!targetShift) return;
+      targetShift.drone_target_room_id = drones.room === "trading"
+        ? `trade_${drones.index ?? 1}`
+        : drones.room === "manufacture"
+          ? `manu_${drones.index ?? 1}`
+          : null;
+    });
+
+    const shiftBaselines = shifts.map((shift) => ({
+      name: shift.name ?? null,
+      duration_hours: shift.duration_hours,
+      periods: shift.periods ?? [],
+      drone_target_room_id: shift.drone_target_room_id ?? null,
+      maa_groups: shift.maa_groups ?? [],
+    }));
+    const shiftRoomBaselines = shifts.map((shift) => shift.rooms.map((room) => ({
+      room_id: room.room_id,
+      product: room.product ?? null,
+      skip: room.skip ?? false,
+      autofill: room.autofill ?? null,
+      candidates: room.candidates,
+      use_groups: room.use_groups ?? null,
+      maa_group_name: room.maa_group_name ?? null,
+      ...("skill_indexes" in room && Array.isArray(room.skill_indexes) ? { skill_indexes: room.skill_indexes } : {}),
+      ...("locked" in room && typeof room.locked === "boolean" ? { locked: room.locked } : {}),
+      operators: (room.slots ?? []).map((slot) => slot.operator ?? null),
+    })));
+
+    return route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      headers: { "X-Request-Id": requestId },
+      body: JSON.stringify({
+        success: true,
+        data: {
+          detected_format: "maa",
+          layout: importedLayout,
+          lossy_notes: [],
+          import_context: {
+            title: typeof parsed.title === "string" ? parsed.title : null,
+            description: typeof parsed.description === "string" ? parsed.description : null,
+            plan_times: typeof parsed.planTimes === "string" ? parsed.planTimes : null,
+            plans,
+            source_indexes: activeEntries.map(({ sourceIndex }) => sourceIndex),
+            shift_baselines: shiftBaselines,
+            shift_room_baselines: shiftRoomBaselines,
+          },
+          schedule: {
+            schedule_mode: hasPeriods ? "period" : "sequential",
+            start_time: parsePeriods(activeEntries[0]?.plan.period)[0]?.[0] ?? "08:00",
+            external_operator_names: [...externalNames],
+            shifts,
+          },
+        },
+        requestId,
+      }),
+    });
+  });
+
+  await page.route("**/api/schedule/export", async (route) => {
+    const req = route.request().postDataJSON() as ScheduleExportRequest;
+    if (req.target_format === "mower") {
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        headers: { "X-Request-Id": requestId },
+        body: JSON.stringify({
+          success: true,
+          data: {
+            target_format: "mower",
+            lossy_notes: [],
+            mower_document: {
+              plan1: {
+                dormitory_1: {
+                  name: "宿舍",
+                  plans: [{ agent: "Free" }, { agent: "Free" }],
+                },
+              },
+            },
+          },
+          requestId,
+        }),
+      });
+    }
+
+    const sortFlag = Boolean(!req.options?.strict_operator_order && req.options?.allow_replacement_sort);
+    const toMaaProduct = (product: ScheduleExportRequest["shifts"][number]["rooms"][number]["product"]) => {
+      if (!product) return undefined;
+      if ("trade" in product) return product.trade.order === "originium" ? "Originium Shard" : "LMD";
+      if ("factory" in product) {
+        if (product.factory.recipe === "gold") return "Gold";
+        if (product.factory.recipe === "battle_record") return "Battle Record";
+        if (product.factory.recipe === "originium") return "Originium Shard";
+      }
+      return undefined;
+    };
+
+    const formatClock = (minutesFromMidnight: number) => {
+      const m = ((Math.round(minutesFromMidnight) % 1440) + 1440) % 1440;
+      return `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
+    };
+    const [startH, startM] = (req.start_time ?? "08:00").split(":").map(Number);
+    let cursorMin = ((Number.isFinite(startH) ? startH : 8) * 60) + (Number.isFinite(startM) ? startM : 0);
+
+    let plans: Array<Record<string, unknown>>;
+    if (req.import_context?.plans?.length) {
+      plans = structuredClone(req.import_context.plans) as unknown as Array<Record<string, unknown>>;
+      req.shifts.forEach((shift, shiftIdx) => {
+        const sourceIdx = req.import_context?.source_indexes?.[shiftIdx] ?? shiftIdx;
+        const basePlan = plans[sourceIdx];
+        if (!basePlan) return;
+        const baseRooms = (basePlan.rooms ?? {}) as Record<string, Array<Record<string, unknown>>>;
+        const baselineRooms = req.import_context?.shift_room_baselines?.[shiftIdx] ?? [];
+        const compactOperators = (list: ReadonlyArray<string | null | undefined>) =>
+          list.filter((op): op is string => typeof op === "string" && op.length > 0);
+        for (const room of shift.rooms ?? []) {
+          const baseline = baselineRooms.find((b) => b.room_id === room.room_id);
+          const operators = compactOperators((room.slots ?? []).map((s) => s.operator));
+          const skillIndexes = (room.slots ?? []).map((s) => (typeof s.skill_index === "number" ? s.skill_index : null));
+          const anyLocked = (room.slots ?? []).some((s) => Boolean(s.is_locked));
+          const sameOps = baseline && JSON.stringify(compactOperators(baseline.operators ?? [])) === JSON.stringify(operators);
+          const sameSkip = baseline && Boolean(baseline.skip) === Boolean(room.skip);
+          const sameAutofill = baseline && (baseline.autofill ?? null) === (room.autofill ?? null);
+          const sameSkillIndexes = baseline && JSON.stringify(baseline.skill_indexes ?? []) === JSON.stringify(skillIndexes.some((v) => v !== null) ? skillIndexes : []);
+          const sameLocked = baseline && Boolean(baseline.locked) === anyLocked;
+          if (sameOps && sameSkip && sameAutofill && sameSkillIndexes && sameLocked) continue;
+          const groupInfo: Array<[string, number]> = room.room_id === "control" ? [["control", 0]]
+            : room.room_id.startsWith("trade_") ? [["trading", Number(room.room_id.slice(6)) - 1]]
+              : room.room_id.startsWith("manu_") ? [["manufacture", Number(room.room_id.slice(5)) - 1]]
+                : room.room_id.startsWith("power_") ? [["power", Number(room.room_id.slice(6)) - 1]]
+                  : room.room_id.startsWith("dorm_") ? [["dormitory", Number(room.room_id.slice(5)) - 1]]
+                    : room.room_id === "meeting" ? [["meeting", 0]]
+                      : room.room_id === "hire" ? [["hire", 0]]
+                        : room.room_id === "workshop" ? [["processing", 0]]
+                          : room.room_id === "recycling_station" ? [["recycle", 0]] : [];
+          for (const [group, idx] of groupInfo) {
+            baseRooms[group] ??= [];
+            const prevRoom = baseRooms[group]![idx] ?? {};
+            const maaOps = (room.slots ?? [])
+              .filter((s) => typeof s.operator === "string" && s.operator.length > 0)
+              .map((s) => (typeof s.skill_index === "number" ? { name: s.operator!, skill_index: s.skill_index } : s.operator!));
+            baseRooms[group]![idx] = {
+              ...prevRoom,
+              operators: maaOps,
+              ...(typeof room.autofill === "boolean" ? { autofill: room.autofill } : {}),
+              ...(room.skip !== undefined ? { skip: room.skip } : {}),
+              ...(anyLocked ? { locked: true } : {}),
+            };
+          }
+        }
+      });
+    } else {
+      const dormCount = Math.max(4, req.layout.rooms.filter((r) => r.kind === "dormitory").length);
+      plans = req.shifts.map((shift, shiftIdx) => {
+        const startMin = cursorMin % 1440;
+        const durationMin = Math.round(shift.duration_hours * 60);
+        const endMin = (startMin + durationMin - 1 + 1440) % 1440;
+        cursorMin += durationMin;
+        const periods = shift.periods?.length
+          ? shift.periods
+          : (startMin + durationMin <= 1440
+            ? [[formatClock(startMin), formatClock(endMin)]]
+            : [[formatClock(startMin), "23:59"], ["00:00", formatClock(endMin)]]);
+        const byPrefix = (prefix: string) => (shift.rooms ?? [])
+          .filter((r) => r.room_id === prefix || r.room_id.startsWith(`${prefix}_`))
+          .sort((a, b) => a.room_id.localeCompare(b.room_id));
+        const toMaaRoom = (room: NonNullable<typeof shift.rooms>[number], isDorm = false) => {
+          const ops = (room.slots ?? []).map((s) => s.operator).filter((op): op is string => Boolean(op));
+          const prod = toMaaProduct(room.product);
+          return {
+            ...(prod ? { product: prod } : {}),
+            operators: ops,
+            sort: sortFlag,
+            autofill: isDorm
+              ? (req.source_kind === "calculator" ? true : (room.autofill ?? true))
+              : Boolean(room.autofill),
+            ...(isDorm ? { skip: false } : (room.skip ? { skip: true } : {})),
+          };
+        };
+        const dormMap = new Map((shift.rooms ?? []).filter((r) => r.room_id.startsWith("dorm_")).map((r) => [r.room_id, r]));
+        const dormitories = Array.from({ length: dormCount }, (_, idx) => {
+          const room = dormMap.get(`dorm_${idx + 1}`);
+          const ops = (room?.slots ?? []).map((s) => s.operator).filter((op): op is string => Boolean(op));
+          return {
+            operators: ops,
+            sort: sortFlag,
+            autofill: req.source_kind === "calculator" ? true : (room?.autofill ?? true),
+            skip: false,
+          };
+        });
+        const droneSourceShift = req.shifts[droneTargetShiftIndex(shiftIdx, req.shifts.length)];
+        let drones: Record<string, unknown> | undefined;
+        if (droneSourceShift?.drone_target_room_id?.startsWith("trade_")) {
+          drones = { enable: true, room: "trading", index: Number(droneSourceShift.drone_target_room_id.slice(6)) || 1, rule: "all", order: "pre" };
+        } else if (droneSourceShift?.drone_target_room_id?.startsWith("manu_")) {
+          drones = { enable: true, room: "manufacture", index: Number(droneSourceShift.drone_target_room_id.slice(5)) || 1, rule: "all", order: "pre" };
+        }
+        const roomsOut: Record<string, unknown[]> = {
+          dormitory: dormitories,
+        };
+        if (byPrefix("control").length) roomsOut.control = byPrefix("control").map((r) => toMaaRoom(r));
+        if (byPrefix("trade").length) roomsOut.trading = byPrefix("trade").map((r) => toMaaRoom(r));
+        if (byPrefix("manu").length) roomsOut.manufacture = byPrefix("manu").map((r) => toMaaRoom(r));
+        if (byPrefix("power").length) roomsOut.power = byPrefix("power").map((r) => toMaaRoom(r));
+        if (byPrefix("meeting").length) roomsOut.meeting = byPrefix("meeting").map((r) => toMaaRoom(r));
+        if (byPrefix("hire").length) roomsOut.hire = byPrefix("hire").map((r) => toMaaRoom(r));
+        if (byPrefix("workshop").length) roomsOut.processing = byPrefix("workshop").map((r) => toMaaRoom(r));
+        return {
+          name: shift.name ?? `班次 ${shiftIdx + 1}`,
+          period: periods,
+          ...(drones ? { drones } : {}),
+          ...(req.fiammetta_enabled ? { Fiammetta: { enable: true, target: shift.fiammetta_target ?? "", order: "pre" } } : {}),
+          rooms: roomsOut,
+        };
+      });
+    }
+
+    const doc = {
+      title: req.import_context?.title ?? req.options?.title ?? (req.source_kind === "manual" ? `手动排班 · ${req.layout.template}` : `明日方舟基建排班助手 · ${req.layout.template}`),
+      ...(req.import_context?.description ? { description: req.import_context.description } : {}),
+      ...(req.import_context
+        ? (req.import_context.plan_times ? { planTimes: req.import_context.plan_times } : {})
+        : { planTimes: `${plans.length}班` }),
+      plans,
+    };
+    const cycles = Math.max(1, req.cycles ?? 1);
+    return route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      headers: { "X-Request-Id": requestId },
+      body: JSON.stringify({
+        success: true,
+        data: {
+          target_format: "maa",
+          lossy_notes: [],
+          maa_document: doc,
+          ...(cycles > 1 ? { maa_documents_by_cycle: Array.from({ length: cycles }, () => structuredClone(doc)) } : {}),
+        },
+        requestId,
+      }),
     });
   });
 }

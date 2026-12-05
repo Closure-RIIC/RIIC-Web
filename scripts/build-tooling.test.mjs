@@ -258,17 +258,30 @@ test("plan-worker CLI process fails fast on invalid release sha and cleanly drai
   const drainPendingDir = join(tempStorage, "cli-runs", `pending-${drainPendingRunId}`);
   const pool = new Pool({ connectionString: pgDatabaseUrl, max: 2 });
 
+  const makeDrainShift = (index, duration_hours) => ({
+    index,
+    duration_hours,
+    efficiencies: {
+      manufacture_efficiency: 1,
+      power_efficiency: 1,
+      trade_efficiency: 1,
+      weighted_manufacture: duration_hours / 24,
+      weighted_power: duration_hours / 24,
+      weighted_trade: duration_hours / 24,
+    },
+    events: {},
+    warnings: [],
+    rooms: [{ room_id: "control", facility: "control_center", level: 5, slots: [{ operator: "阿米娅" }] }],
+  });
+
   const solveResultPayload = {
-    schema_version: 7,
-    rotation_mode: "timed",
-    daily_is_estimate: false,
-    maa_execution_complete: true,
+    contract_version: 2,
     profile: {
-      schema_version: 4,
+      schema_version: 5,
       rotation_profile: "abc_12_6_6",
       layout_label: "243",
       operbox_label: "drain-test",
-      baseline_label: "baseline",
+      baseline_label: "产品推荐基准",
       summary: { owned: 1, tier_up_owned: 1, trade_pool_ready: 1 },
       domains: [{
         id: "trade",
@@ -278,32 +291,29 @@ test("plan-worker CLI process fails fast on invalid release sha and cleanly drai
         gap_ratio: 0,
         severity: "ok",
       }],
-      rotation: {},
-      baseline_rotation: {},
+      rotation: {
+        daily_trade_efficiency: 1,
+        daily_manufacture_efficiency: 1,
+        daily_power_efficiency: 1,
+      },
+      baseline_rotation: {
+        daily_trade_efficiency: 0,
+        daily_manufacture_efficiency: 0,
+        daily_power_efficiency: 0,
+      },
       actions: [],
       flags: [],
       narration_hints: [],
     },
-    rotation: {
-      profile: "abc_12_6_6",
+    schedule: {
+      profile_key: "abc_12_6_6",
       rotation_mode: "timed",
-      auto_rotation: null,
-      shifts: [
-        { index: 0, duration_hours: 12, active_teams: [], resting_team: "", scores: { trade_score: 1, manu_prod_sum: 100, power_charge_sum: 100, room_lines: [] }, weighted_trade: 0.5, weighted_manu: 0.5, weighted_power: 0.5 },
-        { index: 1, duration_hours: 6, active_teams: [], resting_team: "", scores: { trade_score: 1, manu_prod_sum: 100, power_charge_sum: 100, room_lines: [] }, weighted_trade: 0.25, weighted_manu: 0.25, weighted_power: 0.25 },
-        { index: 2, duration_hours: 6, active_teams: [], resting_team: "", scores: { trade_score: 1, manu_prod_sum: 100, power_charge_sum: 100, room_lines: [] }, weighted_trade: 0.25, weighted_manu: 0.25, weighted_power: 0.25 },
-      ],
+      execution_complete: true,
+      daily_is_estimate: false,
       daily: { trade: 1, manufacture: 1, power: 1, production: { lmd: 100, pure_gold: 10, battle_records: 10, originium_shards: 0, orundum: 0 } },
-    },
-    maa: {
-      title: "drain-test",
-      description: "d",
-      planTimes: 3,
-      plans: [
-        { name: "B1", rooms: { control: [{ operators: ["阿米娅"] }] } },
-        { name: "B2", rooms: { control: [{ operators: ["阿米娅"] }] } },
-        { name: "B3", rooms: { control: [{ operators: ["阿米娅"] }] } },
-      ],
+      drone_accounting: { per_shift: [], total_battle_records_per_day: 0, total_lmd_per_day: 0, total_pure_gold_per_day: 0 },
+      warnings: [],
+      shifts: [makeDrainShift(0, 12), makeDrainShift(1, 6), makeDrainShift(2, 6)],
     },
     training_advice: { schema_version: 2, context: {}, newbie_section_status: "complete", incomplete_newbie: [], combinations: [], recommendations: [] },
   };
@@ -316,6 +326,7 @@ test("plan-worker CLI process fails fast on invalid release sha and cleanly drai
       res.end(
         JSON.stringify({
           ok: true,
+          http_api_version: "v1",
           data_fingerprint: "fp-proc-test",
           solver_executable_sha256: "a".repeat(64),
           lanes: { fast: { busy: 0, total: 1 }, slow: { busy: 0, total: 1 } },
@@ -327,10 +338,13 @@ test("plan-worker CLI process fails fast on invalid release sha and cleanly drai
       res.writeHead(200, { "content-type": "application/json" });
       res.end(
         JSON.stringify({
-          protocol_version: 1,
+          http_api_version: "v1",
+          contract_version: 2,
+          schedule_model: "isomorphic_shifts_v1",
           solver_executable_sha256: "a".repeat(64),
           data_fingerprint: "fp-proc-test",
-          supported_plan_schema_versions: [7],
+          features: ["solve"],
+          lanes: { fast: { busy: 0, total: 1 }, slow: { busy: 0, total: 1 } },
         }),
       );
       return;
@@ -608,16 +622,19 @@ test("plan-worker awaits an in-flight artifact recovery scan on SIGTERM before d
     const url = req.url ?? "/";
     if (req.method === "GET" && url === "/healthz") {
       res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({ ok: true, data_fingerprint: "fp-scan-test", solver_executable_sha256: "a".repeat(64) }));
+      res.end(JSON.stringify({ ok: true, http_api_version: "v1", data_fingerprint: "fp-scan-test", solver_executable_sha256: "a".repeat(64) }));
       return;
     }
     if (req.method === "GET" && url === "/v1/capabilities") {
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify({
-        protocol_version: 1,
+        http_api_version: "v1",
+        contract_version: 2,
+        schedule_model: "isomorphic_shifts_v1",
         solver_executable_sha256: "a".repeat(64),
         data_fingerprint: "fp-scan-test",
-        supported_plan_schema_versions: [7],
+        features: ["solve"],
+        lanes: { fast: { busy: 0, total: 1 }, slow: { busy: 0, total: 1 } },
       }));
       return;
     }
@@ -770,16 +787,19 @@ test("plan-worker registers SIGTERM before recovery/LISTEN and cancels overdue r
     const url = req.url ?? "/";
     if (req.method === "GET" && url === "/healthz") {
       res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({ ok: true, data_fingerprint: "fp-budget-test", solver_executable_sha256: "a".repeat(64) }));
+      res.end(JSON.stringify({ ok: true, http_api_version: "v1", data_fingerprint: "fp-budget-test", solver_executable_sha256: "a".repeat(64) }));
       return;
     }
     if (req.method === "GET" && url === "/v1/capabilities") {
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify({
-        protocol_version: 1,
+        http_api_version: "v1",
+        contract_version: 2,
+        schedule_model: "isomorphic_shifts_v1",
         solver_executable_sha256: "a".repeat(64),
         data_fingerprint: "fp-budget-test",
-        supported_plan_schema_versions: [7],
+        features: ["solve"],
+        lanes: { fast: { busy: 0, total: 1 }, slow: { busy: 0, total: 1 } },
       }));
       return;
     }
@@ -940,16 +960,19 @@ test("plan-worker starts recovery shutdown budget on first SIGTERM even while LI
     const url = req.url ?? "/";
     if (req.method === "GET" && url === "/healthz") {
       res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({ ok: true, data_fingerprint: "fp-slow-listen", solver_executable_sha256: "a".repeat(64) }));
+      res.end(JSON.stringify({ ok: true, http_api_version: "v1", data_fingerprint: "fp-slow-listen", solver_executable_sha256: "a".repeat(64) }));
       return;
     }
     if (req.method === "GET" && url === "/v1/capabilities") {
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify({
-        protocol_version: 1,
+        http_api_version: "v1",
+        contract_version: 2,
+        schedule_model: "isomorphic_shifts_v1",
         solver_executable_sha256: "a".repeat(64),
         data_fingerprint: "fp-slow-listen",
-        supported_plan_schema_versions: [7],
+        features: ["solve"],
+        lanes: { fast: { busy: 0, total: 1 }, slow: { busy: 0, total: 1 } },
       }));
       return;
     }

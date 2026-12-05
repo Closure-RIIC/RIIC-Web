@@ -7,14 +7,33 @@ import {
   scheduleIdleTask,
   shouldPreloadPortraits,
 } from "./schedule-portrait-preload.ts";
-import type { MaaJson } from "@riic/arknights-domain/types";
+import type { ContractScheduleModel, ContractScheduleShift } from "@riic/contracts/solver-http";
+
+function makeShift(
+  index: number,
+  rooms: ContractScheduleShift["rooms"],
+  fiammettaTarget?: string,
+): ContractScheduleShift {
+  return {
+    index,
+    duration_hours: 8,
+    efficiencies: { trade_efficiency: 0, manufacture_efficiency: 0, power_efficiency: 0, weighted_trade: 0, weighted_manufacture: 0, weighted_power: 0 },
+    events: fiammettaTarget ? { fiammetta_target: fiammettaTarget } : {},
+    rooms,
+  };
+}
 
 test("empty facilities without an operators array do not break portrait preloading", () => {
-  const maa = { title: "test", plans: [
-    { rooms: { training: [{}] } },
-    { rooms: { training: [{}], manufacture: [{ operators: ["空"] }] } },
-  ] } as unknown as MaaJson;
-  assert.deepEqual(nextShiftPortraitUrls(maa, 0, name => name === "空" ? "/sora.webp" : undefined), ["/sora.webp"]);
+  const schedule = {
+    shifts: [
+      makeShift(0, [{ room_id: "training_room", facility: "training_room", level: 3, slots: [] }]),
+      makeShift(1, [
+        { room_id: "training_room", facility: "training_room", level: 3, slots: [] },
+        { room_id: "manu_1", facility: "factory", level: 3, slots: [{ operator: "空" }] },
+      ]),
+    ],
+  } as unknown as Pick<ContractScheduleModel, "shifts">;
+  assert.deepEqual(nextShiftPortraitUrls(schedule, 0, name => name === "空" ? "/sora.webp" : undefined), ["/sora.webp"]);
 });
 
 test("collects only next-shift portrait URLs that are absent from the active shift", () => {
@@ -28,11 +47,24 @@ test("collects only next-shift portrait URLs that are absent from the active shi
     "later-only": "/later-only.webp",
   };
   let receivedUnexpectedArguments = false;
-  const urls = nextShiftPortraitUrls({ title: "test", plans: [
-    { name: "1", rooms: { trading: [{ operators: ["shared", { name: "active-alias" }, null] }] }, Fiammetta: { enable: true, target: "active-target" } },
-    { name: "2", rooms: { manufacture: [{ operators: ["shared", "next-alias", "next-only", "next-only"] }] }, Fiammetta: { enable: true, target: ["next-target", "shared"] } },
-    { name: "3", rooms: { power: [{ operators: ["later-only"] }] } },
-  ] }, 0, (name, ...rest: unknown[]) => {
+  const urls = nextShiftPortraitUrls({
+    shifts: [
+      makeShift(
+        0,
+        [{ room_id: "trade_1", facility: "trade_post", level: 3, slots: [{ operator: "shared" }, { operator: "active-alias" }, { operator: null }] }],
+        "active-target",
+      ),
+      makeShift(
+        1,
+        [{ room_id: "manu_1", facility: "factory", level: 3, slots: [{ operator: "shared" }, { operator: "next-alias" }, { operator: "next-only" }, { operator: "next-only" }] }],
+        "next-target",
+      ),
+      makeShift(
+        2,
+        [{ room_id: "power_1", facility: "power_plant", level: 3, slots: [{ operator: "later-only" }] }],
+      ),
+    ],
+  }, 0, (name, ...rest: unknown[]) => {
     receivedUnexpectedArguments ||= rest.length > 0;
     return portraitByName[name];
   });

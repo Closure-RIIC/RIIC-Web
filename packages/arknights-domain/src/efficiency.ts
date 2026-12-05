@@ -131,12 +131,22 @@ function structuredEfficiency(
     formulaTerm(localizeEfficiency.text(locale, "skillEfficiency"), equivalent * 100),
     ...(includesCrossStation ? [formulaTerm(localizeEfficiency.text(locale, "crossFacility"), global! * 100, "cross-station")] : []),
   ];
+  const orderMultiplier = efficiency.order_multiplier;
+  const includesOrderMultiplier = includeTradeEquivalent
+    && orderMultiplier !== undefined
+    && Math.abs(orderMultiplier - 1) >= 0.000_5;
+  if (includesOrderMultiplier) {
+    details.push({ label: localizeEfficiency.text(locale, "orderMechanic"), value: formatNumber(orderMultiplier, 2), operator: "×" });
+  }
   const tradeEquivalent = efficiency.trade_equivalent_efficiency;
   if (includeTradeEquivalent && Math.abs((tradeEquivalent ?? 1) - 1) >= 0.000_5) {
     details.push({ label: "", value: localizeEfficiency.text(locale, "equivalentSkillEfficiency", { value: formatNumber(tradeEquivalent! * 100, 0) }) });
   }
+  const additive = base + equivalent + (global ?? 0);
+  const totalEfficiency = efficiency.final_efficiency
+    ?? (includesOrderMultiplier ? additive * orderMultiplier : additive);
   return {
-    primaryValue: percent((base + equivalent + (global ?? 0)) * 100),
+    primaryValue: percent(totalEfficiency * 100),
     formula: true,
     details,
   };
@@ -255,8 +265,10 @@ export function presentRoomEfficiency(
   return null;
 }
 
-export function profileEfficiency(snapshot: UserProfileComboSnapshot): number | undefined {
-  return snapshot.final_efficiency ?? snapshot.score ?? snapshot.trade_pct;
+export function profileEfficiency(
+  snapshot: Pick<UserProfileComboSnapshot, "score" | "trade_pct"> & { final_efficiency?: number | null },
+): number | undefined {
+  return snapshot.final_efficiency ?? snapshot.score ?? snapshot.trade_pct ?? undefined;
 }
 
 export function manufacturePoolReady(summary: UserProfileSummary): number | undefined {

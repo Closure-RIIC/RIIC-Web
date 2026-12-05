@@ -5,7 +5,10 @@
   "abc_12_12_12": "Two changes per day",
   "fiammetta_8_8_4_4": "Fiammetta rotation",
   "abyssal_7_5_7_5": "Abyssal Hunters rotation",
+  "generic_single": "Custom",
   "generic_main_backup": "Custom",
   "generic_abc": "Custom",
+  "single_24": "Single shift",
+  "fiammetta_witch_12_12": "Fiammetta Gnosis",
   "auto": "Auto rotation"
 }

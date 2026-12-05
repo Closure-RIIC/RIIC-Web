@@ -1,4 +1,8 @@
-import type { ContractAutoRotationMetadata, ContractRotationMode } from "@riic/contracts/solver-http";
+import type {
+  ContractAutoRotationMeta,
+  ContractRotationMode,
+  ContractScheduleModel,
+} from "@riic/contracts/solver-http";
 import { normalizeServeRoomEfficiency } from "./efficiency.ts";
 import { stripInternalFields } from "./internal-field-safety.ts";
 import {
@@ -10,6 +14,7 @@ import {
 } from "./rotation-settings.ts";
 import type {
   BaseBlueprint,
+  LegacyAutoRotationMetadata,
   RoomEfficiency,
   RotationJson,
   RotationProfile,
@@ -120,6 +125,7 @@ function isNamedTimedPreset(profile: RotationProfile | null | undefined): boolea
   return Boolean(
     profile
     && profile !== "auto"
+    && profile !== "generic_single"
     && profile !== "generic_main_backup"
     && profile !== "generic_abc",
   );
@@ -210,6 +216,12 @@ export function isValidRotationAutoContract(input: {
 function allowedCustomTimingProfiles(
   custom: Exclude<RotationTiming, string>,
 ): readonly RotationProfile[] {
+  if (custom.topology === "single") {
+    if (exactShiftHoursMatch(custom.shift_hours, [24])) {
+      return ["generic_single", "single_24"];
+    }
+    return ["generic_single"];
+  }
   if (custom.topology === "main_backup") {
     if (exactShiftHoursMatch(custom.shift_hours, [12, 12])) {
       return ["generic_main_backup", "main_backup_12_12"];
@@ -231,6 +243,162 @@ function allowedCustomTimingProfiles(
   return exactShiftHoursMatch(custom.shift_hours, [24, 24])
     ? ["auto", "generic_main_backup", "main_backup_24_24"]
     : ["auto", "generic_main_backup"];
+}
+
+export function isValidContractAutoMetaShape(value: unknown): value is ContractAutoRotationMeta {
+  if (!isObject(value)) return false;
+  if (value.mode !== "auto_rotation") return false;
+  if (typeof value.complete !== "boolean") return false;
+  if (!isObject(value.fiammetta) || typeof value.fiammetta.enabled !== "boolean") return false;
+  if (!isObject(value.timing) || !isPositiveFiniteShiftHours(value.timing.shift_hours)) {
+    return false;
+  }
+  if (!Array.isArray(value.constant_dorm_support)) return false;
+  for (const entry of value.constant_dorm_support) {
+    if (
+      !isObject(entry)
+      || typeof entry.room_id !== "string"
+      || !Array.isArray(entry.operators)
+      || !entry.operators.every((op) => typeof op === "string")
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function isValidContractScheduleAutoContract(input: {
+  schedule: Record<string, unknown>;
+  profile?: unknown;
+  expectedMode?: "auto_rotation" | "timed";
+}): boolean {
+  const { schedule, profile, expectedMode } = input;
+  if (schedule.shifts !== undefined && hasExplicitInvalidShiftDuration(schedule.shifts)) {
+    return false;
+  }
+  if (
+    schedule.rotation_mode !== "auto_rotation"
+    && schedule.rotation_mode !== "timed"
+  ) {
+    return false;
+  }
+  if (typeof schedule.execution_complete !== "boolean") return false;
+  if (typeof schedule.daily_is_estimate !== "boolean") return false;
+  const effectiveMode = schedule.rotation_mode;
+  const resolvedProfile = isRotationProfile(schedule.profile_key)
+    ? schedule.profile_key
+    : isObject(profile) && isRotationProfile(profile.rotation_profile)
+      ? profile.rotation_profile
+      : undefined;
+  const hasAutoMeta = schedule.auto_metadata !== undefined && schedule.auto_metadata !== null;
+  if (hasAutoMeta && !isValidContractAutoMetaShape(schedule.auto_metadata)) {
+    return false;
+  }
+  if (hasAutoMeta) {
+    if (!Array.isArray(schedule.shifts) || schedule.shifts.length !== 2) {
+      return false;
+    }
+    const shiftHours = schedule.shifts.map((shift) => (isObject(shift) ? shift.duration_hours : undefined));
+    if (!isPositiveFiniteShiftHours(shiftHours)) {
+      return false;
+    }
+    const metaHours = (schedule.auto_metadata as ContractAutoRotationMeta).timing.shift_hours;
+    if (
+      Math.abs(shiftHours[0] - metaHours[0]) > 1e-6
+      || Math.abs(shiftHours[1] - metaHours[1]) > 1e-6
+    ) {
+      return false;
+    }
+  }
+  if (expectedMode === "auto_rotation") {
+    return effectiveMode === "auto_rotation" && hasAutoMeta;
+  }
+  if (expectedMode === "timed") {
+    if (effectiveMode !== "timed") return false;
+    if (resolvedProfile === "auto") return false;
+    return !hasAutoMeta;
+  }
+  if (effectiveMode === "auto_rotation" || resolvedProfile === "auto" || hasAutoMeta) {
+    return effectiveMode === "auto_rotation" && hasAutoMeta;
+  }
+  return true;
+}
+
+export function isValidContractScheduleTimingOutput(input: {
+  schedule: Partial<ContractScheduleModel> & Record<string, unknown>;
+  requested: RotationTiming;
+  profile?: unknown;
+}): boolean {
+  const { schedule, requested, profile } = input;
+  const autoRequested = requested === "auto" || (typeof requested === "object" && requested.topology === "auto");
+  const custom = typeof requested === "string" ? null : requested;
+  const count = custom
+    ? (custom.topology === "auto" ? custom.shift_hours.length : ROTATION_TOPOLOGY_SHIFTS[custom.topology])
+    : rotationShiftCount(requested as RotationProfile);
+  const expectedProfile = custom || autoRequested ? null : (requested as RotationProfile);
+  const allowedCustomProfiles = custom && !autoRequested ? allowedCustomTimingProfiles(custom) : null;
+  const allowedAutoProfiles = autoRequested
+    ? (custom
+        ? allowedCustomTimingProfiles(custom)
+        : (["auto", "generic_main_backup", "main_backup_24_24"] as const))
+    : null;
+  const namedDurations = custom ? null : rotationDurations(requested as RotationProfile);
+  const expectedShiftHours = custom
+    ? custom.shift_hours
+    : namedDurations && namedDurations.length > 0
+      ? namedDurations
+      : null;
+
+  if (!isValidContractScheduleAutoContract({
+    schedule,
+    profile,
+    expectedMode: autoRequested ? "auto_rotation" : "timed",
+  })) {
+    return false;
+  }
+  const allowedProfiles = expectedProfile !== null
+    ? [expectedProfile]
+    : (allowedCustomProfiles ?? allowedAutoProfiles);
+  if (allowedProfiles !== null) {
+    if (typeof schedule.profile_key !== "string" || !allowedProfiles.includes(schedule.profile_key as RotationProfile)) {
+      return false;
+    }
+    if (isObject(profile) && profile.rotation_profile !== undefined) {
+      const profileRot = profile.rotation_profile;
+      const autoProfileAllowed = autoRequested
+        ? ["auto", "generic_main_backup", "main_backup_24_24"].includes(String(profileRot))
+        : allowedProfiles.includes(profileRot as RotationProfile);
+      if (!autoProfileAllowed) {
+        return false;
+      }
+    }
+  }
+  if (!Array.isArray(schedule.shifts) || schedule.shifts.length !== count || !schedule.shifts.every(isObject)) {
+    return false;
+  }
+  const shiftDurations = schedule.shifts.map((shift) => shift.duration_hours);
+  if (!shiftDurations.every((hour) => typeof hour === "number" && Number.isFinite(hour) && hour > 0)) {
+    return false;
+  }
+  if (expectedShiftHours) {
+    const resolvedProfile = isRotationProfile(schedule.profile_key) ? schedule.profile_key : undefined;
+    const compareShiftHours =
+      requested === "auto" || isNamedTimedPreset(expectedProfile) || isNamedTimedPreset(resolvedProfile)
+        ? exactShiftHoursMatch
+        : shiftHoursMatch;
+    if (schedule.auto_metadata !== undefined && schedule.auto_metadata !== null) {
+      const autoTiming = isObject(schedule.auto_metadata) && isObject(schedule.auto_metadata.timing)
+        ? schedule.auto_metadata.timing.shift_hours
+        : undefined;
+      if (!compareShiftHours(autoTiming, expectedShiftHours)) {
+        return false;
+      }
+    }
+    if (!compareShiftHours(shiftDurations, expectedShiftHours)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 export function isValidRotationTimingOutput(input: {
@@ -549,7 +717,7 @@ function restoreAutoAssignmentPlanCandidates(
 
 function normalizedAutoRotation(
   value: unknown,
-): ContractAutoRotationMetadata | null | undefined {
+): LegacyAutoRotationMetadata | null | undefined {
   if (value === undefined) return undefined;
   if (value === null) return null;
   if (!isValidAutoRotationShape(value) || !isObject(value)) {
@@ -570,22 +738,22 @@ function normalizedAutoRotation(
       .filter((room) => typeof room.room_id === "string" && typeof room.facility === "string")
       .map((room) => ({
         room_id: room.room_id as string,
-        facility: room.facility as ContractAutoRotationMetadata["rooms"][number]["facility"],
-        main: (room.main ?? null) as ContractAutoRotationMetadata["rooms"][number]["main"],
+        facility: room.facility as LegacyAutoRotationMetadata["rooms"][number]["facility"],
+        main: (room.main ?? null) as LegacyAutoRotationMetadata["rooms"][number]["main"],
         main_complete: room.main_complete === true,
         main_missing_seats: finiteNumber(room.main_missing_seats) ?? 0,
-        backup: (room.backup ?? null) as ContractAutoRotationMetadata["rooms"][number]["backup"],
+        backup: (room.backup ?? null) as LegacyAutoRotationMetadata["rooms"][number]["backup"],
         backup_complete: room.backup_complete === true,
         backup_missing_seats: finiteNumber(room.backup_missing_seats) ?? 0,
       }))
     : [];
   return {
     assignment_plans: Array.isArray(sanitized.assignment_plans)
-      ? sanitized.assignment_plans as ContractAutoRotationMetadata["assignment_plans"]
+      ? sanitized.assignment_plans as LegacyAutoRotationMetadata["assignment_plans"]
       : [],
     complete: sanitized.complete === true,
     constant_dorm_support: constantDormSupport,
-    fiammetta: (sanitized.fiammetta ?? null) as ContractAutoRotationMetadata["fiammetta"],
+    fiammetta: (sanitized.fiammetta ?? null) as LegacyAutoRotationMetadata["fiammetta"],
     maa_execution_complete: sanitized.maa_execution_complete === true,
     mode: "auto_rotation",
     rooms,
@@ -598,7 +766,7 @@ function normalizedWarnings(value: unknown): string[] | undefined {
   return value.filter((item): item is string => typeof item === "string");
 }
 
-function normalizedRotationMode(value: unknown, autoRotation: ContractAutoRotationMetadata | null | undefined): ContractRotationMode | undefined {
+function normalizedRotationMode(value: unknown, autoRotation: LegacyAutoRotationMetadata | null | undefined): ContractRotationMode | undefined {
   if (value === "auto_rotation" || value === "timed") return value;
   if (autoRotation?.mode === "auto_rotation") return "auto_rotation";
   return undefined;

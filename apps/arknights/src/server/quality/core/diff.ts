@@ -98,14 +98,27 @@ function roomIdToMaaReference(roomId: string): { kind: string; index: number } |
 }
 
 function operatorNamesFromSaved(roomId: string, shiftIndex: number, result: CaseResult): string[] {
-  const serveResponse = result.savedFiles.serveResponse;
-  if (!serveResponse) throw new Error(`case ${result.caseId} 缺少保存的 solver 响应，无法比较房间成员。`);
+  const responsePath = result.savedFiles.planResponse ?? result.savedFiles.serveResponse;
+  if (!responsePath) throw new Error(`case ${result.caseId} 缺少保存的 solver 响应，无法比较房间成员。`);
   try {
-    const raw = readFileSync(serveResponse, "utf-8");
+    const raw = readFileSync(responsePath, "utf-8");
     const response = JSON.parse(raw) as Record<string, unknown>;
+    const scheduleObj = (response.schedule && typeof response.schedule === "object"
+      ? response.schedule
+      : (response.result && typeof response.result === "object" && (response.result as Record<string, unknown>).schedule)
+    ) as Record<string, unknown> | undefined;
+    if (scheduleObj && Array.isArray(scheduleObj.shifts)) {
+      const shift = scheduleObj.shifts[shiftIndex] as Record<string, unknown> | undefined;
+      const rooms = Array.isArray(shift?.rooms) ? (shift.rooms as Array<Record<string, unknown>>) : [];
+      const room = rooms.find((item) => item.room_id === roomId);
+      if (!room || !Array.isArray(room.slots)) return [];
+      return room.slots
+        .map((slot) => (slot && typeof slot === "object" ? (slot as Record<string, unknown>).operator : null))
+        .filter((name): name is string => typeof name === "string" && name.trim().length > 0);
+    }
     const payload = (response.result ?? {}) as Record<string, unknown>;
     const maa = payload.maa as Record<string, unknown> | undefined;
-    if (!maa) throw new Error(`case ${result.caseId} 的 solver 响应缺少 MAA 排班。`);
+    if (!maa) throw new Error(`case ${result.caseId} 的 solver 响应缺少排班结果。`);
     const plans = Array.isArray(maa.plans) ? maa.plans : [];
     const plan = plans[shiftIndex] as Record<string, unknown> | undefined;
     const rooms = (plan?.rooms ?? {}) as Record<string, unknown>;

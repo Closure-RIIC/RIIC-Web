@@ -17,8 +17,8 @@ export function isAgentArtifactHandoff(value: unknown): value is AgentArtifactHa
     && typeof session.presetLabel === "string" && !!session.layout && typeof session.layout === "object"
     && Array.isArray((session.layout as { rooms?: unknown }).rooms) && Array.isArray(session.operbox)
     && !!session.result && typeof session.result === "object"
-    && !!(session.result as { maa?: unknown }).maa
-    && Array.isArray((session.result as { maa: { plans?: unknown } }).maa.plans);
+    && !!(session.result as { schedule?: unknown }).schedule
+    && Array.isArray((session.result as { schedule: { shifts?: unknown } }).schedule.shifts);
 }
 
 export function agentArtifactFromOutput(output: unknown): AgentArtifactHandoff | null {

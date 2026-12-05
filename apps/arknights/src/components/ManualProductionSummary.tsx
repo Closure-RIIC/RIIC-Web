@@ -16,7 +16,7 @@ export function ManualProductionSummary({ result, activeShift, controlsSlot }: M
   const presentation = createManualProductionPresentation(result);
   return <PlanResultSummary
     layout={result?.layout ?? { template: "—", drone_cap: 0, scenario: {}, rooms: [] }}
-    maa={result?.maa ?? { title: "手动排班", description: "", plans: [] }}
+    schedule={result?.schedule}
     activeShift={activeShift}
     comparison={null}
     durationMs={result?.elapsedMs ?? 0}

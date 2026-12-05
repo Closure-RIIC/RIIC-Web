@@ -1,5 +1,5 @@
 import type { PlanTaskPollData, PlanTaskStatus } from "./api.ts";
-import type { PublicPlanData } from "@riic/arknights-domain/types";
+import type { PublicPlanData, ResultStatus } from "@riic/arknights-domain/types";
 
 const RUNNING_POLL_MS = 1_000;
 const NEAR_QUEUE_POLL_MS = 2_000;
@@ -55,7 +55,8 @@ export type PlanTaskPollResponseDecision = {
   delayMs: number;
 } | {
   kind: "done";
-  result: PlanTaskPollData["result"];
+  result: PublicPlanData | null;
+  resultStatus?: ResultStatus;
   clearStoredTask: true;
 } | {
   kind: "terminal";
@@ -66,11 +67,16 @@ export type PlanTaskPollResponseDecision = {
 };
 
 export function planTaskPollResponseDecision(
-  data: PlanTaskPollData,
+  data: PlanTaskPollData & { result?: PublicPlanData | null; resultStatus?: ResultStatus },
   random = Math.random,
 ): PlanTaskPollResponseDecision {
   if (data.status === "done") {
-    return { kind: "done", result: data.result, clearStoredTask: true };
+    return {
+      kind: "done",
+      result: data.result ?? null,
+      ...(data.resultStatus !== undefined ? { resultStatus: data.resultStatus } : {}),
+      clearStoredTask: true,
+    };
   }
   if (data.status === "failed" || data.status === "cancelled") {
     return {
@@ -135,7 +141,7 @@ export type PlanTaskPollAttemptEffects = {
   isCurrent: (taskId: string) => boolean;
   errorCode: (error: unknown) => string | null;
   retryAfterMs?: (error: unknown) => number;
-  finishDone: (result: PublicPlanData | null) => void;
+  finishDone: (result: PublicPlanData | null, resultStatus?: ResultStatus) => void;
   finishTerminal: (status: "failed" | "cancelled", message: string, notifyFailure: boolean) => void;
   continueActive: (decision: Extract<PlanTaskPollResponseDecision, { kind: "continue" }>) => void;
   schedule: (taskId: string, attempt: number, delayMs: number) => void;
@@ -154,7 +160,7 @@ export async function runPlanTaskPollAttempt(
     if (!effects.isCurrent(taskId)) return;
     const decision = planTaskPollResponseDecision(data);
     if (decision.kind === "done") {
-      effects.finishDone(decision.result ?? null);
+      effects.finishDone(decision.result ?? null, decision.resultStatus);
       return;
     }
     if (decision.kind === "terminal") {

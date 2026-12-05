@@ -12,7 +12,8 @@ import { InfraTechnicalCard } from "@/components/InfraTechnicalCard";
 import { cn } from "@/lib/utils";
 import { MOTION_DURATION, MOTION_EASE_OUT } from "@/motion";
 import { operatorPortraitFor, operatorProfessionFor } from "@/operatorPortraits";
-import type { OperBoxEntry, UserProfileAction } from "@riic/arknights-domain/types";
+import type { ProfileAction } from "@riic/contracts/solver-http";
+import type { OperBoxEntry } from "@riic/arknights-domain/types";
 import { legacyTrainingTarget, trainingAdviceSkillSummary } from "@/components/training-advice/skill-selection";
 import { localizedOperatorName } from "@/i18n/game-data";
 import { useGameCatalog } from "@/i18n/game-data-client";
@@ -23,7 +24,7 @@ const DOMAIN_GROUPS: Record<string, string> = { trade: "trading", trading: "trad
 export function recommendationDomainLabel(value: string, en: AppLocale = "zh-CN") { return (messageRecord(en, "components_RecommendationCard_labels"))[value.toLowerCase()] ?? (localize_components_RecommendationCard.text(en, "general")); }
 export function recommendationKindLabel(value: string, en: AppLocale = "zh-CN") { return (messageRecord(en, "components_RecommendationCard_labels2"))[value.toLowerCase()] ?? (localize_components_RecommendationCard.text(en, "trainingAdvice")); }
 
-export function RecommendationCard({ action, entry, variant = "full", index = 0, showSkillTooltip = true }: { action: UserProfileAction; entry?: OperBoxEntry; variant?: "full" | "compact"; index?: number; showSkillTooltip?: boolean }) {
+export function RecommendationCard({ action, entry, variant = "full", index = 0, showSkillTooltip = true }: { action: ProfileAction; entry?: OperBoxEntry; variant?: "full" | "compact"; index?: number; showSkillTooltip?: boolean }) {
   const intl = useTranslations();
   const reduceMotion = useReducedMotion();
   const locale = useLocale();
@@ -36,10 +37,10 @@ export function RecommendationCard({ action, entry, variant = "full", index = 0,
   const isHighPriority = /高|urgent|critical|p0|p1/i.test(priority);
   const skillSummary = trainingAdviceSkillSummary(
     action.operator,
-    action.current_elite !== undefined || entry
+    action.current_elite != null || entry
       ? { elite: action.current_elite ?? entry?.elite, level: entry?.level }
       : undefined,
-    legacyTrainingTarget(action.tier_up_requirement),
+    legacyTrainingTarget(action.tier_up_requirement ?? undefined),
   );
   const content = variant === "compact" ? (
     <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] gap-3 border-b border-border/60 py-3 last:border-0" data-recommendation-card="compact">

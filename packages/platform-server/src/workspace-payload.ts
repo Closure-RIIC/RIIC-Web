@@ -204,13 +204,10 @@ export function validateWorkspacePutRequest(value: unknown): ValidatedWorkspaceP
   }
   let result: PublicPlanData | null = null;
   if (state.boxSource !== "skland" && value.result !== null && value.result !== undefined) {
-    if (!isObject(value.result)) return invalidWorkspace("排班结果无效。");
-    const rawRotation = isObject(value.result.rotation)
-      ? value.result.rotation
-      : isObject(value.result.rotationJson)
-        ? value.result.rotationJson
-        : null;
-    if (!rawRotation || hasExplicitInvalidShiftDuration(rawRotation.shifts)) {
+    if (!isObject(value.result) || value.result.contractVersion !== 2 || !isObject(value.result.schedule)) {
+      return invalidWorkspace("排班结果无效。");
+    }
+    if (hasExplicitInvalidShiftDuration(value.result.schedule.shifts)) {
       return invalidWorkspace("排班结果无效。");
     }
     result = normalizePersistedPlanData(value.result, state.rotationProfile);

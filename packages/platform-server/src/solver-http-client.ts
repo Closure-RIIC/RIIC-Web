@@ -1,16 +1,23 @@
-import type {
-  ApiErrorResponse,
-  CapabilitiesResponse,
-  HealthResponse,
-  JobStatusResponse,
-  JobSubmitRequest,
-  JobSubmitResponse,
-  ManualEvaluateRequest,
-  ManualEvaluateResponse,
-  MoodSimulateRequest,
-  MoodSimulateResponse,
-  SolveRequest,
-  SolveResponse,
+import {
+  SOLVER_HTTP_API_VERSION,
+  SOLVER_HTTP_CONTRACT_VERSION,
+  SOLVER_SCHEDULE_MODEL,
+  type ApiErrorResponse,
+  type CapabilitiesResponse,
+  type HealthResponse,
+  type JobStatusResponse,
+  type JobSubmitRequest,
+  type JobSubmitResponse,
+  type ManualEvaluateRequest,
+  type ManualEvaluateResponse,
+  type MoodSimulateRequest,
+  type MoodSimulateResponse,
+  type ScheduleExportRequest,
+  type ScheduleExportResponse,
+  type ScheduleImportRequest,
+  type ScheduleImportResponse,
+  type SolveRequest,
+  type SolveResponse,
 } from "@riic/contracts/solver-http";
 import { resolveSolverBackendUrl } from "./runtime-data.ts";
 
@@ -328,7 +335,12 @@ export class SolverHttpClient {
       timeoutMs: options?.timeoutMs ?? 5_000,
       signal: options?.signal,
     });
-    if (!isObjectRecord(data) || typeof data.ok !== "boolean" || typeof data.data_fingerprint !== "string") {
+    if (
+      !isObjectRecord(data)
+      || typeof data.ok !== "boolean"
+      || typeof data.data_fingerprint !== "string"
+      || typeof data.http_api_version !== "string"
+    ) {
       throw new SolverHttpError({
         message: "Solver backend /healthz response is invalid.",
         status: 502,
@@ -346,13 +358,16 @@ export class SolverHttpClient {
     });
     if (
       !isObjectRecord(data)
-      || typeof data.protocol_version !== "number"
+      || data.http_api_version !== SOLVER_HTTP_API_VERSION
+      || data.contract_version !== SOLVER_HTTP_CONTRACT_VERSION
+      || data.schedule_model !== SOLVER_SCHEDULE_MODEL
       || typeof data.solver_executable_sha256 !== "string"
       || typeof data.data_fingerprint !== "string"
-      || !Array.isArray(data.supported_plan_schema_versions)
+      || !Array.isArray(data.features)
+      || !isObjectRecord(data.lanes)
     ) {
       throw new SolverHttpError({
-        message: "Solver backend /v1/capabilities response is invalid.",
+        message: "Solver backend /v1/capabilities response is invalid or incompatible.",
         status: 502,
         code: "INVALID_RESPONSE",
         retryable: true,
@@ -367,7 +382,10 @@ export class SolverHttpClient {
   ): Promise<{ response: SolveResponse; elapsedMs: number; identity: SolverResponseIdentity }> {
     const startedAt = performance.now();
     const { data: response, identity } = await this.requestJsonWithHeaders<SolveResponse>("POST", "/v1/solve", {
-      body: request,
+      body: {
+        ...request,
+        contract_version: request.contract_version ?? SOLVER_HTTP_CONTRACT_VERSION,
+      },
       timeoutMs: options?.timeoutMs ?? 180_000,
       signal: options?.signal,
     });
@@ -391,7 +409,13 @@ export class SolverHttpClient {
     options?: { timeoutMs?: number; signal?: AbortSignal },
   ): Promise<JobSubmitResponse> {
     const data = await this.requestJson<JobSubmitResponse>("POST", "/v1/jobs", {
-      body: request,
+      body: {
+        client_job_key: request.client_job_key,
+        request: {
+          ...request.request,
+          contract_version: request.request.contract_version ?? SOLVER_HTTP_CONTRACT_VERSION,
+        },
+      },
       timeoutMs: options?.timeoutMs ?? 15_000,
       signal: options?.signal,
     });
@@ -790,7 +814,10 @@ export class SolverHttpClient {
     options?: { timeoutMs?: number; signal?: AbortSignal },
   ): Promise<ManualEvaluateResponse> {
     const data = await this.requestJson<ManualEvaluateResponse>("POST", "/v1/manual/evaluate", {
-      body: request,
+      body: {
+        ...request,
+        contract_version: request.contract_version ?? SOLVER_HTTP_CONTRACT_VERSION,
+      },
       timeoutMs: options?.timeoutMs ?? 30_000,
       signal: options?.signal,
     });
@@ -810,13 +837,62 @@ export class SolverHttpClient {
     options?: { timeoutMs?: number; signal?: AbortSignal },
   ): Promise<MoodSimulateResponse> {
     const data = await this.requestJson<MoodSimulateResponse>("POST", "/v1/mood/simulate", {
-      body: request,
+      body: {
+        ...request,
+        contract_version: request.contract_version ?? SOLVER_HTTP_CONTRACT_VERSION,
+      },
       timeoutMs: options?.timeoutMs ?? 30_000,
       signal: options?.signal,
     });
     if (!isObjectRecord(data)) {
       throw new SolverHttpError({
         message: "Solver backend /v1/mood/simulate response must be a JSON object.",
+        status: 502,
+        code: "INVALID_RESPONSE",
+        retryable: true,
+      });
+    }
+    return data;
+  }
+
+  async importSchedule(
+    request: ScheduleImportRequest,
+    options?: { timeoutMs?: number; signal?: AbortSignal },
+  ): Promise<ScheduleImportResponse> {
+    const data = await this.requestJson<ScheduleImportResponse>("POST", "/v1/schedule/import", {
+      body: {
+        ...request,
+        contract_version: request.contract_version ?? SOLVER_HTTP_CONTRACT_VERSION,
+      },
+      timeoutMs: options?.timeoutMs ?? 30_000,
+      signal: options?.signal,
+    });
+    if (!isObjectRecord(data)) {
+      throw new SolverHttpError({
+        message: "Solver backend /v1/schedule/import response must be a JSON object.",
+        status: 502,
+        code: "INVALID_RESPONSE",
+        retryable: true,
+      });
+    }
+    return data;
+  }
+
+  async exportSchedule(
+    request: ScheduleExportRequest,
+    options?: { timeoutMs?: number; signal?: AbortSignal },
+  ): Promise<ScheduleExportResponse> {
+    const data = await this.requestJson<ScheduleExportResponse>("POST", "/v1/schedule/export", {
+      body: {
+        ...request,
+        contract_version: request.contract_version ?? SOLVER_HTTP_CONTRACT_VERSION,
+      },
+      timeoutMs: options?.timeoutMs ?? 30_000,
+      signal: options?.signal,
+    });
+    if (!isObjectRecord(data)) {
+      throw new SolverHttpError({
+        message: "Solver backend /v1/schedule/export response must be a JSON object.",
         status: 502,
         code: "INVALID_RESPONSE",
         retryable: true,

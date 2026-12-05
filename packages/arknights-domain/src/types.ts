@@ -1,4 +1,11 @@
-import type { ContractAutoRotationMetadata, ContractRotationMode } from "@riic/contracts/solver-http";
+import type {
+  BoxProfile,
+  ContractRotationMode,
+  ContractScheduleModel,
+  LanesStatusDto,
+  PlayerTrainingAdviceReport,
+  TimedRotationProfile,
+} from "@riic/contracts/solver-http";
 
 export interface TradeProduct {
   trade: { order: "gold" | "originium" };
@@ -212,10 +219,30 @@ export interface RotationShift {
   weighted_power: number;
 }
 
+export interface LegacyAutoRotationMetadata {
+  assignment_plans: Array<Record<string, unknown>>;
+  complete: boolean;
+  constant_dorm_support: [string, string[]][];
+  fiammetta: Record<string, unknown> | null;
+  maa_execution_complete: boolean;
+  mode: string;
+  rooms: Array<{
+    room_id: string;
+    facility: string;
+    main: Record<string, unknown> | null;
+    main_complete: boolean;
+    main_missing_seats: number;
+    backup: Record<string, unknown> | null;
+    backup_complete: boolean;
+    backup_missing_seats: number;
+  }>;
+  timing: { shift_hours: [number, number] };
+}
+
 export interface RotationJson {
   profile: RotationProfile;
   rotation_mode?: ContractRotationMode;
-  auto_rotation?: ContractAutoRotationMetadata | null;
+  auto_rotation?: LegacyAutoRotationMetadata | null;
   warnings?: string[];
   shifts: RotationShift[];
   daily: {
@@ -407,51 +434,27 @@ export interface CliCandidate {
   reason: string | null;
 }
 
-export interface SolverPingFingerprint {
-  elapsedMs: number | null;
-  envelopeSolverGitCommit: string | null;
-  envelopeSolverBuiltAt: string | null;
-  pong: boolean;
-  protocolVersion: number | null;
-  planSchemaVersion: number | null;
-  supportedPlanSchemaVersions: number[];
-  planContractSha256: string | null;
-  planContractSha256ByVersion: Array<{
-    version: number;
-    sha256: string;
-  }>;
+export interface SolverHttpHealth {
+  ok: boolean;
+  httpApiVersion: string | null;
+  contractVersion: number | null;
+  scheduleModel: string | null;
   solverExecutableSha256: string | null;
   solverGitCommit: string | null;
   solverBuiltAt: string | null;
+  dataFingerprint: string | null;
+  lanes: LanesStatusDto | null;
+  features: string[];
+  elapsedMs: number | null;
+  error: string | null;
 }
 
 export interface HealthApiResponse {
   ok: boolean;
   apiReady?: boolean;
   cliReady?: boolean;
-  cliPath?: string | null;
-  serve?: {
-    cliPath?: string | null;
-    pid?: number | null;
-    running: boolean;
-    restartCount: number;
-    protocolMode?: "plan.compute" | "legacy";
-    planCompute?: {
-      supported: boolean;
-      protocolVersion: number | null;
-      schemaVersion: number | null;
-      contractSha256: string | null;
-      solverExecutableSha256: string | null;
-      reason: string | null;
-    };
-    fingerprint?: SolverPingFingerprint;
-  };
-  serveError?: string | null;
-  candidates?: CliCandidate[];
-  coreRoot?: string;
-  repoRoot?: string;
-  bundledCliRoot?: string;
-  bundledDataRoot?: string;
+  backendUrlConfigured?: boolean;
+  solver?: SolverHttpHealth;
   samplePath?: string | null;
   dataPath?: string | null;
   storageRoot?: string;
@@ -923,10 +926,12 @@ export interface UserProfile {
 }
 
 export interface SolverObservation {
+  contract_version?: number | null;
   protocol_version: number | null;
   plan_schema_version: number | null;
   plan_contract_sha256: string | null;
   solver_executable_sha256: string | null;
+  data_fingerprint?: string | null;
   observed_at: string;
 }
 
@@ -948,7 +953,8 @@ export interface DebugBundle {
   };
   layout: BaseBlueprint;
   operbox: OperBoxEntry[];
-  profileJson?: UserProfile;
+  profileJson?: UserProfile | BoxProfile;
+  scheduleJson?: ContractScheduleModel;
   maaJson?: MaaJson;
   rotationJson?: RotationJson;
   solver?: SolverObservation;
@@ -963,6 +969,7 @@ export interface DebugBundle {
     layout?: string;
     operbox?: string;
     profile?: string;
+    schedule?: string;
     maa?: string;
     rotation?: string;
     shifts?: string;
@@ -992,53 +999,25 @@ export interface FeedbackApiResponse {
   error?: string;
 }
 
-export interface PlanComputeParams {
-  schema_version: 7;
-  layout: BaseBlueprint;
-  operbox: OperBoxEntry[];
-  labels?: {
-    layout?: string | null;
-    operbox?: string | null;
-  };
-  options?: {
-    rotation?: RotationTiming;
-    top?: number;
-    system_preferences?: Record<string, string>;
-    maa_title?: string | null;
-    fiammetta_enable?: boolean;
-    /** 受控组合主动补挂件；缺省 false，与求解器一致。 */
-    support_combinations_enable?: boolean;
-  };
-}
+export type RotationProfile = TimedRotationProfile | "auto";
 
-export type RotationProfile =
-  | "abc_12_6_6"
-  | "abc_12_12_12"
-  | "main_backup_12_12"
-  | "main_backup_24_24"
-  | "fiammetta_8_8_4_4"
-  | "abyssal_7_5_7_5"
-  | "auto"
-  /** 求解器对自定义二班的归一化名字：只知道两班，时长看 `shifts[].duration_hours`。 */
-  | "generic_main_backup"
-  /** 求解器对自定义三班的归一化名字：只知道三班，时长看 `shifts[].duration_hours`。 */
-  | "generic_abc";
-
-/** v7 换班拓扑：主备两班或 ABC 三班。 */
-export type RotationTopology = "main_backup" | "abc";
+/** 换班拓扑：单班、主备两班或 ABC 三班。 */
+export type RotationTopology = "single" | "main_backup" | "abc";
 
 /**
- * `plan.compute` 的 `options.rotation`：
+ * 求解请求的 `options.rotation`：
  * named profile 字符串，或 `{ topology, shift_hours }` 自定义时长。
  */
 export type RotationTiming =
   | RotationProfile
+  | { topology: "single"; shift_hours: [number] }
   | { topology: "main_backup"; shift_hours: [number, number] }
   | { topology: "abc"; shift_hours: [number, number, number] }
   | { topology: "auto"; shift_hours: [number, number] };
 
 export interface PlanApiResponse {
   success: boolean;
+  contractVersion?: number;
   /** Internal execution metadata; fallback output must not populate a primary-solver cache lease. */
   fallbackUsed?: boolean;
   solverAttempts?: Array<{ engine: "primary" | "fallback"; status: "success" | "failed"; durationMs: number; solver?: SolverObservation; error?: string }>;
@@ -1054,11 +1033,9 @@ export interface PlanApiResponse {
   signal?: string | null;
   stdout?: string;
   stderr?: string;
-  profileJson?: UserProfile;
-  maaJson?: MaaJson;
-  trainingRoomJson?: TrainingRoomSchedule;
-  trainingAdviceJson?: TrainingAdviceReport;
-  rotationJson?: RotationJson;
+  profileJson?: BoxProfile;
+  scheduleJson?: ContractScheduleModel;
+  trainingAdviceJson?: PlayerTrainingAdviceReport;
   solver?: SolverObservation;
   debugBundle?: DebugBundle;
   runId?: string;
@@ -1167,12 +1144,13 @@ export interface PublicPlanDebug {
   debugBundle?: Omit<DebugBundle, "solver">;
 }
 
+export type ResultStatus = "ready" | "none" | "legacy_recalculation_required";
+
 export interface PublicPlanData {
-  profile: UserProfile;
-  maa: MaaJson;
-  rotation: RotationJson;
-  trainingRoom?: TrainingRoomSchedule;
-  trainingAdvice?: TrainingAdviceReport;
+  contractVersion: 2;
+  schedule: ContractScheduleModel;
+  profile: BoxProfile;
+  trainingAdvice?: PlayerTrainingAdviceReport;
   durationMs: number;
   diagnosticId: string;
   debug?: PublicPlanDebug;
@@ -1259,6 +1237,7 @@ export interface CloudWorkspaceData {
   state: CloudWorkspaceState | null;
   operbox: OperBoxEntry[] | null;
   result: PublicPlanData | null;
+  resultStatus?: ResultStatus;
   updatedAt: string | null;
   syncedAt: string | null;
   revisions: CloudWorkspaceRevisionData[];
@@ -1290,7 +1269,8 @@ export interface SavedPlanData {
   createdAt: string;
   updatedAt: string;
   expiresAt: string | null;
-  result: PublicPlanData;
+  result: PublicPlanData | null;
+  resultStatus?: ResultStatus;
 }
 
 export interface SavedPlanListData {

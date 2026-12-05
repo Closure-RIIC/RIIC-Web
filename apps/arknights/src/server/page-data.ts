@@ -24,7 +24,7 @@ export const getAdminHealth = createServerFn({ method: "GET" }).handler(async ()
   try { await requireWebsiteReviewer(getRequest()); } catch { throw notFound(); }
   const { getHealth } = await import("@riic/platform-server/infra");
   const health = await getHealth();
-  return { plannerReady: Boolean(health.ok && health.cliReady), solverFingerprint: health.serve?.fingerprint ?? null };
+  return { plannerReady: Boolean(health.ok && health.cliReady), solverHealth: health.solver ?? null };
 });
 
 export const getFeaturePageAccess = createServerFn({ method: "GET" })

@@ -1,8 +1,13 @@
 import { validateLayoutJson } from "@riic/arknights-domain/layout-validation";
 import { assertOperbox } from "@riic/arknights-domain/operbox";
 import type { BaseBlueprint, OperBoxEntry } from "@riic/arknights-domain/types";
-import type { ManualShiftInput, MoodSimulateRequest } from "@riic/contracts/solver-http";
 import {
+  SOLVER_HTTP_CONTRACT_VERSION,
+  type ContractScheduleExportShiftInput,
+  type MoodSimulateRequest,
+} from "@riic/contracts/solver-http";
+import {
+  assertNoLegacyProtocolFields,
   assertPlanCollectionLimits,
   assertSameOrigin,
   createRequestId,
@@ -14,13 +19,14 @@ import {
 import { requireWebsiteSession } from "@riic/platform-server/auth/authorization";
 import { localTestSession } from "@riic/platform-server/auth/local-test-account";
 import { simulateMoodWithBackend } from "@riic/platform-server/infra";
+import { assertUniqueOperboxIdentities } from "@riic/platform-server/plan-solver-input";
 import { toPublicMoodSimulateData } from "@riic/platform-server/public-plan";
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-function validateShifts(shifts: unknown): ManualShiftInput[] {
+function validateShifts(shifts: unknown): ContractScheduleExportShiftInput[] {
   if (!Array.isArray(shifts) || shifts.length === 0 || shifts.length > 64) {
     throw new PublicApiError("AIC-REQ-1001", {
       fieldErrors: [{
@@ -30,7 +36,7 @@ function validateShifts(shifts: unknown): ManualShiftInput[] {
       }],
     });
   }
-  const normalized: ManualShiftInput[] = [];
+  const normalized: ContractScheduleExportShiftInput[] = [];
   for (let index = 0; index < shifts.length; index += 1) {
     const entry = shifts[index];
     if (!isPlainRecord(entry)) {
@@ -52,16 +58,21 @@ function validateShifts(shifts: unknown): ManualShiftInput[] {
         }],
       });
     }
-    if (entry.rooms !== undefined && !isPlainRecord(entry.rooms)) {
-      throw new PublicApiError("AIC-REQ-1001", {
-        fieldErrors: [{
-          path: `shifts.${index}.rooms`,
-          code: "invalid_shift_rooms",
-          message: "班次房间排班必须是对象。",
-        }],
-      });
+    if (entry.rooms !== undefined) {
+      if (
+        !Array.isArray(entry.rooms)
+        || !entry.rooms.every((room) => isPlainRecord(room) && typeof room.room_id === "string")
+      ) {
+        throw new PublicApiError("AIC-REQ-1001", {
+          fieldErrors: [{
+            path: `shifts.${index}.rooms`,
+            code: "invalid_shift_rooms",
+            message: "班次房间排班必须是房间数组。",
+          }],
+        });
+      }
     }
-    normalized.push(entry as unknown as ManualShiftInput);
+    normalized.push(entry as unknown as ContractScheduleExportShiftInput);
   }
   return normalized;
 }
@@ -79,6 +90,7 @@ export async function POST(request: Request) {
     }
 
     const body = await readJsonBody(request, 2 * 1024 * 1024) as {
+      contract_version?: unknown;
       cycles?: unknown;
       dorm_locks?: unknown;
       fiammetta_enabled?: unknown;
@@ -89,9 +101,13 @@ export async function POST(request: Request) {
       layout?: BaseBlueprint;
       operbox?: OperBoxEntry[];
       shifts?: unknown;
-    };
+    } | null;
+    if (!body) {
+      throw new PublicApiError("AIC-REQ-1001");
+    }
+    assertNoLegacyProtocolFields(body);
 
-    if (typeof body?.input_version !== "string" || body.input_version.trim().length === 0) {
+    if (typeof body.input_version !== "string" || body.input_version.trim().length === 0) {
       throw new PublicApiError("AIC-REQ-1001", {
         fieldErrors: [{
           path: "input_version",
@@ -101,8 +117,8 @@ export async function POST(request: Request) {
       });
     }
 
-    const layoutErrors = validateLayoutJson(body?.layout);
-    if (layoutErrors.length || !body?.layout) {
+    const layoutErrors = validateLayoutJson(body.layout);
+    if (layoutErrors.length || !body.layout) {
       throw new PublicApiError("AIC-LAYOUT-1201", {
         fieldErrors: (layoutErrors.length ? layoutErrors : ["布局格式无效。"]).map((message) => ({
           path: "layout",
@@ -112,7 +128,7 @@ export async function POST(request: Request) {
       });
     }
 
-    if (!Array.isArray(body?.operbox)) {
+    if (!Array.isArray(body.operbox)) {
       throw new PublicApiError("AIC-BOX-1101", {
         fieldErrors: [{
           path: "operbox",
@@ -125,6 +141,7 @@ export async function POST(request: Request) {
     let operbox: OperBoxEntry[];
     try {
       operbox = assertOperbox(body.operbox);
+      assertUniqueOperboxIdentities(body.operbox as OperBoxEntry[]);
     } catch (error) {
       throw new PublicApiError("AIC-BOX-1101", {
         fieldErrors: [{
@@ -136,16 +153,16 @@ export async function POST(request: Request) {
       });
     }
 
-    const shifts = validateShifts(body?.shifts);
+    const shifts = validateShifts(body.shifts);
     assertPlanCollectionLimits(operbox.length, body.layout.rooms.length, "mood-simulate");
 
-    if (body.cycles !== undefined) {
-      if (typeof body.cycles !== "number" || !Number.isInteger(body.cycles) || body.cycles < 1 || body.cycles > 30) {
+    if (body.cycles !== undefined && body.cycles !== null) {
+      if (typeof body.cycles !== "number" || !Number.isInteger(body.cycles) || body.cycles < 1 || body.cycles > 7) {
         throw new PublicApiError("AIC-REQ-1001", {
           fieldErrors: [{
             path: "cycles",
             code: "invalid_cycles",
-            message: "cycles 必须是 1 到 30 之间的整数。",
+            message: "cycles 必须是 1 到 7 之间的整数。",
           }],
         });
       }
@@ -197,6 +214,7 @@ export async function POST(request: Request) {
     }
 
     const requestPayload: MoodSimulateRequest = {
+      contract_version: SOLVER_HTTP_CONTRACT_VERSION,
       input_version: body.input_version.trim(),
       layout: body.layout as unknown as MoodSimulateRequest["layout"],
       operbox: operbox as unknown as MoodSimulateRequest["operbox"],

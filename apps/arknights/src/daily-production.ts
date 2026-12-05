@@ -1,13 +1,10 @@
 import type {
-  BaseBlueprint,
-  BlueprintRoom,
-  MaaJson,
-  MaaPlan,
-  MaaRoom,
-  RoomEfficiency,
-  RotationJson,
-  RotationShift,
-} from "@riic/arknights-domain/types";
+  ContractRoomEfficiencyDetail,
+  ContractScheduleModel,
+  ContractScheduleShift,
+  ContractShiftRoom,
+} from "@riic/contracts/solver-http";
+import type { BaseBlueprint, BlueprintRoom } from "@riic/arknights-domain/types";
 
 export type DailyProductionUnavailableReason =
   | "missing-room-data"
@@ -44,10 +41,10 @@ export interface DailyProductionEstimate {
 type FactoryRecipe = "gold" | "battle_record" | "originium" | "ambiguous";
 type TradeOrder = "gold" | "originium" | "ambiguous";
 
-interface ShiftRoom {
+interface ShiftRoomContext {
   blueprint: BlueprintRoom;
-  maa?: MaaRoom;
-  efficiency?: RoomEfficiency;
+  shiftRoom?: ContractShiftRoom;
+  efficiency?: ContractRoomEfficiencyDetail | null;
 }
 
 interface MutableAmount {
@@ -76,69 +73,60 @@ function unavailable(target: MutableAmount, reason: DailyProductionUnavailableRe
   target.unavailableReason ??= reason;
 }
 
-function planForShift(maa: MaaJson, shift: RotationShift, position: number): MaaPlan | undefined {
-  return maa.plans[shift.index] ?? maa.plans[position];
-}
-
 function layoutRooms(layout: BaseBlueprint, kind: BlueprintRoom["kind"]): BlueprintRoom[] {
   return layout.rooms.filter((room) => room.kind === kind);
 }
 
-function roomLine(shift: RotationShift, roomId: string): RoomEfficiency | undefined {
-  return shift.scores.room_lines.find((line) => line.room_id === roomId);
+function shiftRoomForBlueprint(
+  shift: ContractScheduleShift,
+  blueprint: BlueprintRoom,
+  facility: ContractShiftRoom["facility"],
+  index: number,
+): ContractShiftRoom | undefined {
+  const byId = shift.rooms.find((room) => room.room_id === blueprint.id);
+  if (byId) return byId;
+  return shift.rooms.filter((room) => room.facility === facility)[index];
 }
 
 function roomAt(
   rooms: BlueprintRoom[],
-  maaRooms: MaaRoom[] | undefined,
-  shift: RotationShift,
-  index: number
-): ShiftRoom {
-  const blueprint = rooms[index];
+  shift: ContractScheduleShift,
+  facility: "trade_post" | "factory",
+  index: number,
+): ShiftRoomContext {
+  const blueprint = rooms[index]!;
+  const shiftRoom = shiftRoomForBlueprint(shift, blueprint, facility, index);
   return {
     blueprint,
-    maa: maaRooms?.[index],
-    efficiency: roomLine(shift, blueprint.id),
+    shiftRoom,
+    efficiency: shiftRoom?.efficiency,
   };
 }
 
-function factoryRecipe(room: ShiftRoom): FactoryRecipe {
-  const maaProduct = room.maa?.product;
-  if (maaProduct !== undefined) {
-    if (maaProduct === "Gold" || maaProduct === "Pure Gold" || maaProduct === "gold" || maaProduct === "贵金属") return "gold";
-    if (maaProduct === "Battle Record" || maaProduct === "battle_record" || maaProduct === "作战记录") return "battle_record";
-    if (maaProduct === "Originium Shard" || maaProduct === "originium" || maaProduct === "源石碎片") return "originium";
-    return "ambiguous";
-  }
-
-  if (room.blueprint.product && "factory" in room.blueprint.product) {
-    const recipe = room.blueprint.product.factory.recipe;
+function factoryRecipe(room: ShiftRoomContext): FactoryRecipe {
+  const product = room.shiftRoom?.product ?? room.blueprint.product;
+  if (product && "factory" in product) {
+    const recipe = product.factory.recipe;
     return recipe === "all" ? "ambiguous" : recipe;
   }
   return "ambiguous";
 }
 
-function tradeOrder(room: ShiftRoom): TradeOrder {
-  const maaProduct = room.maa?.product;
-  if (maaProduct !== undefined) {
-    if (maaProduct === "LMD" || maaProduct === "Gold" || maaProduct === "gold" || maaProduct === "龙门商法") return "gold";
-    if (maaProduct === "Orundum" || maaProduct === "Originium Shard" || maaProduct === "originium" || maaProduct === "开采协力") return "originium";
-    return "ambiguous";
+function tradeOrder(room: ShiftRoomContext): TradeOrder {
+  const product = room.shiftRoom?.product ?? room.blueprint.product;
+  if (product && "trade" in product) {
+    return product.trade.order;
   }
-
-  if (room.blueprint.product && "trade" in room.blueprint.product) return room.blueprint.product.trade.order;
   return "ambiguous";
 }
 
-function finalEfficiency(efficiency: RoomEfficiency | undefined): number | null {
+function finalEfficiency(efficiency: ContractRoomEfficiencyDetail | null | undefined): number | null {
   if (!efficiency) return null;
-  // serve 新输出：最终效率 = total_efficiency × order_multiplier（非贸易房倍率为 1）。
   const total = finite(efficiency.total_efficiency) ? efficiency.total_efficiency : undefined;
   if (total !== undefined) {
     const order = finite(efficiency.order_multiplier) ? efficiency.order_multiplier : 1;
     return total * order;
   }
-  // 旧输出兜底：final_efficiency 本身已是含倍率最终值。
   return finite(efficiency.final_efficiency) ? efficiency.final_efficiency : null;
 }
 
@@ -160,12 +148,10 @@ function finalizedAmount(source: MutableAmount): DailyProductionAmount {
 
 export function estimateDailyProduction({
   layout,
-  maa,
-  rotation,
+  schedule,
 }: {
   layout: BaseBlueprint;
-  maa: MaaJson;
-  rotation: RotationJson;
+  schedule: Pick<ContractScheduleModel, "shifts">;
 }): DailyProductionEstimate {
   const tradeRooms = layoutRooms(layout, "trade_post");
   const factoryRooms = layoutRooms(layout, "factory");
@@ -176,13 +162,12 @@ export function estimateDailyProduction({
   const orundumTrade: MutableAmount = { natural: 0, drones: 0 };
   let droneTrade = 0;
 
-  rotation.shifts.forEach((shift, position) => {
+  schedule.shifts.forEach((shift) => {
     const durationWeight = shift.duration_hours / 24;
-    const plan = planForShift(maa, shift, position);
     if (!Number.isFinite(durationWeight) || durationWeight <= 0) return;
 
     tradeRooms.forEach((_, roomIndex) => {
-      const room = roomAt(tradeRooms, plan?.rooms.trading, shift, roomIndex);
+      const room = roomAt(tradeRooms, shift, "trade_post", roomIndex);
       const order = tradeOrder(room);
       if (order === "ambiguous") {
         unavailable(lmdOrders, "ambiguous-recipe");
@@ -207,7 +192,7 @@ export function estimateDailyProduction({
     });
 
     factoryRooms.forEach((_, roomIndex) => {
-      const room = roomAt(factoryRooms, plan?.rooms.manufacture, shift, roomIndex);
+      const room = roomAt(factoryRooms, shift, "factory", roomIndex);
       const recipe = factoryRecipe(room);
       if (recipe === "ambiguous") {
         unavailable(gold, "ambiguous-recipe");
@@ -229,13 +214,9 @@ export function estimateDailyProduction({
       const output = baseDaily * multiplier * durationWeight;
       target.natural += output;
     });
-
-
   });
 
-  // 轮换周期归一化：abc_12_12_12 等 36 小时周期（3×12h）折算回 24 小时等效每日产量。
-  // 现有公式按 duration_hours / 24 加权，36h 周期会算成 1.5 天，这里整体乘 24/总时长。
-  const totalDurationHours = rotation.shifts.reduce(
+  const totalDurationHours = schedule.shifts.reduce(
     (sum, shift) => sum + (Number.isFinite(shift.duration_hours) ? shift.duration_hours : 0),
     0,
   );
@@ -265,7 +246,7 @@ export function estimateDailyProduction({
   else if (Math.abs(manufactureCapacity - tradeCapacity) < 0.000_001) bottleneck = "balanced";
   else bottleneck = manufactureCapacity < tradeCapacity ? "manufacture" : "trade";
 
-  const estimate = {
+  return {
     lmdOrders: {
       ...lmdOrderAmount,
       droneTrade: lmdOrders.unavailableReason ? null : droneTrade,
@@ -287,5 +268,4 @@ export function estimateDailyProduction({
       bottleneck,
     },
   } satisfies DailyProductionEstimate;
-  return estimate;
 }

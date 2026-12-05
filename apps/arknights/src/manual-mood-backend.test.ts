@@ -10,6 +10,8 @@ import { act, create } from "react-test-renderer";
 import { IntlProvider } from "use-intl";
 import { loadMessages } from "./i18n/messages.ts";
 import type {
+  ContractScheduleModel,
+  ManualEvaluateMode,
   ManualEvaluateRequest,
   ManualEvaluateResponse,
   MoodOperatorRateLedger,
@@ -17,6 +19,7 @@ import type {
 } from "@riic/contracts/solver-http";
 import type { BaseBlueprint, OperBoxEntry } from "@riic/arknights-domain/types";
 import { presentRoomEfficiency } from "@riic/arknights-domain/efficiency";
+import { contractEfficiencyToRoomEfficiency } from "./schedule.ts";
 import { ApiClientError, evaluateManualSchedule } from "./api.ts";
 import {
   MANUAL_EVALUATION_CACHE_STORAGE_KEY,
@@ -30,31 +33,25 @@ import {
   beginManualEvaluation,
   buildManualEvaluateRequest,
   buildManualEvaluationKey,
+  buildManualExportRequest,
   canCommitManualEvaluation,
   createManualEvaluationGuard,
   invalidateManualEvaluation,
   isManualResultOutdated,
-  mapContractMaaToMaaJson,
-  resolveManualMaaExport,
   type ManualPlanResult,
 } from "./manual-plan-result.ts";
 import {
   assignManualOperator,
   createManualScheduleDraft,
-  createManualScheduleDraftFromCalculator,
+  createManualScheduleDraftFromScheduleModel,
   loadManualScheduleDraft,
   MANUAL_SCHEDULE_STORAGE_KEY,
   manualScheduleDraftContentEqual,
-  manualScheduleToMaa,
-  normalizeMaaScheduleForManualImport,
-  parseMaaScheduleText,
   persistManualScheduleDraft,
   reconcileManualScheduleDraft,
-  resizeManualScheduleDraft,
   setManualRoomSkillEfficiency,
   toggleDormOperatorLock,
 } from "./manual-schedule.ts";
-import { rememberMaaImport } from "./maa-import-export.ts";
 import { MOOD_STORAGE_KEY } from "./manual-schedule-config.ts";
 import { POSTER_HANDOFF_KEY, POSTER_STORAGE_KEY } from "./schedule-poster-storage.ts";
 import { SESSION_KEY_V5 } from "@riic/arknights-domain/persistence";
@@ -99,9 +96,16 @@ const operbox: OperBoxEntry[] = ["但书", "巫恋", "夜莺", "菲亚梅塔", "
   rarity: 6,
 }));
 
-function makeBackendResponse(mode: "schedule" | "efficiency"): ManualEvaluateResponse {
-  return {
-    mode,
+function makeBackendResponse(modeInput: ManualEvaluateMode): ManualEvaluateResponse {
+  const mode: ManualEvaluateMode = modeInput === "efficiency" ? "efficiency" : "schedule";
+  const schedule: ContractScheduleModel = {
+    profile_key: "main_backup_12_12",
+    rotation_mode: "timed",
+    schedule_mode: "sequential",
+    execution_complete: true,
+    daily_is_estimate: false,
+    start_time: "08:00",
+    dorm_locks: ["0:0:夜莺"],
     daily: {
       trade: 1.85,
       manufacture: 1.9,
@@ -129,56 +133,78 @@ function makeBackendResponse(mode: "schedule" | "efficiency"): ManualEvaluateRes
         { shift_index: 1, target_room_id: null, target_facility: null, lmd_per_day: 0, pure_gold_per_day: 0, battle_records_per_day: 0 },
       ],
     },
-    effective_dorm_locks: ["0:0:夜莺"],
-    elapsed_ms: 14,
-    maa_lossy_notes: ["训练室助理位仅保留主排班名称"],
-    maa_plan: {
-      title: "手动排班",
-      description: "backend",
-      plans: [
-        {
-          name: "第 1 班",
-          description: "",
-          duration: 720,
-          period: [["08:00", "20:00"]],
-          Fiammetta: { enable: true, target: "夜莺", order: "pre" },
-          drones: { enable: true, room: "manufacture", index: 1, order: "pre" },
-          rooms: {},
-        },
-        {
-          name: "第 2 班",
-          description: "",
-          duration: 720,
-          period: [["20:00", "08:00"]],
-          Fiammetta: { enable: false, target: "", order: "pre" },
-          rooms: {},
-        },
-      ],
-    },
-    maa_plans_by_cycle: [],
-    rooms_by_shift: [
-      [
-        {
-          room_id: "trade_1",
-          facility: "trade_post",
-          members: ["但书", "巫恋"],
-          base_efficiency: 1.0,
-          skill_efficiency: mode === "efficiency" ? 0 : 0.85,
-          global_efficiency: 0.05,
-          total_efficiency: mode === "efficiency" ? 1.05 : 1.9,
-          order_multiplier: 1,
-          final_efficiency: mode === "efficiency" ? 1.05 : 1.9,
-          gold_equivalent_efficiency: 1.9,
-          daily_output: 19_000,
-          output_kind: "lmd",
-        },
-      ],
-      [],
-    ],
     shifts: [
-      { index: 0, duration_hours: 12, trade_efficiency: 1.85, manufacture_efficiency: 1.9, power_efficiency: 1.15, weighted_trade: 0.925, weighted_manufacture: 0.95, weighted_power: 0.575 },
-      { index: 1, duration_hours: 12, trade_efficiency: 1.85, manufacture_efficiency: 1.9, power_efficiency: 1.15, weighted_trade: 0.925, weighted_manufacture: 0.95, weighted_power: 0.575 },
+      {
+        index: 0,
+        name: "第 1 班",
+        duration_hours: 12,
+        periods: [["08:00", "20:00"]],
+        efficiencies: {
+          trade_efficiency: 1.85,
+          manufacture_efficiency: 1.9,
+          power_efficiency: 1.15,
+          weighted_trade: 0.925,
+          weighted_manufacture: 0.95,
+          weighted_power: 0.575,
+        },
+        events: {
+          fiammetta_target: "夜莺",
+          drone_target_room_id: "manu_1",
+          drone_target_facility: "factory",
+        },
+        rooms: [
+          {
+            room_id: "trade_1",
+            facility: "trade_post",
+            level: 3,
+            slots: [{ operator: "但书" }, { operator: "巫恋" }],
+            product: { trade: { order: "gold" } },
+            efficiency: {
+              base_efficiency: 1.0,
+              skill_efficiency: mode === "efficiency" ? 0 : 0.85,
+              global_efficiency: 0.05,
+              total_efficiency: mode === "efficiency" ? 1.05 : 1.9,
+              order_multiplier: 1,
+              final_efficiency: mode === "efficiency" ? 1.05 : 1.9,
+              gold_equivalent_efficiency: 1.9,
+              daily_output: 19_000,
+              output_kind: "lmd",
+            },
+          },
+        ],
+      },
+      {
+        index: 1,
+        name: "第 2 班",
+        duration_hours: 12,
+        periods: [["20:00", "08:00"]],
+        efficiencies: {
+          trade_efficiency: 1.85,
+          manufacture_efficiency: 1.9,
+          power_efficiency: 1.15,
+          weighted_trade: 0.925,
+          weighted_manufacture: 0.95,
+          weighted_power: 0.575,
+        },
+        events: {},
+        rooms: [],
+      },
     ],
+    warnings: [
+      {
+        code: "UNSUPPORTED_SPECIAL_TRADE",
+        room_id: "trade_1",
+        shift_index: 0,
+        operators: ["巫恋#2"],
+        message: "特殊订单按普通计算",
+      },
+    ],
+  };
+  return {
+    contract_version: 2,
+    mode,
+    elapsed_ms: 14,
+    schedule,
     warnings: [
       {
         code: "UNSUPPORTED_SPECIAL_TRADE",
@@ -203,7 +229,7 @@ test("manual evaluation sends dual modes, preserves 0% manual_skill_efficiency_p
   draft = { ...draft, fiammettaEnabled: true };
 
   const directReq = buildManualEvaluateRequest({ draft, layout, operbox, mode: "efficiency" });
-  assert.equal(directReq.shifts[0]!.rooms!.trade_1!.manual_skill_efficiency_pct, 0);
+  assert.equal(directReq.shifts[0]!.rooms!.find((r) => r.room_id === "trade_1")!.manual_skill_efficiency_pct, 0);
 
   const seenRequests: ManualEvaluateRequest[] = [];
   const evaluator = async (payload: ManualEvaluateRequest) => {
@@ -228,20 +254,19 @@ test("manual evaluation sends dual modes, preserves 0% manual_skill_efficiency_p
 
   assert.equal(seenRequests.length, 2);
   assert.equal(seenRequests[0]!.mode, "schedule");
-  assert.equal(seenRequests[0]!.shifts[0]!.rooms!.trade_1!.manual_skill_efficiency_pct, undefined);
+  assert.equal(seenRequests[0]!.shifts[0]!.rooms!.find((r) => r.room_id === "trade_1")!.manual_skill_efficiency_pct, undefined);
   assert.equal(seenRequests[0]!.shifts[0]!.training_assist, "杜宾");
   assert.deepEqual(seenRequests[0]!.dorm_locks, ["0:0:夜莺"]);
 
   assert.equal(seenRequests[1]!.mode, "efficiency");
-  assert.equal(seenRequests[1]!.shifts[0]!.rooms!.trade_1!.manual_skill_efficiency_pct, 0);
+  assert.equal(seenRequests[1]!.shifts[0]!.rooms!.find((r) => r.room_id === "trade_1")!.manual_skill_efficiency_pct, 0);
 
   assert.equal(nativeResult.mode, "schedule");
-  assert.deepEqual(nativeResult.effectiveDormLocks, ["0:0:夜莺"]);
-  assert.deepEqual(nativeResult.maaLossyNotes, ["训练室助理位仅保留主排班名称"]);
-  assert.equal(nativeResult.maa.plans[0]!.duration, 720);
+  assert.deepEqual(nativeResult.schedule.dorm_locks, ["0:0:夜莺"]);
+  assert.equal(nativeResult.schedule.shifts[0]!.duration_hours, 12);
   assert.equal(nativeResult.warnings[0]!.code, "unsupported-special-trade");
   assert.equal(paperResult.mode, "efficiency");
-  assert.equal(paperResult.roomsByShift[0]![0]!.skillEfficiency, 0);
+  assert.equal(paperResult.schedule.shifts[0]!.rooms[0]!.efficiency!.skill_efficiency, 0);
 
   // Failures from backend must reject directly without silent local WASM fallback.
   await assert.rejects(
@@ -266,21 +291,24 @@ test("toRotationRoomLine preserves base_efficiency for trade/factory (including 
     ],
   };
   const draft = reconcileManualScheduleDraft(createManualScheduleDraft([12, 12]), multiRoomLayout, operbox);
-  const makeRoomProjectionResponse = (mode: "schedule" | "efficiency"): ManualEvaluateResponse => {
+  const makeRoomProjectionResponse = (modeInput: ManualEvaluateMode): ManualEvaluateResponse => {
+    const mode: ManualEvaluateMode = modeInput === "efficiency" ? "efficiency" : "schedule";
     const base = makeBackendResponse(mode);
     const tradeSkill = mode === "efficiency" ? 0 : 0.85;
     const tradeTotal = Number((1.02 + tradeSkill + 0.05).toFixed(3));
     const tradeFinal = Number((tradeTotal * 1.5).toFixed(3));
     const manuSkill = mode === "efficiency" ? 0 : 0.6;
     const manuTotal = Number((1.03 + manuSkill + 0.05).toFixed(3));
-    return {
-      ...base,
-      rooms_by_shift: [
-        [
-          {
-            room_id: "trade_1",
-            facility: "trade_post",
-            members: ["但书", "巫恋"],
+    const shift0 = {
+      ...base.schedule.shifts[0]!,
+      rooms: [
+        {
+          room_id: "trade_1",
+          facility: "trade_post" as const,
+          level: 3,
+          slots: [{ operator: "但书" }, { operator: "巫恋" }],
+          product: { trade: { order: "gold" as const } },
+          efficiency: {
             base_efficiency: 1.02,
             skill_efficiency: tradeSkill,
             global_efficiency: 0.05,
@@ -290,12 +318,16 @@ test("toRotationRoomLine preserves base_efficiency for trade/factory (including 
             gold_equivalent_efficiency: tradeFinal,
             trade_equivalent_efficiency: mode === "efficiency" ? 0.5 : 1.85,
             daily_output: 19_000,
-            output_kind: "lmd",
+            output_kind: "lmd" as const,
           },
-          {
-            room_id: "manu_1",
-            facility: "factory",
-            members: [],
+        },
+        {
+          room_id: "manu_1",
+          facility: "factory" as const,
+          level: 3,
+          slots: [],
+          product: { factory: { recipe: "gold" as const } },
+          efficiency: {
             base_efficiency: 0,
             skill_efficiency: 0,
             global_efficiency: 0,
@@ -304,12 +336,16 @@ test("toRotationRoomLine preserves base_efficiency for trade/factory (including 
             final_efficiency: 0,
             gold_equivalent_efficiency: 0,
             daily_output: 0,
-            output_kind: "pure_gold",
+            output_kind: "pure_gold" as const,
           },
-          {
-            room_id: "manu_2",
-            facility: "factory",
-            members: ["砾", "红", "阿米娅"],
+        },
+        {
+          room_id: "manu_2",
+          facility: "factory" as const,
+          level: 3,
+          slots: [{ operator: "砾" }, { operator: "红" }, { operator: "阿米娅" }],
+          product: { factory: { recipe: "battle_record" as const } },
+          efficiency: {
             base_efficiency: 1.03,
             skill_efficiency: manuSkill,
             global_efficiency: 0.05,
@@ -318,12 +354,15 @@ test("toRotationRoomLine preserves base_efficiency for trade/factory (including 
             final_efficiency: manuTotal,
             gold_equivalent_efficiency: manuTotal,
             daily_output: 16_000,
-            output_kind: "battle_records",
+            output_kind: "battle_records" as const,
           },
-          {
-            room_id: "power_1",
-            facility: "power_plant",
-            members: ["菲亚梅塔"],
+        },
+        {
+          room_id: "power_1",
+          facility: "power_plant" as const,
+          level: 3,
+          slots: [{ operator: "菲亚梅塔" }],
+          efficiency: {
             base_efficiency: 1.0,
             skill_efficiency: 0.2,
             global_efficiency: 0,
@@ -332,11 +371,17 @@ test("toRotationRoomLine preserves base_efficiency for trade/factory (including 
             final_efficiency: 1.2,
             gold_equivalent_efficiency: 0,
             daily_output: null,
-            output_kind: "power",
+            output_kind: "power" as const,
           },
-        ],
-        [],
+        },
       ],
+    };
+    return {
+      ...base,
+      schedule: {
+        ...base.schedule,
+        shifts: [shift0, base.schedule.shifts[1]!],
+      },
     };
   };
 
@@ -352,22 +397,22 @@ test("toRotationRoomLine preserves base_efficiency for trade/factory (including 
       evaluator: async (req) => makeRoomProjectionResponse(req.mode),
     });
 
-    const lines = result.rotation.shifts[0]!.scores.room_lines;
-    const tradeLine = lines.find((line) => line.room_id === "trade_1")!;
-    const emptyManuLine = lines.find((line) => line.room_id === "manu_1")!;
-    const fullManuLine = lines.find((line) => line.room_id === "manu_2")!;
-    const powerLine = lines.find((line) => line.room_id === "power_1")!;
+    const rooms = result.schedule.shifts[0]!.rooms;
+    const roomEff = (id: string, group: "trading" | "manufacture" | "power") =>
+      contractEfficiencyToRoomEfficiency(rooms.find((r) => r.room_id === id)?.efficiency, id, group)!;
+    const tradeLine = roomEff("trade_1", "trading");
+    const emptyManuLine = roomEff("manu_1", "manufacture");
+    const fullManuLine = roomEff("manu_2", "manufacture");
+    const powerLine = roomEff("power_1", "power");
 
     assert.equal(tradeLine.base_efficiency, 1.02);
     assert.equal(emptyManuLine.base_efficiency, 0);
     assert.equal(fullManuLine.base_efficiency, 1.03);
-    assert.equal(Object.hasOwn(powerLine, "base_efficiency"), false);
-    assert.equal(powerLine.base_efficiency, undefined);
 
     const tradePres = presentRoomEfficiency("trading", tradeLine, "zh-CN");
     assert.ok(tradePres);
     assert.equal(tradePres.formula, true);
-    assert.equal(tradePres.primaryValue, mode === "schedule" ? "192%" : "107%");
+    assert.equal(tradePres.primaryValue, mode === "schedule" ? "288%" : "160.5%");
     assert.deepEqual(tradePres.details[0], { label: "", value: "102%", operator: "=" });
     assert.ok(
       tradePres.details.some((d) => d.value.includes("等效") && d.value.includes("技能效率")),
@@ -420,7 +465,7 @@ test("manual evaluation cache rejects legacy v5 payloads and round-trips v6 eval
   persistManualEvaluationCache(storage, result);
   const restored = loadManualEvaluationCache(storage);
   assert.equal(restored?.evaluationKey, "v6-eval-key");
-  assert.deepEqual(restored?.effectiveDormLocks, ["0:0:夜莺"]);
+  assert.deepEqual(restored?.schedule.dorm_locks, ["0:0:夜莺"]);
 });
 
 function rateLedger(consume: number, recover: number, label: string): MoodOperatorRateLedger {
@@ -724,7 +769,7 @@ test("scheduleMoodSimulationRequest debounces, aborts superseded runs, discards 
     debounceMs: 25,
     buildPayload: (inputVersion) => buildMoodSimulateRequest({ layout, operbox, draft, settings, fiammettaEnabled: false, inputVersion }),
     runner: (payload, opts) => {
-      sentVersions.push(payload.input_version);
+      sentVersions.push(payload.input_version ?? "");
       if (opts?.signal) signals.push(opts.signal);
       return new Promise<MoodSimulateResponse>((resolve) => resolvers.push(resolve));
     },
@@ -741,7 +786,7 @@ test("scheduleMoodSimulationRequest debounces, aborts superseded runs, discards 
     debounceMs: 15,
     buildPayload: (inputVersion) => buildMoodSimulateRequest({ layout, operbox, draft, settings, fiammettaEnabled: false, inputVersion }),
     runner: (payload, opts) => {
-      sentVersions.push(payload.input_version);
+      sentVersions.push(payload.input_version ?? "");
       if (opts?.signal) signals.push(opts.signal);
       return new Promise<MoodSimulateResponse>((resolve) => resolvers.push(resolve));
     },
@@ -760,7 +805,7 @@ test("scheduleMoodSimulationRequest debounces, aborts superseded runs, discards 
     debounceMs: 15,
     buildPayload: (inputVersion) => buildMoodSimulateRequest({ layout, operbox, draft, settings, fiammettaEnabled: true, inputVersion }),
     runner: (payload, opts) => {
-      sentVersions.push(payload.input_version);
+      sentVersions.push(payload.input_version ?? "");
       if (opts?.signal) signals.push(opts.signal);
       return new Promise<MoodSimulateResponse>((resolve) => resolvers.push(resolve));
     },
@@ -820,29 +865,14 @@ test("0:1:阿米娅 witness lock survives reconcile and expands identically for 
   assert.deepEqual(moodReq.dorm_locks, ["0:1:阿米娅"]);
 });
 
-test("evaluationKey binds startTime, detects cross-schedule staleness even when localStorage failed, and applies MAA export preferences consistently", async () => {
+test("evaluationKey binds startTime, detects cross-schedule staleness even when localStorage failed, and builds export requests consistently", async () => {
   const draft08 = createManualScheduleDraft([12, 12], "08:00", "period");
   const draft09 = createManualScheduleDraft([12, 12], "09:00", "period");
-  const key08 = buildManualEvaluationKey({ layout, draft: draft08, operbox, mode: "native" });
-  const key09 = buildManualEvaluationKey({ layout, draft: draft09, operbox, mode: "native" });
+  const key08 = buildManualEvaluationKey({ layout, draft: draft08, operbox, mode: "schedule" });
+  const key09 = buildManualEvaluationKey({ layout, draft: draft09, operbox, mode: "schedule" });
   assert.notEqual(key08, key09);
 
   const response = makeBackendResponse("schedule");
-  response.maa_plan.id = 42;
-  response.maa_plan.buildingType = 2;
-  response.maa_plan.planTimes = "2班";
-  response.maa_plan.plans[0]!.rooms.dormitory = [
-    { autofill: false, candidates: ["夜莺"], skip: false, sort: false, operators: ["夜莺"] },
-  ];
-  response.maa_plan.plans[0]!.rooms.trading = [
-    { autofill: false, skip: false, sort: false, operators: ["但书", "巫恋"], product: "LMD" },
-  ];
-
-  const mappedMaa = mapContractMaaToMaaJson(response.maa_plan);
-  assert.equal(mappedMaa.id, 42);
-  assert.equal(mappedMaa.buildingType, 2);
-  assert.equal(mappedMaa.planTimes, "2班");
-
   const result08 = await assembleNativeManualPlanResult({
     draft: draft08,
     layout,
@@ -857,48 +887,51 @@ test("evaluationKey binds startTime, detects cross-schedule staleness even when 
   // Missing evaluationKey on a foreign/legacy result must be treated as outdated, never fresh.
   assert.equal(isManualResultOutdated({ ...result08, evaluationKey: undefined }, "", key08), true);
 
-  // Fresh result export honors strictMaaOperatorOrder=true and preserves explicit dorm candidate lock.
-  const currentMaa09 = manualScheduleToMaa(draft09, layout, false);
-  const exportedFresh = resolveManualMaaExport({
+  // Fresh result export carries result.schedule shifts & strict_operator_order=true.
+  const freshReq = buildManualExportRequest({
     result: result08,
     resultOutdated: false,
-    maaDraft: draft08,
-    currentMaa: currentMaa09,
-    strictMaaOperatorOrder: true,
-    allowReplacementOperatorSort: false,
+    draft: draft08,
+    layout,
+    targetFormat: "maa",
+    options: { strict_operator_order: true, allow_replacement_sort: false },
   });
-  assert.equal(exportedFresh.plans[0]!.period?.[0]?.[0], "08:00");
-  assert.equal(exportedFresh.plans[0]!.rooms.trading?.[0]!.sort, true);
-  assert.deepEqual(exportedFresh.plans[0]!.rooms.dormitory?.[0]!.candidates, ["夜莺"]);
-  assert.equal(exportedFresh.plans[0]!.rooms.dormitory?.[0]!.autofill, false);
+  assert.equal(freshReq.shifts[0]?.periods?.[0]?.[0], "08:00");
+  assert.equal(freshReq.options?.strict_operator_order, true);
 
-  // When outdated (startTime changed to 09:00), export falls back to current 09:00 draft instead of stale 08:00 result.maa.
-  const exportedOutdated = resolveManualMaaExport({
+  // When outdated (startTime changed to 09:00), export falls back to current 09:00 draft instead of stale 08:00 result.schedule.
+  const outdatedReq = buildManualExportRequest({
     result: result08,
     resultOutdated: true,
-    maaDraft: draft09,
-    currentMaa: currentMaa09,
-    strictMaaOperatorOrder: false,
-    allowReplacementOperatorSort: false,
+    draft: draft09,
+    layout,
+    targetFormat: "maa",
+    options: { strict_operator_order: false, allow_replacement_sort: false },
   });
-  assert.equal(exportedOutdated.plans[0]!.period?.[0]?.[0], "09:00");
-  assert.equal(exportedOutdated.plans[0]!.rooms.trading?.[0]!.sort, false);
+  assert.equal(outdatedReq.start_time, "09:00");
+  assert.equal(outdatedReq.options?.strict_operator_order, false);
 });
 
-test("training room trainee-only MAA import never promotes trainee into training_assist", () => {
-  const source = parseMaaScheduleText(JSON.stringify({
-    plans: [
-      { name: "s1", duration: 720, rooms: { training: [{ operatorsA: [], operatorsB: ["银灰"] }] } },
-      { name: "s2", duration: 720, rooms: { training: [{ operatorsA: ["杜宾"], operatorsB: ["银灰"] }] } },
-    ],
-  }));
-  const imported = createManualScheduleDraftFromCalculator({
+test("training room trainee-only schedule model never promotes trainee into training_assist", () => {
+  const base = makeBackendResponse("schedule").schedule;
+  const imported = createManualScheduleDraftFromScheduleModel({
     layout,
-    maa: source,
-    fallbackDurations: [],
+    schedule: {
+      ...base,
+      shifts: [
+        {
+          ...base.shifts[0]!,
+          events: {},
+          rooms: [{ room_id: "training_room", facility: "training_room", level: 3, slots: [{ operator: "银灰" }, { operator: null }] }],
+        },
+        {
+          ...base.shifts[1]!,
+          events: { training_assist: "杜宾" },
+          rooms: [{ room_id: "training_room", facility: "training_room", level: 3, slots: [{ operator: "银灰" }, { operator: "杜宾" }] }],
+        },
+      ],
+    },
     fiammettaEnabled: false,
-    preferMaaTiming: true,
-    preserveExternalOperators: true,
   });
   const evalReq = buildManualEvaluateRequest({ draft: imported, layout, operbox, mode: "schedule" });
   assert.equal(evalReq.shifts[0]!.training_assist, undefined);
@@ -1071,8 +1104,8 @@ test("isManualResultOutdated catches non-empty local/result key mismatches, cano
   draftA = toggleDormOperatorLock(draftA, layout, 0, "夜莺");
   const draftB = assignManualOperator({ draft: draftA, layout, shiftIndex: 0, roomId: "trade_1", slotIndex: 0, operator: "但书" }).draft;
 
-  const keyA = buildManualEvaluationKey({ layout, draft: draftA, operbox, mode: "native" });
-  const keyB = buildManualEvaluationKey({ layout, draft: draftB, operbox, mode: "native" });
+  const keyA = buildManualEvaluationKey({ layout, draft: draftA, operbox, mode: "schedule" });
+  const keyB = buildManualEvaluationKey({ layout, draft: draftB, operbox, mode: "schedule" });
   assert.notEqual(keyA, keyB);
 
   const resultA = await assembleNativeManualPlanResult({
@@ -1095,7 +1128,7 @@ test("isManualResultOutdated catches non-empty local/result key mismatches, cano
   };
   persistManualScheduleDraft(storage, draftA);
   const reloadedDraftA = reconcileManualScheduleDraft(loadManualScheduleDraft(storage)!, layout, operbox);
-  const reloadedKeyA = buildManualEvaluationKey({ layout, draft: reloadedDraftA, operbox, mode: "native" });
+  const reloadedKeyA = buildManualEvaluationKey({ layout, draft: reloadedDraftA, operbox, mode: "schedule" });
   assert.equal(reloadedKeyA, keyA);
   assert.equal(manualScheduleDraftContentEqual(draftA, reloadedDraftA), true);
 
@@ -1841,7 +1874,7 @@ test("ManualScheduleRoute & ManualSchedulePage isolate poster copies from person
       draft: posterDraftB,
       layout: posterLayoutB,
       operbox: posterOperboxUpgraded,
-      evaluationKey: buildManualEvaluationKey({ layout: posterLayoutB, draft: posterDraftB, operbox: posterOperboxUpgraded, mode: "native" }),
+      evaluationKey: buildManualEvaluationKey({ layout: posterLayoutB, draft: posterDraftB, operbox: posterOperboxUpgraded, mode: "schedule" }),
       evaluator: async () => makeBackendResponse("schedule"),
     });
     await act(async () => {
@@ -2301,6 +2334,14 @@ async function withWorkbenchAppHarness(
                     export const toDisplayError = (e, fallback) => ({ code: "ERR", message: e instanceof Error ? e.message : fallback, retryable: false });
                     export const evaluateManualSchedule = async (...args) => {
                       if (typeof globalThis.__TEST_EVAL_MANUAL__ === "function") return globalThis.__TEST_EVAL_MANUAL__(...args);
+                      throw new Error("unused");
+                    };
+                    export const importSchedule = async (...args) => {
+                      if (typeof globalThis.__TEST_IMPORT_SCHEDULE__ === "function") return globalThis.__TEST_IMPORT_SCHEDULE__(...args);
+                      throw new Error("unused");
+                    };
+                    export const exportSchedule = async (...args) => {
+                      if (typeof globalThis.__TEST_EXPORT_SCHEDULE__ === "function") return globalThis.__TEST_EXPORT_SCHEDULE__(...args);
                       throw new Error("unused");
                     };
                     export const simulateMood = async () => { throw new Error("unused"); };
@@ -3893,45 +3934,52 @@ test("switching ?code=A -> ?code=B closes SetupDialog without exposing clearLoca
   });
 });
 
-function makePersonalCalcResult(diagnosticId = "calc-diag-1") {
+function makePersonalCalcResult(diagnosticId = "calc-diag-1"): {
+  contractVersion: 2;
+  diagnosticId: string;
+  durationMs: number;
+  profile: {
+    schema_version: number;
+    layout_label: string;
+    operbox_label: string;
+    baseline_label: string;
+    summary: { owned: number; tier_up_owned: number; trade_pool_ready: number; manufacture_pool_ready: number };
+    domains: never[];
+    rotation: { daily_manufacture_efficiency: number; daily_power_efficiency: number; daily_trade_efficiency: number };
+    baseline_rotation: { daily_manufacture_efficiency: number; daily_power_efficiency: number; daily_trade_efficiency: number };
+    rotation_profile: "abc_12_6_6";
+    actions: never[];
+    flags: never[];
+    narration_hints: never[];
+  };
+  schedule: ContractScheduleModel;
+} {
+  const baseSchedule = makeBackendResponse("schedule").schedule;
   return {
+    contractVersion: 2 as const,
     diagnosticId,
     durationMs: 12,
     profile: {
-      operator_count: 1,
-      owned_count: 1,
-      skills_count: 0,
+      schema_version: 4,
+      layout_label: "243",
+      operbox_label: "Personal",
+      baseline_label: "base",
+      summary: { owned: 1, tier_up_owned: 1, trade_pool_ready: 1, manufacture_pool_ready: 1 },
+      domains: [],
+      rotation: { daily_manufacture_efficiency: 1, daily_power_efficiency: 1, daily_trade_efficiency: 1 },
+      baseline_rotation: { daily_manufacture_efficiency: 1, daily_power_efficiency: 1, daily_trade_efficiency: 1 },
+      rotation_profile: "abc_12_6_6",
+      actions: [],
+      flags: [],
+      narration_hints: [],
     },
-    maa: {
-      title: "Personal Calc",
-      description: "",
-      plans: [
-        {
-          name: "第 1 班",
-          description: "",
-          Fiammetta: { enable: false, target: "", order: "pre" },
-          rooms: {},
-        },
-        {
-          name: "第 2 班",
-          description: "",
-          Fiammetta: { enable: false, target: "", order: "pre" },
-          rooms: {},
-        },
-        {
-          name: "第 3 班",
-          description: "",
-          Fiammetta: { enable: false, target: "", order: "pre" },
-          rooms: {},
-        },
-      ],
-    },
-    rotation: {
-      profile: "abc_12_6_6",
+    schedule: {
+      ...baseSchedule,
+      profile_key: "abc_12_6_6",
       shifts: [
-        { index: 0, duration_hours: 12, rooms: [] },
-        { index: 1, duration_hours: 6, rooms: [] },
-        { index: 2, duration_hours: 6, rooms: [] },
+        { ...baseSchedule.shifts[0]!, index: 0, duration_hours: 12, rooms: [] },
+        { ...baseSchedule.shifts[1]!, index: 1, duration_hours: 6, rooms: [] },
+        { ...baseSchedule.shifts[1]!, index: 2, duration_hours: 6, rooms: [] },
       ],
       warnings: [],
     },
@@ -8414,7 +8462,7 @@ test("ManualSchedulePage applyDormBatch sets autofill=false and clears stale aut
   });
 });
 
-test("R19 #3: ManualSchedulePage exportMaa renders localized MAA errors and non-Mower fallback without triggering download", async () => {
+test("R19 #3: ManualSchedulePage exportMaa surfaces backend ApiClientError, offline prompt, and non-Mower fallback without triggering download", async () => {
   const messagesByLocale = {
     en: await loadMessages("en"),
     "zh-TW": await loadMessages("zh-TW"),
@@ -8423,83 +8471,17 @@ test("R19 #3: ManualSchedulePage exportMaa renders localized MAA errors and non-
 
   await withWorkbenchAppHarness(async ({
     ManualSchedulePage,
+    StubApiClientError,
   }) => {
     const personalBox: OperBoxEntry[] = [
       { id: "char_wulian", name: "巫恋", own: true, elite: 2, level: 80, potential: 1, rarity: 5 },
     ];
-    const conflictSource = parseMaaScheduleText(JSON.stringify({
-      plans: [
-        {
-          name: "班次 1",
-          duration: 720,
-          groups: [{ name: "G1", operators: ["甲"] }],
-          rooms: {
-            dormitory: [{ operators: ["G1"], use_operator_groups: true, autofill: true, autofill_slots: [0] }],
-          },
-        },
-        { name: "班次 2", duration: 720, rooms: {} },
-      ],
-    }));
-    const idx: number[] = [];
-    const conflictDraft = reconcileManualScheduleDraft(
-      createManualScheduleDraftFromCalculator({
-        layout,
-        maa: normalizeMaaScheduleForManualImport(conflictSource, idx),
-        fallbackDurations: [],
-        fiammettaEnabled: false,
-        preferMaaTiming: true,
-        preserveExternalOperators: true,
-      }),
-      layout,
-      personalBox,
-      true,
-    );
-    conflictDraft.maaImport = rememberMaaImport(conflictSource, manualScheduleToMaa(conflictDraft, layout, false), idx);
-    const emptyLayout: BaseBlueprint = { ...structuredClone(layout), template: "243", rooms: [] };
-    const reconciledEmptyDraft = reconcileManualScheduleDraft(
-      resizeManualScheduleDraft(conflictDraft, [12, 12], "08:00"),
-      emptyLayout,
-      personalBox,
-    );
-    const conflictResult: ManualPlanResult = {
-      kind: "manual",
-      revision: 1,
-      mode: "schedule",
-      layout: emptyLayout,
-      maa: structuredClone(conflictSource),
-      maaLossyNotes: [],
-      effectiveDormLocks: [],
-      droneAccounting: { per_shift: [], total_lmd_per_day: 0, total_pure_gold_per_day: 0, total_battle_records_per_day: 0 },
-      rotation: {
-        profile: "abc_12_12_12",
-        shifts: [],
-        daily: {
-          trade: 0,
-          manufacture: 0,
-          power: 0,
-          production: { lmd: 0, pure_gold: 0, battle_records: 0, originium_shards: 0, orundum: 0 },
-          drone_production: { lmd: 0, pure_gold: 0, battle_records: 0 },
-        },
-      },
-      roomsByShift: [[], []],
-      warnings: [],
-      elapsedMs: 1,
-      evaluationKey: buildManualEvaluationKey({
-        layout: emptyLayout,
-        draft: reconciledEmptyDraft,
-        operbox: personalBox,
-        mode: "native",
-      }),
-    };
-
-    const corruptDraft = createManualScheduleDraft([12, 12]);
-    corruptDraft.maaImport = "{not-valid-maa-import";
-
     const cleanDraft = reconcileManualScheduleDraft(createManualScheduleDraft([12, 12]), layout, personalBox);
 
     let downloadCalls = 0;
     const globalHooks = globalThis as Record<string, unknown>;
     const originalDownloadHook = globalHooks.__TEST_DOWNLOAD_JSON__;
+    const originalExportHook = globalHooks.__TEST_EXPORT_SCHEDULE__;
 
     const baseProps = (
       draftOverride: ReturnType<typeof createManualScheduleDraft>,
@@ -8547,89 +8529,84 @@ test("R19 #3: ManualSchedulePage exportMaa renders localized MAA errors and non-
           downloadCalls += 1;
         };
 
-        // 1. Structured MaaExportError (MAA_GROUP_AUTOFILL_CONFLICT) renders in the active page locale without triggering download.
-        let renderer: ReturnType<typeof create> | undefined;
+        // 1. Online backend ApiClientError (422) surfaces exact backend message without triggering download or "offline" message.
+        globalHooks.__TEST_EXPORT_SCHEDULE__ = async () => {
+          throw new StubApiClientError({ code: "SCHEDULE_EXPORT_ERROR", message: "Shift 1 export conflict", retryable: false });
+        };
+        let backendErrorRenderer: ReturnType<typeof create> | undefined;
         try {
           await act(async () => {
-            renderer = create(
+            backendErrorRenderer = create(
               React.createElement(
                 IntlProvider,
                 {
                   locale,
                   messages: messagesByLocale[locale],
                   timeZone: "Asia/Shanghai",
-                  children: React.createElement(ManualSchedulePage, baseProps(conflictDraft, emptyLayout, conflictResult)),
+                  children: React.createElement(ManualSchedulePage, baseProps(cleanDraft, layout)),
                 },
               ),
             );
             await new Promise((r) => setTimeout(r, 20));
           });
           const exportLabel = (messagesByLocale[locale].components_pages_ManualSchedulePage as Record<string, string>).exportMaa!;
-          const exportBtn = renderer!.root.findAllByType("button").find((b) =>
+          const exportBtn = backendErrorRenderer!.root.findAllByType("button").find((b) =>
             b.children.some((c) => String(c).includes(exportLabel)),
           );
           assert.ok(exportBtn, `missing export button for ${locale}`);
           await act(async () => {
             exportBtn.props.onClick();
-            await Promise.resolve();
+            await new Promise((r) => setTimeout(r, 10));
           });
           assert.equal(downloadCalls, 0);
-          const conflictAlert = getAlertText(renderer!);
-          if (locale === "en") {
-            assert.match(conflictAlert, /Shift 1 dormitory\[0\] uses candidate groups that conflict with autofill slots/);
-          } else if (locale === "zh-TW") {
-            assert.match(conflictAlert, /班次 1 的 dormitory\[0\] 候選分組與欄位自動補位衝突.*無法安全匯出 MAA/);
-          } else {
-            assert.match(conflictAlert, /班次 1 的 dormitory\[0\] 候选分组与槽位自动补位冲突.*无法安全导出 MAA/);
-          }
+          const backendAlert = getAlertText(backendErrorRenderer!);
+          assert.match(backendAlert, /Shift 1 export conflict/);
+          assert.doesNotMatch(backendAlert, /离线/);
         } finally {
-          if (renderer) {
-            await act(async () => { renderer!.unmount(); });
+          if (backendErrorRenderer) {
+            await act(async () => { backendErrorRenderer!.unmount(); });
           }
         }
 
-        // 2. Structured MaaExportError (INVALID_MAA_IMPORT) renders in the active page locale without triggering download.
-        let corruptRenderer: ReturnType<typeof create> | undefined;
+        // 2. Network TypeError offline failure surfaces offline prompt without downloading or falling back.
+        globalHooks.__TEST_EXPORT_SCHEDULE__ = async () => {
+          throw new TypeError("Failed to fetch");
+        };
+        let offlineRenderer: ReturnType<typeof create> | undefined;
         try {
           await act(async () => {
-            corruptRenderer = create(
+            offlineRenderer = create(
               React.createElement(
                 IntlProvider,
                 {
                   locale,
                   messages: messagesByLocale[locale],
                   timeZone: "Asia/Shanghai",
-                  children: React.createElement(ManualSchedulePage, baseProps(corruptDraft, layout)),
+                  children: React.createElement(ManualSchedulePage, baseProps(cleanDraft, layout)),
                 },
               ),
             );
             await new Promise((r) => setTimeout(r, 20));
           });
           const exportLabel = (messagesByLocale[locale].components_pages_ManualSchedulePage as Record<string, string>).exportMaa!;
-          const exportBtn = corruptRenderer!.root.findAllByType("button").find((b) =>
+          const exportBtn = offlineRenderer!.root.findAllByType("button").find((b) =>
             b.children.some((c) => String(c).includes(exportLabel)),
           );
           assert.ok(exportBtn);
           await act(async () => {
             exportBtn.props.onClick();
-            await Promise.resolve();
+            await new Promise((r) => setTimeout(r, 10));
           });
           assert.equal(downloadCalls, 0);
-          const corruptAlert = getAlertText(corruptRenderer!);
-          if (locale === "en") {
-            assert.match(corruptAlert, /Could not export MAA: the MAA import record in this work file is invalid/);
-          } else if (locale === "zh-TW") {
-            assert.match(corruptAlert, /無法匯出 MAA：作業檔案中的 MAA 匯入記錄無效/);
-          } else {
-            assert.match(corruptAlert, /无法导出 MAA：作业文件中的 MAA 导入记录无效/);
-          }
+          assert.match(getAlertText(offlineRenderer!), /当前处于离线状态，无法导出排班文件/);
         } finally {
-          if (corruptRenderer) {
-            await act(async () => { corruptRenderer!.unmount(); });
+          if (offlineRenderer) {
+            await act(async () => { offlineRenderer!.unmount(); });
           }
         }
 
         // 3. Non-Error exception fallback renders MAA export failure in active locale, never Mower's facility/product copy.
+        globalHooks.__TEST_EXPORT_SCHEDULE__ = async () => ({ maa_document: { plans: [] } });
         globalHooks.__TEST_DOWNLOAD_JSON__ = () => {
           throw "non-error-export-failure";
         };
@@ -8656,7 +8633,7 @@ test("R19 #3: ManualSchedulePage exportMaa renders localized MAA errors and non-
           assert.ok(exportBtn);
           await act(async () => {
             exportBtn.props.onClick();
-            await Promise.resolve();
+            await new Promise((r) => setTimeout(r, 10));
           });
           const fallbackAlert = getAlertText(fallbackRenderer!);
           assert.ok(fallbackAlert.length > 0);
@@ -8676,6 +8653,7 @@ test("R19 #3: ManualSchedulePage exportMaa renders localized MAA errors and non-
       }
     } finally {
       globalHooks.__TEST_DOWNLOAD_JSON__ = originalDownloadHook;
+      globalHooks.__TEST_EXPORT_SCHEDULE__ = originalExportHook;
     }
   });
 });
@@ -8733,8 +8711,6 @@ test("Wave 2 UI integrations: MoodSimulationPanel (#822/#830), ManualScheduleRou
                 "schedule-poster-operators",
                 "schedule-poster-storage",
                 "poster-resource",
-                "maa-import-export",
-                "mower-plan",
                 "recycling-room",
                 "schedule",
                 "schedule-presentation",
@@ -8783,6 +8759,8 @@ test("Wave 2 UI integrations: MoodSimulationPanel (#822/#830), ManualScheduleRou
                   contents: `
                     export class ApiClientError extends Error {}
                     export const simulateMood = async () => { throw new Error("unused"); };
+                    export const importSchedule = async () => { throw new Error("unused"); };
+                    export const exportSchedule = async () => { throw new Error("unused"); };
                     export const getAccountDataConsent = async () => ({ current: true, cloudSyncEnabled: true, termsVersion: "1", privacyVersion: "1", acceptedAt: "2026-01-01T00:00:00Z", revokedAt: null });
                     export const getAccountSavedPlans = async () => globalThis.__TEST_SAVED_PLANS__ ?? { plans: [] };
                     export const deleteAccountSavedPlan = async () => {};
@@ -9173,7 +9151,16 @@ test("#828: App keeps canonicalResult pure under withDefaultDormAutofill/swaps, 
     messages,
   }) => {
     const baseResult = makePersonalCalcResult("calc-baseline-sample");
-    (baseResult.maa.plans[0]!.rooms as Record<string, unknown>).dormitory = [{ operators: ["夜莺"], candidates: ["砾"], autofill: false }];
+    baseResult.schedule.shifts[0]!.rooms = [
+      {
+        room_id: "dorm_1",
+        facility: "dormitory",
+        level: 5,
+        slots: [{ operator: "夜莺" }],
+        candidates: ["砾"],
+        autofill: false,
+      },
+    ];
     const trialResult = makePersonalCalcResult("calc-trial-promoted");
     const staleTrialResult = makePersonalCalcResult("calc-trial-stale");
 
@@ -9237,7 +9224,7 @@ test("#828: App keeps canonicalResult pure under withDefaultDormAutofill/swaps, 
 
       const calc = () => (latestCtx as {
         calculator: {
-          result: { diagnosticId: string; maa: { plans: Array<{ rooms: { dormitory?: Array<{ autofill?: boolean; candidates?: string[] }> } }> } } | null;
+          result: { diagnosticId: string; schedule: ContractScheduleModel } | null;
           scheduleResult: { diagnosticId: string } | null;
           upgradeComparison: { trial: { diagnosticId: string } } | null;
           scheduleVariant: "baseline" | "trial";
@@ -9248,11 +9235,12 @@ test("#828: App keeps canonicalResult pure under withDefaultDormAutofill/swaps, 
       });
 
       // 1) Display result has withDefaultDormAutofill, while persisted canonicalResult preserves original candidates & autofill=false.
-      assert.equal(calc().calculator.result?.maa.plans[0]?.rooms.dormitory?.[0]?.autofill, true);
+      assert.equal(calc().calculator.result?.schedule.shifts[0]?.rooms.find((r) => r.facility === "dormitory")?.autofill, true);
       const persistedBefore = JSON.parse(lsStore.get(SESSION_KEY_V5)!);
       assert.equal(persistedBefore.result?.diagnosticId, "calc-baseline-sample");
-      assert.equal(persistedBefore.result?.maa?.plans?.[0]?.rooms?.dormitory?.[0]?.autofill, false);
-      assert.deepEqual(persistedBefore.result?.maa?.plans?.[0]?.rooms?.dormitory?.[0]?.candidates, ["砾"]);
+      const persistedDorm = persistedBefore.result?.schedule?.shifts?.[0]?.rooms?.find((r: { facility: string }) => r.facility === "dormitory");
+      assert.equal(persistedDorm?.autofill, false);
+      assert.deepEqual(persistedDorm?.candidates, ["砾"]);
 
       // 2) Atomic upgrade simulation promotes trial result -> canonicalResult, demotes baseline -> memory-only comparisonBaseline, and upgrades boxSource "sample" -> "maa".
       (globalThis as Record<string, unknown>).__TEST_COMPUTE_PLAN__ = async () => trialResult;

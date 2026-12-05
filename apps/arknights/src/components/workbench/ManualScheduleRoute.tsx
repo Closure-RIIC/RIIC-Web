@@ -8,7 +8,7 @@ import type RawMessages from "../../../messages/zh-CN/AK_Raw_components_workbenc
 const rawText = createRawLocalizer<typeof RawMessages>("AK_Raw_components_workbench_ManualScheduleRoute");
 
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useSearchParams } from "@/navigation";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -28,12 +28,11 @@ import {
   type ManualScheduleDraft,
   type ManualScheduleMode,
 } from "@/manual-schedule";
-import { posterDraftForPersonalBox, type SchedulePosterDocument } from "@/schedule-poster-document";
-import { mergePosterOperatorsWithPersonalBox } from "@/schedule-poster-operators";
+import type { SchedulePosterDocument } from "@/schedule-poster-document";
 import { POSTER_HANDOFF_KEY } from "@/schedule-poster-storage";
 import { DEFAULT_MANUAL_SHIFT_START_TIME } from "@/manual-schedule-config";
 import { useWorkbench } from "@/workbench-context";
-import type { BaseBlueprint } from "@riic/arknights-domain/types";
+import type { BaseBlueprint, OperBoxEntry } from "@riic/arknights-domain/types";
 
 function ManualScheduleLoading() {
   return <section className="grid min-h-[calc(100svh-9rem)] content-start gap-4 py-5" aria-hidden="true" data-manual-schedule-loading><Skeleton className="h-9 w-full" /><Skeleton className="h-20 w-full" /><Skeleton className="h-40 w-full" /></section>;
@@ -46,6 +45,9 @@ export function ManualScheduleRoute() {
   const searchParams = useSearchParams();
   const code = searchParams.get("code");
   const [poster, setPoster] = useState<SchedulePosterDocument | null>(null);
+  const [posterBox, setPosterBox] = useState<OperBoxEntry[] | null>(null);
+  const posterRef = useRef<SchedulePosterDocument | null>(null);
+  const posterBoxRef = useRef<OperBoxEntry[] | null>(null);
   const [posterResultState, setPosterResultState] = useState<{ result: ManualPlanResult; contextKey: string | null } | null>(null);
   const [posterLayout, setPosterLayout] = useState<BaseBlueprint | null>(null);
   const [posterShiftDurations, setPosterShiftDurations] = useState<number[] | null>(null);
@@ -77,8 +79,10 @@ export function ManualScheduleRoute() {
   }, []);
   useLayoutEffect(() => {
     callbacks.current = manual;
+    posterRef.current = poster;
+    posterBoxRef.current = manual.posterWorkingBox ?? posterBox;
     posterEvalGuardRef.current.getExternalRevision = getPosterContextRevision;
-  }, [getPosterContextRevision, manual]);
+  }, [getPosterContextRevision, manual, poster, posterBox]);
   useEffect(() => {
     return onRegisterPosterEvalInvalidator?.(() => {
       invalidatePosterEval();
@@ -97,6 +101,11 @@ export function ManualScheduleRoute() {
   }, []);
   useEffect(() => {
     mountedRef.current = true;
+    if (posterRef.current && posterBoxRef.current) {
+      const shared = callbacks.current;
+      shared.onPosterWorkingDocumentChange?.(posterRef.current);
+      shared.onPosterWorkingBoxChange?.(posterBoxRef.current);
+    }
     return () => {
       mountedRef.current = false;
       activeRestoreIdRef.current += 1;
@@ -163,6 +172,7 @@ export function ManualScheduleRoute() {
     setPosterFiammettaEnabled(document.draft.fiammettaEnabled);
     setPosterEfficiencyMode(document.efficiencyMode);
     const nextDocument = { ...document, operators: nextDocumentOperators };
+    setPosterBox(operators);
     setPoster(nextDocument);
     setRevision(value => value + 1);
     const shared = callbacks.current;
@@ -236,6 +246,7 @@ export function ManualScheduleRoute() {
     setPosterScheduleMode(resumed.scheduleMode);
     setPosterFiammettaEnabled(resumed.fiammettaEnabled);
     setPosterEfficiencyMode(nextDocument.efficiencyMode);
+    setPosterBox(operators);
     setPoster(nextDocument);
     setRevision(value => value + 1);
     const shared = callbacks.current;
@@ -264,6 +275,7 @@ export function ManualScheduleRoute() {
       prevPosterRef.current = null;
       setPosterEvaluationPending(false);
       setPoster(null);
+      setPosterBox(null);
       setPosterResultState(null);
       setPosterLayout(null);
       setPosterShiftDurations(null);
@@ -346,6 +358,9 @@ export function ManualScheduleRoute() {
       if (restoreAbortRef.current === controller) restoreAbortRef.current = null;
     };
   }, [applyResumedPoster, clearPosterWorkingCopy, code, manual.restorationReady]);
+  const activePosterBox = poster
+    ? (manual.posterWorkingBox ?? posterBox ?? manual.operbox)
+    : manual.operbox;
   const activePosterLayout = poster
     ? (manual.posterWorkingLayout ?? posterLayout ?? poster.layout)
     : manual.layout;
@@ -366,6 +381,7 @@ export function ManualScheduleRoute() {
     : "native";
   const buildPosterEvalContextKey = (efficiencyMode: "native" | "manual") => canonicalJsonStringify([
     activePosterLayout,
+    activePosterBox,
     manual.operbox,
     activePosterShiftDurations,
     activePosterShiftStartTime,
@@ -400,8 +416,9 @@ export function ManualScheduleRoute() {
       setPosterResultState((current) => (current && current.contextKey !== posterEvalContextKey ? null : current));
     }
   }, [poster, posterEvalContextKey]);
-  function inheritPersonalBox() {
+  async function inheritPersonalBox() {
     if (!poster || !manual.personalOperbox?.length) return;
+    const personalOperbox = manual.personalOperbox;
     const currentDraft = manual.posterWorkingDraft ?? posterLastDraftRef.current ?? poster.draft;
     const sourceDoc: SchedulePosterDocument = {
       ...poster,
@@ -409,8 +426,12 @@ export function ManualScheduleRoute() {
       draft: structuredClone(currentDraft),
       efficiencyMode: activePosterEfficiencyMode,
     };
-    const nextOperators = mergePosterOperatorsWithPersonalBox(sourceDoc, manual.personalOperbox);
-    const nextDraft = posterDraftForPersonalBox(sourceDoc, manual.personalOperbox, activePosterLayout);
+    const [{ posterDraftForPersonalBox }, { mergePosterOperatorsWithPersonalBox }] = await Promise.all([
+      import("@/schedule-poster-document"),
+      import("@/schedule-poster-operators"),
+    ]);
+    const nextOperators = mergePosterOperatorsWithPersonalBox(sourceDoc, personalOperbox);
+    const nextDraft = posterDraftForPersonalBox(sourceDoc, personalOperbox, activePosterLayout);
     const nextDocument: SchedulePosterDocument = {
       ...sourceDoc,
       operators: nextOperators,
@@ -420,6 +441,7 @@ export function ManualScheduleRoute() {
     posterLastDraftRef.current = null;
     setInitial(nextDraft);
     setPosterResultState(null);
+    setPosterBox(nextOperators);
     setPoster(nextDocument);
     setRevision((value) => value + 1);
     const shared = callbacks.current;
@@ -430,11 +452,12 @@ export function ManualScheduleRoute() {
   if (!ready) return <ManualScheduleLoading />;
   return <>
     {error ? <p role="alert" className="mb-3 text-sm text-destructive">{error === "@manual:invalidCode" ? rawText.text(rawLocale, "invalidCode") : error === "@manual:loadFailed" ? rawText.text(rawLocale, "loadFailed") : error}</p> : null}
-    {poster ? <div className="mb-3 flex flex-wrap items-center gap-3 border-y py-2 text-xs text-muted-foreground"><span>{rawText.rich(rawLocale, "scheduleCopyUsesTheScheduleSTrainingLevelsWhich", { part1: richValue((poster.meta.title)) })}</span>{manual.personalOperbox?.length ? <Button size="sm" variant="outline" data-poster-inherit-personal-box onClick={inheritPersonalBox}>{rawText.text(rawLocale, "inheritPersonalBox")}</Button> : null}<Button size="sm" variant="ghost" onClick={() => {
+    {poster ? <div className="mb-3 flex flex-wrap items-center gap-3 border-y py-2 text-xs text-muted-foreground"><span>{rawText.rich(rawLocale, "scheduleCopyUsesTheScheduleSTrainingLevelsWhich", { part1: richValue((poster.meta.title)) })}</span>{manual.personalOperbox?.length ? <Button size="sm" variant="outline" data-poster-inherit-personal-box onClick={() => void inheritPersonalBox()}>{rawText.text(rawLocale, "inheritPersonalBox")}</Button> : null}<Button size="sm" variant="ghost" onClick={() => {
       manual.onExitPosterWorkingCopy?.();
       clearPosterWorkingCopy();
       window.location.href = "/manual";
     }}>{rawText.text(rawLocale, "backToPersonalDraft")}</Button></div> : null}
+    <Suspense fallback={<ManualScheduleLoading />}>
     <ManualSchedulePage
       key={revision}
       {...manual}
@@ -442,6 +465,7 @@ export function ManualScheduleRoute() {
         ? {
             persistDraft: false,
             sourceName: rawText.text(rawLocale, "copiedTraining"),
+            operbox: activePosterBox,
             layout: activePosterLayout,
             shiftDurations: activePosterShiftDurations,
             shiftStartTime: activePosterShiftStartTime,
@@ -573,5 +597,6 @@ export function ManualScheduleRoute() {
         void importPoster(document).catch(error => { if (mountedRef.current) setError(error instanceof Error ? error.message : rawText.text(rawLocale, "loadFailed")); });
       }}
     />
+    </Suspense>
   </>;
 }

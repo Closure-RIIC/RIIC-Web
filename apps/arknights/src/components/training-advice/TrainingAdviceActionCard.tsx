@@ -14,11 +14,8 @@ import { InfraTechnicalCard } from "@/components/InfraTechnicalCard";
 import { Button } from "@/components/ui/button";
 import { MOTION_DURATION, MOTION_EASE_OUT } from "@/motion";
 import { operatorPortraitFor, operatorProfessionFor } from "@/operatorPortraits";
-import type {
-  OperBoxEntry,
-  TrainingNewbieItem,
-  TrainingRecommendation,
-} from "@riic/arknights-domain/types";
+import type { NewbieProgress, PlayerRecommendation } from "@riic/contracts/solver-http";
+import type { OperBoxEntry } from "@riic/arknights-domain/types";
 import { localizedOperatorName } from "@/i18n/game-data";
 import { useGameCatalog } from "@/i18n/game-data-client";
 
@@ -33,7 +30,7 @@ import {
 } from "./presentation";
 import { trainingAdviceSkillSummary } from "./skill-selection";
 
-type ActionCardItem = TrainingNewbieItem | TrainingRecommendation;
+type ActionCardItem = NewbieProgress | PlayerRecommendation;
 
 export function TrainingAdviceActionCard({
   action,
@@ -59,7 +56,11 @@ export function TrainingAdviceActionCard({
   const locale = useLocale();
   const gameCatalog = useGameCatalog();
   const en = locale;
-  const actionLabel = action.action === "acquire" || action.action === "train" ? intl(`components_training_advice_TrainingAdviceActionCard.${action.action}`) : action.action;
+  const actionLabel = action.action === "acquire"
+    ? intl("components_training_advice_TrainingAdviceActionCard.acquire")
+    : action.action === "train"
+      ? intl("components_training_advice_TrainingAdviceActionCard.train")
+      : action.action;
   const currentText = action.current ? `${intl("components_training_advice_TrainingAdviceActionCard.current")} ${trainingLevelText(action.current, en)} → ` : "";
   const targetText = trainingLevelText(action.target, en);
   const operatorName = localizedOperatorName(action.operator, locale, gameCatalog);

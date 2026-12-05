@@ -12,6 +12,7 @@ import type {
   CloudWorkspaceState,
   OperBoxEntry,
   PublicPlanData,
+  ResultStatus,
   SavedPlanCalculationContext,
   SavedPlanData,
   SavedPlanListData,
@@ -52,7 +53,12 @@ import {
   type ValidatedWorkspace,
 } from "./workspace-payload";
 import { publicPlanSha256 } from "./plan-result-binding";
-import { sanitizePublicPlanOutput, sanitizeStoredSavedPlanOutput } from "./public-plan";
+import {
+  classifyStoredSavedPlanResult,
+  sanitizePublicPlanOutput,
+  sanitizeStoredSavedPlanOutput,
+  type StoredPlanResultClassification,
+} from "./public-plan";
 
 function projectStoredSavedPlanResult(
   rawResult: unknown,
@@ -151,21 +157,6 @@ async function storeSnapshot(userId: string, operbox: OperBoxEntry[] | null, now
 
 function planTitle(context: SavedPlanCalculationContext, sourceName: string | null): string {
   return `${context.presetLabel || context.layout.template} · ${sourceName || "排班"}`.slice(0, 120);
-}
-
-function legacySafeLayoutLabel(value: string): string {
-  const normalized = value
-    .split("")
-    .filter((character) => {
-      const code = character.charCodeAt(0);
-      return code >= 32 && code !== 127;
-    })
-    .join("")
-    .replace(/[/\\]+/g, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 80);
-  return normalized || "当前布局";
 }
 
 function invalidSavedPlanBinding(message: string): never {
@@ -289,107 +280,32 @@ async function storeSavedPlan(
     return invalidSavedPlanBinding("排班结果校验失败，请重新求解后再同步。");
   }
   if (publicPlanSha256(normalized) !== binding.publicResultSha256) {
-    // 升级前已完成的任务在 GET /api/tasks/[id] 时会经新版白名单脱敏（剥离历史多余字段或统一标题），
-    // 在 3d82e061 旧版中 plan_run.publicResultSha256 按未截断的长标题计算，而 plan_task.result
-    // 落库前经过重投影把 maa.title 截断到了 80 字符。仅当服务端持久化任务与同用户的 plan_run
-    // 布局元数据能够重建并严格匹配 plan_run.publicResultSha256，且客户端提交结果与服务端重脱敏后
-    // 的结果完全一致时，才放行首次云保存，绝不放宽对客户端任意输入的校验。
-    const [legacyTask] = await db.select({
+    const [serverTask] = await db.select({
       result: planTask.result,
     }).from(planTask).where(and(
       eq(planTask.userId, userId),
       eq(planTask.status, "done"),
       sql`${planTask.result}->>'diagnosticId' = ${candidate.diagnosticId}`,
     )).orderBy(desc(planTask.finishedAt)).limit(1);
-    const serverLegacyResult = legacyTask?.result;
-    const serverLegacyPersisted = serverLegacyResult
-      ? normalizePersistedPlanData(serverLegacyResult, calculationContext.rotationProfile)
+    const serverTaskResult = serverTask?.result;
+    const serverTaskPersisted = serverTaskResult
+      ? normalizePersistedPlanData(serverTaskResult, calculationContext.rotationProfile)
       : null;
-    const legacyResultMatchesBinding = (candidateTitle?: string, candidateLayoutLabel?: string): boolean => {
-      if (!serverLegacyResult) return false;
-      if (serverLegacyPersisted) {
-        const persistedCandidate = candidateTitle === undefined && candidateLayoutLabel === undefined
-          ? serverLegacyPersisted
-          : {
-              ...serverLegacyPersisted,
-              ...(candidateLayoutLabel !== undefined
-                ? { profile: { ...serverLegacyPersisted.profile, layout_label: candidateLayoutLabel } }
-                : {}),
-              ...(candidateTitle !== undefined
-                ? { maa: { ...serverLegacyPersisted.maa, title: candidateTitle } }
-                : {}),
-            };
-        if (publicPlanSha256(persistedCandidate) === binding.publicResultSha256) {
-          return true;
-        }
-      }
-      if (isObject(serverLegacyResult)) {
-        const rawCandidate = (candidateTitle === undefined && candidateLayoutLabel === undefined
-          ? serverLegacyResult
-          : {
-              ...serverLegacyResult,
-              ...(candidateLayoutLabel !== undefined && isObject(serverLegacyResult.profile)
-                ? { profile: { ...serverLegacyResult.profile, layout_label: candidateLayoutLabel } }
-                : {}),
-              ...(candidateTitle !== undefined && isObject(serverLegacyResult.maa)
-                ? { maa: { ...serverLegacyResult.maa, title: candidateTitle } }
-                : {}),
-            }) as unknown as PublicPlanData;
-        if (publicPlanSha256(rawCandidate) === binding.publicResultSha256) {
-          return true;
-        }
-      }
-      return false;
-    };
-    let legacyMatchesBinding = legacyResultMatchesBinding();
-    if (!legacyMatchesBinding && serverLegacyPersisted) {
-      const labelCandidates = new Set(
-        [binding.layoutTemplate, calculationContext.presetLabel, calculationContext.layout.template]
-          .filter((item): item is string => typeof item === "string" && item.trim().length > 0),
-      );
-      for (const label of labelCandidates) {
-        const legacyLayoutLabel = legacySafeLayoutLabel(label);
-        const reconstructedLongTitle = `可露希尔基建终端 · ${legacyLayoutLabel}`;
-        const titleNeedsReconstruction = reconstructedLongTitle.length > 80;
-        const layoutLabelNeedsReconstruction = legacyLayoutLabel !== legacyLayoutLabel.trim();
-        if (!titleNeedsReconstruction && !layoutLabelNeedsReconstruction) continue;
-        const truncatedRaw = reconstructedLongTitle.slice(0, 80);
-        const truncatedTrimmed = truncatedRaw.trim();
-        if (
-          titleNeedsReconstruction
-          && serverLegacyPersisted.maa.title !== truncatedRaw
-          && serverLegacyPersisted.maa.title !== truncatedTrimmed
-        ) {
-          continue;
-        }
-        if (
-          layoutLabelNeedsReconstruction
-          && serverLegacyPersisted.profile.layout_label !== legacyLayoutLabel
-          && serverLegacyPersisted.profile.layout_label !== legacyLayoutLabel.trim()
-        ) {
-          continue;
-        }
-        const candidateTitle = titleNeedsReconstruction ? reconstructedLongTitle : undefined;
-        if (
-          (candidateTitle !== undefined && legacyResultMatchesBinding(candidateTitle))
-          || (layoutLabelNeedsReconstruction && legacyResultMatchesBinding(candidateTitle, legacyLayoutLabel))
-        ) {
-          legacyMatchesBinding = true;
-          break;
-        }
-      }
-    }
-    const serverReprojected = serverLegacyResult
-      ? sanitizePublicPlanOutput(serverLegacyResult, { rotationKey: calculationContext.rotationProfile })
+    const serverReprojected = serverTaskResult
+      ? sanitizePublicPlanOutput(serverTaskResult, { rotationKey: calculationContext.rotationProfile })
       : null;
     const serverReprojectedPersisted = serverReprojected
       ? normalizePersistedPlanData(serverReprojected, calculationContext.rotationProfile)
       : null;
+    const serverMatchesBinding = Boolean(
+      (serverTaskPersisted && publicPlanSha256(serverTaskPersisted) === binding.publicResultSha256)
+      || (isObject(serverTaskResult) && publicPlanSha256(serverTaskResult as unknown as PublicPlanData) === binding.publicResultSha256),
+    );
     const clientMatchesReprojected = Boolean(
       serverReprojectedPersisted
       && publicPlanSha256(normalized) === publicPlanSha256(serverReprojectedPersisted),
     );
-    if (!legacyMatchesBinding || !clientMatchesReprojected) {
+    if (!serverMatchesBinding || !clientMatchesReprojected) {
       return invalidSavedPlanBinding("排班结果校验失败，请重新求解后再同步。");
     }
   }
@@ -455,6 +371,7 @@ async function savedPlanAttachment(
 ): Promise<{
   id: string;
   result: PublicPlanData | null;
+  classification: StoredPlanResultClassification["kind"];
   calculationContext: SavedPlanCalculationContext | null;
   hasMissingCalculationContext: boolean;
   operboxContentHmac: string | null;
@@ -473,14 +390,15 @@ async function savedPlanAttachment(
   if (!row) return null;
   const hasMissingCalculationContext = row.calculationContext === null;
   const calculationContext = validateSavedPlanCalculationContext(row.calculationContext);
-  const result = calculationContext
-    ? projectStoredSavedPlanResult(row.result, calculationContext.rotationProfile)
+  const classified: StoredPlanResultClassification = calculationContext
+    ? classifyStoredSavedPlanResult(row.result, calculationContext.rotationProfile)
     : hasMissingCalculationContext
-      ? projectStoredSavedPlanResult(row.result, null)
-      : null;
+      ? classifyStoredSavedPlanResult(row.result, null)
+      : { kind: "corrupted" };
   return {
     id: row.id,
-    result,
+    result: classified.kind === "valid" ? classified.result : null,
+    classification: classified.kind,
     calculationContext,
     hasMissingCalculationContext,
     operboxContentHmac: row.operboxContentHmac,
@@ -488,7 +406,11 @@ async function savedPlanAttachment(
   };
 }
 
-async function putValidatedWorkspace(userId: string, value: ValidatedWorkspace & { baseRevision: number }): Promise<CloudWorkspaceData> {
+async function putValidatedWorkspace(
+  userId: string,
+  value: ValidatedWorkspace & { baseRevision: number },
+  options: { preservedLegacySavedPlanId?: string | null } = {},
+): Promise<CloudWorkspaceData> {
   const now = new Date();
   const written = await getDatabase().transaction(async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${userId}))`);
@@ -517,8 +439,46 @@ async function putValidatedWorkspace(userId: string, value: ValidatedWorkspace &
     if (value.result && !projectedResult) {
       return invalidSavedPlanBinding("排班结果与当前工作区计算设置不一致，请重新求解后再同步。");
     }
-    const savedPlanId = await storeSavedPlan(userId, value.state, value.operbox, value.result, now, tx);
-    if (savedPlanId === null && current?.currentSavedPlanId) {
+    let savedPlanId = await storeSavedPlan(userId, value.state, value.operbox, value.result, now, tx);
+    let resultStatus: ResultStatus = projectedResult ? "ready" : "none";
+    if (savedPlanId === null && options.preservedLegacySavedPlanId) {
+      const preserved = await savedPlanAttachment(userId, options.preservedLegacySavedPlanId, tx);
+      const preservedMatchesContext = Boolean(
+        preserved
+        && (
+          preserved.hasMissingCalculationContext
+          || (
+            preserved.calculationContext
+            && workspaceMatchesSavedPlanContext(value.state, preserved.calculationContext, value.operbox)
+          )
+        ),
+      );
+      const preservedBinding = preserved ? activeOperboxBinding(
+        userId,
+        value.operbox,
+        preserved.operboxContentHmac,
+        preserved.operboxHmacKeyVersion,
+      ) : null;
+      if (
+        preserved
+        && preservedBinding
+        && preservedMatchesContext
+        && preserved.classification === "legacy_retired"
+      ) {
+        savedPlanId = preserved.id;
+        resultStatus = "legacy_recalculation_required";
+        await tx.update(savedPlan).set({
+          operboxContentHmac: preservedBinding.contentHmac,
+          operboxHmacKeyVersion: preservedBinding.keyVersion,
+          updatedAt: now,
+          expiresAt: new Date(now.getTime() + BUSINESS_DATA_TTL_MS),
+        }).where(and(
+          eq(savedPlan.id, preserved.id),
+          eq(savedPlan.userId, userId),
+          eq(savedPlan.pinned, false),
+        ));
+      }
+    } else if (savedPlanId === null && current?.currentSavedPlanId) {
       const existingAttachment = await savedPlanAttachment(userId, current.currentSavedPlanId, tx);
       const existingMatchesContext = Boolean(
         existingAttachment
@@ -531,12 +491,21 @@ async function putValidatedWorkspace(userId: string, value: ValidatedWorkspace &
         existingAttachment.operboxContentHmac,
         existingAttachment.operboxHmacKeyVersion,
       ) : null;
+      const existingAllowsLegacyNullCtx = Boolean(
+        existingAttachment
+        && existingAttachment.hasMissingCalculationContext
+        && existingAttachment.classification === "legacy_retired",
+      );
       if (
         existingAttachment
         && existingBinding
-        && (!existingAttachment.calculationContext || (existingMatchesContext && !existingAttachment.result))
+        && !existingAllowsLegacyNullCtx
+        && (
+          !existingAttachment.calculationContext
+          || (existingMatchesContext && existingAttachment.classification === "corrupted")
+        )
       ) {
-        // 投影受限或缺少计算上下文但仍匹配当前 Box 的旧附件不得静默返回 result: null 或解除绑定。
+        // 损坏或非 legacy_retired 却缺少计算上下文的匹配附件仍阻断；legacy_retired（含历史合法 calculation_context IS NULL）允许 PUT(result: null) 解除指针并保留历史。
         throw new PublicApiError("AIC-SYS-5000");
       }
     }
@@ -557,7 +526,7 @@ async function putValidatedWorkspace(userId: string, value: ValidatedWorkspace &
       if (current.operboxSnapshotId) {
         await tx.update(operboxSnapshot).set({ expiresAt: revisionExpiresAt }).where(eq(operboxSnapshot.id, current.operboxSnapshotId));
       }
-      if (current.currentSavedPlanId) {
+      if (current.currentSavedPlanId && current.currentSavedPlanId !== savedPlanId) {
         await tx.update(savedPlan).set({ expiresAt: revisionExpiresAt }).where(and(
           eq(savedPlan.id, current.currentSavedPlanId),
           eq(savedPlan.pinned, false),
@@ -597,6 +566,7 @@ async function putValidatedWorkspace(userId: string, value: ValidatedWorkspace &
       state: value.state,
       operbox: value.operbox,
       result: projectedResult,
+      resultStatus,
       updatedAt: now.toISOString(),
       syncedAt: now.toISOString(),
       revisions: revisions.map((item) => ({ ...item, createdAt: item.createdAt.toISOString(), expiresAt: item.expiresAt.toISOString() })),
@@ -635,7 +605,7 @@ export async function getWorkspace(userId: string): Promise<CloudWorkspaceData> 
     expiresAt: workspaceRevision.expiresAt,
   }).from(workspaceRevision).where(eq(workspaceRevision.userId, userId)).orderBy(desc(workspaceRevision.revision)).limit(WORKSPACE_REVISION_LIMIT);
   if (!current) {
-    return { exists: false, revision: 0, state: null, operbox: null, result: null, updatedAt: null, syncedAt: null, revisions: [] };
+    return { exists: false, revision: 0, state: null, operbox: null, result: null, resultStatus: "none", updatedAt: null, syncedAt: null, revisions: [] };
   }
   const syncedAt = new Date();
   const activeExpiresAt = new Date(syncedAt.getTime() + BUSINESS_DATA_TTL_MS);
@@ -659,6 +629,11 @@ export async function getWorkspace(userId: string): Promise<CloudWorkspaceData> 
     && attachment.calculationContext
     && workspaceMatchesSavedPlanContext(state, attachment.calculationContext, operbox),
   );
+  const attachmentAllowsLegacyNullCtx = Boolean(
+    attachment
+    && attachment.hasMissingCalculationContext
+    && attachment.classification === "legacy_retired",
+  );
   const attachmentBinding = attachment ? activeOperboxBinding(
     userId,
     operbox,
@@ -668,7 +643,11 @@ export async function getWorkspace(userId: string): Promise<CloudWorkspaceData> 
   if (
     attachment
     && attachmentBinding
-    && (!attachment.calculationContext || (attachmentMatchesContext && !attachment.result))
+    && !attachmentAllowsLegacyNullCtx
+    && (
+      !attachment.calculationContext
+      || (attachmentMatchesContext && attachment.classification === "corrupted")
+    )
   ) {
     throw new PublicApiError("AIC-SYS-5000");
   }
@@ -681,12 +660,22 @@ export async function getWorkspace(userId: string): Promise<CloudWorkspaceData> 
       operboxHmacKeyVersion: attachmentBinding.keyVersion,
     }).where(and(eq(savedPlan.id, attachment.id), eq(savedPlan.userId, userId)));
   }
+  const matchedAttachment =
+    attachment && attachmentBinding && (attachmentMatchesContext || attachmentAllowsLegacyNullCtx)
+      ? attachment
+      : null;
+  const resultStatus: ResultStatus = !matchedAttachment
+    ? "none"
+    : matchedAttachment.classification === "legacy_retired"
+      ? "legacy_recalculation_required"
+      : "ready";
   return {
     exists: true,
     revision: current.currentRevision,
     state,
     operbox,
-    result: attachmentMatchesContext && attachmentBinding ? attachment!.result : null,
+    result: matchedAttachment?.classification === "valid" ? matchedAttachment.result : null,
+    resultStatus,
     updatedAt: current.updatedAt.toISOString(),
     syncedAt: syncedAt.toISOString(),
     revisions: revisions.map((item) => ({ ...item, createdAt: item.createdAt.toISOString(), expiresAt: item.expiresAt.toISOString() })),
@@ -710,6 +699,11 @@ export async function putWorkspace(userId: string, body: unknown): Promise<Cloud
       && attachment.calculationContext
       && workspaceMatchesSavedPlanContext(state, attachment.calculationContext, operbox),
     );
+    const attachmentAllowsLegacyNullCtx = Boolean(
+      attachment
+      && attachment.hasMissingCalculationContext
+      && attachment.classification === "legacy_retired",
+    );
     const attachmentBinding = attachment ? activeOperboxBinding(
       userId,
       operbox,
@@ -719,16 +713,29 @@ export async function putWorkspace(userId: string, body: unknown): Promise<Cloud
     if (
       attachment
       && attachmentBinding
-      && (!attachment.calculationContext || (attachmentMatchesContext && !attachment.result))
+      && !attachmentAllowsLegacyNullCtx
+      && (
+        !attachment.calculationContext
+        || (attachmentMatchesContext && attachment.classification === "corrupted")
+      )
     ) {
       throw new PublicApiError("AIC-SYS-5000");
     }
+    const matchedLegacyId =
+      attachment
+      && attachmentBinding
+      && attachment.classification === "legacy_retired"
+      && (attachmentMatchesContext || attachmentAllowsLegacyNullCtx)
+        ? attachment.id
+        : undefined;
     return putValidatedWorkspace(userId, {
       baseRevision: request.baseRevision,
       state,
       operbox,
-      result: attachmentMatchesContext && attachmentBinding ? attachment!.result : null,
-    });
+      result: attachmentMatchesContext && attachmentBinding && attachment?.classification === "valid"
+        ? attachment.result
+        : null,
+    }, matchedLegacyId ? { preservedLegacySavedPlanId: matchedLegacyId } : {});
   }
   return putValidatedWorkspace(userId, request);
 }
@@ -737,10 +744,10 @@ function toSavedPlanData(row: typeof savedPlan.$inferSelect, boxMatchesWorkspace
   const hasMissingCalculationContext = row.calculationContext === null;
   const calculationContext = validateSavedPlanCalculationContext(row.calculationContext);
   if (!hasMissingCalculationContext && !calculationContext) return null;
-  const result = calculationContext
-    ? projectStoredSavedPlanResult(row.publicResult, calculationContext.rotationProfile)
-    : projectStoredSavedPlanResult(row.publicResult, null);
-  if (!result) return null;
+  const classified = calculationContext
+    ? classifyStoredSavedPlanResult(row.publicResult, calculationContext.rotationProfile)
+    : classifyStoredSavedPlanResult(row.publicResult, null);
+  if (classified.kind === "corrupted") return null;
   return {
     id: row.id,
     diagnosticId: row.diagnosticId,
@@ -751,7 +758,8 @@ function toSavedPlanData(row: typeof savedPlan.$inferSelect, boxMatchesWorkspace
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
     expiresAt: row.expiresAt?.toISOString() ?? null,
-    result,
+    result: classified.kind === "valid" ? classified.result : null,
+    resultStatus: classified.kind === "legacy_retired" ? "legacy_recalculation_required" : "ready",
   };
 }
 

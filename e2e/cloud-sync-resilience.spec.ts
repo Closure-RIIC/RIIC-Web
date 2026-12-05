@@ -85,6 +85,7 @@ for (const width of [390, 1440]) {
       } });
     });
     await page.goto("/");
+    await expect(page.locator('[data-workbench-hydrated="true"]')).toBeVisible({ timeout: 30_000 });
     const dialog = page.locator("[data-cloud-consent-dialog]");
     await expect(dialog).toBeVisible();
     await dialog.getByRole("button", { name: "继续纯本地模式" }).click();

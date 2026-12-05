@@ -17,7 +17,6 @@ const tempStorage = await mkdtemp(path.join(tmpdir(), "arkinfra-http-client-test
 const originalEnv = {
   BETA_STORAGE_DIR: process.env.BETA_STORAGE_DIR,
   BETA_CLI_RUN_DIR: process.env.BETA_CLI_RUN_DIR,
-  INFRA_SOLVER_MODE: process.env.INFRA_SOLVER_MODE,
   INFRA_SOLVER_URL: process.env.INFRA_SOLVER_URL,
   INFRA_CLI_PATH: process.env.INFRA_CLI_PATH,
   ARKNIGHTS_INFRA_DATA_DIR: process.env.ARKNIGHTS_INFRA_DATA_DIR,
@@ -31,7 +30,6 @@ const infra = await import("./infra.ts");
 test.after(async () => {
   process.env.BETA_STORAGE_DIR = originalEnv.BETA_STORAGE_DIR;
   process.env.BETA_CLI_RUN_DIR = originalEnv.BETA_CLI_RUN_DIR;
-  process.env.INFRA_SOLVER_MODE = originalEnv.INFRA_SOLVER_MODE;
   process.env.INFRA_SOLVER_URL = originalEnv.INFRA_SOLVER_URL;
   process.env.INFRA_CLI_PATH = originalEnv.INFRA_CLI_PATH;
   process.env.ARKNIGHTS_INFRA_DATA_DIR = originalEnv.ARKNIGHTS_INFRA_DATA_DIR;
@@ -71,32 +69,63 @@ function sendJson(res: ServerResponse, status: number, body: unknown) {
   res.end(JSON.stringify(body));
 }
 
+function makeCapabilitiesPayload(overrides: Record<string, unknown> = {}) {
+  return {
+    http_api_version: "v1",
+    contract_version: 2,
+    schedule_model: "isomorphic_shifts_v1",
+    solver_executable_sha256: "a".repeat(64),
+    solver_git_commit: "deadbeef",
+    solver_built_at: "2026-12-01T00:00:00Z",
+    data_fingerprint: "fp-20261201",
+    features: ["solve", "jobs", "manual_evaluate", "mood_simulate", "schedule_import", "schedule_export"],
+    lanes: {
+      fast: { busy: 0, total: 2 },
+      slow: { busy: 0, total: 2 },
+    },
+    ...overrides,
+  };
+}
+
+function makeShift(index: number, durationHours: number) {
+  return {
+    index,
+    duration_hours: durationHours,
+    efficiencies: {
+      manufacture_efficiency: 2,
+      power_efficiency: 1,
+      trade_efficiency: 1,
+      weighted_manufacture: 2,
+      weighted_power: 1,
+      weighted_trade: 1,
+    },
+    events: {},
+    warnings: [],
+    rooms: [
+      {
+        room_id: "control",
+        facility: "control_center",
+        level: 5,
+        slots: [{ operator: "阿米娅" }],
+      },
+    ],
+  };
+}
+
 function validSolveResponse(overrides: {
   rotationMode?: "timed" | "auto_rotation";
   shiftHours?: number[];
   profile?: string;
+  contractVersion?: number;
 } = {}) {
   const shiftHours = overrides.shiftHours ?? [16, 8];
   const rotationMode = overrides.rotationMode ?? "auto_rotation";
   const profileName = overrides.profile ?? (rotationMode === "auto_rotation" ? "auto" : "main_backup_24_24");
-  const shifts = shiftHours.map((duration, index) => ({
-    index,
-    duration_hours: duration,
-    rooms: {},
-    scores: {
-      trade: 1,
-      manufacture: 2,
-      power: 1,
-      room_lines: [],
-    },
-  }));
+  const shifts = shiftHours.map((duration, index) => makeShift(index, duration));
   return {
-    schema_version: 7,
-    rotation_mode: rotationMode,
-    daily_is_estimate: rotationMode === "auto_rotation",
-    maa_execution_complete: true,
+    contract_version: overrides.contractVersion ?? 2,
     profile: {
-      schema_version: 4,
+      schema_version: 5,
       rotation_profile: profileName,
       layout_label: "243",
       operbox_label: "sample",
@@ -113,35 +142,79 @@ function validSolveResponse(overrides: {
       flags: [],
       narration_hints: [],
     },
-    maa: {
-      title: "test",
-      description: "desc",
-      planTimes: shifts.length,
-      plans: shifts.map((shift, index) => ({
-        name: `shift-${index + 1}`,
-        period: [["00:00", "23:59"]],
-        rooms: {
-          control: [{ operators: ["阿米娅"] }],
-        },
-        duration_hours: shift.duration_hours,
-      })),
-    },
-    rotation: {
-      profile: profileName,
+    schedule: {
+      profile_key: profileName,
       rotation_mode: rotationMode,
-      auto_rotation: rotationMode === "auto_rotation"
-        ? { mode: "auto_rotation", timing: { shift_hours: shiftHours }, rooms: [] }
-        : null,
+      execution_complete: true,
       daily_is_estimate: rotationMode === "auto_rotation",
-      maa_execution_complete: true,
-      warnings: rotationMode === "auto_rotation" ? ["自动轮换估算"] : [],
+      daily: {
+        trade: 2,
+        manufacture: 4,
+        power: 2,
+        production: { lmd: 1000, pure_gold: 20, battle_records: 10, originium_shards: 0, orundum: 0 },
+      },
+      drone_accounting: {
+        per_shift: [],
+        total_battle_records_per_day: 0,
+        total_lmd_per_day: 0,
+        total_pure_gold_per_day: 0,
+      },
+      warnings: rotationMode === "auto_rotation" ? [{ code: "auto_est", message: "自动轮换估算" }] : [],
+      ...(rotationMode === "auto_rotation" && shiftHours.length === 2
+        ? {
+            auto_metadata: {
+              mode: "auto_rotation",
+              complete: true,
+              fiammetta: { enabled: false, exchanges: [] },
+              timing: { shift_hours: [shiftHours[0], shiftHours[1]] },
+              constant_dorm_support: [],
+            },
+          }
+        : {}),
       shifts,
-      daily: { trade: 2, manufacture: 4, power: 2 },
+    },
+    training_advice: {
+      schema_version: 2,
+      context: {},
+      newbie_section_status: "complete",
+      incomplete_newbie: [],
+      combinations: [],
+      recommendations: [],
     },
   };
 }
 
-test("SolverHttpClient handles /healthz, /v1/capabilities, /v1/solve, /v1/jobs, cancel on abort, and manual/mood endpoints", async () => {
+function validManualResponse(mode = "efficiency") {
+  return {
+    contract_version: 2,
+    mode,
+    schedule: {
+      profile_key: "manual",
+      rotation_mode: "manual",
+      execution_complete: true,
+      daily_is_estimate: false,
+      daily: {
+        trade: 2,
+        manufacture: 4,
+        power: 1,
+        production: { lmd: 1000, pure_gold: 20, battle_records: 10, originium_shards: 0, orundum: 0 },
+      },
+      drone_accounting: {
+        per_shift: [],
+        total_battle_records_per_day: 0,
+        total_lmd_per_day: 0,
+        total_pure_gold_per_day: 0,
+      },
+      warnings: [],
+      shifts: [makeShift(0, 12)],
+    },
+    warnings: [],
+    effective_dorm_locks: [],
+    elapsed_ms: 12,
+  };
+}
+
+test("SolverHttpClient handles /healthz, /v1/capabilities, /v1/solve, /v1/jobs, cancel on abort, manual/mood, and import/export endpoints", async () => {
   const calls: Array<{ method: string; url: string; headers: IncomingMessage["headers"]; body?: Record<string, unknown> }> = [];
   let jobGetCount = 0;
 
@@ -154,21 +227,14 @@ test("SolverHttpClient handles /healthz, /v1/capabilities, /v1/solve, /v1/jobs, 
     if (method === "GET" && url === "/healthz") {
       return sendJson(res, 200, {
         ok: true,
+        http_api_version: "v1",
         data_fingerprint: "fp-20261201",
         solver_executable_sha256: "a".repeat(64),
-        lanes: {
-          fast: { busy: 0, total: 2 },
-          slow: { busy: 0, total: 2 },
-        },
+        lanes: { fast: { busy: 0, total: 2 }, slow: { busy: 0, total: 2 } },
       });
     }
     if (method === "GET" && url === "/v1/capabilities") {
-      return sendJson(res, 200, {
-        protocol_version: 1,
-        solver_executable_sha256: "a".repeat(64),
-        data_fingerprint: "fp-20261201",
-        supported_plan_schema_versions: [1, 2, 3, 4, 5, 6, 7, 8],
-      });
+      return sendJson(res, 200, makeCapabilitiesPayload());
     }
     if (method === "POST" && url === "/v1/solve") {
       return sendJson(res, 200, validSolveResponse({ rotationMode: "timed", shiftHours: [24, 24] }));
@@ -225,32 +291,7 @@ test("SolverHttpClient handles /healthz, /v1/capabilities, /v1/solve, /v1/jobs, 
       });
     }
     if (method === "POST" && url === "/v1/manual/evaluate") {
-      return sendJson(res, 200, {
-        daily: {
-          trade: 2,
-          manufacture: 4,
-          power: 1,
-          production: { lmd: 1000, pure_gold: 20, battle_records: 10, originium_shards: 0, orundum: 0 },
-        },
-        drone_accounting: { per_shift: [], total_battle_records_per_day: 0, total_lmd_per_day: 0, total_pure_gold_per_day: 0 },
-        effective_dorm_locks: [],
-        elapsed_ms: 12,
-        maa_lossy_notes: [],
-        maa_plan: { title: "manual", plans: [{ name: "B1", rooms: { control: [{ operators: ["阿米娅"] }] } }] },
-        mode: "efficiency",
-        rooms_by_shift: [[]],
-        shifts: [{
-          index: 0,
-          duration_hours: 12,
-          manufacture_efficiency: 4,
-          power_efficiency: 1,
-          trade_efficiency: 2,
-          weighted_manufacture: 4,
-          weighted_power: 1,
-          weighted_trade: 2,
-        }],
-        warnings: [],
-      });
+      return sendJson(res, 200, validManualResponse("efficiency"));
     }
     if (method === "POST" && url === "/v1/mood/simulate") {
       return sendJson(res, 200, {
@@ -268,6 +309,25 @@ test("SolverHttpClient handles /healthz, /v1/capabilities, /v1/solve, /v1/jobs, 
         warnings: [],
       });
     }
+    if (method === "POST" && url === "/v1/schedule/import") {
+      return sendJson(res, 200, {
+        detected_format: "maa",
+        layout: { template: "243", drone_cap: 235, scenario: {}, rooms: [] },
+        schedule: { schedule_mode: "sequential", shifts: [{ duration_hours: 12, rooms: [] }] },
+        lossy_notes: [],
+      });
+    }
+    if (method === "POST" && url === "/v1/schedule/export") {
+      return sendJson(res, 200, {
+        target_format: "maa",
+        maa_document: {
+          title: "test",
+          description: "desc",
+          plans: [{ name: "B1", period: [["00:00", "23:59"]], rooms: {} }],
+        },
+        lossy_notes: [],
+      });
+    }
     return sendJson(res, 404, { code: "NOT_FOUND", message: "not found", retryable: false });
   });
 
@@ -280,19 +340,24 @@ test("SolverHttpClient handles /healthz, /v1/capabilities, /v1/solve, /v1/jobs, 
     const client = new SolverHttpClient({ baseUrl, jobPollIntervalMs: 10 });
     const health = await client.healthz();
     assert.equal(health.ok, true);
+    assert.equal(health.http_api_version, "v1");
     assert.equal(health.data_fingerprint, "fp-20261201");
 
     const caps = await client.capabilities();
-    assert.equal(caps.protocol_version, 1);
+    assert.equal(caps.http_api_version, "v1");
+    assert.equal(caps.contract_version, 2);
+    assert.equal(caps.schedule_model, "isomorphic_shifts_v1");
     assert.equal(caps.data_fingerprint, "fp-20261201");
 
     const { layout, operbox } = await loadNativeSample();
     const solved = await client.solve({
+      contract_version: 2,
       layout: layout as never,
       operbox: operbox as never,
       options: { rotation: "main_backup_24_24" },
     });
-    assert.equal(solved.response.rotation_mode, "timed");
+    assert.equal(solved.response.contract_version, 2);
+    assert.equal(solved.response.schedule.rotation_mode, "timed");
 
     const jobResult = await client.runJobAndWait({
       clientJobKey: "task:ok-case:attempt:1",
@@ -300,6 +365,7 @@ test("SolverHttpClient handles /healthz, /v1/capabilities, /v1/solve, /v1/jobs, 
       attempt: 1,
       pollIntervalMs: 10,
       request: {
+        contract_version: 2,
         layout: layout as never,
         operbox: operbox as never,
         options: { rotation: { topology: "auto", shift_hours: [16, 8] } },
@@ -322,7 +388,7 @@ test("SolverHttpClient handles /healthz, /v1/capabilities, /v1/solve, /v1/jobs, 
           onSubmitted: () => {
             setTimeout(() => abortController.abort(), 15);
           },
-          request: { layout: layout as never, operbox: operbox as never },
+          request: { contract_version: 2, layout: layout as never, operbox: operbox as never },
         }),
       (error: unknown) => error instanceof SolverHttpError && error.code === "ABORTED",
     );
@@ -336,20 +402,37 @@ test("SolverHttpClient handles /healthz, /v1/capabilities, /v1/solve, /v1/jobs, 
     );
 
     const manual = await client.evaluateManual({
+      contract_version: 2,
       layout: layout as never,
       operbox: operbox as never,
       mode: "efficiency",
-      shifts: [{ duration_hours: 12 }],
+      shifts: [{ duration_hours: 12, rooms: [] }],
     });
     assert.equal(manual.mode, "efficiency");
+    assert.equal(manual.schedule.rotation_mode, "manual");
 
     const mood = await client.simulateMood({
+      contract_version: 2,
       input_version: "1",
       layout: layout as never,
       operbox: operbox as never,
-      shifts: [{ duration_hours: 12 }],
+      shifts: [{ duration_hours: 12, rooms: [] }],
     });
     assert.equal(mood.total_hours, 24);
+
+    const imported = await client.importSchedule({
+      contract_version: 2,
+      raw_text: JSON.stringify({ plans: [] }),
+    });
+    assert.equal(imported.detected_format, "maa");
+
+    const exported = await client.exportSchedule({
+      contract_version: 2,
+      target_format: "maa",
+      layout: layout as never,
+      shifts: [{ duration_hours: 12, rooms: [] }],
+    });
+    assert.equal(exported.target_format, "maa");
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
@@ -369,18 +452,21 @@ test("HTTP backend mode works with nonexistent local CLI/data paths, rejects 16/
     if (method === "GET" && url === "/healthz") {
       return sendJson(res, 200, {
         ok: true,
+        http_api_version: "v1",
         data_fingerprint: "fp-http-only",
         solver_executable_sha256: "d".repeat(64),
         lanes: { fast: { busy: 0, total: 2 }, slow: { busy: 0, total: 2 } },
       });
     }
     if (method === "GET" && url === "/v1/capabilities") {
-      return sendJson(res, 200, {
-        protocol_version: 1,
-        solver_executable_sha256: "d".repeat(64),
-        data_fingerprint: "fp-http-only",
-        supported_plan_schema_versions: [1, 2, 3, 4, 5, 6, 7, 8],
-      });
+      return sendJson(
+        res,
+        200,
+        makeCapabilitiesPayload({
+          solver_executable_sha256: "d".repeat(64),
+          data_fingerprint: "fp-http-only",
+        }),
+      );
     }
     if (method === "POST" && url === "/v1/solve") {
       lastSolveRequestBody = await readJsonBody(req);
@@ -392,6 +478,25 @@ test("HTTP backend mode works with nonexistent local CLI/data paths, rejects 16/
           shiftHours: forceMismatched24 ? [24, 24] : [16, 8],
         }),
       );
+    }
+    if (method === "POST" && url === "/v1/schedule/import") {
+      return sendJson(res, 200, {
+        detected_format: "maa",
+        layout: { template: "243", drone_cap: 235, scenario: {}, rooms: [] },
+        schedule: { schedule_mode: "sequential", shifts: [{ duration_hours: 12, rooms: [] }] },
+        lossy_notes: [],
+      });
+    }
+    if (method === "POST" && url === "/v1/schedule/export") {
+      return sendJson(res, 200, {
+        target_format: "maa",
+        maa_document: {
+          title: "test",
+          description: "desc",
+          plans: [{ name: "B1", period: [["00:00", "23:59"]], rooms: {} }],
+        },
+        lossy_notes: [],
+      });
     }
     return sendJson(res, 404, { code: "NOT_FOUND", message: "not found", retryable: false });
   });
@@ -409,12 +514,16 @@ test("HTTP backend mode works with nonexistent local CLI/data paths, rejects 16/
     const health = await infra.getHealth();
     assert.equal(health.ok, true);
     assert.equal(health.cliReady, true);
-    assert.equal(health.cliPath, null);
+    assert.equal(health.backendUrlConfigured, true);
     assert.equal(health.dataPath, null);
-    assert.equal(health.serve?.fingerprint?.solverExecutableSha256, "d".repeat(64));
+    assert.equal(health.solver?.httpApiVersion, "v1");
+    assert.equal(health.solver?.contractVersion, 2);
+    assert.equal(health.solver?.scheduleModel, "isomorphic_shifts_v1");
+    assert.equal(health.solver?.solverExecutableSha256, "d".repeat(64));
 
-    // Verify cold-start identity lookup resolves via HTTP /v1/capabilities instead of skipping cache.
     const identity = await infra.getPlanCacheSolverIdentity();
+    assert.equal(identity?.protocol_version, 2);
+    assert.equal(identity?.plan_schema_version, 100);
     assert.equal(identity?.data_fingerprint, "fp-http-only");
     assert.equal(identity?.solver_executable_sha256, "d".repeat(64));
     assert.equal(infra.getCachedPlanCacheSolverIdentity()?.data_fingerprint, "fp-http-only");
@@ -428,12 +537,21 @@ test("HTTP backend mode works with nonexistent local CLI/data paths, rejects 16/
       supportCombinationsEnable: true,
     });
     assert.equal(okRun.success, true);
+    assert.equal(okRun.contractVersion, 2);
     assert.equal(
       (lastSolveRequestBody?.options as Record<string, unknown> | undefined)?.support_combinations_enable,
       true,
     );
 
-    // Explicit auto [16, 8] but HTTP backend returns [24, 24] -> must reject (success: false), never cache 24/24.
+    const imported = await infra.importScheduleWithBackend({ rawText: "{\"plans\":[]}" });
+    assert.equal(imported.detected_format, "maa");
+    const exported = await infra.exportScheduleWithBackend({
+      targetFormat: "maa",
+      layout,
+      shifts: [{ duration_hours: 12, rooms: [] }],
+    });
+    assert.equal(exported.target_format, "maa");
+
     forceMismatched24 = true;
     const mismatchedRun = await infra.runPlan({
       layout,
@@ -443,9 +561,8 @@ test("HTTP backend mode works with nonexistent local CLI/data paths, rejects 16/
       supportCombinationsEnable: false,
     });
     assert.equal(mismatchedRun.success, false);
-    assert.match(String(mismatchedRun.error ?? ""), /incomplete or mismatched rotation/);
+    assert.match(String(mismatchedRun.error ?? ""), /incomplete or mismatched schedule rotation/);
 
-    // Backend outage must fail closed without falling back to nonexistent local infra-cli.
     forceMismatched24 = false;
     forceDown = true;
     await assert.rejects(
@@ -520,7 +637,7 @@ test("runJobAndWait rejects POST/GET identity mismatches without issuing DELETE 
           clientJobKey: "task:my-task:attempt:2",
           taskId: "my-task",
           attempt: 2,
-          request: { layout: layout as never, operbox: operbox as never },
+          request: { contract_version: 2, layout: layout as never, operbox: operbox as never },
         }),
       (error: unknown) => error instanceof SolverHttpError && error.code === "JOB_IDENTITY_MISMATCH",
     );
@@ -532,7 +649,7 @@ test("runJobAndWait rejects POST/GET identity mismatches without issuing DELETE 
           clientJobKey: "task:my-task:attempt:2",
           taskId: "my-task",
           attempt: 2,
-          request: { layout: layout as never, operbox: operbox as never },
+          request: { contract_version: 2, layout: layout as never, operbox: operbox as never },
         }),
       (error: unknown) => error instanceof SolverHttpError && error.code === "JOB_IDENTITY_MISMATCH",
     );
@@ -542,7 +659,7 @@ test("runJobAndWait rejects POST/GET identity mismatches without issuing DELETE 
   }
 });
 
-test("HTTP backend maps timeouts to AIC-PLAN-3003, preserves CANCELLED/ABORTED, checks protocol readiness, and enforces explicit mode", async () => {
+test("HTTP backend maps timeouts to AIC-PLAN-3003, preserves CANCELLED/ABORTED, checks v2 capability readiness, and enforces unconfigured URL fail-fast", async () => {
   let scenario: "fast_timeout" | "http_408" | "cancelled_408" | "incompatible_caps" | "bad_manual_empty" | "bad_mood_empty" =
     "fast_timeout";
   const server = createServer((req, res) => {
@@ -551,25 +668,16 @@ test("HTTP backend maps timeouts to AIC-PLAN-3003, preserves CANCELLED/ABORTED, 
     if (method === "GET" && url === "/healthz") {
       return sendJson(res, 200, {
         ok: true,
+        http_api_version: "v1",
         data_fingerprint: "fp-edge",
         solver_executable_sha256: "e".repeat(64),
       });
     }
     if (method === "GET" && url === "/v1/capabilities") {
       if (scenario === "incompatible_caps") {
-        return sendJson(res, 200, {
-          protocol_version: 2,
-          solver_executable_sha256: "e".repeat(64),
-          data_fingerprint: "fp-edge",
-          supported_plan_schema_versions: [1, 2, 3, 4],
-        });
+        return sendJson(res, 200, makeCapabilitiesPayload({ contract_version: 1, solver_executable_sha256: "e".repeat(64), data_fingerprint: "fp-edge" }));
       }
-      return sendJson(res, 200, {
-        protocol_version: 1,
-        solver_executable_sha256: "e".repeat(64),
-        data_fingerprint: "fp-edge",
-        supported_plan_schema_versions: [1, 2, 3, 4, 5, 6, 7],
-      });
+      return sendJson(res, 200, makeCapabilitiesPayload({ solver_executable_sha256: "e".repeat(64), data_fingerprint: "fp-edge" }));
     }
     if (method === "POST" && url === "/v1/solve") {
       if (scenario === "fast_timeout") {
@@ -583,7 +691,7 @@ test("HTTP backend maps timeouts to AIC-PLAN-3003, preserves CANCELLED/ABORTED, 
       }
     }
     if (method === "POST" && url === "/v1/manual/evaluate") {
-      return sendJson(res, 200, { maa_plan: { plans: [] } });
+      return sendJson(res, 200, { schedule: { shifts: [] } });
     }
     if (method === "POST" && url === "/v1/mood/simulate") {
       return sendJson(res, 200, {});
@@ -596,16 +704,24 @@ test("HTTP backend maps timeouts to AIC-PLAN-3003, preserves CANCELLED/ABORTED, 
   assert.ok(address && typeof address !== "string");
   const baseUrl = `http://127.0.0.1:${address.port}`;
 
-  const savedMode = process.env.INFRA_SOLVER_MODE;
   const savedUrl = process.env.INFRA_SOLVER_URL;
   const savedExpectedSha = process.env.INFRA_CLI_EXPECTED_SHA256;
 
   try {
-    process.env.INFRA_SOLVER_MODE = "http";
     delete process.env.INFRA_SOLVER_URL;
     const { layout, operbox } = await loadNativeSample();
     await assert.rejects(
       () => infra.runPlan({ layout, operbox, sourceName: "missing-url", rotation: "main_backup_24_24" }),
+      (error: unknown) =>
+        error instanceof Error && "code" in error && (error as { code?: unknown }).code === "AIC-PLAN-3001",
+    );
+    await assert.rejects(
+      () => infra.importScheduleWithBackend({ rawText: "{}" }),
+      (error: unknown) =>
+        error instanceof Error && "code" in error && (error as { code?: unknown }).code === "AIC-PLAN-3001",
+    );
+    await assert.rejects(
+      () => infra.exportScheduleWithBackend({ targetFormat: "maa", layout, shifts: [{ duration_hours: 12, rooms: [] }] }),
       (error: unknown) =>
         error instanceof Error && "code" in error && (error as { code?: unknown }).code === "AIC-PLAN-3001",
     );
@@ -650,7 +766,7 @@ test("HTTP backend maps timeouts to AIC-PLAN-3003, preserves CANCELLED/ABORTED, 
           layout,
           operbox,
           mode: "efficiency",
-          shifts: [{ duration_hours: 12 }],
+          shifts: [{ duration_hours: 12, rooms: [] }],
         }),
       (error: unknown) =>
         error instanceof Error
@@ -665,7 +781,7 @@ test("HTTP backend maps timeouts to AIC-PLAN-3003, preserves CANCELLED/ABORTED, 
           input_version: "1",
           layout,
           operbox,
-          shifts: [{ duration_hours: 12 }],
+          shifts: [{ duration_hours: 12, rooms: [] }],
         }),
       (error: unknown) =>
         error instanceof Error
@@ -673,7 +789,6 @@ test("HTTP backend maps timeouts to AIC-PLAN-3003, preserves CANCELLED/ABORTED, 
         && (error as { status?: unknown }).status === 502,
     );
   } finally {
-    process.env.INFRA_SOLVER_MODE = savedMode;
     process.env.INFRA_SOLVER_URL = savedUrl;
     process.env.INFRA_CLI_EXPECTED_SHA256 = savedExpectedSha;
     server.closeAllConnections?.();
@@ -740,7 +855,7 @@ test("POST /v1/jobs timeout reconciles by client_job_key and transient poll erro
       expectedTaskId: "recon",
       expectedAttempt: 1,
       timeoutMs: 2_000,
-      request: { layout: layout as never, operbox: operbox as never },
+      request: { contract_version: 2, layout: layout as never, operbox: operbox as never },
     });
     assert.equal(result.job.job_id, "job-000000000003-1");
     assert.equal(result.elapsedMs, 19);
@@ -787,7 +902,6 @@ test("DELETE enforces cross-process job_id + x-expected-client-job-key, and maps
   const client = new SolverHttpClient({ baseUrl: `http://127.0.0.1:${address.port}` });
 
   try {
-    // Non-cross-process-unique legacy job IDs (e.g., job-1) must refuse DELETE and return null.
     const legacyCancel = await client.cancelJob("job-1", {
       expectedIdentity: {
         clientJobKey: "task:t1:attempt:1",
@@ -798,7 +912,6 @@ test("DELETE enforces cross-process job_id + x-expected-client-job-key, and maps
     assert.equal(legacyCancel, null);
     assert.equal(seenDeleteHeaders.length, 0);
 
-    // 409 JOB_IDENTITY_MISMATCH from server is preserved and header is attached.
     await assert.rejects(
       () =>
         client.cancelJob("job-000000000009-1", {
@@ -823,8 +936,8 @@ test("DELETE enforces cross-process job_id + x-expected-client-job-key, and maps
   }
 });
 
-test("HTTP execution binds solver identity from response headers, bypasses cache on empty data_fingerprint, and enforces schema_version === 7", async () => {
-  let scenario: "complete_headers" | "empty_fingerprint_header" | "schema_v6" | "manual_mode_mismatch" =
+test("HTTP execution binds solver identity from response headers, bypasses cache on empty data_fingerprint, and enforces contract_version === 2", async () => {
+  let scenario: "complete_headers" | "empty_fingerprint_header" | "contract_v1" | "manual_mode_mismatch" =
     "complete_headers";
   const server = createServer(async (req, res) => {
     const method = req.method ?? "GET";
@@ -832,17 +945,13 @@ test("HTTP execution binds solver identity from response headers, bypasses cache
     if (method === "GET" && url === "/healthz") {
       return sendJson(res, 200, {
         ok: true,
+        http_api_version: "v1",
         data_fingerprint: "fp-caps",
         solver_executable_sha256: "a".repeat(64),
       });
     }
     if (method === "GET" && url === "/v1/capabilities") {
-      return sendJson(res, 200, {
-        protocol_version: 1,
-        solver_executable_sha256: "a".repeat(64),
-        data_fingerprint: "fp-caps",
-        supported_plan_schema_versions: [7],
-      });
+      return sendJson(res, 200, makeCapabilitiesPayload({ data_fingerprint: "fp-caps" }));
     }
     if (method === "POST" && url === "/v1/solve") {
       await readJsonBody(req);
@@ -854,30 +963,16 @@ test("HTTP execution binds solver identity from response headers, bypasses cache
         "x-solver-data-fingerprint": fpHeader,
         "x-solver-git-commit": "deadbeef",
       });
-      const payload = validSolveResponse({ rotationMode: "timed", shiftHours: [24, 24] });
-      if (scenario === "schema_v6") {
-        payload.schema_version = 6;
-      }
+      const payload = validSolveResponse({
+        rotationMode: "timed",
+        shiftHours: [24, 24],
+        contractVersion: scenario === "contract_v1" ? 1 : 2,
+      });
       res.end(JSON.stringify(payload));
       return;
     }
     if (method === "POST" && url === "/v1/manual/evaluate") {
-      return sendJson(res, 200, {
-        daily: {
-          trade: 1,
-          manufacture: 1,
-          power: 1,
-          production: { lmd: 0, pure_gold: 0, battle_records: 0, originium_shards: 0, orundum: 0 },
-        },
-        drone_accounting: { per_shift: [], total_battle_records_per_day: 0, total_lmd_per_day: 0, total_pure_gold_per_day: 0 },
-        effective_dorm_locks: [],
-        elapsed_ms: 1,
-        maa_lossy_notes: [],
-        maa_plan: { title: "manual", plans: [] },
-        mode: scenario === "manual_mode_mismatch" ? "yield" : "efficiency",
-        rooms_by_shift: [],
-        warnings: [],
-      });
+      return sendJson(res, 200, validManualResponse(scenario === "manual_mode_mismatch" ? "schedule" : "efficiency"));
     }
     return sendJson(res, 404, { code: "NOT_FOUND", message: "not found", retryable: false });
   });
@@ -887,12 +982,10 @@ test("HTTP execution binds solver identity from response headers, bypasses cache
   assert.ok(address && typeof address !== "string");
   const baseUrl = `http://127.0.0.1:${address.port}`;
 
-  const savedMode = process.env.INFRA_SOLVER_MODE;
   const savedUrl = process.env.INFRA_SOLVER_URL;
   const savedExpectedSha = process.env.INFRA_CLI_EXPECTED_SHA256;
 
   try {
-    process.env.INFRA_SOLVER_MODE = "http";
     process.env.INFRA_SOLVER_URL = baseUrl;
     delete process.env.INFRA_CLI_EXPECTED_SHA256;
 
@@ -903,7 +996,8 @@ test("HTTP execution binds solver identity from response headers, bypasses cache
     assert.equal(bound.success, true);
     assert.equal(bound.solver?.solver_executable_sha256, "b".repeat(64));
     assert.equal(bound.solver?.data_fingerprint, "fp-exec-header");
-    assert.equal(bound.solver?.plan_schema_version, 7);
+    assert.equal(bound.solver?.protocol_version, 2);
+    assert.equal(bound.solver?.plan_schema_version, 100);
 
     scenario = "empty_fingerprint_header";
     const bypass = await infra.runPlan({ layout, operbox, sourceName: "empty-fp-bypass", rotation: "main_backup_24_24" });
@@ -912,20 +1006,14 @@ test("HTTP execution binds solver identity from response headers, bypasses cache
 
     process.env.INFRA_CLI_EXPECTED_SHA256 = "a".repeat(64);
     scenario = "empty_fingerprint_header";
-    // Missing x-solver-executable-sha256 header when INFRA_CLI_EXPECTED_SHA256 is set must fail closed.
     const serverMissingExecSha = createServer(async (req, res) => {
       const method = req.method ?? "GET";
       const url = req.url ?? "/";
       if (method === "GET" && url === "/healthz") {
-        return sendJson(res, 200, { ok: true, data_fingerprint: "fp-caps", solver_executable_sha256: "a".repeat(64) });
+        return sendJson(res, 200, { ok: true, http_api_version: "v1", data_fingerprint: "fp-caps", solver_executable_sha256: "a".repeat(64) });
       }
       if (method === "GET" && url === "/v1/capabilities") {
-        return sendJson(res, 200, {
-          protocol_version: 1,
-          solver_executable_sha256: "a".repeat(64),
-          data_fingerprint: "fp-caps",
-          supported_plan_schema_versions: [7],
-        });
+        return sendJson(res, 200, makeCapabilitiesPayload({ data_fingerprint: "fp-caps" }));
       }
       if (method === "POST" && url === "/v1/solve") {
         await readJsonBody(req);
@@ -982,10 +1070,10 @@ test("HTTP execution binds solver identity from response headers, bypasses cache
       await new Promise<void>((resolve) => serverMissingExecSha.close(() => resolve()));
     }
 
-    scenario = "schema_v6";
-    const schemaV6Run = await infra.runPlan({ layout, operbox, sourceName: "schema-v6", rotation: "main_backup_24_24" });
-    assert.equal(schemaV6Run.success, false);
-    assert.match(String(schemaV6Run.error ?? ""), /unexpected schema_version 6/);
+    scenario = "contract_v1";
+    const contractV1Run = await infra.runPlan({ layout, operbox, sourceName: "contract-v1", rotation: "main_backup_24_24" });
+    assert.equal(contractV1Run.success, false);
+    assert.match(String(contractV1Run.error ?? ""), /unsupported contract_version/);
 
     scenario = "manual_mode_mismatch";
     await assert.rejects(
@@ -994,7 +1082,7 @@ test("HTTP execution binds solver identity from response headers, bypasses cache
           layout,
           operbox,
           mode: "efficiency",
-          shifts: [{ duration_hours: 12 }],
+          shifts: [{ duration_hours: 12, rooms: [] }],
         }),
       (error: unknown) => error instanceof Error && "status" in error && (error as { status?: unknown }).status === 502,
     );
@@ -1006,7 +1094,7 @@ test("HTTP execution binds solver identity from response headers, bypasses cache
           layout,
           operbox,
           mode: "efficiency",
-          shifts: [{ duration_hours: 12 }],
+          shifts: [{ duration_hours: 12, rooms: [] }],
         }),
       (error: unknown) => error instanceof Error && "code" in error && (error as { code?: unknown }).code === "AIC-PLAN-3001",
     );
@@ -1016,12 +1104,11 @@ test("HTTP execution binds solver identity from response headers, bypasses cache
           input_version: "1",
           layout,
           operbox,
-          shifts: [{ duration_hours: 12 }],
+          shifts: [{ duration_hours: 12, rooms: [] }],
         }),
       (error: unknown) => error instanceof Error && "code" in error && (error as { code?: unknown }).code === "AIC-PLAN-3001",
     );
   } finally {
-    process.env.INFRA_SOLVER_MODE = savedMode;
     process.env.INFRA_SOLVER_URL = savedUrl;
     process.env.INFRA_CLI_EXPECTED_SHA256 = savedExpectedSha;
     server.closeAllConnections?.();
@@ -1066,7 +1153,6 @@ test("POST /v1/jobs BACKEND_UNAVAILABLE reconciles by client_job_key and abort b
     if (method === "POST" && url === "/v1/solve") {
       res.writeHead(408, { "content-type": "application/json" });
       res.write('{"code":"SOLVE_TIMEOUT"');
-      // Keep body open briefly so client abort fires mid-body-read.
       setTimeout(() => {
         if (!res.writableEnded) {
           res.end(',"message":"slow 408","retryable":true}');
@@ -1093,7 +1179,7 @@ test("POST /v1/jobs BACKEND_UNAVAILABLE reconciles by client_job_key and abort b
       expectedTaskId: "unavail",
       expectedAttempt: 1,
       timeoutMs: 2_000,
-      request: { layout: layout as never, operbox: operbox as never },
+      request: { contract_version: 2, layout: layout as never, operbox: operbox as never },
     });
     assert.equal(result.job.job_id, "job-000000000004-1");
     assert.equal(postCount, 2);
@@ -1104,7 +1190,7 @@ test("POST /v1/jobs BACKEND_UNAVAILABLE reconciles by client_job_key and abort b
     await assert.rejects(
       () =>
         client.solve(
-          { layout: layout as never, operbox: operbox as never },
+          { contract_version: 2, layout: layout as never, operbox: operbox as never },
           { signal: abortController.signal, timeoutMs: 2_000 },
         ),
       (error: unknown) => error instanceof SolverHttpError && error.code === "ABORTED",

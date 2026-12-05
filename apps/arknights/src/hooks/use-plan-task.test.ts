@@ -10,6 +10,7 @@ register("../../../../scripts/ts-path-loader.mjs", import.meta.url);
 type PollOutcome = {
   taskId: string;
   status: "buffered" | "pending" | "running" | "done" | "failed" | "cancelled";
+  resultStatus?: "ready" | "legacy_recalculation_required";
   queuePosition?: number;
   result?: { diagnosticId: string; durationMs: number };
   error?: string;
@@ -89,12 +90,14 @@ test("usePlanTask owns polling timers and resumable storage across terminal and 
   const { usePlanTask } = await import("./use-plan-task.ts");
   const doneResults: unknown[] = [];
   const failureMessages: string[] = [];
+  let legacyRecalcCalls = 0;
   let hookStorageKey: string | null | undefined = undefined;
   let hook: ReturnType<typeof usePlanTask> | null = null;
   function Harness() {
     hook = usePlanTask({
       onDone: (result) => doneResults.push(result),
       onFailed: (message) => failureMessages.push(message),
+      onLegacyRecalculationRequired: () => { legacyRecalcCalls += 1; },
       ...(hookStorageKey === null ? { storageKey: null } : {}),
     });
     return null;
@@ -150,6 +153,15 @@ test("usePlanTask owns polling timers and resumable storage across terminal and 
   assert.equal(storage.has("aic-plan-task-v1"), false);
   assert.equal(timeouts.size, 0);
   assert.deepEqual(failureMessages, ["solver failed"]);
+
+  const doneBeforeLegacy = doneResults.length;
+  const failuresBeforeLegacy = failureMessages.length;
+  await begin("task-legacy", [{ taskId: "task-legacy", status: "done", resultStatus: "legacy_recalculation_required" }]);
+  assert.equal(storage.has("aic-plan-task-v1"), false);
+  assert.equal(timeouts.size, 0);
+  assert.equal(legacyRecalcCalls, 1);
+  assert.equal(doneResults.length, doneBeforeLegacy);
+  assert.equal(failureMessages.length, failuresBeforeLegacy);
 
   await begin("task-login", [new MockApiClientError("AIC-AUTH-2001")]);
   assert.ok(storage.has("aic-plan-task-v1"));

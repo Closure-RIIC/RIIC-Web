@@ -1,73 +1,81 @@
-import type {
-  BaseBlueprint,
-  MaaJson,
-  MaaOperatorSlot,
-  MaaPlan,
-  MaaRoom,
-  PlanApiResponse,
-  PublicPlanData,
-  RoomEfficiency,
-  RotationJson,
-  RotationProfile,
-  RotationRoomLine,
-  RotationShift,
-  Severity,
-  UserProfile,
-  UserProfileAction,
-  UserProfileComboSnapshot,
-  UserProfileDomainMetric,
-  UserProfileRotationSnapshot,
-  UserProfileSummary,
-} from "@riic/arknights-domain/types";
-import type {
-  ContractAutoRoomSummary,
-  ContractAutoRotationMetadata,
-  ContractDailyTotals,
-  ContractFacilityKind,
-  ContractMaaDrones,
-  ContractMaaFiammetta,
-  ContractMaaOperatorEntry,
-  ContractMaaPlan,
-  ContractMaaRecycleSlot,
-  ContractMaaRoomSlot,
-  ContractMaaRooms,
-  ContractMaaSchedule,
-  ContractMaaTrainingSlot,
-  ManualDroneAccounting,
-  ManualEvaluateResponse,
-  ManualEvaluationWarning,
-  ManualOutputKind,
-  ManualRoomEvaluation,
-  ManualShiftDroneSummary,
-  ManualShiftSummary,
-  MoodEventKind,
-  MoodIdleCandidate,
-  MoodOperatorRateLedger,
-  MoodRateItem,
-  MoodSimulateResponse,
-  MoodTimelineEvent,
-  MoodTimelinePoint,
-  MoodTimelineSegment,
-  SolverJsonValue,
+import {
+  SOLVER_HTTP_CONTRACT_VERSION,
+  type BoxProfile,
+  type ComboSnapshot,
+  type ContractAutoDormSupport,
+  type ContractAutoFiammettaConfig,
+  type ContractAutoRotationMeta,
+  type ContractBaseBlueprint,
+  type ContractBlueprintScenario,
+  type ContractDailyTotals,
+  type ContractFacilityKind,
+  type ContractMaaDrones,
+  type ContractMaaFiammetta,
+  type ContractMaaGroup,
+  type ContractMaaOperatorEntry,
+  type ContractMaaPlan,
+  type ContractMaaRecycleSlot,
+  type ContractMaaRoomSlot,
+  type ContractMaaRooms,
+  type ContractMaaSchedule,
+  type ContractMaaTrainingSlot,
+  type ContractMowerBackupPlan,
+  type ContractMowerConf,
+  type ContractMowerConfigScalar,
+  type ContractMowerFacility,
+  type ContractMowerPlanDocument,
+  type ContractMowerPlanEntry,
+  type ContractRoomBlueprint,
+  type ContractRoomEfficiencyDetail,
+  type ContractRoomProduct,
+  type ContractRotationMode,
+  type ContractScheduleDraft,
+  type ContractScheduleExportRoomInput,
+  type ContractScheduleExportShiftInput,
+  type ContractScheduleImportContext,
+  type ContractScheduleImportRoomBaseline,
+  type ContractScheduleImportShiftBaseline,
+  type ContractScheduleModel,
+  type ContractScheduleShift,
+  type ContractScheduleWarning,
+  type ContractShiftEfficiencies,
+  type ContractShiftEvents,
+  type ContractShiftRoom,
+  type ContractShiftSlotAssignment,
+  type DomainMetric,
+  type GapSeverity,
+  type ManualDroneAccounting,
+  type ManualEvaluateResponse,
+  type ManualEvaluationWarning,
+  type ManualOutputKind,
+  type ManualScheduleMode,
+  type ManualShiftDroneSummary,
+  type MoodEventKind,
+  type MoodIdleCandidate,
+  type MoodOperatorRateLedger,
+  type MoodRateItem,
+  type MoodSimulateResponse,
+  type MoodTimelineEvent,
+  type MoodTimelinePoint,
+  type MoodTimelineSegment,
+  type OperboxSummary,
+  type PlayerTrainingAdviceReport,
+  type ProfileAction,
+  type RotationSnapshot,
+  type ScheduleExportResponse,
+  type ScheduleImportResponse,
+  type TimedRotationProfile,
 } from "@riic/contracts/solver-http";
-import { hasValidMaaShape, sanitizeMaaJson } from "@riic/arknights-domain/maa-safety";
+import type { BaseBlueprint, PlanApiResponse, PublicPlanData } from "@riic/arknights-domain/types";
+import { decodeRotationKey, isRotationProfile } from "@riic/arknights-domain/rotation-settings";
 import {
-  DEFAULT_ROTATION_PROFILE,
-  decodeRotationKey,
-  isRotationProfile,
-  rotationDurations,
-} from "@riic/arknights-domain/rotation-settings";
-import { isDebugToolsEnabled, PublicApiError } from "./api-contract.ts";
-import {
-  isValidAutoRotationShape,
-  isValidRotationAutoContract,
-  isValidRotationTimingOutput,
-  normalizeRotationResult,
-  rotationFallbackProfile,
+  hasExplicitInvalidShiftDuration,
+  isValidContractScheduleAutoContract,
+  isValidContractScheduleTimingOutput,
 } from "@riic/arknights-domain/rotation-result";
 import { parseTrainingAdviceReport } from "@riic/arknights-domain/training-advice-contract";
-import { parseTrainingRoomSchedule } from "@riic/arknights-domain/training-room-contract";
-import { applyDroneAllocationsToMaa, droneProductionForRotation, equivalentGoldForRotation } from "./drone-production.ts";
+import { isDebugToolsEnabled, PublicApiError } from "./api-contract.ts";
+import { diagnosticText } from "./diagnostic-text.ts";
 
 const PATH_SEPARATOR = /[/\\]+/g;
 
@@ -114,6 +122,15 @@ function cleanDisplayText(value: unknown): string {
     .trim();
 }
 
+function sanitizePublicMessageText(value: unknown): string {
+  if (typeof value !== "string") return "";
+  const redacted = diagnosticText(value) ?? value;
+  return redacted
+    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer [已隐藏敏感值]")
+    .replace(/\b(?:access_token|refresh_token|id_token)\b(?:\s*[:=]\s*(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;]+))?/gi, "[已隐藏敏感值]")
+    .replace(/\b(?:stdout|stderr)\b/gi, "[已隐藏内部字段]");
+}
+
 export function safeDisplayName(value: unknown, fallback: string, maxLength = 80): string {
   const primary = cleanDisplayText(value);
   const selected = primary || cleanDisplayText(fallback) || fallback.trim();
@@ -126,1349 +143,6 @@ export function safeDisplayName(value: unknown, fallback: string, maxLength = 80
     }
   }
   return selected.slice(0, end).trim();
-}
-
-function projectProfileSummary(value: unknown): UserProfileSummary {
-  const source = isObjectRecord(value) ? value : {};
-  const manufacturePoolReady = asFiniteNumber(source.manufacture_pool_ready);
-  const manuPoolReady = asFiniteNumber(source.manu_pool_ready);
-  return {
-    owned: asFiniteNumber(source.owned) ?? 0,
-    tier_up_owned: asFiniteNumber(source.tier_up_owned) ?? 0,
-    trade_pool_ready: asFiniteNumber(source.trade_pool_ready) ?? 0,
-    ...(manufacturePoolReady !== undefined ? { manufacture_pool_ready: manufacturePoolReady } : {}),
-    ...(manuPoolReady !== undefined ? { manu_pool_ready: manuPoolReady } : {}),
-  };
-}
-
-function projectComboSnapshot(value: unknown): UserProfileComboSnapshot {
-  const source = isObjectRecord(value) ? value : {};
-  const finalEfficiency = asFiniteNumber(source.final_efficiency);
-  const mechanicEquivalent = asFiniteNumber(source.mechanic_equivalent_efficiency);
-  const score = asFiniteNumber(source.score);
-  const tradePct = asFiniteNumber(source.trade_pct);
-  const goldPct = asFiniteNumber(source.gold_pct);
-  return {
-    operators: asStringArray(source.operators) ?? [],
-    ...(finalEfficiency !== undefined ? { final_efficiency: finalEfficiency } : {}),
-    ...(mechanicEquivalent !== undefined ? { mechanic_equivalent_efficiency: mechanicEquivalent } : {}),
-    ...(score !== undefined ? { score: score } : {}),
-    ...(tradePct !== undefined ? { trade_pct: tradePct } : {}),
-    ...(goldPct !== undefined ? { gold_pct: goldPct } : {}),
-  };
-}
-
-function projectProfileSeverity(value: unknown): Severity {
-  return value === "ok" || value === "warn" || value === "critical" ? value : "ok";
-}
-
-function projectProfileDomains(value: unknown): UserProfileDomainMetric[] {
-  if (!Array.isArray(value)) return [];
-  return value.filter(isObjectRecord).map((domain): UserProfileDomainMetric => ({
-    id: asString(domain.id) ?? "",
-    label: safeDisplayName(domain.label, "效率指标", 120),
-    current: projectComboSnapshot(domain.current),
-    baseline: projectComboSnapshot(domain.baseline),
-    gap_ratio: asFiniteNumber(domain.gap_ratio) ?? 0,
-    severity: projectProfileSeverity(domain.severity),
-  }));
-}
-
-function projectProfileRotationSnapshot(value: unknown): UserProfileRotationSnapshot {
-  const source = isObjectRecord(value) ? value : {};
-  const dailyTradeEfficiency = asFiniteNumber(source.daily_trade_efficiency);
-  const dailyManufactureEfficiency = asFiniteNumber(source.daily_manufacture_efficiency);
-  const dailyPowerEfficiency = asFiniteNumber(source.daily_power_efficiency);
-  const dailyTrade = asFiniteNumber(source.daily_trade);
-  const dailyManu = asFiniteNumber(source.daily_manu);
-  const dailyPower = asFiniteNumber(source.daily_power);
-  return {
-    ...(dailyTradeEfficiency !== undefined ? { daily_trade_efficiency: dailyTradeEfficiency } : {}),
-    ...(dailyManufactureEfficiency !== undefined ? { daily_manufacture_efficiency: dailyManufactureEfficiency } : {}),
-    ...(dailyPowerEfficiency !== undefined ? { daily_power_efficiency: dailyPowerEfficiency } : {}),
-    ...(dailyTrade !== undefined ? { daily_trade: dailyTrade } : {}),
-    ...(dailyManu !== undefined ? { daily_manu: dailyManu } : {}),
-    ...(dailyPower !== undefined ? { daily_power: dailyPower } : {}),
-  };
-}
-
-function projectProfileActions(value: unknown): UserProfileAction[] {
-  if (!Array.isArray(value)) return [];
-  return value.filter(isObjectRecord).map((action): UserProfileAction => {
-    const currentElite = asFiniteNumber(action.current_elite);
-    const tierUpRequirement = asString(action.tier_up_requirement);
-    return {
-      priority: asString(action.priority) ?? "",
-      kind: asString(action.kind) ?? "",
-      operator: asString(action.operator) ?? "",
-      domain_id: asString(action.domain_id) ?? "",
-      message: asString(action.message) ?? "",
-      ...(currentElite !== undefined ? { current_elite: currentElite } : {}),
-      ...(tierUpRequirement !== undefined ? { tier_up_requirement: tierUpRequirement } : {}),
-    };
-  });
-}
-
-function sanitizeProfile(
-  profile: UserProfile,
-  layoutLabel: string,
-  sourceName: string,
-  normalizedRotationProfile?: UserProfile["rotation_profile"],
-): UserProfile {
-  const source: Record<string, unknown> = isObjectRecord(profile) ? (profile as unknown as Record<string, unknown>) : {};
-  const rotationProfile = normalizedRotationProfile
-    ?? (isRotationProfile(source.rotation_profile) ? source.rotation_profile : undefined);
-  return {
-    schema_version: asFiniteNumber(source.schema_version) ?? 4,
-    ...(rotationProfile ? { rotation_profile: rotationProfile } : {}),
-    layout_label: safeDisplayName(layoutLabel, "当前布局"),
-    operbox_label: safeDisplayName(sourceName, "已导入的干员数据"),
-    baseline_label: "产品推荐基准",
-    summary: projectProfileSummary(source.summary),
-    domains: projectProfileDomains(source.domains),
-    rotation: projectProfileRotationSnapshot(source.rotation),
-    baseline_rotation: projectProfileRotationSnapshot(source.baseline_rotation),
-    actions: projectProfileActions(source.actions),
-    flags: asStringArray(source.flags) ?? [],
-    narration_hints: asStringArray(source.narration_hints) ?? [],
-  };
-}
-
-function publicDebugCommandLabel(command: string | undefined): string {
-  if (
-    typeof command === "string"
-    && (command.includes("http-serve") || command.includes("http-solver") || command.includes("/v1/"))
-  ) {
-    return command.includes("/v1/jobs") ? "infra-cli http-serve POST /v1/jobs" : "infra-cli http-serve POST /v1/solve";
-  }
-  return "infra-cli serve";
-}
-
-function projectPublicMaaOperatorEntry(entry: unknown): string | MaaOperatorSlot | null | undefined {
-  if (entry === null) return null;
-  if (typeof entry === "string") return entry;
-  if (!isObjectRecord(entry)) return undefined;
-  const name = asString(entry.name);
-  if (name === undefined || name.trim().length === 0) return undefined;
-  if (entry.skill === undefined || entry.skill === null) return { name };
-  if (typeof entry.skill !== "number" || !Number.isInteger(entry.skill) || entry.skill < 0 || entry.skill > 255) {
-    return undefined;
-  }
-  return { name, skill: entry.skill };
-}
-
-type PublicMaaRoom = MaaRoom & { autofill_slots?: number[] };
-
-function projectPublicMaaRoom(room: unknown): PublicMaaRoom | null {
-  if (!isObjectRecord(room)) return null;
-  const operators: Array<string | MaaOperatorSlot | null> = Array.isArray(room.operators)
-    ? room.operators
-      .map(projectPublicMaaOperatorEntry)
-      .filter((entry): entry is string | MaaOperatorSlot | null => entry !== undefined)
-    : [];
-  const product = asString(room.product);
-  const skip = asBoolean(room.skip);
-  const sort = asBoolean(room.sort);
-  const autofill = asBoolean(room.autofill);
-  const autofillSlots = Array.isArray(room.autofill_slots)
-    ? room.autofill_slots.filter((index): index is number => typeof index === "number" && Number.isInteger(index) && index >= 0)
-    : undefined;
-  const candidates = asStringArray(room.candidates);
-  const useOperatorGroups = asBoolean(room.use_operator_groups);
-  return {
-    operators,
-    ...(product !== undefined ? { product } : {}),
-    ...(skip !== undefined ? { skip } : {}),
-    ...(sort !== undefined ? { sort } : {}),
-    ...(autofill !== undefined ? { autofill } : {}),
-    ...(autofillSlots !== undefined ? { autofill_slots: autofillSlots } : {}),
-    ...(candidates !== undefined ? { candidates } : {}),
-    ...(useOperatorGroups !== undefined ? { use_operator_groups: useOperatorGroups } : {}),
-  };
-}
-
-function projectPublicMaaRooms(rooms: unknown): MaaPlan["rooms"] {
-  if (!isObjectRecord(rooms)) return {};
-  const mapStandard = (value: unknown): MaaRoom[] | undefined => (
-    Array.isArray(value)
-      ? value.map(projectPublicMaaRoom).filter((item): item is MaaRoom => item !== null)
-      : undefined
-  );
-  const trading = mapStandard(rooms.trading);
-  const manufacture = mapStandard(rooms.manufacture);
-  const power = mapStandard(rooms.power);
-  const control = mapStandard(rooms.control);
-  const dormitory = mapStandard(rooms.dormitory);
-  const meeting = mapStandard(rooms.meeting);
-  const hire = mapStandard(rooms.hire);
-  const processing = mapStandard(rooms.processing);
-  const recycle = mapStandard(rooms.recycle);
-  const training = Array.isArray(rooms.training)
-    ? rooms.training
-      .filter(isObjectRecord)
-      .map((slot) => {
-        const operatorsA = asStringArray(slot.operatorsA);
-        const operatorsB = asStringArray(slot.operatorsB);
-        const skip = asBoolean(slot.skip);
-        return {
-          ...(operatorsA !== undefined ? { operatorsA } : {}),
-          ...(operatorsB !== undefined ? { operatorsB } : {}),
-          ...(skip !== undefined ? { skip } : {}),
-        };
-      })
-    : undefined;
-  return {
-    ...(trading !== undefined ? { trading } : {}),
-    ...(manufacture !== undefined ? { manufacture } : {}),
-    ...(power !== undefined ? { power } : {}),
-    ...(control !== undefined ? { control } : {}),
-    ...(dormitory !== undefined ? { dormitory } : {}),
-    ...(meeting !== undefined ? { meeting } : {}),
-    ...(hire !== undefined ? { hire } : {}),
-    ...(processing !== undefined ? { processing } : {}),
-    ...(recycle !== undefined ? { recycle } : {}),
-    ...(training !== undefined ? { training } : {}),
-  };
-}
-
-function projectPublicMaaPlan(plan: unknown): MaaPlan | null {
-  if (!isObjectRecord(plan)) return null;
-  const description = asString(plan.description);
-  const descriptionPost = asString(plan.description_post);
-  const period = projectContractMaaPeriod(plan.period);
-  const duration = asFiniteNumber(plan.duration);
-  const groups = projectContractMaaGroups(plan.groups);
-  const rawFiammetta = isObjectRecord(plan.Fiammetta) ? plan.Fiammetta : undefined;
-  let fiammetta: MaaPlan["Fiammetta"] | undefined;
-  if (rawFiammetta) {
-    const targetStr = asString(rawFiammetta.target);
-    const targetArr = asStringArray(rawFiammetta.target);
-    const order = rawFiammetta.order === "pre" || rawFiammetta.order === "post" ? rawFiammetta.order : undefined;
-    fiammetta = {
-      enable: Boolean(rawFiammetta.enable),
-      ...(targetStr !== undefined ? { target: targetStr } : targetArr !== undefined ? { target: targetArr } : {}),
-      ...(order !== undefined ? { order } : {}),
-    };
-  }
-  const rawDrones = isObjectRecord(plan.drones) ? plan.drones : undefined;
-  let drones: MaaPlan["drones"] | undefined;
-  if (
-    rawDrones
-    && (rawDrones.room === "trading" || rawDrones.room === "manufacture")
-    && asFiniteNumber(rawDrones.index) !== undefined
-    && (rawDrones.order === "pre" || rawDrones.order === "post")
-  ) {
-    const enable = asBoolean(rawDrones.enable);
-    const rule = asString(rawDrones.rule);
-    drones = {
-      ...(enable !== undefined ? { enable } : {}),
-      room: rawDrones.room,
-      index: asFiniteNumber(rawDrones.index)!,
-      ...(rule !== undefined ? { rule } : {}),
-      order: rawDrones.order,
-    };
-  }
-  return {
-    name: asString(plan.name) ?? "",
-    ...(description !== undefined ? { description } : {}),
-    ...(descriptionPost !== undefined ? { description_post: descriptionPost } : {}),
-    ...(period !== undefined ? { period } : {}),
-    ...(duration !== undefined ? { duration } : {}),
-    ...(groups !== undefined ? { groups } : {}),
-    rooms: projectPublicMaaRooms(plan.rooms),
-    ...(fiammetta !== undefined ? { Fiammetta: fiammetta } : {}),
-    ...(drones !== undefined ? { drones } : {}),
-  };
-}
-
-function sanitizeMaa(maa: MaaJson, layoutLabel?: string, fallbackLayoutLabel = "当前布局"): MaaJson {
-  const sanitized = sanitizeMaaJson(maa);
-  const source: Record<string, unknown> = isObjectRecord(sanitized) ? (sanitized as unknown as Record<string, unknown>) : {};
-  const author = asString(source.author);
-  const buildingType = asFiniteNumber(source.buildingType);
-  const id = asString(source.id) ?? asFiniteNumber(source.id);
-  const description = asString(source.description);
-  const planTimes = asString(source.planTimes) ?? asFiniteNumber(source.planTimes);
-  const rawScheduleType = isObjectRecord(source.scheduleType) ? source.scheduleType : undefined;
-  let scheduleType: MaaJson["scheduleType"] | undefined;
-  if (rawScheduleType && asFiniteNumber(rawScheduleType.planTimes) !== undefined) {
-    const trading = asFiniteNumber(rawScheduleType.trading);
-    const manufacture = asFiniteNumber(rawScheduleType.manufacture);
-    const power = asFiniteNumber(rawScheduleType.power);
-    const dormitory = asFiniteNumber(rawScheduleType.dormitory);
-    scheduleType = {
-      planTimes: asFiniteNumber(rawScheduleType.planTimes)!,
-      ...(trading !== undefined ? { trading } : {}),
-      ...(manufacture !== undefined ? { manufacture } : {}),
-      ...(power !== undefined ? { power } : {}),
-      ...(dormitory !== undefined ? { dormitory } : {}),
-    };
-  }
-  const MAA_TITLE_MAX_LENGTH = 80;
-  const plans = Array.isArray(source.plans)
-    ? source.plans.map(projectPublicMaaPlan).filter((plan): plan is MaaPlan => plan !== null)
-    : [];
-  const title = layoutLabel !== undefined
-    ? safeDisplayName(
-      `可露希尔基建终端 · ${safeDisplayName(layoutLabel, "当前布局", MAA_TITLE_MAX_LENGTH)}`,
-      "可露希尔基建终端 · 当前布局",
-      MAA_TITLE_MAX_LENGTH,
-    )
-    : safeDisplayName(
-      source.title,
-      `可露希尔基建终端 · ${safeDisplayName(fallbackLayoutLabel, "当前布局", MAA_TITLE_MAX_LENGTH)}`,
-      MAA_TITLE_MAX_LENGTH,
-    );
-  const projected: MaaJson & { buildingType?: number } = {
-    ...(author !== undefined ? { author } : {}),
-    ...(buildingType !== undefined ? { buildingType } : {}),
-    ...(id !== undefined ? { id } : {}),
-    title,
-    ...(description !== undefined ? { description } : {}),
-    ...(planTimes !== undefined ? { planTimes } : {}),
-    plans,
-    ...(scheduleType !== undefined ? { scheduleType } : {}),
-  };
-  return projected;
-}
-
-function sanitizePublicDebugSummary(
-  result: PlanApiResponse,
-  requestId: string,
-) {
-  const bundle = result.debugBundle;
-  const solverDuration = asFiniteNumber(bundle?.solverDurationMs ?? result.solverDurationMs);
-  const exitCode = asFiniteNumber(bundle?.exitCode ?? result.exitCode);
-  return {
-    diagnosticId: result.runId ?? requestId,
-    command: publicDebugCommandLabel(result.command),
-    summary: {
-      version: asString(bundle?.version) ?? "beta-test-bundle-v2-next-serve",
-      ...(asString(bundle?.startedAt ?? result.startedAt) !== undefined
-        ? { startedAt: asString(bundle?.startedAt ?? result.startedAt) }
-        : {}),
-      durationMs: safeDuration(bundle?.durationMs ?? result.durationMs),
-      ...(solverDuration !== undefined ? { solverDurationMs: safeDuration(solverDuration) } : {}),
-      exitCode: exitCode ?? null,
-      layoutRooms: asFiniteNumber(bundle?.inputSummary?.layoutRooms) ?? null,
-      operboxCount: asFiniteNumber(bundle?.inputSummary?.operboxCount) ?? null,
-    },
-  };
-}
-
-const PUBLIC_ROOM_EFFICIENCY_FIELDS = [
-  "final_efficiency",
-  "total_efficiency",
-  "order_multiplier",
-  "base_efficiency",
-  "equivalent_efficiency",
-  "gold_equivalent_efficiency",
-  "gold_output_multiplier",
-  "global_efficiency",
-  "trade_equivalent_efficiency",
-  "trade_score",
-  "trade_pct",
-  "trade_skill_pct",
-  "trade_display_pct",
-  "trade_gold_pct",
-  "manu_score",
-  "manu_prod_total",
-  "manu_prod_skill",
-  "manu_display_pct",
-  "manu_storage_limit",
-  "power_score",
-  "power_skill_pct",
-  "power_display_pct",
-  "power_charge_speed_pct",
-] as const satisfies readonly (keyof RoomEfficiency)[];
-
-const AUTO_ROOM_EFFICIENCY_NUMERIC_FIELDS = [
-  "trade_base_efficiency",
-  "trade_paper_efficiency",
-  "trade_occupancy_efficiency",
-  "trade_control_efficiency",
-  "trade_total_efficiency",
-  "trade_unit_output_multiplier",
-  "trade_equivalent_skill_efficiency",
-  "trade_equivalent_trade_efficiency",
-  "trade_equivalent_gold_efficiency",
-  "trade_combined_output_value",
-  "trade_output_per_day",
-  "trade_skill_efficiency",
-  "trade_mechanic_equivalent_efficiency",
-  "manufacture_base_efficiency",
-  "manufacture_occupancy_efficiency",
-  "manufacture_global_efficiency",
-  "manufacture_skill_efficiency",
-  "manufacture_total_efficiency",
-  "manufacture_unit_output_per_day",
-  "manufacture_output_per_day",
-  "manufacture_storage_limit",
-] as const;
-
-function projectPublicRotationRoomLine(value: unknown): RotationRoomLine {
-  const source = isObjectRecord(value) ? value : {};
-  const line: RotationRoomLine = {
-    room_id: asString(source.room_id) ?? "",
-  };
-  for (const field of PUBLIC_ROOM_EFFICIENCY_FIELDS) {
-    const number = asFiniteNumber(source[field]);
-    if (number !== undefined) line[field] = number;
-  }
-  return line;
-}
-
-function projectPublicRotationShift(value: unknown, fallbackIndex: number): RotationShift {
-  const shift = isObjectRecord(value) ? value : {};
-  const scores = isObjectRecord(shift.scores) ? shift.scores : {};
-  const roomLines = Array.isArray(scores.room_lines) ? scores.room_lines : [];
-  return {
-    index: Number.isInteger(shift.index) && Number(shift.index) >= 0 ? Number(shift.index) : fallbackIndex,
-    duration_hours: asFiniteNumber(shift.duration_hours) ?? 0,
-    active_teams: asStringArray(shift.active_teams) ?? [],
-    resting_team: asString(shift.resting_team) ?? "",
-    scores: {
-      trade_score: asFiniteNumber(scores.trade_score) ?? 0,
-      manu_prod_sum: asFiniteNumber(scores.manu_prod_sum) ?? 0,
-      power_charge_sum: asFiniteNumber(scores.power_charge_sum) ?? 0,
-      room_lines: roomLines.map(projectPublicRotationRoomLine),
-    },
-    weighted_trade: asFiniteNumber(shift.weighted_trade) ?? 0,
-    weighted_manu: asFiniteNumber(shift.weighted_manu) ?? 0,
-    weighted_power: asFiniteNumber(shift.weighted_power) ?? 0,
-  };
-}
-
-function projectAutoAssignedOperator(entry: unknown): SolverJsonValue | undefined {
-  if (typeof entry === "string") return entry;
-  if (!isObjectRecord(entry)) return undefined;
-  const name = asString(entry.name);
-  if (name === undefined) return undefined;
-  const elite = asFiniteNumber(entry.elite);
-  const level = asFiniteNumber(entry.level);
-  const rarity = asFiniteNumber(entry.rarity);
-  const workMood = asFiniteNumber(entry.work_mood);
-  return {
-    name,
-    ...(elite !== undefined ? { elite } : {}),
-    ...(level !== undefined ? { level } : {}),
-    ...(rarity !== undefined ? { rarity } : {}),
-    ...(workMood !== undefined ? { work_mood: workMood } : {}),
-  };
-}
-
-function projectAutoRoomEfficiencySnapshot(value: unknown): SolverJsonValue | null {
-  if (value === null) return null;
-  if (!isObjectRecord(value)) return null;
-  const result: Record<string, SolverJsonValue> = {};
-  for (const field of AUTO_ROOM_EFFICIENCY_NUMERIC_FIELDS) {
-    const number = asFiniteNumber(value[field]);
-    if (number !== undefined) result[field] = number;
-  }
-  const tradeRuleId = asString(value.trade_rule_id);
-  if (tradeRuleId !== undefined) result.trade_rule_id = tradeRuleId;
-  return result;
-}
-
-function projectAutoRecycleEfficiency(value: unknown): SolverJsonValue | null {
-  if (value === null || !isObjectRecord(value)) return null;
-  return {
-    operator_count: asFiniteNumber(value.operator_count) ?? 0,
-    base_efficiency: asFiniteNumber(value.base_efficiency) ?? 0,
-    operator_efficiency: asFiniteNumber(value.operator_efficiency) ?? 0,
-    total_efficiency: asFiniteNumber(value.total_efficiency) ?? 0,
-  };
-}
-
-function projectAutoControlEffects(value: unknown): SolverJsonValue | null {
-  if (value === null || !isObjectRecord(value)) return null;
-  return {
-    trade_bonus_pct: asFiniteNumber(value.trade_bonus_pct) ?? 0,
-    manufacture_gold_bonus_pct: asFiniteNumber(value.manufacture_gold_bonus_pct) ?? 0,
-    manufacture_battle_record_bonus_pct: asFiniteNumber(value.manufacture_battle_record_bonus_pct) ?? 0,
-    manufacture_originium_bonus_pct: asFiniteNumber(value.manufacture_originium_bonus_pct) ?? 0,
-    office_speed_bonus_pct: asFiniteNumber(value.office_speed_bonus_pct) ?? 0,
-    meeting_speed_bonus_pct: asFiniteNumber(value.meeting_speed_bonus_pct) ?? 0,
-  };
-}
-
-function projectAutoRoomState(value: unknown): SolverJsonValue {
-  if (value === null || value === undefined || !isObjectRecord(value)) return null;
-  const operators = Array.isArray(value.operators)
-    ? value.operators.map(projectAutoAssignedOperator).filter((item): item is SolverJsonValue => item !== undefined)
-    : [];
-  const efficiency = value.efficiency !== undefined ? projectAutoRoomEfficiencySnapshot(value.efficiency) : undefined;
-  const powerCharge = value.power_charge_efficiency === null
-    ? null
-    : asFiniteNumber(value.power_charge_efficiency);
-  const supportBonus = value.support_speed_bonus_pct === null
-    ? null
-    : asFiniteNumber(value.support_speed_bonus_pct);
-  const recycleEfficiency = value.recycle_efficiency !== undefined
-    ? projectAutoRecycleEfficiency(value.recycle_efficiency)
-    : undefined;
-  const controlEffects = value.control_effects !== undefined
-    ? projectAutoControlEffects(value.control_effects)
-    : undefined;
-  const evaluationHours = asFiniteNumber(value.evaluation_hours);
-  const firstRedFace = value.first_red_face === null ? null : asString(value.first_red_face);
-  const missingSeats = asFiniteNumber(value.missing_seats);
-  const complete = asBoolean(value.complete);
-  return {
-    operators,
-    ...(efficiency !== undefined ? { efficiency } : {}),
-    ...(powerCharge !== undefined ? { power_charge_efficiency: powerCharge } : {}),
-    ...(supportBonus !== undefined ? { support_speed_bonus_pct: supportBonus } : {}),
-    ...(recycleEfficiency !== undefined ? { recycle_efficiency: recycleEfficiency } : {}),
-    ...(controlEffects !== undefined ? { control_effects: controlEffects } : {}),
-    ...(evaluationHours !== undefined ? { evaluation_hours: evaluationHours } : {}),
-    ...(firstRedFace !== undefined ? { first_red_face: firstRedFace } : {}),
-    ...(missingSeats !== undefined ? { missing_seats: missingSeats } : {}),
-    ...(complete !== undefined ? { complete } : {}),
-  };
-}
-
-function projectAutoSlotFill(slot: unknown): SolverJsonValue | null {
-  if (!isObjectRecord(slot)) return null;
-  const kind = asString(slot.kind);
-  const elite = asFiniteNumber(slot.elite);
-  const facility = asFacilityKind(slot.facility);
-  const roomId = slot.room_id === null ? null : asString(slot.room_id);
-  if (kind === "fixed") {
-    const operator = asString(slot.operator);
-    if (operator === undefined || elite === undefined || !facility) return null;
-    return { kind, operator, elite, facility, room_id: roomId ?? null };
-  }
-  if (kind === "pick_one") {
-    const candidates = asStringArray(slot.candidates);
-    if (!candidates || elite === undefined || !facility) return null;
-    return { kind, candidates, elite, facility, room_id: roomId ?? null };
-  }
-  if (kind === "optional_fixed") {
-    const operator = asString(slot.operator);
-    if (operator === undefined || elite === undefined || !facility) return null;
-    return { kind, operator, elite, facility };
-  }
-  return null;
-}
-
-function projectAutoAnchor(anchor: unknown): SolverJsonValue | null {
-  if (!isObjectRecord(anchor)) return null;
-  const systemId = asString(anchor.system_id);
-  const operator = asString(anchor.operator);
-  const elite = asFiniteNumber(anchor.elite);
-  const facility = asFacilityKind(anchor.facility);
-  if (systemId === undefined || operator === undefined || elite === undefined || !facility) return null;
-  const roomId = anchor.room_id === null ? null : asString(anchor.room_id);
-  const recipe = anchor.recipe === null ? null : asString(anchor.recipe);
-  const tradeOrder = anchor.trade_order === null ? null : asString(anchor.trade_order);
-  const workMood = asFiniteNumber(anchor.work_mood);
-  const restFacility = asFacilityKind(anchor.rest_facility);
-  let fillPolicy: SolverJsonValue = { kind: "plain" };
-  if (isObjectRecord(anchor.fill_policy)) {
-    const fpKind = asString(anchor.fill_policy.kind);
-    if (fpKind === "trade_role") {
-      const roleId = anchor.fill_policy.role_id === null ? null : asString(anchor.fill_policy.role_id);
-      fillPolicy = { kind: "trade_role", role_id: roleId ?? null };
-    } else if (fpKind === "manufacture_recipe") {
-      fillPolicy = { kind: "manufacture_recipe" };
-    }
-  }
-  return {
-    system_id: systemId,
-    operator,
-    elite,
-    facility,
-    room_id: roomId ?? null,
-    recipe: recipe ?? null,
-    trade_order: tradeOrder ?? null,
-    ...(workMood !== undefined ? { work_mood: workMood } : {}),
-    ...(restFacility !== undefined ? { rest_facility: restFacility } : {}),
-    fill_policy: fillPolicy,
-  };
-}
-
-function projectAutoConstraint(constraint: unknown): SolverJsonValue | null {
-  if (!isObjectRecord(constraint)) return null;
-  const kind = asString(constraint.kind);
-  if (kind === "forbid_same_room" || kind === "forbid_same_station") {
-    const a = asString(constraint.a);
-    const b = asString(constraint.b);
-    if (a === undefined || b === undefined) return null;
-    return { kind, a, b };
-  }
-  if (kind === "require_facility") {
-    const facility = asFacilityKind(constraint.facility);
-    if (!facility) return null;
-    return { kind, facility };
-  }
-  return null;
-}
-
-function projectAutoAssignmentPlan(plan: unknown): SolverJsonValue | null {
-  if (!isObjectRecord(plan)) return null;
-  const mode = asString(plan.mode);
-  const activated = Array.isArray(plan.activated)
-    ? plan.activated
-      .filter(isObjectRecord)
-      .map((item): SolverJsonValue | null => {
-        const systemId = asString(item.system_id);
-        const priority = asFiniteNumber(item.priority);
-        const tier = asString(item.tier) ?? asFiniteNumber(item.tier);
-        if (systemId === undefined || priority === undefined || tier === undefined) return null;
-        const slots = Array.isArray(item.slots)
-          ? item.slots.map(projectAutoSlotFill).filter((slot): slot is SolverJsonValue => slot !== null)
-          : [];
-        return { system_id: systemId, priority, tier, slots };
-      })
-      .filter((item): item is SolverJsonValue => item !== null)
-    : [];
-  const selectedRules = Array.isArray(plan.selected_rules)
-    ? plan.selected_rules
-      .filter(isObjectRecord)
-      .map((item): SolverJsonValue | null => {
-        const ruleId = asString(item.rule_id);
-        const alternativeId = asString(item.alternative_id);
-        const priority = asFiniteNumber(item.priority);
-        const operators = asStringArray(item.operators);
-        if (ruleId === undefined || alternativeId === undefined || priority === undefined || !operators) return null;
-        const conditionalPackId = asString(item.conditional_pack_id);
-        return {
-          rule_id: ruleId,
-          alternative_id: alternativeId,
-          ...(conditionalPackId !== undefined ? { conditional_pack_id: conditionalPackId } : {}),
-          priority,
-          operators,
-        };
-      })
-      .filter((item): item is SolverJsonValue => item !== null)
-    : undefined;
-  const anchors = Array.isArray(plan.anchors)
-    ? plan.anchors.map(projectAutoAnchor).filter((item): item is SolverJsonValue => item !== null)
-    : undefined;
-  const producers = Array.isArray(plan.producers)
-    ? plan.producers
-      .filter(isObjectRecord)
-      .map((item): SolverJsonValue | null => {
-        const systemId = asString(item.system_id);
-        const operator = asString(item.operator);
-        const elite = asFiniteNumber(item.elite);
-        const facility = asFacilityKind(item.facility);
-        if (systemId === undefined || operator === undefined || elite === undefined || !facility) return null;
-        return { system_id: systemId, operator, elite, facility, optional: Boolean(item.optional) };
-      })
-      .filter((item): item is SolverJsonValue => item !== null)
-    : undefined;
-  const constraints = Array.isArray(plan.constraints)
-    ? plan.constraints.map(projectAutoConstraint).filter((item): item is SolverJsonValue => item !== null)
-    : undefined;
-  const excludedOperators = asStringArray(plan.excluded_operators);
-  const controlExclusions = asStringArray(plan.control_exclusions);
-  const degradations = Array.isArray(plan.degradations)
-    ? plan.degradations
-      .filter(isObjectRecord)
-      .map((item): SolverJsonValue | null => {
-        const systemId = asString(item.system_id);
-        const tierLabel = asString(item.tier_label);
-        const priority = asFiniteNumber(item.priority);
-        if (systemId === undefined || tierLabel === undefined || priority === undefined) return null;
-        return {
-          system_id: systemId,
-          tier_label: tierLabel,
-          priority,
-          producers_present: asStringArray(item.producers_present) ?? [],
-          producers_missing: asStringArray(item.producers_missing) ?? [],
-        };
-      })
-      .filter((item): item is SolverJsonValue => item !== null)
-    : undefined;
-  const shiftBinds = Array.isArray(plan.shift_binds)
-    ? plan.shift_binds
-      .filter(isObjectRecord)
-      .map((item): SolverJsonValue | null => {
-        const operators = asStringArray(item.operators);
-        const onShifts = asFiniteNumber(item.on_shifts);
-        const offShifts = asFiniteNumber(item.off_shifts);
-        if (!operators || onShifts === undefined || offShifts === undefined) return null;
-        return { operators, on_shifts: onShifts, off_shifts: offShifts };
-      })
-      .filter((item): item is SolverJsonValue => item !== null)
-    : undefined;
-  const activeDependencies = Array.isArray(plan.active_dependencies)
-    ? plan.active_dependencies
-      .filter(isObjectRecord)
-      .map((item): SolverJsonValue | null => {
-        const consumers = asStringArray(item.consumers);
-        const required = asStringArray(item.required);
-        if (!consumers || !required) return null;
-        return { consumers, required };
-      })
-      .filter((item): item is SolverJsonValue => item !== null)
-    : undefined;
-  const resolvedProducerDependencies = Array.isArray(plan.resolved_producer_dependencies)
-    ? plan.resolved_producer_dependencies
-      .filter(isObjectRecord)
-      .map((item): SolverJsonValue | null => {
-        const ruleId = asString(item.rule_id);
-        const sourceBuffId = asString(item.source_buff_id);
-        const producersList = asStringArray(item.producers);
-        const consumersList = asStringArray(item.consumers);
-        const targetFacility = asString(item.target_facility);
-        const targetRooms = asStringArray(item.target_rooms);
-        const relation = asString(item.relation);
-        const onShifts = asFiniteNumber(item.on_shifts);
-        const offShifts = asFiniteNumber(item.off_shifts);
-        if (
-          ruleId === undefined
-          || sourceBuffId === undefined
-          || !producersList
-          || !consumersList
-          || targetFacility === undefined
-          || !targetRooms
-          || relation === undefined
-          || onShifts === undefined
-          || offShifts === undefined
-        ) return null;
-        const effectiveContribution = asFiniteNumber(item.effective_contribution);
-        return {
-          rule_id: ruleId,
-          source_buff_id: sourceBuffId,
-          producers: producersList,
-          consumers: consumersList,
-          target_facility: targetFacility,
-          target_rooms: targetRooms,
-          relation,
-          on_shifts: onShifts,
-          off_shifts: offShifts,
-          ...(effectiveContribution !== undefined ? { effective_contribution: effectiveContribution } : {}),
-        };
-      })
-      .filter((item): item is SolverJsonValue => item !== null)
-    : undefined;
-  const continuousRoles = Array.isArray(plan.continuous_roles)
-    ? plan.continuous_roles
-      .filter(isObjectRecord)
-      .map((item): SolverJsonValue | null => {
-        const operator = asString(item.operator);
-        const facility = asFacilityKind(item.facility);
-        const roomId = asString(item.room_id);
-        if (operator === undefined || !facility || roomId === undefined) return null;
-        return { operator, facility, room_id: roomId };
-      })
-      .filter((item): item is SolverJsonValue => item !== null)
-    : undefined;
-  const rotationReserves = Array.isArray(plan.rotation_reserves)
-    ? plan.rotation_reserves
-      .filter(isObjectRecord)
-      .map((item): SolverJsonValue | null => {
-        const systemId = asString(item.system_id);
-        const reserveId = asString(item.reserve_id);
-        const roleId = asString(item.role_id);
-        const facility = asFacilityKind(item.facility);
-        const operators = asStringArray(item.operators);
-        const eligibleRooms = asStringArray(item.eligible_rooms);
-        const reusePolicy = asString(item.reuse_policy);
-        if (
-          systemId === undefined
-          || reserveId === undefined
-          || roleId === undefined
-          || !facility
-          || !operators
-          || !eligibleRooms
-          || reusePolicy === undefined
-        ) return null;
-        return {
-          system_id: systemId,
-          reserve_id: reserveId,
-          role_id: roleId,
-          facility,
-          operators,
-          eligible_rooms: eligibleRooms,
-          reuse_policy: reusePolicy,
-          require_pre_split_halves: Boolean(item.require_pre_split_halves),
-        };
-      })
-      .filter((item): item is SolverJsonValue => item !== null)
-    : undefined;
-  const controlCandidateRequirements = Array.isArray(plan.control_candidate_requirements)
-    ? plan.control_candidate_requirements
-      .filter(isObjectRecord)
-      .map((item): SolverJsonValue | null => {
-        const candidates = asStringArray(item.candidates);
-        const minCount = asFiniteNumber(item.min_count);
-        if (!candidates || minCount === undefined) return null;
-        return { candidates, min_count: minCount };
-      })
-      .filter((item): item is SolverJsonValue => item !== null)
-    : undefined;
-
-  return {
-    ...(mode !== undefined ? { mode } : {}),
-    activated,
-    ...(selectedRules !== undefined ? { selected_rules: selectedRules } : {}),
-    ...(anchors !== undefined ? { anchors } : {}),
-    ...(producers !== undefined ? { producers } : {}),
-    ...(constraints !== undefined ? { constraints } : {}),
-    ...(excludedOperators !== undefined ? { excluded_operators: excludedOperators } : {}),
-    ...(controlExclusions !== undefined ? { control_exclusions: controlExclusions } : {}),
-    ...(degradations !== undefined ? { degradations } : {}),
-    ...(shiftBinds !== undefined ? { shift_binds: shiftBinds } : {}),
-    ...(activeDependencies !== undefined ? { active_dependencies: activeDependencies } : {}),
-    ...(resolvedProducerDependencies !== undefined ? { resolved_producer_dependencies: resolvedProducerDependencies } : {}),
-    ...(continuousRoles !== undefined ? { continuous_roles: continuousRoles } : {}),
-    ...(rotationReserves !== undefined ? { rotation_reserves: rotationReserves } : {}),
-    ...(controlCandidateRequirements !== undefined ? { control_candidate_requirements: controlCandidateRequirements } : {}),
-  };
-}
-
-function projectAutoFiammetta(value: unknown): SolverJsonValue {
-  if (value === null || value === undefined || !isObjectRecord(value)) return null;
-  if (typeof value.enabled === "boolean") {
-    const dormRoomId = value.dorm_room_id === null ? null : asString(value.dorm_room_id);
-    return {
-      enabled: value.enabled,
-      available: Boolean(value.available),
-      priority: asStringArray(value.priority) ?? [],
-      targets: Array.isArray(value.targets)
-        ? value.targets
-          .filter(isObjectRecord)
-          .map((item) => ({
-            target: asString(item.target) ?? "",
-            room_id: asString(item.room_id) ?? "",
-            state: asString(item.state) ?? "",
-          }))
-        : [],
-      dorm_room_id: dormRoomId ?? null,
-      service_period_hours: asFiniteNumber(value.service_period_hours) ?? 0,
-      recovery_per_hour: asFiniteNumber(value.recovery_per_hour) ?? 0,
-      exchanges: Array.isArray(value.exchanges)
-        ? value.exchanges
-          .filter(isObjectRecord)
-          .map((item) => ({
-            target: asString(item.target) ?? "",
-            at_hours: asFiniteNumber(item.at_hours) ?? 0,
-            target_mood_before: asFiniteNumber(item.target_mood_before) ?? 0,
-            target_mood_after: asFiniteNumber(item.target_mood_after) ?? 0,
-            fiammetta_mood_before: asFiniteNumber(item.fiammetta_mood_before) ?? 0,
-            fiammetta_mood_after: asFiniteNumber(item.fiammetta_mood_after) ?? 0,
-            ready_after_hours: asFiniteNumber(item.ready_after_hours) ?? 0,
-          }))
-        : [],
-    };
-  }
-  if (typeof value.enable === "boolean") {
-    const order = asString(value.order);
-    const target = asString(value.target);
-    return {
-      enable: value.enable,
-      ...(order !== undefined ? { order } : {}),
-      ...(target !== undefined ? { target } : {}),
-    };
-  }
-  return null;
-}
-
-function projectAutoRotation(
-  value: ContractAutoRotationMetadata | null | undefined,
-): ContractAutoRotationMetadata | null | undefined {
-  if (value === undefined) return undefined;
-  if (value === null) return null;
-  if (!isObjectRecord(value) || !isValidAutoRotationShape(value)) {
-    throw new PublicApiError("AIC-PLAN-3004");
-  }
-  const rawHours = value.timing.shift_hours;
-  const shiftHours: [number, number] = [Number(rawHours[0]), Number(rawHours[1])];
-  const constantDormSupport: [string, string[]][] = Array.isArray(value.constant_dorm_support)
-    ? (value.constant_dorm_support as unknown[])
-      .filter((entry): entry is [string, unknown[]] => Array.isArray(entry) && typeof entry[0] === "string" && Array.isArray(entry[1]))
-      .map(([roomId, ops]) => [roomId, ops.filter((op): op is string => typeof op === "string")])
-    : [];
-  if (!Array.isArray(value.rooms)) {
-    throw new PublicApiError("AIC-PLAN-3004");
-  }
-  const rooms: ContractAutoRoomSummary[] = value.rooms.map((room): ContractAutoRoomSummary => {
-    if (!isObjectRecord(room)) {
-      throw new PublicApiError("AIC-PLAN-3004");
-    }
-    const roomId = asString(room.room_id);
-    const facility = asFacilityKind(room.facility);
-    if (roomId === undefined || !facility) {
-      throw new PublicApiError("AIC-PLAN-3004");
-    }
-    return {
-      room_id: roomId,
-      facility,
-      main: projectAutoRoomState(room.main),
-      main_complete: room.main_complete === true,
-      main_missing_seats: asFiniteNumber(room.main_missing_seats) ?? 0,
-      backup: projectAutoRoomState(room.backup),
-      backup_complete: room.backup_complete === true,
-      backup_missing_seats: asFiniteNumber(room.backup_missing_seats) ?? 0,
-    };
-  });
-  return {
-    assignment_plans: Array.isArray(value.assignment_plans)
-      ? value.assignment_plans.map(projectAutoAssignmentPlan).filter((plan): plan is SolverJsonValue => plan !== null)
-      : [],
-    complete: value.complete === true,
-    constant_dorm_support: constantDormSupport,
-    fiammetta: projectAutoFiammetta(value.fiammetta),
-    maa_execution_complete: value.maa_execution_complete === true,
-    mode: "auto_rotation",
-    rooms,
-    timing: { shift_hours: shiftHours },
-  };
-}
-
-function projectPublicRotation(
-  rotation: RotationJson & { daily_is_estimate?: boolean; maa_execution_complete?: boolean },
-): RotationJson & { daily_is_estimate?: boolean; maa_execution_complete?: boolean } {
-  const autoRotation = projectAutoRotation(rotation.auto_rotation);
-  const rotationMode = rotation.rotation_mode === "auto_rotation" || rotation.rotation_mode === "timed"
-    ? rotation.rotation_mode
-    : undefined;
-  const warnings = asStringArray(rotation.warnings);
-  const dailyIsEstimate = asBoolean(rotation.daily_is_estimate);
-  const maaExecutionComplete = asBoolean(rotation.maa_execution_complete);
-  const rawDaily: Record<string, unknown> = isObjectRecord(rotation.daily)
-    ? (rotation.daily as unknown as Record<string, unknown>)
-    : {};
-  const rawProd = isObjectRecord(rawDaily.production) ? rawDaily.production : undefined;
-  const rawDroneProd = isObjectRecord(rawDaily.drone_production) ? rawDaily.drone_production : undefined;
-  const eqGold = rawProd ? asFiniteNumber(rawProd.equivalent_gold) : undefined;
-  const production = rawProd
-    && asFiniteNumber(rawProd.lmd) !== undefined
-    && asFiniteNumber(rawProd.pure_gold) !== undefined
-    && asFiniteNumber(rawProd.battle_records) !== undefined
-    && asFiniteNumber(rawProd.originium_shards) !== undefined
-    && asFiniteNumber(rawProd.orundum) !== undefined
-    ? {
-        lmd: Number(rawProd.lmd),
-        pure_gold: Number(rawProd.pure_gold),
-        battle_records: Number(rawProd.battle_records),
-        originium_shards: Number(rawProd.originium_shards),
-        orundum: Number(rawProd.orundum),
-        ...(eqGold !== undefined && eqGold >= 0 ? { equivalent_gold: eqGold } : {}),
-      }
-    : undefined;
-  const droneProduction = rawDroneProd
-    && asFiniteNumber(rawDroneProd.lmd) !== undefined
-    && asFiniteNumber(rawDroneProd.pure_gold) !== undefined
-    && asFiniteNumber(rawDroneProd.battle_records) !== undefined
-    ? {
-        lmd: Number(rawDroneProd.lmd),
-        pure_gold: Number(rawDroneProd.pure_gold),
-        battle_records: Number(rawDroneProd.battle_records),
-      }
-    : undefined;
-
-  return {
-    profile: isRotationProfile(rotation.profile) ? rotation.profile : DEFAULT_ROTATION_PROFILE,
-    ...(rotationMode !== undefined ? { rotation_mode: rotationMode } : {}),
-    ...(autoRotation !== undefined ? { auto_rotation: autoRotation } : {}),
-    ...(warnings !== undefined ? { warnings } : {}),
-    ...(dailyIsEstimate !== undefined ? { daily_is_estimate: dailyIsEstimate } : {}),
-    ...(maaExecutionComplete !== undefined ? { maa_execution_complete: maaExecutionComplete } : {}),
-    shifts: Array.isArray(rotation.shifts)
-      ? rotation.shifts.map((shift, index) => projectPublicRotationShift(shift, index))
-      : [],
-    daily: {
-      trade: asFiniteNumber(rawDaily.trade) ?? null,
-      manufacture: asFiniteNumber(rawDaily.manufacture) ?? null,
-      power: asFiniteNumber(rawDaily.power) ?? null,
-      ...(production ? { production } : {}),
-      ...(droneProduction ? { drone_production: droneProduction } : {}),
-    },
-  };
-}
-
-function resolveFallbackRotationForPublic(
-  rotationKey: string | undefined,
-  rotation: Record<string, unknown>,
-  profile: Record<string, unknown>,
-  topLevelMode?: unknown,
-): { profile: RotationProfile; durations?: number[] } | null {
-  if (rotationKey && isRotationProfile(rotationKey)) {
-    return { profile: rotationKey };
-  }
-  const decoded = rotationKey ? decodeRotationKey(rotationKey) : null;
-  if (decoded && typeof decoded !== "string") {
-    if (decoded.topology === "auto") return { profile: "auto", durations: [...decoded.shift_hours] };
-    if (decoded.topology === "main_backup") return { profile: "generic_main_backup", durations: [...decoded.shift_hours] };
-    return { profile: "generic_abc", durations: [...decoded.shift_hours] };
-  }
-  if (isRotationProfile(rotation.profile)) return { profile: rotation.profile };
-  if (isRotationProfile(rotation.rotation)) return { profile: rotation.rotation };
-  if (isRotationProfile(profile.rotation_profile)) return { profile: profile.rotation_profile };
-  if (rotation.rotation_mode === "auto_rotation" || topLevelMode === "auto_rotation") return { profile: "auto" };
-  return null;
-}
-
-function fillMissingShiftDurationsForStoredPlan(
-  rotation: Record<string, unknown>,
-  decodedKey: ReturnType<typeof decodeRotationKey>,
-): Record<string, unknown> {
-  if (!decodedKey || !Array.isArray(rotation.shifts)) return rotation;
-  const expectedShiftHours = typeof decodedKey === "string"
-    ? rotationDurations(decodedKey)
-    : decodedKey.shift_hours;
-  if (!expectedShiftHours.length) return rotation;
-  let changed = false;
-  const filledShifts = rotation.shifts.map((shift, index) => {
-    if (
-      isObjectRecord(shift)
-      && shift.duration_hours === undefined
-      && expectedShiftHours[index] !== undefined
-    ) {
-      changed = true;
-      return { ...shift, duration_hours: expectedShiftHours[index] };
-    }
-    return shift;
-  });
-  return changed ? { ...rotation, shifts: filledShifts } : rotation;
-}
-
-function projectSanitizedPublicPlanOutput(
-  value: unknown,
-  options: {
-    layoutLabel?: string;
-    sourceName?: string;
-    rotationKey?: string;
-    diagnosticId?: string;
-    durationMs?: number;
-    requireNonEmptyRooms: boolean;
-    requireMatchingPlanShiftCount: boolean;
-    requireStrictTiming: boolean;
-    fillMissingShiftDurationsFromKey?: boolean;
-  },
-): PublicPlanData | null {
-  if (!isObjectRecord(value)) return null;
-  const rawProfile = isObjectRecord(value.profile)
-    ? value.profile
-    : isObjectRecord(value.profileJson)
-      ? value.profileJson
-      : null;
-  const rawMaa = isObjectRecord(value.maa)
-    ? value.maa
-    : isObjectRecord(value.maaJson)
-      ? value.maaJson
-      : null;
-  const rawRotation = isObjectRecord(value.rotation)
-    ? value.rotation
-    : isObjectRecord(value.rotationJson)
-      ? value.rotationJson
-      : null;
-  if (!rawProfile || !rawMaa || !rawRotation) return null;
-  if (!hasValidMaaShape(rawMaa, { requireNonEmptyRooms: options.requireNonEmptyRooms }) || !Array.isArray(rawRotation.shifts)) {
-    return null;
-  }
-  if (options.requireMatchingPlanShiftCount && rawMaa.plans.length !== rawRotation.shifts.length) {
-    return null;
-  }
-
-  const topLevelMode = value.rotation_mode;
-  let expectedMode: "auto_rotation" | "timed" | undefined;
-  let rotationInput = rawRotation;
-  if (options.rotationKey !== undefined && options.rotationKey !== "") {
-    const decodedKey = decodeRotationKey(options.rotationKey);
-    if (!decodedKey) return null;
-    if (options.fillMissingShiftDurationsFromKey) {
-      rotationInput = fillMissingShiftDurationsForStoredPlan(rawRotation, decodedKey);
-    }
-    expectedMode = decodedKey === "auto" || (typeof decodedKey !== "string" && decodedKey.topology === "auto")
-      ? "auto_rotation"
-      : "timed";
-    if (options.requireStrictTiming) {
-      if (!isValidRotationTimingOutput({
-        rotation: rotationInput,
-        requested: decodedKey,
-        profile: rawProfile,
-        topLevelMode,
-        allowLegacyProfileAlias: true,
-      })) {
-        return null;
-      }
-    } else if (!isValidRotationAutoContract({ rotation: rotationInput, profile: rawProfile, topLevelMode, expectedMode })) {
-      return null;
-    }
-  } else if (!isValidRotationAutoContract({ rotation: rotationInput, profile: rawProfile, topLevelMode })) {
-    return null;
-  }
-
-  const resolvedFallback = resolveFallbackRotationForPublic(options.rotationKey, rotationInput, rawProfile, topLevelMode);
-  if (!resolvedFallback) return null;
-
-  let trainingAdvice: PublicPlanData["trainingAdvice"];
-  const rawTrainingAdvice = value.trainingAdvice ?? value.trainingAdviceJson;
-  if (rawTrainingAdvice !== undefined) {
-    try {
-      trainingAdvice = parseTrainingAdviceReport(rawTrainingAdvice);
-    } catch {
-      trainingAdvice = undefined;
-    }
-  }
-
-  let trainingRoom: PublicPlanData["trainingRoom"];
-  const rawTrainingRoom = value.trainingRoom ?? value.trainingRoomJson;
-  if (rawTrainingRoom !== undefined) {
-    try {
-      trainingRoom = parseTrainingRoomSchedule(rawTrainingRoom, rawMaa as unknown as MaaJson);
-    } catch {
-      trainingRoom = undefined;
-    }
-  }
-
-  try {
-    const normalizedRotation = normalizeRotationResult({
-      source: rotationInput,
-      profile: rawProfile,
-      fallbackProfile: resolvedFallback.profile,
-      fallbackDurations: resolvedFallback.durations,
-      expectedMode,
-      topLevelMode,
-    });
-    const rotation = projectPublicRotation(normalizedRotation);
-    const layoutLabel = options.layoutLabel ?? asString(rawProfile.layout_label) ?? "当前布局";
-    const sourceName = options.sourceName ?? asString(rawProfile.operbox_label) ?? "已导入的干员数据";
-    const projectedMaa = sanitizeMaa(rawMaa as unknown as MaaJson, options.layoutLabel, layoutLabel);
-    if (!hasValidMaaShape(projectedMaa, { requireNonEmptyRooms: options.requireNonEmptyRooms })) {
-      return null;
-    }
-    if (options.requireMatchingPlanShiftCount && projectedMaa.plans.length !== rotation.shifts.length) {
-      return null;
-    }
-
-    return {
-      profile: sanitizeProfile(rawProfile as unknown as UserProfile, layoutLabel, sourceName, rotation.profile),
-      maa: projectedMaa,
-      ...(trainingRoom ? { trainingRoom } : {}),
-      ...(trainingAdvice ? { trainingAdvice } : {}),
-      rotation,
-      durationMs: safeDuration(options.durationMs ?? value.durationMs),
-      diagnosticId: (
-        asString(options.diagnosticId)
-        ?? asString(value.diagnosticId)
-        ?? asString(value.runId)
-        ?? "migrated-session"
-      ).slice(0, 80),
-    };
-  } catch {
-    return null;
-  }
-}
-
-export function sanitizePublicPlanOutput(
-  value: unknown,
-  options: {
-    layoutLabel?: string;
-    sourceName?: string;
-    rotationKey?: string;
-    diagnosticId?: string;
-    durationMs?: number;
-  } = {},
-): PublicPlanData | null {
-  return projectSanitizedPublicPlanOutput(value, {
-    ...options,
-    requireNonEmptyRooms: true,
-    requireMatchingPlanShiftCount: true,
-    requireStrictTiming: true,
-  });
-}
-
-/** 历史云存档专用公开 DTO 脱敏：允许兼容合法空房间 `rooms: {}` 与预设缺失 `duration_hours`，仍严格执行字段白名单、班次数与上下文轮换约束校验。 */
-export function sanitizeStoredSavedPlanOutput(
-  value: unknown,
-  options: {
-    layoutLabel?: string;
-    sourceName?: string;
-    rotationKey?: string;
-    diagnosticId?: string;
-    durationMs?: number;
-  } = {},
-): PublicPlanData | null {
-  const hasRotationKey = options.rotationKey !== undefined && options.rotationKey !== "";
-  return projectSanitizedPublicPlanOutput(value, {
-    ...options,
-    requireNonEmptyRooms: false,
-    requireMatchingPlanShiftCount: true,
-    requireStrictTiming: hasRotationKey,
-    fillMissingShiftDurationsFromKey: hasRotationKey,
-  });
-}
-
-export function toPublicPlanData(
-  result: PlanApiResponse & {
-    rotation_mode?: RotationJson["rotation_mode"];
-    daily_is_estimate?: boolean;
-    maa_execution_complete?: boolean;
-  },
-  input: { layoutLabel: string; sourceName: string; layout?: BaseBlueprint; rotationKey?: string },
-  requestId: string,
-  options: PublicPlanOptions = {}
-): PublicPlanData {
-  if (!result.success || !result.profileJson || !result.maaJson || !result.rotationJson) {
-    const message = result.error?.toLowerCase() ?? "";
-    if (message.includes("timeout") || message.includes("超时")) {
-      throw new PublicApiError("AIC-PLAN-3003");
-    }
-    if (message.includes("没有找到可运行") || message.includes("未找到可运行")) {
-      throw new PublicApiError("AIC-PLAN-3001");
-    }
-    throw new PublicApiError("AIC-PLAN-3004");
-  }
-  if (!hasValidMaaShape(result.maaJson, { requireNonEmptyRooms: true })) {
-    throw new PublicApiError("AIC-PLAN-3004");
-  }
-
-  let trainingAdvice: PublicPlanData["trainingAdvice"];
-  if (result.trainingAdviceJson !== undefined) {
-    try {
-      trainingAdvice = parseTrainingAdviceReport(result.trainingAdviceJson);
-    } catch (error) {
-      throw new PublicApiError("AIC-PLAN-3004", { cause: error });
-    }
-  }
-
-  let trainingRoom: PublicPlanData["trainingRoom"];
-  if (result.trainingRoomJson !== undefined) {
-    try {
-      trainingRoom = parseTrainingRoomSchedule(result.trainingRoomJson, result.maaJson);
-    } catch (error) {
-      throw new PublicApiError("AIC-PLAN-3004", { cause: error });
-    }
-  }
-
-  const hasRotationKey = input.rotationKey !== undefined && input.rotationKey !== "";
-  const decodedKey = hasRotationKey ? decodeRotationKey(input.rotationKey!) : null;
-  if (hasRotationKey && !decodedKey) {
-    throw new PublicApiError("AIC-PLAN-3004");
-  }
-  const fallbackDurations = decodedKey && typeof decodedKey !== "string" ? [...decodedKey.shift_hours] : undefined;
-  const requestedProfile = decodedKey === "auto" || (decodedKey && typeof decodedKey !== "string" && decodedKey.topology === "auto")
-    ? "auto"
-    : typeof decodedKey === "string"
-      ? decodedKey
-      : undefined;
-  const rawRotationSource = result.rotationJson as unknown as Record<string, unknown>;
-  if (!Array.isArray(rawRotationSource.shifts) || result.maaJson.plans.length !== rawRotationSource.shifts.length) {
-    throw new PublicApiError("AIC-PLAN-3004");
-  }
-  const enrichedRotationSource: Record<string, unknown> = {
-    ...rawRotationSource,
-    ...(rawRotationSource.rotation_mode === undefined && result.rotation_mode !== undefined
-      ? { rotation_mode: result.rotation_mode }
-      : {}),
-    ...(rawRotationSource.daily_is_estimate === undefined && result.daily_is_estimate !== undefined
-      ? { daily_is_estimate: result.daily_is_estimate }
-      : {}),
-    ...(rawRotationSource.maa_execution_complete === undefined && result.maa_execution_complete !== undefined
-      ? { maa_execution_complete: result.maa_execution_complete }
-      : {}),
-  };
-
-  const expectedMode: "auto_rotation" | "timed" | undefined = decodedKey
-    ? (requestedProfile === "auto" ? "auto_rotation" : "timed")
-    : undefined;
-  const contractValid = decodedKey
-    ? isValidRotationTimingOutput({
-        rotation: enrichedRotationSource,
-        requested: decodedKey,
-        profile: result.profileJson,
-        topLevelMode: result.rotation_mode,
-      })
-    : isValidRotationAutoContract({
-        rotation: enrichedRotationSource,
-        profile: result.profileJson,
-        topLevelMode: result.rotation_mode,
-        expectedMode,
-      });
-  if (!contractValid) {
-    throw new PublicApiError("AIC-PLAN-3004");
-  }
-
-  const normalizedRotation = normalizeRotationResult({
-    source: enrichedRotationSource,
-    profile: result.profileJson,
-    layout: input.layout,
-    fallbackProfile: requestedProfile ?? rotationFallbackProfile(result.profileJson, DEFAULT_ROTATION_PROFILE),
-    fallbackDurations,
-    expectedMode,
-    topLevelMode: result.rotation_mode,
-  });
-  if (input.layout && normalizedRotation.daily.production) {
-    normalizedRotation.daily.production.equivalent_gold = equivalentGoldForRotation(normalizedRotation);
-    normalizedRotation.daily.drone_production = droneProductionForRotation({
-      layout: input.layout,
-      maa: result.maaJson,
-      rotation: normalizedRotation,
-    });
-  }
-  const rotation = projectPublicRotation(normalizedRotation);
-  const maaWithDrones = input.layout
-    ? applyDroneAllocationsToMaa({ layout: input.layout, maa: result.maaJson, rotation })
-    : result.maaJson;
-  const projectedMaa = sanitizeMaa(maaWithDrones, input.layoutLabel);
-  if (!hasValidMaaShape(projectedMaa, { requireNonEmptyRooms: true }) || projectedMaa.plans.length !== rotation.shifts.length) {
-    throw new PublicApiError("AIC-PLAN-3004");
-  }
-  const data: PublicPlanData = {
-    profile: sanitizeProfile(result.profileJson, input.layoutLabel, input.sourceName, rotation.profile),
-    maa: projectedMaa,
-    ...(trainingRoom ? { trainingRoom } : {}),
-    ...(trainingAdvice ? { trainingAdvice } : {}),
-    rotation,
-    durationMs: safeDuration(result.durationMs),
-    diagnosticId: result.runId ?? requestId,
-  };
-
-  if (options.includeDebug && isDebugToolsEnabled()) {
-    data.debug = sanitizePublicDebugSummary(result, requestId) as unknown as PublicPlanData["debug"];
-  }
-  return data;
-}
-
-function projectNumberRecord(value: Record<string, number> | undefined): Record<string, number> {
-  if (!value || typeof value !== "object") return {};
-  return Object.fromEntries(
-    Object.entries(value).filter(([, entry]) => typeof entry === "number" && Number.isFinite(entry)),
-  );
-}
-
-function projectStringArrayRecord(value: Record<string, string[]> | undefined): Record<string, string[]> {
-  if (!value || typeof value !== "object") return {};
-  return Object.fromEntries(
-    Object.entries(value)
-      .filter(([, list]) => Array.isArray(list))
-      .map(([roomId, list]) => [roomId, list.filter((item): item is string => typeof item === "string")]),
-  );
-}
-
-function projectDailyTotals(daily: ContractDailyTotals): ContractDailyTotals {
-  const prod = isObjectRecord(daily.production) ? daily.production : ({} as Record<string, unknown>);
-  const eqGold = asFiniteNumber(prod.equivalent_gold);
-  const droneProd = isObjectRecord(daily.drone_production) ? daily.drone_production : undefined;
-  return {
-    manufacture: asFiniteNumber(daily.manufacture) ?? 0,
-    power: asFiniteNumber(daily.power) ?? 0,
-    trade: asFiniteNumber(daily.trade) ?? 0,
-    production: {
-      battle_records: asFiniteNumber(prod.battle_records) ?? 0,
-      lmd: asFiniteNumber(prod.lmd) ?? 0,
-      originium_shards: asFiniteNumber(prod.originium_shards) ?? 0,
-      orundum: asFiniteNumber(prod.orundum) ?? 0,
-      pure_gold: asFiniteNumber(prod.pure_gold) ?? 0,
-      ...(eqGold !== undefined ? { equivalent_gold: eqGold } : {}),
-    },
-    ...(droneProd
-      ? {
-          drone_production: {
-            battle_records: asFiniteNumber(droneProd.battle_records) ?? 0,
-            lmd: asFiniteNumber(droneProd.lmd) ?? 0,
-            pure_gold: asFiniteNumber(droneProd.pure_gold) ?? 0,
-          },
-        }
-      : {}),
-  };
 }
 
 const FACILITY_KINDS = new Set<ContractFacilityKind>([
@@ -1489,6 +163,7 @@ const MANUAL_OUTPUT_KINDS = new Set<ManualOutputKind>([
   "pure_gold",
   "battle_records",
   "originium_shards",
+  "orundum",
   "power",
 ]);
 
@@ -1519,26 +194,239 @@ function asMoodEventKind(value: unknown): MoodEventKind | undefined {
     : undefined;
 }
 
+function asTimedRotationProfile(value: unknown): TimedRotationProfile {
+  if (typeof value === "string" && isRotationProfile(value) && value !== "auto") {
+    return value;
+  }
+  return "abc_12_6_6";
+}
+
+function projectProfileSummary(value: unknown): OperboxSummary {
+  const source = isObjectRecord(value) ? value : {};
+  return {
+    manufacture_pool_ready: asFiniteNumber(source.manufacture_pool_ready) ?? 0,
+    owned: asFiniteNumber(source.owned) ?? 0,
+    tier_up_owned: asFiniteNumber(source.tier_up_owned) ?? 0,
+    trade_pool_ready: asFiniteNumber(source.trade_pool_ready) ?? 0,
+  };
+}
+
+function projectComboSnapshot(value: unknown): ComboSnapshot {
+  const source = isObjectRecord(value) ? value : {};
+  const mechanicEquivalent = asFiniteNumber(source.mechanic_equivalent_efficiency);
+  return {
+    final_efficiency: asFiniteNumber(source.final_efficiency) ?? 0,
+    ...(mechanicEquivalent !== undefined
+      ? { mechanic_equivalent_efficiency: mechanicEquivalent }
+      : source.mechanic_equivalent_efficiency === null
+        ? { mechanic_equivalent_efficiency: null }
+        : {}),
+    operators: asStringArray(source.operators) ?? [],
+  };
+}
+
+function projectProfileSeverity(value: unknown): GapSeverity {
+  return value === "ok" || value === "warn" || value === "critical" ? value : "ok";
+}
+
+function projectProfileDomains(value: unknown): DomainMetric[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter(isObjectRecord).map((domain): DomainMetric => ({
+    id: asString(domain.id) ?? "",
+    label: safeDisplayName(domain.label, "效率指标", 120),
+    current: projectComboSnapshot(domain.current),
+    baseline: projectComboSnapshot(domain.baseline),
+    gap_ratio: asFiniteNumber(domain.gap_ratio) ?? 0,
+    severity: projectProfileSeverity(domain.severity),
+  }));
+}
+
+function projectProfileRotationSnapshot(value: unknown): RotationSnapshot {
+  const source = isObjectRecord(value) ? value : {};
+  return {
+    daily_manufacture_efficiency: asFiniteNumber(source.daily_manufacture_efficiency) ?? 0,
+    daily_power_efficiency: asFiniteNumber(source.daily_power_efficiency) ?? 0,
+    daily_trade_efficiency: asFiniteNumber(source.daily_trade_efficiency) ?? 0,
+  };
+}
+
+function projectProfileActions(value: unknown): ProfileAction[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter(isObjectRecord).map((action): ProfileAction => {
+    const currentElite = asFiniteNumber(action.current_elite);
+    const tierUpRequirement = asString(action.tier_up_requirement);
+    const kind = action.kind === "promote_tier_up" || action.kind === "acquire" || action.kind === "note"
+      ? action.kind
+      : "note";
+    return {
+      priority: asString(action.priority) ?? "",
+      kind,
+      operator: asString(action.operator) ?? "",
+      domain_id: asString(action.domain_id) ?? "",
+      message: sanitizePublicMessageText(asString(action.message) ?? ""),
+      ...(currentElite !== undefined ? { current_elite: currentElite } : action.current_elite === null ? { current_elite: null } : {}),
+      ...(tierUpRequirement !== undefined ? { tier_up_requirement: tierUpRequirement } : action.tier_up_requirement === null ? { tier_up_requirement: null } : {}),
+    };
+  });
+}
+
+function sanitizeBoxProfile(
+  profile: BoxProfile,
+  layoutLabel: string,
+  sourceName: string,
+  fallbackRotationProfile?: string,
+): BoxProfile {
+  const source: Record<string, unknown> = isObjectRecord(profile) ? (profile as unknown as Record<string, unknown>) : {};
+  const rotationProfile = asTimedRotationProfile(
+    isRotationProfile(source.rotation_profile) && source.rotation_profile !== "auto"
+      ? source.rotation_profile
+      : fallbackRotationProfile,
+  );
+  const dailyIsEstimate = asBoolean(source.daily_is_estimate);
+  return {
+    schema_version: asFiniteNumber(source.schema_version) ?? SOLVER_HTTP_CONTRACT_VERSION,
+    rotation_profile: rotationProfile,
+    layout_label: safeDisplayName(layoutLabel, "当前布局"),
+    operbox_label: safeDisplayName(sourceName, "已导入的干员数据"),
+    baseline_label: "产品推荐基准",
+    ...(dailyIsEstimate !== undefined
+      ? { daily_is_estimate: dailyIsEstimate }
+      : source.daily_is_estimate === null
+        ? { daily_is_estimate: null }
+        : {}),
+    summary: projectProfileSummary(source.summary),
+    domains: projectProfileDomains(source.domains),
+    rotation: projectProfileRotationSnapshot(source.rotation),
+    baseline_rotation: projectProfileRotationSnapshot(source.baseline_rotation),
+    actions: projectProfileActions(source.actions),
+    flags: asStringArray(source.flags) ?? [],
+    narration_hints: (asStringArray(source.narration_hints) ?? []).map(sanitizePublicMessageText),
+  };
+}
+
+function projectRoomProduct(value: unknown): ContractRoomProduct | undefined {
+  if (!isObjectRecord(value)) return undefined;
+  if (isObjectRecord(value.trade) && (value.trade.order === "gold" || value.trade.order === "originium")) {
+    return { trade: { order: value.trade.order } };
+  }
+  if (
+    isObjectRecord(value.factory)
+    && (value.factory.recipe === "all"
+      || value.factory.recipe === "battle_record"
+      || value.factory.recipe === "gold"
+      || value.factory.recipe === "originium")
+  ) {
+    return { factory: { recipe: value.factory.recipe } };
+  }
+  return undefined;
+}
+
+function projectAutoRotationMeta(value: unknown): ContractAutoRotationMeta | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  if (!isObjectRecord(value)) return undefined;
+  const timingObj = isObjectRecord(value.timing) ? value.timing : {};
+  const hours = Array.isArray(timingObj.shift_hours) && timingObj.shift_hours.length === 2
+    ? [asFiniteNumber(timingObj.shift_hours[0]) ?? 24, asFiniteNumber(timingObj.shift_hours[1]) ?? 24] as [number, number]
+    : [24, 24] as [number, number];
+  const fiamObj = isObjectRecord(value.fiammetta) ? value.fiammetta : {};
+  const dormRoomId = asString(fiamObj.dorm_room_id);
+  const fiammetta: ContractAutoFiammettaConfig = {
+    available: Boolean(fiamObj.available),
+    ...(dormRoomId !== undefined ? { dorm_room_id: dormRoomId } : fiamObj.dorm_room_id === null ? { dorm_room_id: null } : {}),
+    enabled: Boolean(fiamObj.enabled),
+    exchanges: Array.isArray(fiamObj.exchanges)
+      ? fiamObj.exchanges.filter(isObjectRecord).map((ex) => ({
+          at_hours: asFiniteNumber(ex.at_hours) ?? 0,
+          fiammetta_mood_after: asFiniteNumber(ex.fiammetta_mood_after) ?? 0,
+          fiammetta_mood_before: asFiniteNumber(ex.fiammetta_mood_before) ?? 0,
+          ready_after_hours: asFiniteNumber(ex.ready_after_hours) ?? 0,
+          target: asString(ex.target) ?? "",
+          target_mood_after: asFiniteNumber(ex.target_mood_after) ?? 0,
+          target_mood_before: asFiniteNumber(ex.target_mood_before) ?? 0,
+        }))
+      : [],
+    priority: asStringArray(fiamObj.priority) ?? [],
+    recovery_per_hour: asFiniteNumber(fiamObj.recovery_per_hour) ?? 0,
+    service_period_hours: asFiniteNumber(fiamObj.service_period_hours) ?? 24,
+    targets: Array.isArray(fiamObj.targets)
+      ? fiamObj.targets.filter(isObjectRecord).map((t) => ({
+          room_id: asString(t.room_id) ?? "",
+          state: asString(t.state) ?? "",
+          target: asString(t.target) ?? "",
+        }))
+      : [],
+  };
+  const constantDormSupport: ContractAutoDormSupport[] = Array.isArray(value.constant_dorm_support)
+    ? value.constant_dorm_support.filter(isObjectRecord).map((entry) => ({
+        room_id: asString(entry.room_id) ?? "",
+        operators: asStringArray(entry.operators) ?? [],
+      }))
+    : [];
+  return {
+    complete: Boolean(value.complete),
+    constant_dorm_support: constantDormSupport,
+    fiammetta,
+    mode: asString(value.mode) ?? "auto_rotation",
+    timing: { shift_hours: hours },
+  };
+}
+
+function projectDailyTotals(daily: ContractDailyTotals): ContractDailyTotals {
+  const prod = isObjectRecord(daily.production) ? daily.production : ({} as Record<string, unknown>);
+  const eqGold = asFiniteNumber(prod.equivalent_gold);
+  const droneProd = isObjectRecord(daily.drone_production) ? daily.drone_production : undefined;
+  return {
+    manufacture: asFiniteNumber(daily.manufacture) ?? 0,
+    power: asFiniteNumber(daily.power) ?? 0,
+    trade: asFiniteNumber(daily.trade) ?? 0,
+    production: {
+      battle_records: asFiniteNumber(prod.battle_records) ?? 0,
+      lmd: asFiniteNumber(prod.lmd) ?? 0,
+      originium_shards: asFiniteNumber(prod.originium_shards) ?? 0,
+      orundum: asFiniteNumber(prod.orundum) ?? 0,
+      pure_gold: asFiniteNumber(prod.pure_gold) ?? 0,
+      ...(eqGold !== undefined ? { equivalent_gold: eqGold } : prod.equivalent_gold === null ? { equivalent_gold: null } : {}),
+    },
+    ...(droneProd
+      ? {
+          drone_production: {
+            battle_records: asFiniteNumber(droneProd.battle_records) ?? 0,
+            lmd: asFiniteNumber(droneProd.lmd) ?? 0,
+            pure_gold: asFiniteNumber(droneProd.pure_gold) ?? 0,
+          },
+        }
+      : daily.drone_production === null
+        ? { drone_production: null }
+        : {}),
+  };
+}
+
+function projectShiftDroneSummary(value: unknown): ManualShiftDroneSummary | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  if (!isObjectRecord(value)) return undefined;
+  const targetFacility = asFacilityKind(value.target_facility);
+  if (value.target_facility !== undefined && value.target_facility !== null && !targetFacility) {
+    throw new PublicApiError("AIC-PLAN-3004");
+  }
+  const targetRoomId = asString(value.target_room_id);
+  return {
+    battle_records_per_day: asFiniteNumber(value.battle_records_per_day) ?? 0,
+    lmd_per_day: asFiniteNumber(value.lmd_per_day) ?? 0,
+    pure_gold_per_day: asFiniteNumber(value.pure_gold_per_day) ?? 0,
+    shift_index: asFiniteNumber(value.shift_index) ?? 0,
+    ...(targetFacility !== undefined ? { target_facility: targetFacility } : value.target_facility === null ? { target_facility: null } : {}),
+    ...(targetRoomId !== undefined ? { target_room_id: targetRoomId } : value.target_room_id === null ? { target_room_id: null } : {}),
+  };
+}
+
 function projectDroneAccounting(accounting: ManualDroneAccounting): ManualDroneAccounting {
   return {
     per_shift: Array.isArray(accounting.per_shift)
       ? accounting.per_shift
-        .filter(isObjectRecord)
-        .map((item): ManualShiftDroneSummary => {
-          const targetFacility = asFacilityKind(item.target_facility);
-          if (item.target_facility !== undefined && item.target_facility !== null && !targetFacility) {
-            throw new PublicApiError("AIC-PLAN-3004");
-          }
-          const targetRoomId = asString(item.target_room_id);
-          return {
-            battle_records_per_day: asFiniteNumber(item.battle_records_per_day) ?? 0,
-            lmd_per_day: asFiniteNumber(item.lmd_per_day) ?? 0,
-            pure_gold_per_day: asFiniteNumber(item.pure_gold_per_day) ?? 0,
-            shift_index: asFiniteNumber(item.shift_index) ?? 0,
-            ...(targetFacility !== undefined ? { target_facility: targetFacility } : item.target_facility === null ? { target_facility: null } : {}),
-            ...(targetRoomId !== undefined ? { target_room_id: targetRoomId } : item.target_room_id === null ? { target_room_id: null } : {}),
-          };
-        })
+        .map(projectShiftDroneSummary)
+        .filter((item): item is ManualShiftDroneSummary => item !== undefined && item !== null)
       : [],
     total_battle_records_per_day: asFiniteNumber(accounting.total_battle_records_per_day) ?? 0,
     total_lmd_per_day: asFiniteNumber(accounting.total_lmd_per_day) ?? 0,
@@ -1546,64 +434,602 @@ function projectDroneAccounting(accounting: ManualDroneAccounting): ManualDroneA
   };
 }
 
-function projectRoomEvaluation(room: ManualRoomEvaluation): ManualRoomEvaluation {
-  const facility = asFacilityKind(room.facility);
-  if (!facility) {
+function projectRoomEfficiencyDetail(value: unknown): ContractRoomEfficiencyDetail | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  if (!isObjectRecord(value)) {
     throw new PublicApiError("AIC-PLAN-3004");
   }
-  const dailyOutput = asFiniteNumber(room.daily_output);
-  const goldOutputMultiplier = asFiniteNumber(room.gold_output_multiplier);
-  const outputKind = asManualOutputKind(room.output_kind);
-  if (room.output_kind !== undefined && room.output_kind !== null && !outputKind) {
+  const baseEfficiency = asFiniteNumber(value.base_efficiency);
+  const finalEfficiency = asFiniteNumber(value.final_efficiency);
+  const globalEfficiency = asFiniteNumber(value.global_efficiency);
+  const goldEquivalentEfficiency = asFiniteNumber(value.gold_equivalent_efficiency);
+  const orderMultiplier = asFiniteNumber(value.order_multiplier);
+  const skillEfficiency = asFiniteNumber(value.skill_efficiency);
+  const totalEfficiency = asFiniteNumber(value.total_efficiency);
+  if (
+    baseEfficiency === undefined
+    || finalEfficiency === undefined
+    || globalEfficiency === undefined
+    || goldEquivalentEfficiency === undefined
+    || orderMultiplier === undefined
+    || skillEfficiency === undefined
+    || totalEfficiency === undefined
+  ) {
     throw new PublicApiError("AIC-PLAN-3004");
   }
-  const ruleId = asString(room.rule_id);
-  const tradeEquivalentEfficiency = asFiniteNumber(room.trade_equivalent_efficiency);
+  const optionalNumber = (raw: unknown): number | undefined => {
+    if (raw === undefined || raw === null) return undefined;
+    const parsed = asFiniteNumber(raw);
+    if (parsed === undefined) throw new PublicApiError("AIC-PLAN-3004");
+    return parsed;
+  };
+  const dailyOutput = optionalNumber(value.daily_output);
+  const goldOutputMultiplier = optionalNumber(value.gold_output_multiplier);
+  const outputKind = asManualOutputKind(value.output_kind);
+  if (value.output_kind !== undefined && value.output_kind !== null && !outputKind) {
+    throw new PublicApiError("AIC-PLAN-3004");
+  }
+  const ruleId = asString(value.rule_id);
+  const tradeEquivalentEfficiency = optionalNumber(value.trade_equivalent_efficiency);
+  const usedManualOverride = optionalNumber(value.used_manual_skill_override);
   return {
-    base_efficiency: asFiniteNumber(room.base_efficiency) ?? 0,
-    ...(dailyOutput !== undefined ? { daily_output: dailyOutput } : room.daily_output === null ? { daily_output: null } : {}),
-    facility,
-    final_efficiency: asFiniteNumber(room.final_efficiency) ?? 0,
-    global_efficiency: asFiniteNumber(room.global_efficiency) ?? 0,
-    gold_equivalent_efficiency: asFiniteNumber(room.gold_equivalent_efficiency) ?? 0,
-    ...(goldOutputMultiplier !== undefined ? { gold_output_multiplier: goldOutputMultiplier } : room.gold_output_multiplier === null ? { gold_output_multiplier: null } : {}),
-    members: Array.isArray(room.members) ? room.members.filter((member): member is string => typeof member === "string") : [],
-    order_multiplier: asFiniteNumber(room.order_multiplier) ?? 0,
-    ...(outputKind !== undefined ? { output_kind: outputKind } : room.output_kind === null ? { output_kind: null } : {}),
-    room_id: asString(room.room_id) ?? "",
-    ...(ruleId !== undefined ? { rule_id: ruleId } : room.rule_id === null ? { rule_id: null } : {}),
-    skill_efficiency: asFiniteNumber(room.skill_efficiency) ?? 0,
-    total_efficiency: asFiniteNumber(room.total_efficiency) ?? 0,
-    ...(tradeEquivalentEfficiency !== undefined ? { trade_equivalent_efficiency: tradeEquivalentEfficiency } : room.trade_equivalent_efficiency === null ? { trade_equivalent_efficiency: null } : {}),
+    base_efficiency: baseEfficiency,
+    ...(dailyOutput !== undefined ? { daily_output: dailyOutput } : value.daily_output === null ? { daily_output: null } : {}),
+    final_efficiency: finalEfficiency,
+    global_efficiency: globalEfficiency,
+    gold_equivalent_efficiency: goldEquivalentEfficiency,
+    ...(goldOutputMultiplier !== undefined ? { gold_output_multiplier: goldOutputMultiplier } : value.gold_output_multiplier === null ? { gold_output_multiplier: null } : {}),
+    order_multiplier: orderMultiplier,
+    ...(outputKind !== undefined ? { output_kind: outputKind } : value.output_kind === null ? { output_kind: null } : {}),
+    ...(ruleId !== undefined ? { rule_id: ruleId } : value.rule_id === null ? { rule_id: null } : {}),
+    skill_efficiency: skillEfficiency,
+    total_efficiency: totalEfficiency,
+    ...(tradeEquivalentEfficiency !== undefined ? { trade_equivalent_efficiency: tradeEquivalentEfficiency } : value.trade_equivalent_efficiency === null ? { trade_equivalent_efficiency: null } : {}),
+    ...(usedManualOverride !== undefined ? { used_manual_skill_override: usedManualOverride } : value.used_manual_skill_override === null ? { used_manual_skill_override: null } : {}),
   };
 }
 
-function projectManualShiftSummary(shift: ManualShiftSummary): ManualShiftSummary {
-  return {
-    duration_hours: asFiniteNumber(shift.duration_hours) ?? 0,
-    index: asFiniteNumber(shift.index) ?? 0,
-    manufacture_efficiency: asFiniteNumber(shift.manufacture_efficiency) ?? 0,
-    power_efficiency: asFiniteNumber(shift.power_efficiency) ?? 0,
-    trade_efficiency: asFiniteNumber(shift.trade_efficiency) ?? 0,
-    weighted_manufacture: asFiniteNumber(shift.weighted_manufacture) ?? 0,
-    weighted_power: asFiniteNumber(shift.weighted_power) ?? 0,
-    weighted_trade: asFiniteNumber(shift.weighted_trade) ?? 0,
-  };
-}
-
-function projectManualWarning(warning: ManualEvaluationWarning): ManualEvaluationWarning {
+function projectScheduleWarning(warning: ContractScheduleWarning): ContractScheduleWarning {
   const operator = asString(warning.operator);
   const operators = asStringArray(warning.operators);
   const roomId = asString(warning.room_id);
   const shiftIndex = asFiniteNumber(warning.shift_index);
   return {
     code: asString(warning.code) ?? "",
-    message: asString(warning.message) ?? "",
+    message: sanitizePublicMessageText(warning.message),
     ...(operator !== undefined ? { operator } : warning.operator === null ? { operator: null } : {}),
     ...(operators !== undefined ? { operators } : {}),
     ...(roomId !== undefined ? { room_id: roomId } : warning.room_id === null ? { room_id: null } : {}),
     ...(shiftIndex !== undefined ? { shift_index: shiftIndex } : warning.shift_index === null ? { shift_index: null } : {}),
   };
+}
+
+function projectShiftSlot(slot: unknown): ContractShiftSlotAssignment | null {
+  if (!isObjectRecord(slot)) return null;
+  if (slot.operator !== undefined && slot.operator !== null && typeof slot.operator !== "string") return null;
+  if (
+    slot.skill_index !== undefined
+    && slot.skill_index !== null
+    && (typeof slot.skill_index !== "number" || !Number.isInteger(slot.skill_index))
+  ) {
+    return null;
+  }
+  if (slot.is_autofill !== undefined && typeof slot.is_autofill !== "boolean") return null;
+  if (slot.is_external !== undefined && typeof slot.is_external !== "boolean") return null;
+  if (slot.is_locked !== undefined && typeof slot.is_locked !== "boolean") return null;
+  const operator = typeof slot.operator === "string" ? slot.operator.trim() : undefined;
+  const skillIndex = typeof slot.skill_index === "number" ? slot.skill_index : undefined;
+  const isAutofill = asBoolean(slot.is_autofill);
+  const isExternal = asBoolean(slot.is_external);
+  const isLocked = asBoolean(slot.is_locked);
+  return {
+    ...(isAutofill !== undefined ? { is_autofill: isAutofill } : {}),
+    ...(isExternal !== undefined ? { is_external: isExternal } : {}),
+    ...(isLocked !== undefined ? { is_locked: isLocked } : {}),
+    ...(operator !== undefined ? { operator } : slot.operator === null ? { operator: null } : {}),
+    ...(skillIndex !== undefined ? { skill_index: skillIndex } : slot.skill_index === null ? { skill_index: null } : {}),
+  };
+}
+
+function projectShiftSlotStrict(slot: unknown): ContractShiftSlotAssignment {
+  const projected = projectShiftSlot(slot);
+  if (!projected) {
+    throw new PublicApiError("AIC-PLAN-3004");
+  }
+  return projected;
+}
+
+function projectShiftRoom(room: unknown): ContractShiftRoom {
+  if (!isObjectRecord(room)) {
+    throw new PublicApiError("AIC-PLAN-3004");
+  }
+  const facility = asFacilityKind(room.facility);
+  if (!facility || typeof room.room_id !== "string" || room.room_id.trim().length === 0) {
+    throw new PublicApiError("AIC-PLAN-3004");
+  }
+  if (typeof room.level !== "number" || !Number.isInteger(room.level) || room.level < 1) {
+    throw new PublicApiError("AIC-PLAN-3004");
+  }
+  if (!Array.isArray(room.slots)) {
+    throw new PublicApiError("AIC-PLAN-3004");
+  }
+  if (room.skip !== undefined && typeof room.skip !== "boolean") {
+    throw new PublicApiError("AIC-PLAN-3004");
+  }
+  if (room.autofill !== undefined && room.autofill !== null && typeof room.autofill !== "boolean") {
+    throw new PublicApiError("AIC-PLAN-3004");
+  }
+  const autofill = asBoolean(room.autofill);
+  const autofillSlots = Array.isArray(room.autofill_slots)
+    ? room.autofill_slots.filter((index): index is number => typeof index === "number" && Number.isInteger(index) && index >= 0)
+    : undefined;
+  const candidates = asStringArray(room.candidates);
+  const efficiency = projectRoomEfficiencyDetail(room.efficiency);
+  const maaGroupName = asString(room.maa_group_name);
+  const missingSeats = asFiniteNumber(room.missing_seats);
+  const product = projectRoomProduct(room.product);
+  const seatComplete = asBoolean(room.seat_complete);
+  const skip = asBoolean(room.skip);
+  const useGroups = asBoolean(room.use_groups);
+  const slots = room.slots.map(projectShiftSlotStrict);
+  return {
+    ...(autofill !== undefined ? { autofill } : room.autofill === null ? { autofill: null } : {}),
+    ...(autofillSlots !== undefined ? { autofill_slots: autofillSlots } : {}),
+    ...(candidates !== undefined ? { candidates } : {}),
+    ...(efficiency !== undefined ? { efficiency } : {}),
+    facility,
+    level: room.level,
+    ...(maaGroupName !== undefined ? { maa_group_name: maaGroupName } : room.maa_group_name === null ? { maa_group_name: null } : {}),
+    ...(missingSeats !== undefined ? { missing_seats: missingSeats } : room.missing_seats === null ? { missing_seats: null } : {}),
+    ...(product !== undefined ? { product } : room.product === null ? { product: null } : {}),
+    room_id: room.room_id,
+    ...(seatComplete !== undefined ? { seat_complete: seatComplete } : room.seat_complete === null ? { seat_complete: null } : {}),
+    ...(skip !== undefined ? { skip } : {}),
+    slots,
+    ...(useGroups !== undefined ? { use_groups: useGroups } : room.use_groups === null ? { use_groups: null } : {}),
+  };
+}
+
+function projectMaaGroups(groups: unknown): ContractMaaGroup[] | undefined {
+  if (!Array.isArray(groups)) return undefined;
+  return groups
+    .filter(isObjectRecord)
+    .filter((group) => typeof group.name === "string" && Array.isArray(group.operators))
+    .map((group) => ({
+      name: group.name as string,
+      operators: (group.operators as unknown[]).map((op) => (typeof op === "string" ? op : null)),
+    }));
+}
+
+function projectShiftEfficiencies(value: unknown): ContractShiftEfficiencies {
+  const source = isObjectRecord(value) ? value : {};
+  return {
+    manufacture_efficiency: asFiniteNumber(source.manufacture_efficiency) ?? 0,
+    power_efficiency: asFiniteNumber(source.power_efficiency) ?? 0,
+    trade_efficiency: asFiniteNumber(source.trade_efficiency) ?? 0,
+    weighted_manufacture: asFiniteNumber(source.weighted_manufacture) ?? 0,
+    weighted_power: asFiniteNumber(source.weighted_power) ?? 0,
+    weighted_trade: asFiniteNumber(source.weighted_trade) ?? 0,
+  };
+}
+
+function projectShiftEvents(value: unknown): ContractShiftEvents {
+  const source = isObjectRecord(value) ? value : {};
+  const droneSummary = projectShiftDroneSummary(source.drone_summary);
+  const droneTargetFacility = asFacilityKind(source.drone_target_facility);
+  const droneTargetRoomId = asString(source.drone_target_room_id);
+  const emptyRecycle = asBoolean(source.empty_recycle);
+  const fiammettaApplied = asBoolean(source.fiammetta_applied);
+  const fiammettaTarget = asString(source.fiammetta_target);
+  const trainingAssist = asString(source.training_assist);
+  return {
+    ...(droneSummary !== undefined ? { drone_summary: droneSummary } : {}),
+    ...(droneTargetFacility !== undefined ? { drone_target_facility: droneTargetFacility } : source.drone_target_facility === null ? { drone_target_facility: null } : {}),
+    ...(droneTargetRoomId !== undefined ? { drone_target_room_id: droneTargetRoomId } : source.drone_target_room_id === null ? { drone_target_room_id: null } : {}),
+    ...(emptyRecycle !== undefined ? { empty_recycle: emptyRecycle } : {}),
+    ...(fiammettaApplied !== undefined ? { fiammetta_applied: fiammettaApplied } : {}),
+    ...(fiammettaTarget !== undefined ? { fiammetta_target: fiammettaTarget } : source.fiammetta_target === null ? { fiammetta_target: null } : {}),
+    ...(trainingAssist !== undefined ? { training_assist: trainingAssist } : source.training_assist === null ? { training_assist: null } : {}),
+  };
+}
+
+function projectSchedulePeriodsStrict(value: unknown): [string, string][] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value)) {
+    throw new PublicApiError("AIC-PLAN-3004");
+  }
+  const projected: [string, string][] = [];
+  for (const pair of value) {
+    if (!Array.isArray(pair) || pair.length !== 2 || typeof pair[0] !== "string" || typeof pair[1] !== "string") {
+      throw new PublicApiError("AIC-PLAN-3004");
+    }
+    projected.push([pair[0], pair[1]]);
+  }
+  return projected;
+}
+
+function projectSchedulePeriodsLenient(value: unknown): [string, string][] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  return value
+    .filter((pair): pair is [string, string] =>
+      Array.isArray(pair) && pair.length === 2 && typeof pair[0] === "string" && typeof pair[1] === "string",
+    )
+    .map(([start, end]) => [start, end]);
+}
+
+function projectScheduleShift(shift: unknown): ContractScheduleShift {
+  if (!isObjectRecord(shift)) {
+    throw new PublicApiError("AIC-PLAN-3004");
+  }
+  if (typeof shift.index !== "number" || !Number.isInteger(shift.index) || shift.index < 0) {
+    throw new PublicApiError("AIC-PLAN-3004");
+  }
+  if (!Array.isArray(shift.rooms)) {
+    throw new PublicApiError("AIC-PLAN-3004");
+  }
+  const activeTeams = asStringArray(shift.active_teams);
+  const maaGroups = projectMaaGroups(shift.maa_groups);
+  const name = asString(shift.name);
+  const periods = projectSchedulePeriodsStrict(shift.periods);
+  const restingTeam = asString(shift.resting_team);
+  const warnings = Array.isArray(shift.warnings)
+    ? shift.warnings.filter(isObjectRecord).map((w) => projectScheduleWarning(w as unknown as ContractScheduleWarning))
+    : undefined;
+  const durationHours = asFiniteNumber(shift.duration_hours);
+  if (durationHours === undefined || durationHours <= 0) {
+    throw new PublicApiError("AIC-PLAN-3004");
+  }
+  return {
+    ...(activeTeams !== undefined ? { active_teams: activeTeams } : {}),
+    duration_hours: durationHours,
+    efficiencies: projectShiftEfficiencies(shift.efficiencies),
+    events: projectShiftEvents(shift.events),
+    index: shift.index,
+    ...(maaGroups !== undefined ? { maa_groups: maaGroups } : {}),
+    ...(name !== undefined ? { name } : shift.name === null ? { name: null } : {}),
+    ...(periods !== undefined ? { periods } : {}),
+    ...(restingTeam !== undefined ? { resting_team: restingTeam } : shift.resting_team === null ? { resting_team: null } : {}),
+    rooms: shift.rooms.map(projectShiftRoom),
+    ...(warnings !== undefined ? { warnings } : {}),
+  };
+}
+
+export function projectContractScheduleModel(schedule: ContractScheduleModel): ContractScheduleModel {
+  if (!isObjectRecord(schedule) || !Array.isArray(schedule.shifts) || schedule.shifts.length === 0) {
+    throw new PublicApiError("AIC-PLAN-3004");
+  }
+  const rotationMode: ContractRotationMode =
+    schedule.rotation_mode === "auto_rotation" || schedule.rotation_mode === "timed" || schedule.rotation_mode === "manual"
+      ? schedule.rotation_mode
+      : (() => { throw new PublicApiError("AIC-PLAN-3004"); })();
+  const autoMetadata = projectAutoRotationMeta(schedule.auto_metadata);
+  const dormLocks = asStringArray(schedule.dorm_locks);
+  const scheduleMode: ManualScheduleMode | null | undefined =
+    schedule.schedule_mode === "sequential" || schedule.schedule_mode === "period"
+      ? schedule.schedule_mode
+      : schedule.schedule_mode === null
+        ? null
+        : undefined;
+  const startTime = asString(schedule.start_time);
+  const warnings = Array.isArray(schedule.warnings)
+    ? schedule.warnings.filter(isObjectRecord).map((w) => projectScheduleWarning(w as unknown as ContractScheduleWarning))
+    : undefined;
+  return {
+    ...(autoMetadata !== undefined ? { auto_metadata: autoMetadata } : {}),
+    daily: projectDailyTotals(schedule.daily),
+    daily_is_estimate: Boolean(schedule.daily_is_estimate),
+    ...(dormLocks !== undefined ? { dorm_locks: dormLocks } : {}),
+    drone_accounting: projectDroneAccounting(schedule.drone_accounting),
+    execution_complete: Boolean(schedule.execution_complete),
+    profile_key: asString(schedule.profile_key) ?? "",
+    rotation_mode: rotationMode,
+    ...(scheduleMode !== undefined ? { schedule_mode: scheduleMode } : {}),
+    shifts: schedule.shifts.map((shift) => projectScheduleShift(shift)),
+    ...(startTime !== undefined ? { start_time: startTime } : schedule.start_time === null ? { start_time: null } : {}),
+    ...(warnings !== undefined ? { warnings } : {}),
+  };
+}
+
+function publicDebugCommandLabel(command: string | undefined): string {
+  if (
+    typeof command === "string"
+    && (command.includes("http-serve") || command.includes("http-solver") || command.includes("/v1/"))
+  ) {
+    return command.includes("/v1/jobs") ? "infra-cli http-serve POST /v1/jobs" : "infra-cli http-serve POST /v1/solve";
+  }
+  return "infra-cli http-serve POST /v1/solve";
+}
+
+function sanitizePublicDebugSummary(
+  result: PlanApiResponse,
+  requestId: string,
+) {
+  const bundle = result.debugBundle;
+  const solverDuration = asFiniteNumber(bundle?.solverDurationMs ?? result.solverDurationMs);
+  const exitCode = asFiniteNumber(bundle?.exitCode ?? result.exitCode);
+  return {
+    diagnosticId: result.runId ?? requestId,
+    command: publicDebugCommandLabel(result.command),
+    summary: {
+      version: asString(bundle?.version) ?? "http-v1-shifts-v1",
+      ...(asString(bundle?.startedAt ?? result.startedAt) !== undefined
+        ? { startedAt: asString(bundle?.startedAt ?? result.startedAt) }
+        : {}),
+      durationMs: safeDuration(bundle?.durationMs ?? result.durationMs),
+      ...(solverDuration !== undefined ? { solverDurationMs: safeDuration(solverDuration) } : {}),
+      exitCode: exitCode ?? null,
+      layoutRooms: asFiniteNumber(bundle?.inputSummary?.layoutRooms) ?? null,
+      operboxCount: asFiniteNumber(bundle?.inputSummary?.operboxCount) ?? null,
+    },
+  };
+}
+
+function projectSanitizedPublicPlanOutput(
+  value: unknown,
+  options: {
+    layoutLabel?: string;
+    sourceName?: string;
+    rotationKey?: string;
+    diagnosticId?: string;
+    durationMs?: number;
+    requireNonEmptyRooms: boolean;
+    requireStrictTiming: boolean;
+  },
+): PublicPlanData | null {
+  if (!isObjectRecord(value)) return null;
+  // 彻底拒绝旧 maa / rotation 双轨格式
+  if ("maa" in value || "maaJson" in value || "rotation" in value || "rotationJson" in value) {
+    return null;
+  }
+  if (value.contractVersion !== SOLVER_HTTP_CONTRACT_VERSION) {
+    return null;
+  }
+  const rawProfile = isObjectRecord(value.profile) ? value.profile : null;
+  const rawSchedule = isObjectRecord(value.schedule) ? value.schedule : null;
+  if (!rawProfile || !rawSchedule) return null;
+  if (!Array.isArray(rawSchedule.shifts) || rawSchedule.shifts.length === 0) return null;
+  if (hasExplicitInvalidShiftDuration(rawSchedule.shifts)) return null;
+
+  if (options.rotationKey !== undefined && options.rotationKey !== "") {
+    const decodedKey = decodeRotationKey(options.rotationKey);
+    if (!decodedKey) return null;
+    if (options.requireStrictTiming) {
+      if (!isValidContractScheduleTimingOutput({
+        schedule: rawSchedule,
+        requested: decodedKey,
+        profile: rawProfile,
+      })) {
+        return null;
+      }
+    } else if (!isValidContractScheduleAutoContract({ schedule: rawSchedule, profile: rawProfile })) {
+      return null;
+    }
+  } else if (!isValidContractScheduleAutoContract({ schedule: rawSchedule, profile: rawProfile })) {
+    return null;
+  }
+
+  let trainingAdvice: PlayerTrainingAdviceReport | undefined;
+  const rawTrainingAdvice = value.trainingAdvice ?? value.trainingAdviceJson;
+  if (rawTrainingAdvice !== undefined && rawTrainingAdvice !== null) {
+    try {
+      trainingAdvice = parseTrainingAdviceReport(rawTrainingAdvice) as PlayerTrainingAdviceReport;
+    } catch {
+      trainingAdvice = undefined;
+    }
+  }
+
+  try {
+    const schedule = projectContractScheduleModel(rawSchedule as unknown as ContractScheduleModel);
+    if (options.requireNonEmptyRooms && schedule.shifts.some((shift) => shift.rooms.length === 0)) {
+      return null;
+    }
+    const layoutLabel = options.layoutLabel ?? asString(rawProfile.layout_label) ?? "当前布局";
+    const sourceName = options.sourceName ?? asString(rawProfile.operbox_label) ?? "已导入的干员数据";
+    return {
+      contractVersion: SOLVER_HTTP_CONTRACT_VERSION,
+      schedule,
+      profile: sanitizeBoxProfile(
+        rawProfile as unknown as BoxProfile,
+        layoutLabel,
+        sourceName,
+        schedule.profile_key,
+      ),
+      ...(trainingAdvice ? { trainingAdvice } : {}),
+      durationMs: safeDuration(options.durationMs ?? value.durationMs),
+      diagnosticId: (
+        asString(options.diagnosticId)
+        ?? asString(value.diagnosticId)
+        ?? asString(value.runId)
+        ?? "migrated-session"
+      ).slice(0, 80),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function sanitizePublicPlanOutput(
+  value: unknown,
+  options: {
+    layoutLabel?: string;
+    sourceName?: string;
+    rotationKey?: string;
+    diagnosticId?: string;
+    durationMs?: number;
+  } = {},
+): PublicPlanData | null {
+  return projectSanitizedPublicPlanOutput(value, {
+    ...options,
+    requireNonEmptyRooms: true,
+    requireStrictTiming: true,
+  });
+}
+
+export function sanitizeStoredSavedPlanOutput(
+  value: unknown,
+  options: {
+    layoutLabel?: string;
+    sourceName?: string;
+    rotationKey?: string;
+    diagnosticId?: string;
+    durationMs?: number;
+  } = {},
+): PublicPlanData | null {
+  const hasRotationKey = options.rotationKey !== undefined && options.rotationKey !== "";
+  return projectSanitizedPublicPlanOutput(value, {
+    ...options,
+    requireNonEmptyRooms: false,
+    requireStrictTiming: hasRotationKey,
+  });
+}
+
+export type StoredPlanResultClassification =
+  | { kind: "valid"; result: PublicPlanData }
+  | { kind: "legacy_retired" }
+  | { kind: "corrupted" };
+
+export function isRetiredLegacyDualTrackResult(value: unknown): boolean {
+  if (!isObjectRecord(value)) return false;
+  if (value.contractVersion === SOLVER_HTTP_CONTRACT_VERSION) return false;
+  const rawProfile = isObjectRecord(value.profile)
+    ? value.profile
+    : isObjectRecord(value.profileJson)
+      ? value.profileJson
+      : null;
+  const rawMaa = isObjectRecord(value.maa)
+    ? value.maa
+    : isObjectRecord(value.maaJson)
+      ? value.maaJson
+      : null;
+  const rawRotation = isObjectRecord(value.rotation)
+    ? value.rotation
+    : isObjectRecord(value.rotationJson)
+      ? value.rotationJson
+      : null;
+  if (!rawProfile || !rawMaa || !rawRotation) return false;
+  if (
+    !Array.isArray(rawMaa.plans)
+    || rawMaa.plans.length === 0
+    || !rawMaa.plans.every((plan) => isObjectRecord(plan) && isObjectRecord(plan.rooms))
+  ) {
+    return false;
+  }
+  if (!Array.isArray(rawRotation.shifts) || rawRotation.shifts.length === 0) return false;
+  if (rawMaa.plans.length !== rawRotation.shifts.length) return false;
+  if (hasExplicitInvalidShiftDuration(rawRotation.shifts)) return false;
+  return true;
+}
+
+export function classifyStoredSavedPlanResult(
+  rawResult: unknown,
+  expectedRotationProfile?: string | null,
+): StoredPlanResultClassification {
+  const valid = sanitizeStoredSavedPlanOutput(
+    rawResult,
+    expectedRotationProfile ? { rotationKey: expectedRotationProfile } : {},
+  );
+  if (valid) return { kind: "valid", result: valid };
+  if (isRetiredLegacyDualTrackResult(rawResult)) return { kind: "legacy_retired" };
+  return { kind: "corrupted" };
+}
+
+export function toPublicPlanData(
+  result: PlanApiResponse,
+  input: { layoutLabel: string; sourceName: string; layout?: BaseBlueprint; rotationKey?: string },
+  requestId: string,
+  options: PublicPlanOptions = {},
+): PublicPlanData {
+  if (!result.success || !result.profileJson || !result.scheduleJson) {
+    const message = result.error?.toLowerCase() ?? "";
+    if (message.includes("timeout") || message.includes("超时")) {
+      throw new PublicApiError("AIC-PLAN-3003");
+    }
+    if (message.includes("未配置") || message.includes("没有找到可运行") || message.includes("未找到可运行")) {
+      throw new PublicApiError("AIC-PLAN-3001");
+    }
+    throw new PublicApiError("AIC-PLAN-3004");
+  }
+
+  let trainingAdvice: PlayerTrainingAdviceReport | undefined;
+  if (result.trainingAdviceJson !== undefined && result.trainingAdviceJson !== null) {
+    try {
+      trainingAdvice = parseTrainingAdviceReport(result.trainingAdviceJson) as PlayerTrainingAdviceReport;
+    } catch (error) {
+      throw new PublicApiError("AIC-PLAN-3004", { cause: error });
+    }
+  }
+
+  const hasRotationKey = input.rotationKey !== undefined && input.rotationKey !== "";
+  const decodedKey = hasRotationKey ? decodeRotationKey(input.rotationKey!) : null;
+  if (hasRotationKey && !decodedKey) {
+    throw new PublicApiError("AIC-PLAN-3004");
+  }
+  const scheduleRaw = result.scheduleJson as unknown as Record<string, unknown>;
+  const contractValid = decodedKey
+    ? isValidContractScheduleTimingOutput({
+        schedule: scheduleRaw,
+        requested: decodedKey,
+        profile: result.profileJson,
+      })
+    : isValidContractScheduleAutoContract({
+        schedule: scheduleRaw,
+        profile: result.profileJson,
+      });
+  if (!contractValid) {
+    throw new PublicApiError("AIC-PLAN-3004");
+  }
+
+  const schedule = projectContractScheduleModel(result.scheduleJson);
+  if (schedule.shifts.some((shift) => shift.rooms.length === 0)) {
+    throw new PublicApiError("AIC-PLAN-3004");
+  }
+
+  const data: PublicPlanData = {
+    contractVersion: SOLVER_HTTP_CONTRACT_VERSION,
+    schedule,
+    profile: sanitizeBoxProfile(result.profileJson, input.layoutLabel, input.sourceName, schedule.profile_key),
+    ...(trainingAdvice ? { trainingAdvice } : {}),
+    durationMs: safeDuration(result.durationMs),
+    diagnosticId: result.runId ?? requestId,
+  };
+
+  if (options.includeDebug && isDebugToolsEnabled()) {
+    data.debug = sanitizePublicDebugSummary(result, requestId) as unknown as PublicPlanData["debug"];
+  }
+  return data;
+}
+
+export function toPublicManualEvaluateData(response: ManualEvaluateResponse): ManualEvaluateResponse {
+  if (response.mode !== "schedule" && response.mode !== "efficiency") {
+    throw new PublicApiError("AIC-PLAN-3004");
+  }
+  const schedule = projectContractScheduleModel(response.schedule);
+  return {
+    contract_version: SOLVER_HTTP_CONTRACT_VERSION,
+    elapsed_ms: safeDuration(response.elapsed_ms),
+    mode: response.mode,
+    schedule,
+    warnings: Array.isArray(response.warnings)
+      ? response.warnings.map((warning): ManualEvaluationWarning => projectScheduleWarning(warning))
+      : [],
+  };
+}
+
+function projectNumberRecord(value: Record<string, number> | undefined): Record<string, number> {
+  if (!value || typeof value !== "object") return {};
+  return Object.fromEntries(
+    Object.entries(value).filter(([, entry]) => typeof entry === "number" && Number.isFinite(entry)),
+  );
+}
+
+function projectStringArrayRecord(value: Record<string, string[]> | undefined): Record<string, string[]> {
+  if (!value || typeof value !== "object") return {};
+  return Object.fromEntries(
+    Object.entries(value)
+      .filter(([, list]) => Array.isArray(list))
+      .map(([roomId, list]) => [roomId, list.filter((item): item is string => typeof item === "string")]),
+  );
 }
 
 function projectMoodRateLedger(ledger: MoodOperatorRateLedger): MoodOperatorRateLedger {
@@ -1642,240 +1068,6 @@ function projectMoodRatesRecord(value: Record<string, MoodOperatorRateLedger> | 
   );
 }
 
-function projectContractMaaOperatorEntry(entry: unknown): ContractMaaOperatorEntry | null | undefined {
-  if (entry === null) return null;
-  if (typeof entry === "string") return entry;
-  if (isObjectRecord(entry) && typeof entry.name === "string" && entry.name.trim().length > 0) {
-    if (entry.skill === undefined) return { name: entry.name };
-    if (entry.skill === null) return { name: entry.name, skill: null };
-    if (typeof entry.skill === "number" && Number.isInteger(entry.skill) && entry.skill >= 0 && entry.skill <= 255) {
-      return { name: entry.name, skill: entry.skill };
-    }
-  }
-  return undefined;
-}
-
-function projectContractMaaOperators(operators: unknown): Array<ContractMaaOperatorEntry | null> {
-  if (!Array.isArray(operators)) return [];
-  const projected: Array<ContractMaaOperatorEntry | null> = [];
-  for (const entry of operators) {
-    const item = projectContractMaaOperatorEntry(entry);
-    if (item !== undefined) projected.push(item);
-  }
-  return projected;
-}
-
-function projectContractMaaRoomSlot(slot: unknown): ContractMaaRoomSlot | null {
-  if (!isObjectRecord(slot)) return null;
-  const autofillSlots = Array.isArray(slot.autofill_slots)
-    ? slot.autofill_slots.filter((index): index is number => typeof index === "number" && Number.isInteger(index) && index >= 0)
-    : undefined;
-  const candidates = asStringArray(slot.candidates);
-  const product = asString(slot.product);
-  const useOperatorGroups = asBoolean(slot.use_operator_groups);
-  return {
-    autofill: Boolean(slot.autofill),
-    ...(autofillSlots !== undefined ? { autofill_slots: autofillSlots } : {}),
-    ...(candidates !== undefined ? { candidates } : {}),
-    operators: projectContractMaaOperators(slot.operators),
-    ...(product !== undefined ? { product } : slot.product === null ? { product: null } : {}),
-    skip: Boolean(slot.skip),
-    sort: Boolean(slot.sort),
-    ...(useOperatorGroups !== undefined
-      ? { use_operator_groups: useOperatorGroups }
-      : slot.use_operator_groups === null ? { use_operator_groups: null } : {}),
-  };
-}
-
-function projectContractMaaRecycleSlot(slot: unknown): ContractMaaRecycleSlot | null {
-  if (!isObjectRecord(slot)) return null;
-  const candidates = asStringArray(slot.candidates);
-  const skip = asBoolean(slot.skip);
-  const sort = asBoolean(slot.sort);
-  const useOperatorGroups = asBoolean(slot.use_operator_groups);
-  return {
-    autofill: Boolean(slot.autofill),
-    ...(candidates !== undefined ? { candidates } : {}),
-    operators: projectContractMaaOperators(slot.operators),
-    ...(skip !== undefined ? { skip } : slot.skip === null ? { skip: null } : {}),
-    ...(sort !== undefined ? { sort } : slot.sort === null ? { sort: null } : {}),
-    ...(useOperatorGroups !== undefined
-      ? { use_operator_groups: useOperatorGroups }
-      : slot.use_operator_groups === null ? { use_operator_groups: null } : {}),
-  };
-}
-
-function projectContractMaaTrainingSlot(slot: unknown): ContractMaaTrainingSlot | null {
-  if (!isObjectRecord(slot)) return null;
-  const operatorsA = asStringArray(slot.operatorsA);
-  const operatorsB = asStringArray(slot.operatorsB);
-  const skip = asBoolean(slot.skip);
-  return {
-    ...(operatorsA !== undefined ? { operatorsA } : {}),
-    ...(operatorsB !== undefined ? { operatorsB } : {}),
-    ...(skip !== undefined ? { skip } : slot.skip === null ? { skip: null } : {}),
-  };
-}
-
-function projectContractMaaRooms(rooms: unknown): ContractMaaRooms {
-  if (!isObjectRecord(rooms)) return {};
-  const mapStandard = (value: unknown): ContractMaaRoomSlot[] | undefined => (
-    Array.isArray(value)
-      ? value.map(projectContractMaaRoomSlot).filter((item): item is ContractMaaRoomSlot => item !== null)
-      : undefined
-  );
-  const control = mapStandard(rooms.control);
-  const dormitory = mapStandard(rooms.dormitory);
-  const hire = mapStandard(rooms.hire);
-  const manufacture = mapStandard(rooms.manufacture);
-  const meeting = mapStandard(rooms.meeting);
-  const power = mapStandard(rooms.power);
-  const processing = mapStandard(rooms.processing);
-  const trading = mapStandard(rooms.trading);
-  const recycle = Array.isArray(rooms.recycle)
-    ? rooms.recycle.map(projectContractMaaRecycleSlot).filter((item): item is ContractMaaRecycleSlot => item !== null)
-    : undefined;
-  const training = Array.isArray(rooms.training)
-    ? rooms.training.map(projectContractMaaTrainingSlot).filter((item): item is ContractMaaTrainingSlot => item !== null)
-    : undefined;
-  return {
-    ...(control !== undefined ? { control } : {}),
-    ...(dormitory !== undefined ? { dormitory } : {}),
-    ...(hire !== undefined ? { hire } : {}),
-    ...(manufacture !== undefined ? { manufacture } : {}),
-    ...(meeting !== undefined ? { meeting } : {}),
-    ...(power !== undefined ? { power } : {}),
-    ...(processing !== undefined ? { processing } : {}),
-    ...(recycle !== undefined ? { recycle } : {}),
-    ...(trading !== undefined ? { trading } : {}),
-    ...(training !== undefined ? { training } : {}),
-  };
-}
-
-function projectContractMaaPeriod(period: unknown): [string, string][] | undefined {
-  if (!Array.isArray(period)) return undefined;
-  return period
-    .filter((pair): pair is [string, string] =>
-      Array.isArray(pair) && pair.length === 2 && typeof pair[0] === "string" && typeof pair[1] === "string",
-    )
-    .map(([start, end]) => [start, end]);
-}
-
-function projectContractMaaGroups(groups: unknown): Array<{ name: string; operators: string[] }> | undefined {
-  if (!Array.isArray(groups)) return undefined;
-  return groups
-    .filter(isObjectRecord)
-    .filter((group) => typeof group.name === "string" && Array.isArray(group.operators))
-    .map((group) => ({
-      name: group.name as string,
-      operators: (group.operators as unknown[]).filter((op): op is string => typeof op === "string"),
-    }));
-}
-
-function projectContractMaaFiammetta(value: unknown): ContractMaaFiammetta {
-  if (!isObjectRecord(value)) {
-    return { enable: false, order: "pre", target: "" };
-  }
-  return {
-    enable: Boolean(value.enable),
-    order: asString(value.order) ?? "pre",
-    target: asString(value.target) ?? "",
-  };
-}
-
-function projectContractMaaDrones(value: unknown): ContractMaaDrones | null | undefined {
-  if (value === null) return null;
-  if (!isObjectRecord(value)) return undefined;
-  const index = asFiniteNumber(value.index);
-  const order = asString(value.order);
-  const room = asString(value.room);
-  if (index === undefined || order === undefined || room === undefined) return undefined;
-  const rule = asString(value.rule);
-  return {
-    enable: Boolean(value.enable),
-    index,
-    order,
-    room,
-    ...(rule !== undefined ? { rule } : value.rule === null ? { rule: null } : {}),
-  };
-}
-
-function projectManualMaaPlan(maa: ManualEvaluateResponse["maa_plan"]): ManualEvaluateResponse["maa_plan"] {
-  const source: Record<string, unknown> = isObjectRecord(maa) ? maa : {};
-  const author = asString(source.author);
-  const buildingType = asFiniteNumber(source.buildingType);
-  const description = asString(source.description);
-  const id = asFiniteNumber(source.id);
-  const planTimes = asString(source.planTimes) ?? (asFiniteNumber(source.planTimes) !== undefined ? String(source.planTimes) : undefined);
-  const title = asString(source.title);
-  const plans = Array.isArray(source.plans)
-    ? source.plans
-      .filter(isObjectRecord)
-      .map((plan): ContractMaaPlan & { description_post?: string } => {
-        const planDescription = asString(plan.description);
-        const descriptionPost = asString(plan.description_post);
-        const period = projectContractMaaPeriod(plan.period);
-        const duration = asFiniteNumber(plan.duration);
-        const groups = projectContractMaaGroups(plan.groups);
-        const drones = projectContractMaaDrones(plan.drones);
-        return {
-          name: asString(plan.name) ?? "",
-          ...(planDescription !== undefined ? { description: planDescription } : plan.description === null ? { description: null } : {}),
-          ...(descriptionPost !== undefined ? { description_post: descriptionPost } : {}),
-          ...(period !== undefined ? { period } : {}),
-          ...(duration !== undefined ? { duration } : plan.duration === null ? { duration: null } : {}),
-          ...(groups !== undefined ? { groups } : {}),
-          rooms: projectContractMaaRooms(plan.rooms),
-          Fiammetta: projectContractMaaFiammetta(plan.Fiammetta),
-          ...(drones !== undefined ? { drones } : {}),
-        };
-      })
-    : [];
-  const projected: ContractMaaSchedule = {
-    ...(author !== undefined ? { author } : source.author === null ? { author: null } : {}),
-    ...(buildingType !== undefined ? { buildingType } : source.buildingType === null ? { buildingType: null } : {}),
-    ...(description !== undefined ? { description } : source.description === null ? { description: null } : {}),
-    ...(id !== undefined ? { id } : source.id === null ? { id: null } : {}),
-    ...(planTimes !== undefined ? { planTimes } : source.planTimes === null ? { planTimes: null } : {}),
-    ...(title !== undefined ? { title } : source.title === null ? { title: null } : {}),
-    plans,
-  };
-  return projected;
-}
-
-export function toPublicManualEvaluateData(response: ManualEvaluateResponse): ManualEvaluateResponse {
-  if (response.mode !== "schedule" && response.mode !== "efficiency") {
-    throw new PublicApiError("AIC-PLAN-3004");
-  }
-  if (
-    !hasValidMaaShape(response.maa_plan)
-    || (Array.isArray(response.maa_plans_by_cycle) && !response.maa_plans_by_cycle.every((plan) => hasValidMaaShape(plan)))
-  ) {
-    throw new PublicApiError("AIC-PLAN-3004");
-  }
-  return {
-    daily: projectDailyTotals(response.daily),
-    drone_accounting: projectDroneAccounting(response.drone_accounting),
-    effective_dorm_locks: Array.isArray(response.effective_dorm_locks)
-      ? response.effective_dorm_locks.filter((item): item is string => typeof item === "string")
-      : [],
-    elapsed_ms: safeDuration(response.elapsed_ms),
-    maa_lossy_notes: Array.isArray(response.maa_lossy_notes)
-      ? response.maa_lossy_notes.filter((item): item is string => typeof item === "string")
-      : [],
-    maa_plan: projectManualMaaPlan(response.maa_plan),
-    ...(Array.isArray(response.maa_plans_by_cycle)
-      ? {
-          maa_plans_by_cycle: response.maa_plans_by_cycle.map((plan) => projectManualMaaPlan(plan)),
-        }
-      : {}),
-    mode: response.mode,
-    rooms_by_shift: response.rooms_by_shift.map((rooms) => rooms.map(projectRoomEvaluation)),
-    shifts: response.shifts.map(projectManualShiftSummary),
-    warnings: Array.isArray(response.warnings) ? response.warnings.map(projectManualWarning) : [],
-  };
-}
-
 export function toPublicMoodSimulateData(response: MoodSimulateResponse): MoodSimulateResponse {
   return {
     breakpoints: Array.isArray(response.breakpoints)
@@ -1905,7 +1097,7 @@ export function toPublicMoodSimulateData(response: MoodSimulateResponse): MoodSi
             moods_after: projectNumberRecord(event.moods_after as Record<string, number> | undefined),
             moods_before: projectNumberRecord(event.moods_before as Record<string, number> | undefined),
             operator: asString(event.operator) ?? "",
-            ...(reason !== undefined ? { reason } : event.reason === null ? { reason: null } : {}),
+            ...(reason !== undefined ? { reason: sanitizePublicMessageText(reason) } : event.reason === null ? { reason: null } : {}),
             ...(room !== undefined ? { room } : event.room === null ? { room: null } : {}),
             rooms_after: projectStringArrayRecord(event.rooms_after as Record<string, string[]> | undefined),
             rooms_before: projectStringArrayRecord(event.rooms_before as Record<string, string[]> | undefined),
@@ -1978,7 +1170,543 @@ export function toPublicMoodSimulateData(response: MoodSimulateResponse): MoodSi
       : [],
     total_hours: asFiniteNumber(response.total_hours) ?? 0,
     warnings: Array.isArray(response.warnings)
-      ? response.warnings.filter((item): item is string => typeof item === "string")
+      ? response.warnings.filter((item): item is string => typeof item === "string").map(sanitizePublicMessageText)
       : [],
+  };
+}
+
+function projectBlueprintScenario(value: unknown): ContractBlueprintScenario | undefined {
+  if (!isObjectRecord(value)) return undefined;
+  const scenario: ContractBlueprintScenario = {};
+  if (Array.isArray(value.base_workforce)) {
+    scenario.base_workforce = value.base_workforce.filter((item): item is string => typeof item === "string");
+  }
+  if (value.dorm_occupant_count === null) {
+    scenario.dorm_occupant_count = null;
+  } else {
+    const dormOccupants = asFiniteNumber(value.dorm_occupant_count);
+    if (dormOccupants !== undefined) scenario.dorm_occupant_count = dormOccupants;
+  }
+  if (value.elite_facility_count === null) {
+    scenario.elite_facility_count = null;
+  } else {
+    const eliteFacilities = asFiniteNumber(value.elite_facility_count);
+    if (eliteFacilities !== undefined) scenario.elite_facility_count = eliteFacilities;
+  }
+  if (value.sui_facility_count === null) {
+    scenario.sui_facility_count = null;
+  } else {
+    const suiFacilities = asFiniteNumber(value.sui_facility_count);
+    if (suiFacilities !== undefined) scenario.sui_facility_count = suiFacilities;
+  }
+  if (isObjectRecord(value.initial_global)) {
+    const initialGlobal: Record<string, number> = {};
+    for (const [k, v] of Object.entries(value.initial_global)) {
+      if (typeof v === "number" && Number.isFinite(v)) {
+        initialGlobal[k] = v;
+      }
+    }
+    scenario.initial_global = initialGlobal;
+  }
+  return scenario;
+}
+
+function projectBlueprint(value: ContractBaseBlueprint): ContractBaseBlueprint {
+  const droneCap = asFiniteNumber(value.drone_cap);
+  const template = asString(value.template);
+  const scenario = projectBlueprintScenario(value.scenario);
+  return {
+    ...(droneCap !== undefined ? { drone_cap: droneCap } : {}),
+    rooms: Array.isArray(value.rooms)
+      ? value.rooms.filter(isObjectRecord).map((room): ContractRoomBlueprint => {
+          const facility = asFacilityKind(room.kind);
+          if (!facility || typeof room.id !== "string") throw new PublicApiError("AIC-PLAN-3004");
+          const dormAmbience = asFiniteNumber(room.dorm_ambience_level);
+          const dormBeds = asFiniteNumber(room.dorm_beds);
+          const product = projectRoomProduct(room.product);
+          return {
+            ...(dormAmbience !== undefined ? { dorm_ambience_level: dormAmbience } : room.dorm_ambience_level === null ? { dorm_ambience_level: null } : {}),
+            ...(dormBeds !== undefined ? { dorm_beds: dormBeds } : room.dorm_beds === null ? { dorm_beds: null } : {}),
+            id: room.id,
+            kind: facility,
+            level: asFiniteNumber(room.level) ?? 1,
+            ...(product !== undefined ? { product } : room.product === null ? { product: null } : {}),
+          };
+        })
+      : [],
+    ...(scenario !== undefined ? { scenario } : {}),
+    ...(template !== undefined ? { template } : value.template === null ? { template: null } : {}),
+  };
+}
+
+function projectExportRoomInput(room: unknown): ContractScheduleExportRoomInput | null {
+  if (!isObjectRecord(room) || typeof room.room_id !== "string") return null;
+  const autofill = asBoolean(room.autofill);
+  const autofillSlots = Array.isArray(room.autofill_slots)
+    ? room.autofill_slots.filter((index): index is number => typeof index === "number" && Number.isInteger(index) && index >= 0)
+    : undefined;
+  const candidates = asStringArray(room.candidates);
+  const facility = asFacilityKind(room.facility);
+  const level = asFiniteNumber(room.level);
+  const maaGroupName = asString(room.maa_group_name);
+  const manualSkillPct = asFiniteNumber(room.manual_skill_efficiency_pct);
+  const product = projectRoomProduct(room.product);
+  const skip = asBoolean(room.skip);
+  const slots = Array.isArray(room.slots)
+    ? room.slots.map(projectShiftSlot).filter((item): item is ContractShiftSlotAssignment => item !== null)
+    : undefined;
+  const useGroups = asBoolean(room.use_groups);
+  return {
+    ...(autofill !== undefined ? { autofill } : room.autofill === null ? { autofill: null } : {}),
+    ...(autofillSlots !== undefined ? { autofill_slots: autofillSlots } : {}),
+    ...(candidates !== undefined ? { candidates } : {}),
+    ...(facility !== undefined ? { facility } : room.facility === null ? { facility: null } : {}),
+    ...(level !== undefined ? { level } : room.level === null ? { level: null } : {}),
+    ...(maaGroupName !== undefined ? { maa_group_name: maaGroupName } : room.maa_group_name === null ? { maa_group_name: null } : {}),
+    ...(manualSkillPct !== undefined ? { manual_skill_efficiency_pct: manualSkillPct } : room.manual_skill_efficiency_pct === null ? { manual_skill_efficiency_pct: null } : {}),
+    ...(product !== undefined ? { product } : room.product === null ? { product: null } : {}),
+    room_id: room.room_id,
+    ...(skip !== undefined ? { skip } : {}),
+    ...(slots !== undefined ? { slots } : {}),
+    ...(useGroups !== undefined ? { use_groups: useGroups } : room.use_groups === null ? { use_groups: null } : {}),
+  };
+}
+
+function projectExportShiftInput(shift: unknown): ContractScheduleExportShiftInput | null {
+  if (!isObjectRecord(shift)) return null;
+  const durationHours = asFiniteNumber(shift.duration_hours);
+  if (durationHours === undefined || durationHours <= 0) return null;
+  const droneTargetRoomId = asString(shift.drone_target_room_id);
+  const emptyRecycle = asBoolean(shift.empty_recycle);
+  const fiammettaTarget = asString(shift.fiammetta_target);
+  const maaGroups = projectMaaGroups(shift.maa_groups);
+  const name = asString(shift.name);
+  const periods = projectSchedulePeriodsLenient(shift.periods);
+  const rooms = Array.isArray(shift.rooms)
+    ? shift.rooms.map(projectExportRoomInput).filter((item): item is ContractScheduleExportRoomInput => item !== null)
+    : undefined;
+  const trainingAssist = asString(shift.training_assist);
+  return {
+    ...(droneTargetRoomId !== undefined ? { drone_target_room_id: droneTargetRoomId } : shift.drone_target_room_id === null ? { drone_target_room_id: null } : {}),
+    duration_hours: durationHours,
+    ...(emptyRecycle !== undefined ? { empty_recycle: emptyRecycle } : {}),
+    ...(fiammettaTarget !== undefined ? { fiammetta_target: fiammettaTarget } : shift.fiammetta_target === null ? { fiammetta_target: null } : {}),
+    ...(maaGroups !== undefined ? { maa_groups: maaGroups } : {}),
+    ...(name !== undefined ? { name } : shift.name === null ? { name: null } : {}),
+    ...(periods !== undefined ? { periods } : {}),
+    ...(rooms !== undefined ? { rooms } : {}),
+    ...(trainingAssist !== undefined ? { training_assist: trainingAssist } : shift.training_assist === null ? { training_assist: null } : {}),
+  };
+}
+
+function projectContractMaaOperatorEntry(entry: unknown): ContractMaaOperatorEntry | null | undefined {
+  if (entry === null) return null;
+  if (typeof entry === "string") return entry;
+  if (isObjectRecord(entry) && typeof entry.name === "string" && entry.name.trim().length > 0) {
+    if (entry.skill === undefined) return { name: entry.name };
+    if (entry.skill === null) return { name: entry.name, skill: null };
+    if (typeof entry.skill === "number" && Number.isInteger(entry.skill) && entry.skill >= 0 && entry.skill <= 255) {
+      return { name: entry.name, skill: entry.skill };
+    }
+  }
+  return undefined;
+}
+
+function projectContractMaaOperators(operators: unknown): Array<ContractMaaOperatorEntry | null> {
+  if (!Array.isArray(operators)) return [];
+  const projected: Array<ContractMaaOperatorEntry | null> = [];
+  for (const entry of operators) {
+    const item = projectContractMaaOperatorEntry(entry);
+    if (item !== undefined) projected.push(item);
+  }
+  return projected;
+}
+
+function projectContractMaaRoomSlot(slot: unknown): ContractMaaRoomSlot | null {
+  if (!isObjectRecord(slot)) return null;
+  const autofill = asBoolean(slot.autofill);
+  const autofillSlots = Array.isArray(slot.autofill_slots)
+    ? slot.autofill_slots.filter((index): index is number => typeof index === "number" && Number.isInteger(index) && index >= 0)
+    : undefined;
+  const candidates = asStringArray(slot.candidates);
+  const product = asString(slot.product);
+  const skip = asBoolean(slot.skip);
+  const sort = asBoolean(slot.sort);
+  const useOperatorGroups = asBoolean(slot.use_operator_groups);
+  return {
+    ...(autofill !== undefined ? { autofill } : slot.autofill === null ? { autofill: null } : {}),
+    ...(autofillSlots !== undefined ? { autofill_slots: autofillSlots } : {}),
+    ...(candidates !== undefined ? { candidates } : {}),
+    operators: projectContractMaaOperators(slot.operators),
+    ...(product !== undefined ? { product } : slot.product === null ? { product: null } : {}),
+    skip: Boolean(skip),
+    sort: Boolean(sort),
+    ...(useOperatorGroups !== undefined
+      ? { use_operator_groups: useOperatorGroups }
+      : slot.use_operator_groups === null ? { use_operator_groups: null } : {}),
+  };
+}
+
+function projectContractMaaRecycleSlot(slot: unknown): ContractMaaRecycleSlot | null {
+  if (!isObjectRecord(slot)) return null;
+  const autofill = asBoolean(slot.autofill);
+  const candidates = asStringArray(slot.candidates);
+  const skip = asBoolean(slot.skip);
+  const sort = asBoolean(slot.sort);
+  const useOperatorGroups = asBoolean(slot.use_operator_groups);
+  return {
+    ...(autofill !== undefined ? { autofill } : slot.autofill === null ? { autofill: null } : {}),
+    ...(candidates !== undefined ? { candidates } : {}),
+    operators: projectContractMaaOperators(slot.operators),
+    ...(skip !== undefined ? { skip } : slot.skip === null ? { skip: null } : {}),
+    ...(sort !== undefined ? { sort } : slot.sort === null ? { sort: null } : {}),
+    ...(useOperatorGroups !== undefined
+      ? { use_operator_groups: useOperatorGroups }
+      : slot.use_operator_groups === null ? { use_operator_groups: null } : {}),
+  };
+}
+
+function projectContractMaaTrainingSlot(slot: unknown): ContractMaaTrainingSlot | null {
+  if (!isObjectRecord(slot)) return null;
+  const operatorsA = asStringArray(slot.operatorsA);
+  const operatorsB = asStringArray(slot.operatorsB);
+  const skip = asBoolean(slot.skip);
+  return {
+    ...(operatorsA !== undefined ? { operatorsA } : {}),
+    ...(operatorsB !== undefined ? { operatorsB } : {}),
+    ...(skip !== undefined ? { skip } : slot.skip === null ? { skip: null } : {}),
+  };
+}
+
+function projectContractMaaRooms(rooms: unknown): ContractMaaRooms {
+  if (!isObjectRecord(rooms)) return {};
+  const mapStandard = (value: unknown): ContractMaaRoomSlot[] | undefined => (
+    Array.isArray(value)
+      ? value.map(projectContractMaaRoomSlot).filter((item): item is ContractMaaRoomSlot => item !== null)
+      : undefined
+  );
+  const control = mapStandard(rooms.control);
+  const dormitory = mapStandard(rooms.dormitory);
+  const hire = mapStandard(rooms.hire);
+  const manufacture = mapStandard(rooms.manufacture);
+  const meeting = mapStandard(rooms.meeting);
+  const power = mapStandard(rooms.power);
+  const processing = mapStandard(rooms.processing);
+  const trading = mapStandard(rooms.trading);
+  const recycle = Array.isArray(rooms.recycle)
+    ? rooms.recycle.map(projectContractMaaRecycleSlot).filter((item): item is ContractMaaRecycleSlot => item !== null)
+    : undefined;
+  const training = Array.isArray(rooms.training)
+    ? rooms.training.map(projectContractMaaTrainingSlot).filter((item): item is ContractMaaTrainingSlot => item !== null)
+    : undefined;
+  return {
+    ...(control !== undefined ? { control } : {}),
+    ...(dormitory !== undefined ? { dormitory } : {}),
+    ...(hire !== undefined ? { hire } : {}),
+    ...(manufacture !== undefined ? { manufacture } : {}),
+    ...(meeting !== undefined ? { meeting } : {}),
+    ...(power !== undefined ? { power } : {}),
+    ...(processing !== undefined ? { processing } : {}),
+    ...(recycle !== undefined ? { recycle } : {}),
+    ...(trading !== undefined ? { trading } : {}),
+    ...(training !== undefined ? { training } : {}),
+  };
+}
+
+function projectContractMaaPeriod(period: unknown): [string, string][] | undefined {
+  if (!Array.isArray(period)) return undefined;
+  return period
+    .filter((pair): pair is [string, string] =>
+      Array.isArray(pair) && pair.length === 2 && typeof pair[0] === "string" && typeof pair[1] === "string",
+    )
+    .map(([start, end]) => [start, end]);
+}
+
+function projectContractMaaFiammetta(value: unknown): ContractMaaFiammetta {
+  if (!isObjectRecord(value)) {
+    return { enable: false, order: "pre", target: "" };
+  }
+  return {
+    enable: Boolean(value.enable),
+    order: asString(value.order) ?? "pre",
+    target: asString(value.target) ?? "",
+  };
+}
+
+function projectContractMaaDrones(value: unknown): ContractMaaDrones | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  if (!isObjectRecord(value)) return undefined;
+  const index = asFiniteNumber(value.index);
+  const order = asString(value.order);
+  const room = asString(value.room);
+  if (index === undefined || order === undefined || room === undefined) return undefined;
+  const rule = asString(value.rule);
+  return {
+    enable: Boolean(value.enable),
+    index,
+    order,
+    room,
+    ...(rule !== undefined ? { rule } : value.rule === null ? { rule: null } : {}),
+  };
+}
+
+function projectContractMaaPlan(plan: unknown): ContractMaaPlan | null {
+  if (!isObjectRecord(plan)) return null;
+  const planDescription = asString(plan.description);
+  const period = projectContractMaaPeriod(plan.period);
+  const duration = asFiniteNumber(plan.duration);
+  const groups = projectMaaGroups(plan.groups);
+  const drones = projectContractMaaDrones(plan.drones);
+  return {
+    Fiammetta: projectContractMaaFiammetta(plan.Fiammetta),
+    ...(planDescription !== undefined ? { description: sanitizePublicMessageText(planDescription) } : plan.description === null ? { description: null } : {}),
+    ...(drones !== undefined ? { drones } : {}),
+    ...(duration !== undefined ? { duration } : plan.duration === null ? { duration: null } : {}),
+    ...(groups !== undefined ? { groups } : {}),
+    name: asString(plan.name) ?? "",
+    ...(period !== undefined ? { period } : {}),
+    rooms: projectContractMaaRooms(plan.rooms),
+  };
+}
+
+function projectContractMaaSchedule(maa: ContractMaaSchedule): ContractMaaSchedule {
+  const source: Record<string, unknown> = isObjectRecord(maa) ? (maa as unknown as Record<string, unknown>) : {};
+  const author = asString(source.author);
+  const buildingType = asFiniteNumber(source.buildingType);
+  const description = asString(source.description);
+  const id = asFiniteNumber(source.id);
+  const planTimes = asString(source.planTimes) ?? (asFiniteNumber(source.planTimes) !== undefined ? String(source.planTimes) : undefined);
+  const title = asString(source.title);
+  const plans = Array.isArray(source.plans)
+    ? source.plans.map(projectContractMaaPlan).filter((item): item is ContractMaaPlan => item !== null)
+    : [];
+  return {
+    ...(author !== undefined ? { author } : source.author === null ? { author: null } : {}),
+    ...(buildingType !== undefined ? { buildingType } : source.buildingType === null ? { buildingType: null } : {}),
+    ...(description !== undefined ? { description: sanitizePublicMessageText(description) } : source.description === null ? { description: null } : {}),
+    ...(id !== undefined ? { id } : source.id === null ? { id: null } : {}),
+    ...(planTimes !== undefined ? { planTimes } : source.planTimes === null ? { planTimes: null } : {}),
+    ...(title !== undefined ? { title } : source.title === null ? { title: null } : {}),
+    plans,
+  };
+}
+
+function projectImportRoomBaseline(value: unknown): ContractScheduleImportRoomBaseline | null {
+  if (!isObjectRecord(value) || typeof value.room_id !== "string") return null;
+  const autofill = asBoolean(value.autofill);
+  const autofillSlots = Array.isArray(value.autofill_slots)
+    ? value.autofill_slots.filter((index): index is number => typeof index === "number" && Number.isInteger(index) && index >= 0)
+    : undefined;
+  const candidates = asStringArray(value.candidates);
+  const locked = asBoolean(value.locked);
+  const maaGroupName = asString(value.maa_group_name);
+  const operators = Array.isArray(value.operators)
+    ? value.operators.map((op) => (typeof op === "string" ? op : null))
+    : undefined;
+  const product = projectRoomProduct(value.product);
+  const skillIndexes = Array.isArray(value.skill_indexes)
+    ? value.skill_indexes.map((item) => (typeof item === "number" && Number.isInteger(item) ? item : null))
+    : undefined;
+  const skip = asBoolean(value.skip);
+  const useGroups = asBoolean(value.use_groups);
+  return {
+    ...(autofill !== undefined ? { autofill } : value.autofill === null ? { autofill: null } : {}),
+    ...(autofillSlots !== undefined ? { autofill_slots: autofillSlots } : {}),
+    ...(candidates !== undefined ? { candidates } : {}),
+    ...(locked !== undefined ? { locked } : {}),
+    ...(maaGroupName !== undefined ? { maa_group_name: maaGroupName } : value.maa_group_name === null ? { maa_group_name: null } : {}),
+    ...(operators !== undefined ? { operators } : {}),
+    ...(product !== undefined ? { product } : value.product === null ? { product: null } : {}),
+    room_id: value.room_id,
+    ...(skillIndexes !== undefined ? { skill_indexes: skillIndexes } : {}),
+    ...(skip !== undefined ? { skip } : {}),
+    ...(useGroups !== undefined ? { use_groups: useGroups } : value.use_groups === null ? { use_groups: null } : {}),
+  };
+}
+
+function projectImportShiftBaseline(value: unknown): ContractScheduleImportShiftBaseline | null {
+  if (!isObjectRecord(value)) return null;
+  const durationHours = asFiniteNumber(value.duration_hours);
+  if (durationHours === undefined || durationHours <= 0) return null;
+  const droneTargetRoomId = asString(value.drone_target_room_id);
+  const emptyRecycle = asBoolean(value.empty_recycle);
+  const fiammettaTarget = asString(value.fiammetta_target);
+  const maaGroups = projectMaaGroups(value.maa_groups);
+  const name = asString(value.name);
+  const periods = projectSchedulePeriodsLenient(value.periods);
+  const trainingAssist = asString(value.training_assist);
+  return {
+    ...(droneTargetRoomId !== undefined ? { drone_target_room_id: droneTargetRoomId } : value.drone_target_room_id === null ? { drone_target_room_id: null } : {}),
+    duration_hours: durationHours,
+    ...(emptyRecycle !== undefined ? { empty_recycle: emptyRecycle } : {}),
+    ...(fiammettaTarget !== undefined ? { fiammetta_target: fiammettaTarget } : value.fiammetta_target === null ? { fiammetta_target: null } : {}),
+    ...(maaGroups !== undefined ? { maa_groups: maaGroups } : {}),
+    ...(name !== undefined ? { name } : value.name === null ? { name: null } : {}),
+    ...(periods !== undefined ? { periods } : {}),
+    ...(trainingAssist !== undefined ? { training_assist: trainingAssist } : value.training_assist === null ? { training_assist: null } : {}),
+  };
+}
+
+function projectImportContext(value: unknown): ContractScheduleImportContext | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  if (!isObjectRecord(value)) return undefined;
+  const author = asString(value.author);
+  const buildingType = asFiniteNumber(value.building_type);
+  const description = asString(value.description);
+  const id = asFiniteNumber(value.id);
+  const planTimes = asString(value.plan_times);
+  const plans = Array.isArray(value.plans)
+    ? value.plans.map(projectContractMaaPlan).filter((item): item is ContractMaaPlan => item !== null)
+    : undefined;
+  const shiftBaselines = Array.isArray(value.shift_baselines)
+    ? value.shift_baselines.map(projectImportShiftBaseline).filter((item): item is ContractScheduleImportShiftBaseline => item !== null)
+    : undefined;
+  const shiftRoomBaselines = Array.isArray(value.shift_room_baselines)
+    ? value.shift_room_baselines.map((shiftList) =>
+        Array.isArray(shiftList)
+          ? shiftList.map(projectImportRoomBaseline).filter((item): item is ContractScheduleImportRoomBaseline => item !== null)
+          : [],
+      )
+    : undefined;
+  const sourceIndexes = Array.isArray(value.source_indexes)
+    ? value.source_indexes.map((idx) => (typeof idx === "number" && Number.isInteger(idx) ? idx : null))
+    : undefined;
+  const title = asString(value.title);
+  return {
+    ...(author !== undefined ? { author: sanitizePublicMessageText(author) } : value.author === null ? { author: null } : {}),
+    ...(buildingType !== undefined ? { building_type: buildingType } : value.building_type === null ? { building_type: null } : {}),
+    ...(description !== undefined ? { description: sanitizePublicMessageText(description) } : value.description === null ? { description: null } : {}),
+    ...(id !== undefined ? { id } : value.id === null ? { id: null } : {}),
+    ...(planTimes !== undefined ? { plan_times: planTimes } : value.plan_times === null ? { plan_times: null } : {}),
+    ...(plans !== undefined ? { plans } : {}),
+    ...(shiftBaselines !== undefined ? { shift_baselines: shiftBaselines } : {}),
+    ...(shiftRoomBaselines !== undefined ? { shift_room_baselines: shiftRoomBaselines } : {}),
+    ...(sourceIndexes !== undefined ? { source_indexes: sourceIndexes } : {}),
+    ...(title !== undefined ? { title: sanitizePublicMessageText(title) } : value.title === null ? { title: null } : {}),
+  };
+}
+
+function projectScheduleDraft(value: ContractScheduleDraft): ContractScheduleDraft {
+  const externalNames = asStringArray(value.external_operator_names);
+  const startTime = asString(value.start_time);
+  return {
+    ...(externalNames !== undefined ? { external_operator_names: externalNames } : {}),
+    schedule_mode: value.schedule_mode === "period" ? "period" : "sequential",
+    shifts: Array.isArray(value.shifts)
+      ? value.shifts.map(projectExportShiftInput).filter((item): item is ContractScheduleExportShiftInput => item !== null)
+      : [],
+    ...(startTime !== undefined ? { start_time: startTime } : value.start_time === null ? { start_time: null } : {}),
+  };
+}
+
+function projectMowerScalarMap(value: unknown): Record<string, ContractMowerConfigScalar> | undefined {
+  if (!isObjectRecord(value)) return undefined;
+  const entries = Object.entries(value).filter(
+    ([, item]) => typeof item === "boolean" || typeof item === "number" || typeof item === "string",
+  ) as Array<[string, ContractMowerConfigScalar]>;
+  return Object.fromEntries(entries);
+}
+
+function projectMowerFacilityMap(value: unknown): Record<string, ContractMowerFacility | null> {
+  if (!isObjectRecord(value)) return {};
+  const result: Record<string, ContractMowerFacility | null> = {};
+  for (const [key, item] of Object.entries(value)) {
+    if (item === null) {
+      result[key] = null;
+      continue;
+    }
+    if (!isObjectRecord(item)) continue;
+    const name = asString(item.name);
+    const product = asString(item.product);
+    const plans = Array.isArray(item.plans)
+      ? item.plans.filter(isObjectRecord).map((entry): ContractMowerPlanEntry => {
+          const group = asString(entry.group);
+          const replacement = asStringArray(entry.replacement);
+          return {
+            agent: asString(entry.agent) ?? "",
+            ...(group !== undefined ? { group } : entry.group === null ? { group: null } : {}),
+            ...(replacement !== undefined ? { replacement } : {}),
+          };
+        })
+      : undefined;
+    result[key] = {
+      ...(name !== undefined ? { name } : item.name === null ? { name: null } : {}),
+      ...(plans !== undefined ? { plans } : {}),
+      ...(product !== undefined ? { product } : item.product === null ? { product: null } : {}),
+    };
+  }
+  return result;
+}
+
+function projectMowerDocument(doc: ContractMowerPlanDocument): ContractMowerPlanDocument {
+  const confSource: Record<string, unknown> = isObjectRecord(doc.conf) ? (doc.conf as unknown as Record<string, unknown>) : {};
+  const conf: ContractMowerConf = {
+    exhaust_require: asString(confSource.exhaust_require) ?? "",
+    ling_xi: asFiniteNumber(confSource.ling_xi) ?? 1,
+    ope_resting_priority: asString(confSource.ope_resting_priority) ?? "",
+    refresh_drained: asString(confSource.refresh_drained) ?? "",
+    refresh_trading: asString(confSource.refresh_trading) ?? "",
+    rest_in_full: asString(confSource.rest_in_full) ?? "",
+    resting_priority: asString(confSource.resting_priority) ?? "",
+    workaholic: asString(confSource.workaholic) ?? "",
+  };
+  const backupPlans = Array.isArray(doc.backup_plans)
+    ? doc.backup_plans.filter(isObjectRecord).map((bp): ContractMowerBackupPlan => {
+        const confMap = projectMowerScalarMap(bp.conf);
+        const planMap = isObjectRecord(bp.plan) ? projectMowerFacilityMap(bp.plan) : undefined;
+        const taskMap = projectStringArrayRecord(bp.task as Record<string, string[]> | undefined);
+        const triggerMap = projectMowerScalarMap(bp.trigger);
+        return {
+          ...(confMap !== undefined ? { conf: confMap } : {}),
+          name: asString(bp.name) ?? "",
+          ...(planMap !== undefined ? { plan: planMap } : {}),
+          ...(isObjectRecord(bp.task) ? { task: taskMap } : {}),
+          ...(triggerMap !== undefined ? { trigger: triggerMap } : {}),
+          trigger_timing: asString(bp.trigger_timing) ?? "",
+        };
+      })
+    : undefined;
+  const defaultRoom = asString(doc.default);
+  return {
+    ...(backupPlans !== undefined ? { backup_plans: backupPlans } : {}),
+    conf,
+    ...(defaultRoom !== undefined ? { default: defaultRoom } : {}),
+    plan1: projectMowerFacilityMap(doc.plan1),
+  };
+}
+
+export function toPublicScheduleImportData(response: ScheduleImportResponse): ScheduleImportResponse {
+  const importContext = projectImportContext(response.import_context);
+  const lossyNotes = asStringArray(response.lossy_notes)?.map(sanitizePublicMessageText);
+  return {
+    detected_format: response.detected_format === "mower" ? "mower" : "maa",
+    ...(importContext !== undefined ? { import_context: importContext } : {}),
+    layout: projectBlueprint(response.layout),
+    ...(lossyNotes !== undefined ? { lossy_notes: lossyNotes } : {}),
+    schedule: projectScheduleDraft(response.schedule),
+  };
+}
+
+export function toPublicScheduleExportData(response: ScheduleExportResponse): ScheduleExportResponse {
+  const lossyNotes = asStringArray(response.lossy_notes)?.map(sanitizePublicMessageText);
+  const maaDoc = isObjectRecord(response.maa_document)
+    ? projectContractMaaSchedule(response.maa_document as unknown as ContractMaaSchedule)
+    : undefined;
+  const maaByCycle = Array.isArray(response.maa_documents_by_cycle)
+    ? response.maa_documents_by_cycle
+      .filter(isObjectRecord)
+      .map((doc) => projectContractMaaSchedule(doc as unknown as ContractMaaSchedule))
+    : undefined;
+  const mowerDoc = isObjectRecord(response.mower_document)
+    ? projectMowerDocument(response.mower_document as unknown as ContractMowerPlanDocument)
+    : undefined;
+  return {
+    ...(lossyNotes !== undefined ? { lossy_notes: lossyNotes } : {}),
+    ...(maaDoc !== undefined ? { maa_document: maaDoc } : response.maa_document === null ? { maa_document: null } : {}),
+    ...(maaByCycle !== undefined ? { maa_documents_by_cycle: maaByCycle } : {}),
+    ...(mowerDoc !== undefined ? { mower_document: mowerDoc } : response.mower_document === null ? { mower_document: null } : {}),
+    target_format: response.target_format === "mower" ? "mower" : "maa",
   };
 }

@@ -15,7 +15,8 @@ import { useTranslations, useLocale } from "use-intl";
 import { ArrowLeft, Download, Ellipsis, Lock, LockOpen, Search, Settings2, Sparkles, Trash2, Upload, X } from "lucide-react";
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useIsMobile } from "@/hooks/use-mobile";
-import { ApiClientError } from "@/api";
+import { ApiClientError, exportSchedule, importSchedule } from "@/api";
+import type { ScheduleImportRequest } from "@riic/contracts/solver-http";
 
 import type { FactoryRecipe, TradeOrder } from "@riic/arknights-domain/blueprint";
 import { filterOperators, ROOM_SKILL_TAGS, type BuildingRoomPrefix } from "@/building-rooms";
@@ -48,19 +49,16 @@ import { assignPosterDormOperator } from "@/schedule-poster-dorm";
 import { defaultPosterOperator, posterOperators } from "@/schedule-poster-operators";
 import { POSTER_STORAGE_KEY } from "@/schedule-poster-storage";
 import type { PosterTarget } from "@/components/schedule-poster/SchedulePoster";
-import { droneStoragePlanIndex } from "@riic/arknights-domain/drone-plan-mapping";
 import {
   buildManualEvaluationKey,
+  buildManualExportRequest,
   isManualResultOutdated,
-  resolveManualMaaExport,
   type ManualPlanResult,
 } from "@/manual-plan-result";
 import { buildManualScheduleContext, type AgentPageContext } from "@/agent-page-context";
 import { loadManualEvaluationCache } from "@/manual-evaluation-cache";
 import { localizedOperatorName, localizedRoomTitle } from "@/i18n/game-data";
 import { useGameCatalog } from "@/i18n/game-data-client";
-import { MaaExportError, rememberMaaImport } from "@/maa-import-export";
-import { maaToMowerPlan, mowerPlanToMaa } from "@/mower-plan";
 import {
   assignManualOperator,
   buildManualEditorRows,
@@ -68,17 +66,13 @@ import {
   clearManualRoom,
   clearManualShift,
   createManualScheduleDraft,
-  createManualScheduleDraftFromCalculator,
+  createManualScheduleDraftFromImportResponse,
   formatManualShiftDuration,
+  inferCycleCountFromDormLocks,
+  inspectManualScheduleStorage,
   isDormOperatorLocked,
-  layoutFromMaaSchedule,
-  loadManualScheduleDraft,
   manualShiftTimeRanges,
-  manualScheduleToMaa,
   manualRoomCapacity,
-  normalizeMaaScheduleForManualImport,
-  parseMaaScheduleText,
-  parseScheduleJson,
   persistManualScheduleDraft,
   reconcileManualScheduleDraft,
   resizeManualScheduleDraft,
@@ -97,8 +91,8 @@ import {
 import { BUILDING_SKILL_CATALOG, OPERATOR_CATALOG, operatorPortraitFor, operatorPresentationFor } from "@/operatorPortraits";
 import { addOperatorPresentations } from "@/schedule-presentation";
 import { type RoomRow } from "@/schedule";
-import type { BaseBlueprint, MaaJson, MaaOperatorSlot, MaaRoom, OperBoxEntry } from "@riic/arknights-domain/types";
-import { DEFAULT_MANUAL_SHIFT_START_TIME, MIN_MANUAL_SETUP_SHIFT_COUNT } from "@/manual-schedule-config";
+import type { BaseBlueprint, OperBoxEntry } from "@riic/arknights-domain/types";
+import { DEFAULT_MANUAL_SHIFT_START_TIME, MANUAL_SCHEDULE_STORAGE_KEY } from "@/manual-schedule-config";
 
 const ScrollArea = lazyWithMessages(() => import("@/components/ui/scroll-area").then((module) => ({ default: module.ScrollArea })), "apps/arknights/src/components/ui/scroll-area.tsx");
 const PosterWorkbench = lazyWithMessages(() => import("@/components/schedule-poster/PosterWorkbench"), "apps/arknights/src/components/schedule-poster/PosterWorkbench.tsx");
@@ -131,6 +125,7 @@ export interface ManualSchedulePageProps {
   initialPosterDocument?: SchedulePosterDocument | null;
   onImportPoster?: (document: SchedulePosterDocument) => void;
   onPosterWorkingDocumentChange?: (document: SchedulePosterDocument | null) => void;
+  posterWorkingBox?: OperBoxEntry[] | null;
   onPosterWorkingBoxChange?: (operators: OperBoxEntry[] | null) => void;
   posterWorkingLayout?: BaseBlueprint | null;
   onPosterWorkingLayoutChange?: (layout: BaseBlueprint | null) => void;
@@ -181,8 +176,8 @@ export interface ManualSchedulePageProps {
   result: ManualPlanResult | null;
   onAgentContextChange?: (context: AgentPageContext | null) => void;
   evaluationPending: boolean;
-  onEvaluate: (input: { draft: ManualScheduleDraft; layout?: BaseBlueprint; operbox?: OperBoxEntry[]; evaluationKey?: string; persistCache?: boolean }) => Promise<ManualPlanResult | void>;
-  onPaperEvaluate: (input: { draft: ManualScheduleDraft; layout?: BaseBlueprint; operbox?: OperBoxEntry[]; evaluationKey?: string; persistCache?: boolean }) => Promise<ManualPlanResult | void>;
+  onEvaluate: (input: { draft: ManualScheduleDraft; layout?: BaseBlueprint; operbox?: OperBoxEntry[]; cycles?: number | null; evaluationKey?: string; persistCache?: boolean }) => Promise<ManualPlanResult | void>;
+  onPaperEvaluate: (input: { draft: ManualScheduleDraft; layout?: BaseBlueprint; operbox?: OperBoxEntry[]; cycles?: number | null; evaluationKey?: string; persistCache?: boolean }) => Promise<ManualPlanResult | void>;
   onRestoreEvaluation: (result: ManualPlanResult) => void;
   onOpenCalculator: () => void;
   onShiftDurationsChange: (durations: number[]) => void;
@@ -239,20 +234,6 @@ type MaaImportPreview = {
 function countDraftAssignments(draft: ManualScheduleDraft): number {
   return draft.shifts.reduce((total, shift) => total + Object.values(shift.rooms).reduce(
     (roomTotal, room) => roomTotal + room.operators.filter(Boolean).length,
-    0,
-  ), 0);
-}
-
-function countMaaAssignments(maa: MaaJson): number {
-  return maa.plans.reduce((total, plan) => total + Object.entries(plan.rooms).reduce(
-    (roomTotal, [kind, rooms]) => kind === "training" ? roomTotal + (plan.rooms.training ?? []).reduce(
-      (n, room) => n + Number(Boolean(room.operatorsA?.length)) + Number(Boolean(room.operatorsB?.length)), 0,
-    ) : roomTotal + ((rooms ?? []) as MaaRoom[]).reduce(
-      (groupTotal: number, room: MaaRoom) => groupTotal + (room.operators ?? []).filter((operator: string | MaaOperatorSlot | null) => (
-        typeof operator === "string" ? operator.trim().length > 0 : Boolean(operator?.name?.trim())
-      )).length,
-      0,
-    ),
     0,
   ), 0);
 }
@@ -418,9 +399,22 @@ export function ManualSchedulePage({
     }
     return [...entries.values()];
   }, [sourceOperbox, assignedNamesKey, draft.fiammettaEnabled, posterSettings]);
+  const [moodCycles, setMoodCycles] = useState(1);
+  const [selectedDormLockCycle, setSelectedDormLockCycle] = useState<number | null>(null);
+  const [mowerExportCycle, setMowerExportCycle] = useState(0);
   const activeEfficiencyMode: "native" | "manual" = posterSettings?.efficiencyMode
     ?? (suppliedResult?.mode === "efficiency" ? "manual" : "native");
-  const evaluationKey = buildManualEvaluationKey({ layout, draft, operbox, mode: activeEfficiencyMode });
+  const evaluationMode = activeEfficiencyMode === "manual" ? "efficiency" : "schedule";
+  const effectiveCycles = Math.max(moodCycles, inferCycleCountFromDormLocks(draft.dormLocks));
+  const activeDormLockCycle = selectedDormLockCycle !== null && selectedDormLockCycle < effectiveCycles ? selectedDormLockCycle : null;
+  const activeMowerExportCycle = mowerExportCycle < effectiveCycles ? mowerExportCycle : 0;
+  const evaluationKey = buildManualEvaluationKey({
+    layout,
+    draft,
+    operbox,
+    mode: evaluationMode,
+    ...(effectiveCycles > 1 ? { cycles: effectiveCycles } : {}),
+  });
   /** 算过一次之后，输入又被改动（或当前结果不属于当前排班）：结果仍在手里，但已不对应当前排班。 */
   const resultOutdated = isManualResultOutdated(suppliedResult, evaluatedKey, evaluationKey);
   // 过期时保留上一份结果，避免房间行在「有效率」和「等待排班」之间来回跳；由页面顶部提示告知需重算。
@@ -498,6 +492,7 @@ export function ManualSchedulePage({
   const [moodSettingsOpen, setMoodSettingsOpen] = useState(false);
   const [restored, setRestored] = useState(false);
   const [hasLocalDraft, setHasLocalDraft] = useState(false);
+  const [legacyDraftPendingAction, setLegacyDraftPendingAction] = useState(false);
   const [picker, setPicker] = useState<PickerTarget | null>(null);
   const [dormBatchOpen, setDormBatchOpen] = useState(false);
   const isMobile = useIsMobile();
@@ -506,7 +501,9 @@ export function ManualSchedulePage({
   const [dormRestOnly, setDormRestOnly] = useState(false);
   const [pickerQuery, setPickerQuery] = useState("");
   const [maaImportPreview, setMaaImportPreview] = useState<MaaImportPreview | null>(null);
-  const [maaImportError, setMaaImportError] = useState<string | { kind: "maa-export"; error: unknown } | null>(null);
+  const [maaImportError, setMaaImportError] = useState<string | null>(null);
+  const [exportLossyNotes, setExportLossyNotes] = useState<string[]>([]);
+  const [exportingSchedule, setExportingSchedule] = useState(false);
   const [mowerExportOpen, setMowerExportOpen] = useState(false);
   const [pickerRoomFilter, setPickerRoomFilter] = useState<BuildingRoomPrefix | null>(null);
   const [pickerSkillTag, setPickerSkillTag] = useState<string | null>(null);
@@ -536,7 +533,7 @@ export function ManualSchedulePage({
   const ownedOperators = useMemo(() => (
     (operbox ?? []).filter((entry) => entry.own).sort((left, right) => left.name.localeCompare(right.name, "zh-CN"))
   ), [operbox]);
-  const canPersistDraft = persistDraft && (ownedOperators.length > 0 || Boolean(draft.maaImport) || hasLocalDraft);
+  const canPersistDraft = persistDraft && !legacyDraftPendingAction && (ownedOperators.length > 0 || Boolean(draft.importContext) || hasLocalDraft);
   const externalNames = ownedOperators.filter(operator => !sourceOperbox?.some(source => source.name === operator.name && source.own)).map(operator => operator.name);
   const ownedFingerprint = ownedOperators.map((operator) => operator.name).join("\0");
   const eliteByOperator = useMemo(() => new Map(
@@ -549,12 +546,22 @@ export function ManualSchedulePage({
   useEffect(() => {
     if (restored || !restorationReady) return;
     try {
-      const saved = initialDraft ?? (persistDraft ? loadManualScheduleDraft(window.localStorage) : null);
+      const storageState = !initialDraft && persistDraft ? inspectManualScheduleStorage(window.localStorage) : null;
+      const legacyIncompatible = storageState?.kind === "legacy_incompatible";
+      const saved = initialDraft ?? (storageState?.kind === "valid" ? storageState.draft : null);
       const cachedEvaluation = persistDraft ? loadManualEvaluationCache(window.localStorage) : null;
-      if (!ownedOperators.length && !initialPosterDocument && !saved && !cachedEvaluation) return;
+      if (!ownedOperators.length && !initialPosterDocument && !saved && !cachedEvaluation && !legacyIncompatible) return;
+      if (legacyIncompatible) {
+        setLegacyDraftPendingAction(true);
+      }
       if (saved) {
         setHasLocalDraft(true);
-        const reconciled = reconcileManualScheduleDraft(saved, layout, sourceOperbox ? operbox : null);
+        const reconciled = reconcileManualScheduleDraft(
+          saved,
+          layout,
+          sourceOperbox ? operbox : null,
+          Boolean(saved.importContext),
+        );
         setDraft(reconciled);
         onShiftDurationsChange(reconciled.shifts.map((shift) => shift.durationHours));
         onShiftStartTimeChange(reconciled.startTime || DEFAULT_MANUAL_SHIFT_START_TIME);
@@ -590,6 +597,7 @@ export function ManualSchedulePage({
       resizeManualScheduleDraft(current, shiftDurations, current.startTime === "" && shiftStartTime === DEFAULT_MANUAL_SHIFT_START_TIME ? "" : shiftStartTime),
       layout,
       sourceOperbox ? operbox : null,
+      Boolean(current.importContext),
     ));
   }, [layout, operbox, ownedFingerprint, restored, shiftDurations, shiftStartTime, sourceOperbox]);
 
@@ -614,8 +622,6 @@ export function ManualSchedulePage({
     ...draft,
     startTime: draft.startTime === "" && shiftStartTime === DEFAULT_MANUAL_SHIFT_START_TIME ? "" : shiftStartTime,
   }), [draft, shiftStartTime]);
-  const maa = useMemo(() => manualScheduleToMaa(maaDraft, layout, fiammettaEnabled), [maaDraft, fiammettaEnabled, layout]);
-  const activePlan = maa.plans[activeShift];
   /** 模拟模式下不显示产物控件，但仍要传一份（空表），保证 roomProducts 始终有值。 */
   const activeRoomProductsForBoard = useMemo(() => new Map<string, import("@riic/arknights-domain/types").RoomProduct>(), []);
   const activeRoomProducts = useMemo(() => new Map(
@@ -627,14 +633,7 @@ export function ManualSchedulePage({
         return product ? [[room.id, product] as const] : [];
       }),
   ), [activeShift, draft.shifts, layout.rooms]);
-  const activeDronePlan = maa.plans[droneStoragePlanIndex(activeShift, maa.plans.length)];
-  const trainingRoom = layout.rooms.find((room) => room.kind === "training_room");
-  const trainingAssignment = trainingRoom ? draft.shifts[activeShift]?.rooms[trainingRoom.id] : undefined;
-  const activeTrainingRoomShift = useMemo(() => trainingRoom ? {
-    trainee: trainingAssignment?.operators[0] ?? null,
-    trainer: trainingAssignment?.operators[1] ?? null,
-  } : undefined, [trainingAssignment?.operators, trainingRoom]);
-  const activeEvaluationShift = result?.rotation.shifts[activeShift];
+  const activeEvaluationShift = result?.schedule.shifts[activeShift];
   const dormRooms = useMemo(() => layout.rooms.filter((room) => room.kind === "dormitory"), [layout.rooms]);
   const dormBatchCapacity = useMemo(
     () => dormRooms.reduce((total, room) => total + manualRoomCapacity(room), 0),
@@ -660,12 +659,10 @@ export function ManualSchedulePage({
       layout,
       draft,
       activeShift,
-      activePlan,
       activeEvaluationShift,
-      activeTrainingRoomShift,
       recyclingRoomLevel,
     })),
-    [activeEvaluationShift, activePlan, activeShift, activeTrainingRoomShift, draft, layout, recyclingRoomLevel],
+    [activeEvaluationShift, activeShift, draft, layout, recyclingRoomLevel],
   );
   useEffect(() => {
     if (!restored) return;
@@ -817,8 +814,15 @@ export function ManualSchedulePage({
     setDormBatchOpen(false);
   }
 
-  function toggleShiftDormLock(operator: string) {
-    setDraft((current) => toggleDormOperatorLock(current, layout, activeShift, operator));
+  function toggleShiftDormLock(operator: string, cycle?: number) {
+    setDraft((current) => toggleDormOperatorLock(
+      current,
+      layout,
+      activeShift,
+      operator,
+      cycle,
+      effectiveCycles,
+    ));
   }
 
   function toggleSortMode(row: RoomRow) {
@@ -1052,43 +1056,107 @@ export function ManualSchedulePage({
     ));
   }
 
-  function formatManualMaaExportError(error: unknown): string {
-    if (error instanceof MaaExportError) {
-      const shift = (error.details.shiftIndex ?? 0) + 1;
-      const room = `${error.details.kind ?? "dormitory"}[${error.details.roomIndex ?? 0}]`;
-      const operators = (error.details.operators ?? []).join(en === "en" ? ", " : "、");
-      switch (error.code) {
-        case "INVALID_MAA_IMPORT":
-          return intl("components_pages_ManualSchedulePage.maaExportInvalidImportRecord");
-        case "MAA_GROUP_AUTOFILL_CONFLICT":
-          return intl("components_pages_ManualSchedulePage.maaExportAutofillConflict", { shift, room });
-        case "MAA_GROUP_DORM_LOCK_CONFLICT":
-          return intl("components_pages_ManualSchedulePage.maaExportDormLockConflict", { shift, room });
-        case "MAA_UNMATCHED_DORM_LOCK":
-          return intl("components_pages_ManualSchedulePage.maaExportUnmatchedDormLock", { shift, operators });
-      }
-    }
-    if (error instanceof Error && error.message.trim().length > 0) {
-      return error.message;
-    }
-    return intl("components_pages_ManualSchedulePage.maaExportFailed");
+  function isOfflineScheduleError(error: unknown): boolean {
+    return isOffline
+      || (typeof navigator !== "undefined" && navigator.onLine === false)
+      || (error instanceof ApiClientError && error.isNetworkError === true)
+      || (!(error instanceof ApiClientError) && error instanceof TypeError);
   }
 
-  function exportMaa() {
+  function confirmClearLegacyDraft() {
     try {
-      const exported = resolveManualMaaExport({
+      if (persistDraft) window.localStorage.removeItem(MANUAL_SCHEDULE_STORAGE_KEY);
+    } catch { /* ignore storage errors */ }
+    setLegacyDraftPendingAction(false);
+    setHasLocalDraft(false);
+    setEvaluatedKey("");
+    setDraft(createManualScheduleDraft(shiftDurations, shiftStartTime, scheduleMode));
+  }
+
+  async function exportMaa() {
+    if (exportingSchedule) return;
+    if (isOffline || (typeof navigator !== "undefined" && navigator.onLine === false)) {
+      setMaaImportError("当前处于离线状态，无法导出排班文件，请联网后重试");
+      return;
+    }
+    setExportingSchedule(true);
+    try {
+      const response = await exportSchedule(buildManualExportRequest({
         result,
         resultOutdated,
-        maaDraft,
-        currentMaa: maa,
-        strictMaaOperatorOrder,
-        allowReplacementOperatorSort,
+        draft: maaDraft,
         layout,
-      });
-      downloadJson("arknights-infra-schedule-maa.json", exported);
+        targetFormat: "maa",
+        ...(effectiveCycles > 1 ? { cycles: effectiveCycles } : {}),
+        options: {
+          strict_operator_order: strictMaaOperatorOrder,
+          allow_replacement_sort: allowReplacementOperatorSort,
+        },
+      }));
+      if (response.maa_documents_by_cycle && response.maa_documents_by_cycle.length > 1) {
+        for (let index = 0; index < response.maa_documents_by_cycle.length; index += 1) {
+          if (index > 0) await new Promise((resolve) => window.setTimeout(resolve, 50));
+          downloadJson(`arknights-infra-schedule-maa-cycle-${index + 1}.json`, response.maa_documents_by_cycle[index]!);
+        }
+      } else if (response.maa_document) {
+        downloadJson("arknights-infra-schedule-maa.json", response.maa_document);
+      } else {
+        throw new Error(intl("components_pages_ManualSchedulePage.maaExportFailed"));
+      }
+      setExportLossyNotes(response.lossy_notes ?? []);
       setMaaImportError(null);
     } catch (error) {
-      setMaaImportError({ kind: "maa-export", error });
+      setMaaImportError(
+        isOfflineScheduleError(error)
+          ? "当前处于离线状态，无法导出排班文件，请联网后重试"
+          : error instanceof Error && error.message.trim().length > 0
+            ? error.message
+            : intl("components_pages_ManualSchedulePage.maaExportFailed"),
+      );
+    } finally {
+      setExportingSchedule(false);
+    }
+  }
+
+  async function exportMower() {
+    if (exportingSchedule) return;
+    if (isOffline || (typeof navigator !== "undefined" && navigator.onLine === false)) {
+      setMaaImportError("当前处于离线状态，无法导出排班文件，请联网后重试");
+      setMowerExportOpen(false);
+      return;
+    }
+    setExportingSchedule(true);
+    try {
+      const response = await exportSchedule(buildManualExportRequest({
+        result,
+        resultOutdated,
+        draft: maaDraft,
+        layout,
+        targetFormat: "mower",
+        activeShift,
+        ...(effectiveCycles > 1 ? { cycles: effectiveCycles, exportCycle: activeMowerExportCycle } : {}),
+        options: {
+          strict_operator_order: strictMaaOperatorOrder,
+          allow_replacement_sort: allowReplacementOperatorSort,
+        },
+      }));
+      if (!response.mower_document) {
+        throw new Error(intl("components_pages_ManualSchedulePage.mowerExportFailed"));
+      }
+      downloadJson("plan.json", response.mower_document);
+      setExportLossyNotes(response.lossy_notes ?? []);
+      setMaaImportError(null);
+    } catch (error) {
+      setMaaImportError(
+        isOfflineScheduleError(error)
+          ? "当前处于离线状态，无法导出排班文件，请联网后重试"
+          : error instanceof Error && error.message.trim().length > 0
+            ? error.message
+            : intl("components_pages_ManualSchedulePage.mowerExportFailed"),
+      );
+    } finally {
+      setExportingSchedule(false);
+      setMowerExportOpen(false);
     }
   }
 
@@ -1189,12 +1257,19 @@ export function ManualSchedulePage({
     const targetInputKey = canonicalJsonStringify([layout, { ...draft, activeShift: 0 }, operbox, mode]);
     latestDraftInputKeyRef.current = targetInputKey;
     setPosterSettings(current => current ? { ...current, efficiencyMode: mode } : current);
-    const nextEvaluationKey = buildManualEvaluationKey({ layout, draft, operbox, mode });
+    const nextEvaluationKey = buildManualEvaluationKey({
+      layout,
+      draft,
+      operbox,
+      mode: mode === "manual" ? "efficiency" : "schedule",
+      ...(effectiveCycles > 1 ? { cycles: effectiveCycles } : {}),
+    });
     try {
       const response = await (mode === "native" ? onEvaluate : onPaperEvaluate)({
         draft,
         layout,
         operbox,
+        ...(effectiveCycles > 1 ? { cycles: effectiveCycles } : {}),
         evaluationKey: nextEvaluationKey,
         persistCache: persistDraft,
       });
@@ -1231,34 +1306,30 @@ export function ManualSchedulePage({
     try {
       const text = await file.text();
       signal.throwIfAborted();
-      const importedMower = showMower ? mowerPlanToMaa(parseScheduleJson(text)) : null;
-      const sourceMaa = importedMower ?? parseMaaScheduleText(text);
-      const sourceIndexes: number[] = [];
-      const importedMaa = normalizeMaaScheduleForManualImport(sourceMaa, sourceIndexes);
-      // 至少两班才符合当前的换班方式下限。
-      if (sourceMaa.plans.length < MIN_MANUAL_SETUP_SHIFT_COUNT) {
-        throw new Error(intl("components_pages_ManualSchedulePage.scheduleNeedsAtLeastTwoShifts"));
-      }
-      const importedLayout = layoutFromMaaSchedule(importedMaa, layout);
-      const fiammettaImported = importedMaa.plans.some((plan) => plan.Fiammetta && plan.Fiammetta.enable !== false);
-      const converted = createManualScheduleDraftFromCalculator({
-        layout: importedLayout,
-        maa: importedMaa,
-        fallbackDurations: [],
-        fiammettaEnabled: fiammettaImported,
-        preferMaaTiming: true,
-        preserveExternalOperators: true,
-      });
-      const reconciled = reconcileManualScheduleDraft(converted, importedLayout, operbox, !importedMower);
-      if (!importedMower) reconciled.maaImport = rememberMaaImport(sourceMaa, manualScheduleToMaa(reconciled, importedLayout, fiammettaImported), sourceIndexes);
+      const response = await importSchedule({
+        raw_text: text,
+        format_hint: showMower ? "auto" : "maa",
+        current_layout: layout as unknown as ScheduleImportRequest["current_layout"],
+        operbox: operbox.length > 0 ? operbox : undefined,
+      }, signal);
+      signal.throwIfAborted();
+      const { layout: importedLayout, draft: converted, detectedFormat, lossyNotes } =
+        createManualScheduleDraftFromImportResponse(response, sourceOperbox);
+      const reconciled = reconcileManualScheduleDraft(
+        converted,
+        importedLayout,
+        operbox,
+        Boolean(converted.importContext),
+      );
+      setExportLossyNotes(lossyNotes);
       setMaaImportPreview({
-        format: importedMower ? "mower" : "maa",
+        format: detectedFormat,
         fileName: file.name,
         draft: reconciled,
         layout: importedLayout,
-        sourceShiftCount: sourceMaa.plans.length,
+        sourceShiftCount: response.schedule.shifts.length,
         importedShiftCount: reconciled.shifts.length,
-        sourceAssignmentCount: Math.max(countMaaAssignments(importedMaa), countDraftAssignments(reconciled)),
+        sourceAssignmentCount: Math.max(countDraftAssignments(converted), countDraftAssignments(reconciled)),
         importedAssignmentCount: countDraftAssignments(reconciled),
       });
     } catch (error) {
@@ -1273,6 +1344,8 @@ export function ManualSchedulePage({
     if (!maaImportPreview) return;
     setMoodRevision(value => value + 1);
     const imported = maaImportPreview.draft;
+    setLegacyDraftPendingAction(false);
+    setHasLocalDraft(true);
     onImportedLayoutChange(maaImportPreview.layout);
     setDraft(imported);
     setRestored(true);
@@ -1298,7 +1371,7 @@ export function ManualSchedulePage({
     />;
   const importConfirmation = maaImportPreview && <Suspense fallback={null}><MaaImportDialog maaImportPreview={maaImportPreview} confirmMaaImport={confirmMaaImport} onCancel={() => setMaaImportPreview(null)} finalFocus={maaImportReturnFocus} /></Suspense>;
 
-  if (!operbox?.some((operator) => operator.own) && !initialPosterDocument && !draft.maaImport && !hasLocalDraft && !suppliedResult) {
+  if (!operbox?.some((operator) => operator.own) && !initialPosterDocument && !draft.importContext && !hasLocalDraft && !suppliedResult && !legacyDraftPendingAction) {
     return (
       <section className="flex min-h-[calc(100svh-9rem)] items-center justify-center py-8" aria-labelledby="manual-schedule-empty-title" data-manual-schedule-empty>
         <div className="w-full max-w-2xl border border-[#313131]/15 bg-[#F3F1EA] px-6 py-12 text-center shadow-[0_18px_45px_rgb(49_49_49/0.08)] sm:px-10">
@@ -1334,13 +1407,12 @@ export function ManualSchedulePage({
         eliteByOperator={eliteByOperator}
         levelByOperator={levelByOperator}
         activeShift={simulation?.shift ?? activeShift}
-        activePlan={simulation ? undefined : activePlan}
         searchQuery={scheduleQuery}
         toolbarNoticeSlot={!simulation && (
           unsupportedSpecialTradeNotices.length > 0
           || generalEvaluationWarnings.length > 0
-          || Boolean(result?.effectiveDormLocks?.length)
-          || Boolean(result?.maaLossyNotes?.length)
+          || Boolean(result?.schedule.dorm_locks?.length)
+          || exportLossyNotes.length > 0
           || activeDormOperators.length > 0
         ) ? (
           <div className="flex flex-col gap-2">
@@ -1349,8 +1421,25 @@ export function ManualSchedulePage({
                 <span className="font-medium text-muted-foreground" title={intl("components_pages_ManualSchedulePage.dormLocksHint")}>
                   {intl("components_pages_ManualSchedulePage.dormLocksLabel")}
                 </span>
+                {effectiveCycles > 1 ? (
+                  <select
+                    aria-label="宿舍锁周期"
+                    data-dorm-lock-cycle-select
+                    className="h-7 rounded-md border border-input bg-background px-2 text-xs"
+                    value={activeDormLockCycle === null ? "all" : String(activeDormLockCycle)}
+                    onChange={(event) => {
+                      const raw = event.target.value;
+                      setSelectedDormLockCycle(raw === "all" ? null : Number(raw));
+                    }}
+                  >
+                    <option value="all">全部周期</option>
+                    {Array.from({ length: effectiveCycles }, (_, cycleIndex) => (
+                      <option key={cycleIndex} value={String(cycleIndex)}>{`第 ${cycleIndex + 1} 周期`}</option>
+                    ))}
+                  </select>
+                ) : null}
                 {activeDormOperators.map((operator) => {
-                  const locked = isDormOperatorLocked(draft, activeShift, operator);
+                  const locked = isDormOperatorLocked(draft, activeShift, operator, activeDormLockCycle ?? 0);
                   return (
                     <Button
                       key={operator}
@@ -1360,19 +1449,24 @@ export function ManualSchedulePage({
                       className="h-7 gap-1 px-2 text-xs"
                       aria-pressed={locked}
                       data-dorm-lock-operator={operator}
-                      onClick={() => toggleShiftDormLock(operator)}
+                      onClick={() => toggleShiftDormLock(operator, activeDormLockCycle ?? undefined)}
                     >
                       {locked ? <Lock className="size-3" aria-hidden="true" /> : <LockOpen className="size-3" aria-hidden="true" />}
                       {localizedOperatorName(operator, locale, gameCatalog)}
                     </Button>
                   );
                 })}
+                {draft.dormLocks?.length ? (
+                  <span className="text-muted-foreground" data-draft-dorm-locks>
+                    {draft.dormLocks.join("、")}
+                  </span>
+                ) : null}
               </div>
             ) : null}
-            {result?.effectiveDormLocks?.length ? (
+            {result?.schedule.dorm_locks?.length ? (
               <p className="text-xs text-muted-foreground" data-effective-dorm-locks>
                 {intl("components_pages_ManualSchedulePage.effectiveDormLocks", {
-                  locks: result.effectiveDormLocks.join("、"),
+                  locks: result.schedule.dorm_locks.join("、"),
                 })}
               </p>
             ) : null}
@@ -1403,10 +1497,10 @@ export function ManualSchedulePage({
                 ))}
               </ul>
             ) : null}
-            {result?.maaLossyNotes?.length ? (
+            {exportLossyNotes.length ? (
               <div className="text-xs text-muted-foreground" data-maa-lossy-notes>
                 <span className="font-medium">{intl("components_pages_ManualSchedulePage.maaLossyNotesTitle")}：</span>
-                {result.maaLossyNotes.join("；")}
+                {exportLossyNotes.join("；")}
               </div>
             ) : null}
           </div>
@@ -1429,7 +1523,10 @@ export function ManualSchedulePage({
         shiftTabsSlot={simulation ? <span className="text-sm text-muted-foreground">{intl("MoodSimulation.position",{cycle:simulation.cycle+1,shift:simulation.shift+1})}</span> : (
           <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2" data-manual-shift-actions>
             <ShiftTabs
-              maaJson={maa}
+              shifts={draft.shifts.map((shift, index) => ({
+                duration_hours: shift.durationHours,
+                name: shift.name ?? `shift-${index + 1}`,
+              }))}
               durations={draft.shifts.map((shift) => shift.durationHours)}
               labels={draft.scheduleMode === "period" ? shiftRanges.map((range, index) => ({
                 content: <>
@@ -1524,13 +1621,21 @@ export function ManualSchedulePage({
             <div className="absolute left-0 top-[calc(100%+0.35rem)] z-30 grid w-[min(18rem,calc(100vw-1.5rem))] gap-2 border border-border bg-background p-2 shadow-lg [&_button]:h-auto [&_button]:min-h-11 [&_button]:min-w-0 [&_button]:w-full [&_button]:justify-start [&_button]:whitespace-normal">{scheduleTools(true)}</div>
           </details>
         </div>
-        <Button type="button" size="sm" className="min-w-0 max-md:h-auto max-md:min-h-11 max-md:whitespace-normal max-md:px-3 max-md:py-2 max-md:text-xs" onClick={exportMaa}><Download />{intl("components_pages_ManualSchedulePage.exportMaa")}</Button>
-        {showMower ? <Button type="button" variant="outline" size="sm" onClick={() => setMowerExportOpen(true)}><Download />{intl("components_pages_ManualSchedulePage.exportMower")}</Button> : null}
+        <Button type="button" size="sm" className="min-w-0 max-md:h-auto max-md:min-h-11 max-md:whitespace-normal max-md:px-3 max-md:py-2 max-md:text-xs" disabled={exportingSchedule} onClick={() => void exportMaa()}><Download />{intl("components_pages_ManualSchedulePage.exportMaa")}</Button>
+        {showMower ? <Button type="button" variant="outline" size="sm" disabled={exportingSchedule} onClick={() => setMowerExportOpen(true)}><Download />{intl("components_pages_ManualSchedulePage.exportMower")}</Button> : null}
       </header>
       {maaImportError ? (
         <p className="mb-3 text-sm text-destructive" role="alert">
-          {typeof maaImportError === "string" ? maaImportError : formatManualMaaExportError(maaImportError.error)}
+          {maaImportError}
         </p>
+      ) : null}
+      {legacyDraftPendingAction ? (
+        <div role="alert" className="mb-4 flex flex-wrap items-center justify-between gap-3 border border-amber-700/35 bg-amber-50 px-3 py-2.5 text-sm text-amber-950" data-legacy-manual-draft-notice>
+          <span>检测到旧版手排本地草稿（与当前版本不兼容）。为避免误覆盖，已暂停写入本地存储；您可以重新导入兼容排班替换，或确认清空后新建。</span>
+          <Button type="button" size="sm" variant="outline" data-confirm-clear-legacy-draft onClick={confirmClearLegacyDraft}>
+            确认清空新建
+          </Button>
+        </div>
       ) : null}
 
       <div className="mb-4 border-y border-border/70 bg-muted/25 px-3 py-3">
@@ -1555,7 +1660,8 @@ export function ManualSchedulePage({
         activeShift={activeShift}
         controlsSlot={(
           <PlanSupportSummary
-            drones={activeDronePlan?.drones}
+            droneTargetRoomId={draft.shifts[activeShift]?.droneTargetRoomId}
+            layout={layout}
             target={fiammettaEnabled ? fiammettaTarget : null}
             portrait={fiammettaEnabled ? fiammettaPortrait : null}
             automatic={false}
@@ -1584,6 +1690,7 @@ export function ManualSchedulePage({
           onRequireWebsiteAccount={onRequireWebsiteAccount}
           isOffline={isOffline}
           persistSettings={persistDraft}
+          onCyclesChange={setMoodCycles}
           renderBoard={renderBoard}
           view={view} onViewChange={setView}
           posterContent={posterVisited ? posterSettings && posterDocument
@@ -1656,14 +1763,14 @@ export function ManualSchedulePage({
                     {selectedOperator && layout.rooms.find((room) => room.id === picker.roomId)?.kind === "dormitory" ? (
                       <Button
                         type="button"
-                        variant={isDormOperatorLocked(draft, activeShift, selectedOperator) ? "secondary" : "outline"}
+                        variant={isDormOperatorLocked(draft, activeShift, selectedOperator, activeDormLockCycle ?? 0) ? "secondary" : "outline"}
                         size="sm"
                         className="px-2 text-xs max-sm:min-h-8"
-                        aria-pressed={isDormOperatorLocked(draft, activeShift, selectedOperator)}
+                        aria-pressed={isDormOperatorLocked(draft, activeShift, selectedOperator, activeDormLockCycle ?? 0)}
                         data-slot-dorm-lock
-                        onClick={() => toggleShiftDormLock(selectedOperator)}
+                        onClick={() => toggleShiftDormLock(selectedOperator, activeDormLockCycle ?? undefined)}
                       >
-                        {isDormOperatorLocked(draft, activeShift, selectedOperator)
+                        {isDormOperatorLocked(draft, activeShift, selectedOperator, activeDormLockCycle ?? 0)
                           ? <><Lock className="size-3.5" />{intl("components_pages_ManualSchedulePage.unlockDormOperator")}</>
                           : <><LockOpen className="size-3.5" />{intl("components_pages_ManualSchedulePage.lockDormOperator")}</>}
                       </Button>
@@ -1843,17 +1950,25 @@ export function ManualSchedulePage({
             <DialogTitle>{intl("components_pages_ManualSchedulePage.mowerExportQuestion")}</DialogTitle>
             <DialogDescription>{intl("components_pages_ManualSchedulePage.mowerExportDetails", { shift: activeShift + 1 })}</DialogDescription>
           </DialogHeader>
+          {effectiveCycles > 1 ? (
+            <div className="flex items-center gap-2 px-5 pb-2 text-sm sm:px-7">
+              <label htmlFor="mower-export-cycle-select" className="text-muted-foreground">导出周期</label>
+              <select
+                id="mower-export-cycle-select"
+                data-mower-export-cycle
+                className="h-9 rounded-md border border-input bg-background px-2.5 text-sm"
+                value={String(activeMowerExportCycle)}
+                onChange={(event) => setMowerExportCycle(Number(event.target.value))}
+              >
+                {Array.from({ length: effectiveCycles }, (_, cycleIndex) => (
+                  <option key={cycleIndex} value={String(cycleIndex)}>{`第 ${cycleIndex + 1} 周期`}</option>
+                ))}
+              </select>
+            </div>
+          ) : null}
           <DialogFooter>
             <Button type="button" variant="ghost" onClick={() => setMowerExportOpen(false)}>{intl("components_pages_ManualSchedulePage.cancel")}</Button>
-            <Button type="button" onClick={() => {
-              try {
-                downloadJson("plan.json", maaToMowerPlan(maa, activeShift));
-                setMaaImportError(null);
-              } catch {
-                setMaaImportError(intl("components_pages_ManualSchedulePage.mowerExportFailed"));
-              }
-              setMowerExportOpen(false);
-            }}><Download />{intl("components_pages_ManualSchedulePage.exportMower")}</Button>
+            <Button type="button" disabled={exportingSchedule} onClick={() => void exportMower()}><Download />{intl("components_pages_ManualSchedulePage.exportMower")}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

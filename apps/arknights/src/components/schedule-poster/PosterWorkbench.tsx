@@ -17,15 +17,15 @@ import { Textarea } from "@/components/ui/textarea";
 import { Switch } from "@/components/ui/switch";
 import { Combobox, ComboboxContent, ComboboxInput, ComboboxItem, ComboboxList } from "@/components/ui/combobox";
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { ApiClientError, exportSchedule } from "@/api";
 import { downloadJson, downloadText } from "@/download";
-import { manualScheduleToMaa, resizeManualScheduleDraft, type ManualScheduleDraft } from "@/manual-schedule";
-import { downloadManualMaa } from "@/maa-import-export";
+import { buildManualExportRequest, type ManualPlanResult } from "@/manual-plan-result";
+import { inferCycleCountFromDormLocks, resizeManualScheduleDraft, type ManualScheduleDraft } from "@/manual-schedule";
 import { OPERATOR_CATALOG } from "@/operatorPortraits";
 import { manualEditableRooms } from "@/recycling-room";
 import { posterDataOnly, POSTER_MAX_BYTES, readPosterFile, SchedulePosterClientError, serializePosterFileDownload, type SchedulePosterDocument } from "@/schedule-poster-document";
 import { posterRoomTitle, posterDisplayTitle } from "@/schedule-poster-model";
 import { applyScheduleText, scheduleDraftToText } from "@/schedule-poster-text";
-import type { ManualPlanResult } from "@/manual-plan-result";
 import { SchedulePoster, type PosterTarget } from "./SchedulePoster";
 import "./poster-fonts.css";
 import "./schedule-poster.css";
@@ -344,23 +344,54 @@ export default function PosterWorkbench({ document: doc, onChange, onImport, onS
     }
   }
   function download() { try { downloadText(`${doc.meta.title || rawText.text(rawLocale, "filename")}.riic.json`, serializePosterFileDownload(doc)); } catch (e) { setError(e instanceof Error ? e.message : String(e)); } }
-  function downloadMaa() {
+  async function downloadMaa() {
+    if (exportingRef.current) return;
+    setError("");
+    setNotice("");
+    const cycleHours = doc.draft.shifts.reduce((sum, shift) => sum + shift.durationHours, 0);
+    const exportDraft = Math.abs(cycleHours - 24) > 0.001 && doc.draft.scheduleMode === "period"
+      ? { ...doc.draft, scheduleMode: "sequential" as const }
+      : doc.draft;
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      setError("当前处于离线状态，无法导出排班文件，请联网后重试");
+      return;
+    }
     try {
-      const cycleHours = doc.draft.shifts.reduce((sum, shift) => sum + shift.durationHours, 0);
-      const exportDraft = Math.abs(cycleHours - 24) > 0.001 && doc.draft.scheduleMode === "period"
-        ? { ...doc.draft, scheduleMode: "sequential" as const }
-        : doc.draft;
-      const maa = downloadManualMaa(exportDraft, manualScheduleToMaa(exportDraft, doc.layout, exportDraft.fiammettaEnabled));
-      downloadJson(`${doc.meta.title || rawText.text(rawLocale, "filename")}.maa.json`, maa);
-      setNotice(rawText.text(rawLocale, "maaExported", { multi: Math.abs(cycleHours - 24) > 0.001 ? "yes" : "no" }));
-    } catch (e) { setError(e instanceof Error ? e.message : rawText.text(rawLocale, "maaExportFailed")); }
+      const inferredCycles = inferCycleCountFromDormLocks(exportDraft.dormLocks);
+      const response = await exportSchedule(buildManualExportRequest({
+        result: null,
+        resultOutdated: true,
+        draft: exportDraft,
+        layout: doc.layout,
+        targetFormat: "maa",
+        ...(inferredCycles > 1 ? { cycles: inferredCycles } : {}),
+      }));
+      const baseName = doc.meta.title || rawText.text(rawLocale, "filename");
+      if (response.maa_documents_by_cycle && response.maa_documents_by_cycle.length > 1) {
+        for (let index = 0; index < response.maa_documents_by_cycle.length; index += 1) {
+          if (index > 0) await new Promise((resolve) => window.setTimeout(resolve, 50));
+          downloadJson(`${baseName}.cycle-${index + 1}.maa.json`, response.maa_documents_by_cycle[index]!);
+        }
+      } else if (response.maa_document) {
+        downloadJson(`${baseName}.maa.json`, response.maa_document);
+      } else {
+        throw new Error(rawText.text(rawLocale, "maaExportFailed"));
+      }
+      const lossySuffix = response.lossy_notes?.length ? `（${response.lossy_notes.join("；")}）` : "";
+      setNotice(`${rawText.text(rawLocale, "maaExported", { multi: Math.abs(cycleHours - 24) > 0.001 ? "yes" : "no" })}${lossySuffix}`);
+    } catch (e) {
+      const offline = (typeof navigator !== "undefined" && navigator.onLine === false)
+        || (e instanceof ApiClientError && Boolean(e.isNetworkError))
+        || (!(e instanceof ApiClientError) && e instanceof TypeError);
+      setError(offline ? "当前处于离线状态，无法导出排班文件，请联网后重试" : e instanceof Error ? e.message : rawText.text(rawLocale, "maaExportFailed"));
+    }
   }
   return <div className="min-w-0 space-y-4" data-poster-workbench>
     <div className="flex flex-wrap items-center gap-2">
       <Button variant="outline" disabled={loadingCode} onClick={openBulk}>{rawText.rich(rawLocale, "fillScheduleInBulk", { part1: richValue((<FileText />)) })}</Button>
       <Button variant="outline" onClick={() => fileInput.current?.click()}>{rawText.rich(rawLocale, "importScheduleFile", { part1: richValue((<Upload />)) })}</Button>
       <Button variant="outline" onClick={download} disabled={!supported}>{rawText.rich(rawLocale, "downloadScheduleFile", { part1: richValue((<Download />)) })}</Button>
-      <Button variant="outline" onClick={downloadMaa} disabled={!supported}>{rawText.rich(rawLocale, "exportMaa", { part1: richValue((<Download />)) })}</Button>
+      <Button variant="outline" onClick={() => void downloadMaa()} disabled={!supported}>{rawText.rich(rawLocale, "exportMaa", { part1: richValue((<Download />)) })}</Button>
       <Button variant="outline" onClick={() => void generateShare()} disabled={sharing || !supported}><Link2 />{sharing ? rawText.text(rawLocale, "generating") : rawText.text(rawLocale, "generateScheduleCode")}</Button>
       <Button onClick={() => void exportImage()} disabled={exporting || !supported}><ImageDown />{exporting ? rawText.text(rawLocale, "exporting") : rawText.text(rawLocale, "exportSinglePagePng")}</Button>
       <input ref={fileInput} type="file" accept=".json" hidden onChange={event => { const file = event.target.files?.[0]; if (file) void importFile(file); event.target.value = ""; }} />

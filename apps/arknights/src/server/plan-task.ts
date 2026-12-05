@@ -5,7 +5,7 @@ import { and, count, desc, eq, gt, gte, inArray, isNull, lt, lte, or, sql } from
 import type { Notification, PoolClient } from "pg";
 
 import { PRIVACY_VERSION, TERMS_VERSION } from "@riic/arknights-domain/legal-policy";
-import type { BaseBlueprint, OperBoxEntry, PublicPlanData, SavedPlanCalculationContext } from "@riic/arknights-domain/types";
+import type { BaseBlueprint, OperBoxEntry, PublicPlanData, ResultStatus, SavedPlanCalculationContext } from "@riic/arknights-domain/types";
 
 import {
   MAX_CONCURRENT_AUTHENTICATED_PLAN_ADMISSIONS,
@@ -22,16 +22,17 @@ import type { PlanRunSummaryInput } from "@riic/platform-server/business-records
 import { getDatabase, getDatabasePool } from "@riic/platform-server/db";
 import { planCache, planRun, planTask, planWorkerHeartbeat, policyConsent } from "@riic/platform-server/db/schema";
 import {
-  completePlanCacheInTx,
+  HTTP_CACHE_PLAN_SCHEMA_VERSION,
+  HTTP_CACHE_PROTOCOL_VERSION,
   computePlanCacheVersion,
   doesSolverMatchCacheLease,
   evictPlanCacheKeysInTx,
-  recordPlanCacheReferenceInTx,
+  publishPlanCacheAndRecordReferenceInTx,
   recordPlanCacheReferenceWithStatusInTx,
   releasePlanCacheLeaseInTx,
   type PlanCacheSolverBinding,
 } from "@riic/platform-server/plan-cache";
-import { sanitizePublicPlanOutput } from "@riic/platform-server/public-plan";
+import { classifyStoredSavedPlanResult, sanitizePublicPlanOutput } from "@riic/platform-server/public-plan";
 import {
   decryptPlanTaskPayload,
   encryptPlanTaskPayload,
@@ -65,6 +66,7 @@ export type PlanTaskRow = {
   userId: string;
   status: PlanTaskStatus;
   result: PublicPlanData | null;
+  resultStatus: ResultStatus;
   error: string | null;
   attempts: number;
   createdAt: Date;
@@ -127,11 +129,24 @@ type PublicPlanTaskRecord = {
 };
 
 function mapPlanTaskRow(row: PublicPlanTaskRecord): PlanTaskRow {
+  let result: PublicPlanData | null = null;
+  let resultStatus: ResultStatus = "none";
+  if (row.result != null) {
+    const classified = classifyStoredSavedPlanResult(row.result);
+    if (classified.kind === "valid") {
+      result = classified.result;
+      resultStatus = "ready";
+    } else if (classified.kind === "legacy_retired") {
+      result = null;
+      resultStatus = "legacy_recalculation_required";
+    }
+  }
   return {
     id: row.id,
     userId: row.userId,
     status: row.status as PlanTaskStatus,
-    result: row.result ? sanitizePublicPlanOutput(row.result) : null,
+    result,
+    resultStatus,
     error: row.error,
     attempts: row.attempts,
     createdAt: row.createdAt,
@@ -899,6 +914,8 @@ export async function finalizePlanTaskAttempt(input: {
           !lockedCache
           || lockedCache.publicResult === null
           || !lockedCache.notExpired
+          || lockedCache.protocolVersion !== HTTP_CACHE_PROTOCOL_VERSION
+          || lockedCache.planSchemaVersion !== HTTP_CACHE_PLAN_SCHEMA_VERSION
           || (
             input.cacheAction.expectedCacheVersion !== undefined
             && computePlanCacheVersion(lockedCache) !== input.cacheAction.expectedCacheVersion
@@ -958,17 +975,14 @@ export async function finalizePlanTaskAttempt(input: {
           if (!runStored || fallbackUsed || !solverMatches) {
             await releasePlanCacheLeaseInTx(tx, lease);
           } else {
-            referenceStored = await recordPlanCacheReferenceInTx(tx, {
-              cacheKeyHmac: lease.keyHmac,
+            const publishOutcome = await publishPlanCacheAndRecordReferenceInTx(tx, {
+              lease,
               diagnosticId,
-              userId: cacheReferenceUserId,
-              expectedLeaseOwner: lease.leaseOwner,
+              cacheReferenceUserId,
+              result,
+              actualSolver: input.runRecord?.solver,
             });
-            if (referenceStored) {
-              await completePlanCacheInTx(tx, lease, result, input.runRecord?.solver);
-            } else {
-              await releasePlanCacheLeaseInTx(tx, lease);
-            }
+            referenceStored = publishOutcome.status === "stored";
           }
         }
       }

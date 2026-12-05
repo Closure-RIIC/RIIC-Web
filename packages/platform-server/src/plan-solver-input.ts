@@ -14,6 +14,30 @@ export function projectSolverOperboxEntry(entry: OperBoxEntry): OperBoxEntry {
   };
 }
 
+export function assertUniqueOperboxIdentities(entries: readonly OperBoxEntry[]): void {
+  const ids = new Set<string>();
+  const names = new Set<string>();
+
+  for (const [index, entry] of entries.entries()) {
+    const id = entry.id.trim();
+    const name = entry.name.trim();
+    if (!id || !name) {
+      throw new Error(`operbox[${index}] 的 id 和 name 必须为非空字符串。`);
+    }
+    if (id !== entry.id || name !== entry.name) {
+      throw new Error(`operbox[${index}] 的 id 和 name 不能包含首尾空格。`);
+    }
+    if (ids.has(id)) {
+      throw new Error(`operbox 干员 ID 重复：${id}。`);
+    }
+    if (names.has(name)) {
+      throw new Error(`operbox 干员名称重复：${name}。`);
+    }
+    ids.add(id);
+    names.add(name);
+  }
+}
+
 export function normalizeSolverOperbox(operbox: readonly OperBoxEntry[]): OperBoxEntry[] {
   const seenNames = new Set<string>();
   const normalized: OperBoxEntry[] = [];

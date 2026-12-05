@@ -31,7 +31,7 @@ import {
   roomGridTone,
 } from "@/schedule-view-presentation";
 import type { RoomRow } from "@/schedule";
-import type { BaseBlueprint, MaaPlan, RoomProduct } from "@riic/arknights-domain/types";
+import type { BaseBlueprint, RoomProduct } from "@riic/arknights-domain/types";
 import type { ShiftDirection } from "@/motion";
 import { localizedRoomTitle } from "@/i18n/game-data";
 import { useGameCatalog } from "@/i18n/game-data-client";
@@ -45,7 +45,6 @@ export interface CompactScheduleViewProps {
   eliteByOperator?: ReadonlyMap<string, number>;
   levelByOperator?: ReadonlyMap<string, number>;
   activeShift: number;
-  activePlan?: MaaPlan;
   shiftDirection: ShiftDirection;
   onIssue?: (row: RoomRow) => void;
   feedbackDisabled?: boolean;

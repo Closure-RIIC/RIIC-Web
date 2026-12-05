@@ -1,6 +1,7 @@
-import type { MaaJson, MaaOperatorSlot, MaaRoom, MaaRooms, SklandInfrastructureGroup, SklandScheduleInfrastructure, ShiftComparison } from "@riic/arknights-domain/types";
+import type { ContractFacilityKind, ContractScheduleModel } from "@riic/contracts/solver-http";
+import type { SklandInfrastructureGroup, SklandScheduleInfrastructure, ShiftComparison } from "@riic/arknights-domain/types";
 
-const SKLAND_TO_MAA: Partial<Record<SklandInfrastructureGroup, string>> = {
+const SKLAND_TO_COMPARE_GROUP: Partial<Record<SklandInfrastructureGroup, string>> = {
   control: "control",
   trading: "trading",
   manufacture: "manufacture",
@@ -9,31 +10,28 @@ const SKLAND_TO_MAA: Partial<Record<SklandInfrastructureGroup, string>> = {
   hire: "hire",
 };
 
+const FACILITY_TO_COMPARE_GROUP: Partial<Record<ContractFacilityKind, string>> = {
+  control_center: "control",
+  trade_post: "trading",
+  factory: "manufacture",
+  power_plant: "power",
+  meeting_room: "meeting",
+  office: "hire",
+};
+
 /**
  * 不参与当前班次比较的设施（见 docs/SKLAND_DATA_CAPABILITIES.md 与 skland-kit Building 类型）：
  * - 宿舍不计入非宿舍匹配率；
- * - 训练室、加工站按既定口径从精简排班快照中过滤，不参与匹配率/调整数/MAA 房间比较；
+ * - 训练室、加工站按既定口径从精简排班快照中过滤，不参与匹配率/调整数/设施比较；
  * - 森空岛 PlayerInfo.building 不上报回收站（recycle），计划侧跳过以避免误判为「需换入」并拉低匹配率。
  */
-const INCOMPARABLE_MAA_GROUPS = new Set<string>(["dormitory", "training", "processing", "recycle"]);
+const INCOMPARABLE_FACILITIES = new Set<ContractFacilityKind>(["dormitory", "training_room", "workshop", "recycle"]);
 
 const PLACEMENT_ADJUSTMENT_ISSUES = new Set<ShiftComparison["adjustments"][number]["issues"][number]>([
   "missing",
   "unexpected",
   "misplaced",
 ]);
-
-function operatorName(value: string | MaaOperatorSlot | null): string | null {
-  if (typeof value === "string") return value.trim() || null;
-  return value?.name?.trim() || null;
-}
-
-function roomNames(room: MaaRoom | undefined): string[] {
-  return room?.operators?.flatMap((value) => {
-    const name = operatorName(value);
-    return name ? [name] : [];
-  }) ?? [];
-}
 
 function locationKey(group: string, index: number): string {
   return `${group}:${index}`;
@@ -43,26 +41,35 @@ function sameFacilityType(left: string, right: string): boolean {
   return left.split(":", 1)[0] === right.split(":", 1)[0];
 }
 
-export function compareShifts(maaJson: MaaJson | undefined, infrastructure: SklandScheduleInfrastructure | undefined): ShiftComparison[] {
-  if (!maaJson?.plans?.length || !infrastructure) return [];
+export function compareShifts(
+  schedule: Pick<ContractScheduleModel, "shifts"> | undefined,
+  infrastructure: SklandScheduleInfrastructure | undefined,
+): ShiftComparison[] {
+  if (!schedule?.shifts?.length || !infrastructure) return [];
   const tired = new Set(infrastructure.tiredOperators);
   const actualLocationByOperator = new Map<string, string>();
 
   for (const room of infrastructure.rooms) {
-    const group = SKLAND_TO_MAA[room.group];
+    const group = SKLAND_TO_COMPARE_GROUP[room.group];
     if (!group) continue;
     const key = locationKey(group, room.index);
     const names = new Set(room.operators.map((operator) => operator.name));
     for (const name of names) actualLocationByOperator.set(name, key);
   }
 
-  return maaJson.plans.map((plan, planIndex) => {
+  return schedule.shifts.map((shift, planIndex) => {
     const plannedLocationByOperator = new Map<string, string>();
-    for (const [group, rooms] of Object.entries(plan.rooms) as [keyof MaaRooms, MaaRoom[] | undefined][]) {
-      if (INCOMPARABLE_MAA_GROUPS.has(group)) continue;
-      rooms?.forEach((room, index) => {
-        for (const name of roomNames(room)) plannedLocationByOperator.set(name, locationKey(group, index));
-      });
+    const groupIndex = new Map<string, number>();
+    for (const room of shift.rooms) {
+      if (INCOMPARABLE_FACILITIES.has(room.facility)) continue;
+      const group = FACILITY_TO_COMPARE_GROUP[room.facility];
+      if (!group) continue;
+      const index = groupIndex.get(group) ?? 0;
+      groupIndex.set(group, index + 1);
+      for (const slot of room.slots) {
+        const name = typeof slot.operator === "string" ? slot.operator.trim() : "";
+        if (name) plannedLocationByOperator.set(name, locationKey(group, index));
+      }
     }
 
     const matched: string[] = [];
