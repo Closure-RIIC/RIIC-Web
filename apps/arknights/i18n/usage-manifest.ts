@@ -14423,27 +14423,27 @@ export const references = [
   {
     "key": "components_PlanResultSummary.autoRotationComplete",
     "prefix": false,
-    "source": "apps/arknights/src/components/PlanResultSummary.tsx:297"
+    "source": "apps/arknights/src/components/PlanResultSummary.tsx:296"
   },
   {
     "key": "components_PlanResultSummary.autoRotationIncomplete",
     "prefix": false,
-    "source": "apps/arknights/src/components/PlanResultSummary.tsx:298"
+    "source": "apps/arknights/src/components/PlanResultSummary.tsx:297"
   },
   {
     "key": "components_PlanResultSummary.autoRotationLabel",
     "prefix": false,
-    "source": "apps/arknights/src/components/PlanResultSummary.tsx:289"
+    "source": "apps/arknights/src/components/PlanResultSummary.tsx:288"
   },
   {
     "key": "components_PlanResultSummary.basePlan",
     "prefix": false,
-    "source": "apps/arknights/src/components/PlanResultSummary.tsx:206"
+    "source": "apps/arknights/src/components/PlanResultSummary.tsx:205"
   },
   {
     "key": "components_PlanResultSummary.currentMatch",
     "prefix": false,
-    "source": "apps/arknights/src/components/PlanResultSummary.tsx:329"
+    "source": "apps/arknights/src/components/PlanResultSummary.tsx:313"
   },
   {
     "key": "components_PlanResultSummary.dailyAcquisition",
@@ -14453,17 +14453,17 @@ export const references = [
   {
     "key": "components_PlanResultSummary.day",
     "prefix": false,
-    "source": "apps/arknights/src/components/PlanResultSummary.tsx:398"
+    "source": "apps/arknights/src/components/PlanResultSummary.tsx:382"
   },
   {
     "key": "components_PlanResultSummary.deficit",
     "prefix": false,
-    "source": "apps/arknights/src/components/PlanResultSummary.tsx:429"
+    "source": "apps/arknights/src/components/PlanResultSummary.tsx:413"
   },
   {
     "key": "components_PlanResultSummary.deviceRecipe",
     "prefix": false,
-    "source": "apps/arknights/src/components/PlanResultSummary.tsx:343"
+    "source": "apps/arknights/src/components/PlanResultSummary.tsx:327"
   },
   {
     "key": "components_PlanResultSummary.deviceRecipeName",
@@ -14473,12 +14473,12 @@ export const references = [
   {
     "key": "components_PlanResultSummary.estimatedDailyProduction",
     "prefix": false,
-    "source": "apps/arknights/src/components/PlanResultSummary.tsx:212"
+    "source": "apps/arknights/src/components/PlanResultSummary.tsx:211"
   },
   {
     "key": "components_PlanResultSummary.estimatedDailyProductionDetails",
     "prefix": false,
-    "source": "apps/arknights/src/components/PlanResultSummary.tsx:437"
+    "source": "apps/arknights/src/components/PlanResultSummary.tsx:421"
   },
   {
     "key": "components_PlanResultSummary.estimatedDroneManufacturing",
@@ -14523,7 +14523,7 @@ export const references = [
   {
     "key": "components_PlanResultSummary.generatedIn",
     "prefix": false,
-    "source": "apps/arknights/src/components/PlanResultSummary.tsx:207"
+    "source": "apps/arknights/src/components/PlanResultSummary.tsx:206"
   },
   {
     "key": "components_PlanResultSummary.insufficientDroneData",
@@ -14543,12 +14543,12 @@ export const references = [
   {
     "key": "components_PlanResultSummary.maaExecutionComplete",
     "prefix": false,
-    "source": "apps/arknights/src/components/PlanResultSummary.tsx:302"
+    "source": "apps/arknights/src/components/PlanResultSummary.tsx:301"
   },
   {
     "key": "components_PlanResultSummary.maaExecutionPartial",
     "prefix": false,
-    "source": "apps/arknights/src/components/PlanResultSummary.tsx:303"
+    "source": "apps/arknights/src/components/PlanResultSummary.tsx:302"
   },
   {
     "key": "components_PlanResultSummary.manufactureStage",
@@ -14558,7 +14558,7 @@ export const references = [
   {
     "key": "components_PlanResultSummary.moneyBookRatio",
     "prefix": false,
-    "source": "apps/arknights/src/components/PlanResultSummary.tsx:449"
+    "source": "apps/arknights/src/components/PlanResultSummary.tsx:433"
   },
   {
     "key": "components_PlanResultSummary.netIncome",
@@ -14568,17 +14568,17 @@ export const references = [
   {
     "key": "components_PlanResultSummary.noChanges",
     "prefix": false,
-    "source": "apps/arknights/src/components/PlanResultSummary.tsx:263"
+    "source": "apps/arknights/src/components/PlanResultSummary.tsx:262"
   },
   {
     "key": "components_PlanResultSummary.noExperienceManufactured",
     "prefix": false,
-    "source": "apps/arknights/src/components/PlanResultSummary.tsx:450"
+    "source": "apps/arknights/src/components/PlanResultSummary.tsx:434"
   },
   {
     "key": "components_PlanResultSummary.nonDormitoryFacilityMatchPercentage",
     "prefix": false,
-    "source": "apps/arknights/src/components/PlanResultSummary.tsx:267"
+    "source": "apps/arknights/src/components/PlanResultSummary.tsx:266"
   },
   {
     "key": "components_PlanResultSummary.orderMaterial",
@@ -14588,7 +14588,7 @@ export const references = [
   {
     "key": "components_PlanResultSummary.orirockRecipe",
     "prefix": false,
-    "source": "apps/arknights/src/components/PlanResultSummary.tsx:342"
+    "source": "apps/arknights/src/components/PlanResultSummary.tsx:326"
   },
   {
     "key": "components_PlanResultSummary.orirockRecipeName",
@@ -14623,12 +14623,12 @@ export const references = [
   {
     "key": "components_PlanResultSummary.outputAndImprovementDetails",
     "prefix": false,
-    "source": "apps/arknights/src/components/PlanResultSummary.tsx:459"
+    "source": "apps/arknights/src/components/PlanResultSummary.tsx:443"
   },
   {
     "key": "components_PlanResultSummary.outputImprovements",
     "prefix": false,
-    "source": "apps/arknights/src/components/PlanResultSummary.tsx:328"
+    "source": "apps/arknights/src/components/PlanResultSummary.tsx:312"
   },
   {
     "key": "components_PlanResultSummary.productExperience",
@@ -14668,42 +14668,37 @@ export const references = [
   {
     "key": "components_PlanResultSummary.reportSolvePerformance",
     "prefix": false,
-    "source": "apps/arknights/src/components/PlanResultSummary.tsx:369"
+    "source": "apps/arknights/src/components/PlanResultSummary.tsx:353"
   },
   {
     "key": "components_PlanResultSummary.reviewDailyOutputProductionImprovementsAndCurrentStaffingMatch",
     "prefix": false,
-    "source": "apps/arknights/src/components/PlanResultSummary.tsx:324"
+    "source": "apps/arknights/src/components/PlanResultSummary.tsx:308"
   },
   {
     "key": "components_PlanResultSummary.rich1",
     "prefix": false,
-    "source": "apps/arknights/src/components/PlanResultSummary.tsx:260"
+    "source": "apps/arknights/src/components/PlanResultSummary.tsx:259"
   },
   {
     "key": "components_PlanResultSummary.rich2",
     "prefix": false,
-    "source": "apps/arknights/src/components/PlanResultSummary.tsx:264"
-  },
-  {
-    "key": "components_PlanResultSummary.rotationWarningsTitle",
-    "prefix": false,
-    "source": "apps/arknights/src/components/PlanResultSummary.tsx:314"
+    "source": "apps/arknights/src/components/PlanResultSummary.tsx:263"
   },
   {
     "key": "components_PlanResultSummary.scheduleDetailCategories",
     "prefix": false,
-    "source": "apps/arknights/src/components/PlanResultSummary.tsx:327"
+    "source": "apps/arknights/src/components/PlanResultSummary.tsx:311"
   },
   {
     "key": "components_PlanResultSummary.scheduleDetails",
     "prefix": false,
-    "source": "apps/arknights/src/components/PlanResultSummary.tsx:324"
+    "source": "apps/arknights/src/components/PlanResultSummary.tsx:308"
   },
   {
     "key": "components_PlanResultSummary.scheduleResultSummary",
     "prefix": false,
-    "source": "apps/arknights/src/components/PlanResultSummary.tsx:188"
+    "source": "apps/arknights/src/components/PlanResultSummary.tsx:187"
   },
   {
     "key": "components_PlanResultSummary.shardCostAssumption",
@@ -14718,7 +14713,7 @@ export const references = [
   {
     "key": "components_PlanResultSummary.shardRecipe",
     "prefix": false,
-    "source": "apps/arknights/src/components/PlanResultSummary.tsx:336"
+    "source": "apps/arknights/src/components/PlanResultSummary.tsx:320"
   },
   {
     "key": "components_PlanResultSummary.surplus",
@@ -14728,12 +14723,12 @@ export const references = [
   {
     "key": "components_PlanResultSummary.theFullRosterSampleCannotSubmitFeedback",
     "prefix": false,
-    "source": "apps/arknights/src/components/PlanResultSummary.tsx:366"
+    "source": "apps/arknights/src/components/PlanResultSummary.tsx:350"
   },
   {
     "key": "components_PlanResultSummary.theFullRosterSampleCannotSubmitFeedback2",
     "prefix": false,
-    "source": "apps/arknights/src/components/PlanResultSummary.tsx:371"
+    "source": "apps/arknights/src/components/PlanResultSummary.tsx:355"
   },
   {
     "key": "components_PlanResultSummary.totalOutput",
@@ -14768,7 +14763,7 @@ export const references = [
   {
     "key": "components_PlanResultSummary.viewDetails",
     "prefix": false,
-    "source": "apps/arknights/src/components/PlanResultSummary.tsx:207"
+    "source": "apps/arknights/src/components/PlanResultSummary.tsx:206"
   },
   {
     "key": "components_PlanResultSummarySkeleton.restoringScheduleResult",
