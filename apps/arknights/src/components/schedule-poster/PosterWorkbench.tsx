@@ -353,9 +353,11 @@ export default function PosterWorkbench({ document: doc, onChange, onImport, onS
       ? { ...doc.draft, scheduleMode: "sequential" as const }
       : doc.draft;
     if (typeof navigator !== "undefined" && navigator.onLine === false) {
-      setError("当前处于离线状态，无法导出排班文件，请联网后重试");
+      setError(rawText.text(rawLocale, "maaExportOffline"));
       return;
     }
+    exportingRef.current = true;
+    setExporting(true);
     try {
       const inferredCycles = inferCycleCountFromDormLocks(exportDraft.dormLocks);
       const response = await exportSchedule(buildManualExportRequest({
@@ -377,13 +379,20 @@ export default function PosterWorkbench({ document: doc, onChange, onImport, onS
       } else {
         throw new Error(rawText.text(rawLocale, "maaExportFailed"));
       }
-      const lossySuffix = response.lossy_notes?.length ? `（${response.lossy_notes.join("；")}）` : "";
+      const lossySuffix = response.lossy_notes?.length
+        ? rawText.text(rawLocale, "maaExportLossyNotes", {
+            notes: response.lossy_notes.join(rawLocale === "en" ? "; " : "；"),
+          })
+        : "";
       setNotice(`${rawText.text(rawLocale, "maaExported", { multi: Math.abs(cycleHours - 24) > 0.001 ? "yes" : "no" })}${lossySuffix}`);
     } catch (e) {
       const offline = (typeof navigator !== "undefined" && navigator.onLine === false)
         || (e instanceof ApiClientError && Boolean(e.isNetworkError))
         || (!(e instanceof ApiClientError) && e instanceof TypeError);
-      setError(offline ? "当前处于离线状态，无法导出排班文件，请联网后重试" : e instanceof Error ? e.message : rawText.text(rawLocale, "maaExportFailed"));
+      setError(offline ? rawText.text(rawLocale, "maaExportOffline") : e instanceof Error ? e.message : rawText.text(rawLocale, "maaExportFailed"));
+    } finally {
+      exportingRef.current = false;
+      if (mountedRef.current) setExporting(false);
     }
   }
   return <div className="min-w-0 space-y-4" data-poster-workbench>
@@ -391,7 +400,7 @@ export default function PosterWorkbench({ document: doc, onChange, onImport, onS
       <Button variant="outline" disabled={loadingCode} onClick={openBulk}>{rawText.rich(rawLocale, "fillScheduleInBulk", { part1: richValue((<FileText />)) })}</Button>
       <Button variant="outline" onClick={() => fileInput.current?.click()}>{rawText.rich(rawLocale, "importScheduleFile", { part1: richValue((<Upload />)) })}</Button>
       <Button variant="outline" onClick={download} disabled={!supported}>{rawText.rich(rawLocale, "downloadScheduleFile", { part1: richValue((<Download />)) })}</Button>
-      <Button variant="outline" onClick={() => void downloadMaa()} disabled={!supported}>{rawText.rich(rawLocale, "exportMaa", { part1: richValue((<Download />)) })}</Button>
+      <Button variant="outline" onClick={() => void downloadMaa()} disabled={exporting || !supported}>{rawText.rich(rawLocale, "exportMaa", { part1: richValue((<Download />)) })}</Button>
       <Button variant="outline" onClick={() => void generateShare()} disabled={sharing || !supported}><Link2 />{sharing ? rawText.text(rawLocale, "generating") : rawText.text(rawLocale, "generateScheduleCode")}</Button>
       <Button onClick={() => void exportImage()} disabled={exporting || !supported}><ImageDown />{exporting ? rawText.text(rawLocale, "exporting") : rawText.text(rawLocale, "exportSinglePagePng")}</Button>
       <input ref={fileInput} type="file" accept=".json" hidden onChange={event => { const file = event.target.files?.[0]; if (file) void importFile(file); event.target.value = ""; }} />

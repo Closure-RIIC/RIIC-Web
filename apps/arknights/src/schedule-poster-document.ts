@@ -1,6 +1,14 @@
 import { z } from "zod";
 import type { ContractScheduleImportContext } from "@riic/contracts/solver-http";
-import { createManualScheduleDraft, manualRoomCapacity, reconcileManualScheduleDraft, type ManualScheduleDraft } from "./manual-schedule.ts";
+import {
+  createManualScheduleDraft,
+  manualRoomCapacity,
+  readManualDormLocks,
+  reconcileManualScheduleDraft,
+  slotLocksToDormLockStrings,
+  type ManualDormLock,
+  type ManualScheduleDraft,
+} from "./manual-schedule.ts";
 import { manualEditableRooms } from "./recycling-room.ts";
 import { validateLayoutJson } from "@riic/arknights-domain/layout-validation";
 import type { BaseBlueprint, OperBoxEntry } from "@riic/arknights-domain/types";
@@ -39,6 +47,12 @@ const assignment = z.object({
   autofillSlots: z.array(z.number().int().min(0).max(4)).max(5).optional(),
   manualSkillEfficiencyPct: z.number().finite().min(0).max(10000).optional(),
 });
+const legacyDormLock = z.object({
+  roomId: text(60),
+  slotIndex: z.number().int().min(0).max(4),
+  fromShift: z.number().int().min(0).max(3),
+  operator: text(80).nullable(),
+});
 const schema = z.object({
   format: z.literal("riic-schedule-poster"), version: z.literal(1),
   meta: z.object({ title: text(40), author: text(40), instructions: text(240), notes: text(120) }),
@@ -60,7 +74,8 @@ const schema = z.object({
     importContext: z.record(z.string(), z.unknown()).nullable().optional(),
     externalOperatorNames: z.array(text(80)).max(1000), startTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).or(z.literal("")),
     activeShift: z.number().int().min(0).max(3), fiammettaEnabled: z.boolean(),
-    dormLocks: z.array(z.string()).optional(),
+    dormLocks: z.union([z.array(z.string()), z.array(legacyDormLock).max(20)]).optional(),
+    dormSlotLocks: z.array(legacyDormLock).max(20).optional(),
     shifts: z.array(z.object({
       maaGroups: z.array(z.object({ name: text(80), operators: z.array(text(80)) })).optional(),
       maaTraining: z.array(z.object({ operatorsA: z.array(text(80)).optional(), operatorsB: z.array(text(80)).optional(), skip: z.boolean().optional() })).max(1).optional(),
@@ -108,7 +123,11 @@ export interface SchedulePosterDocument {
   meta: { title: string; author: string; instructions: string; notes: string };
   efficiencyMode: "native" | "manual";
   layout: BaseBlueprint;
-  draft: ManualScheduleDraft & { dormLocks?: string[]; importContext?: ContractScheduleImportContext | null };
+  draft: ManualScheduleDraft & {
+    dormLocks?: string[];
+    dormSlotLocks?: ManualDormLock[];
+    importContext?: ContractScheduleImportContext | null;
+  };
   operators: OperBoxEntry[];
   presentation: { hiddenFacilities: string[]; backgroundColor: string; showInstructions: boolean; dormHangerOperators: (string | null)[] };
 }
@@ -164,6 +183,27 @@ export function parsePosterDocument(value: unknown): SchedulePosterDocument {
     }
   }
   if (errors.length) throw new SchedulePosterClientError(errors.join("\n"), 400);
+  const rawDormLocks = doc.draft.dormLocks;
+  const hasLegacyObjectLocks = Array.isArray(rawDormLocks) && rawDormLocks.some((entry) => typeof entry !== "string");
+  if (hasLegacyObjectLocks || doc.draft.dormSlotLocks !== undefined) {
+    const legacySlotLocks = hasLegacyObjectLocks ? (rawDormLocks as ManualDormLock[]) : [];
+    const mergedSlotLocks = readManualDormLocks(
+      [...(doc.draft.dormSlotLocks ?? []), ...legacySlotLocks],
+      doc.draft.shifts.length,
+    );
+    const stringLocks = Array.isArray(rawDormLocks)
+      ? rawDormLocks.filter((entry): entry is string => typeof entry === "string")
+      : [];
+    const mergedStringLocks = [
+      ...new Set([...stringLocks, ...slotLocksToDormLockStrings(mergedSlotLocks, doc.draft.shifts.length)]),
+    ];
+    const nextDraft = { ...doc.draft } as Record<string, unknown>;
+    if (mergedStringLocks.length) nextDraft.dormLocks = mergedStringLocks;
+    else delete nextDraft.dormLocks;
+    if (mergedSlotLocks.length) nextDraft.dormSlotLocks = mergedSlotLocks;
+    else delete nextDraft.dormSlotLocks;
+    return { ...doc, draft: nextDraft } as unknown as SchedulePosterDocument;
+  }
   return doc as unknown as SchedulePosterDocument;
 }
 
@@ -212,20 +252,22 @@ export function posterDataOnly(doc: SchedulePosterDocument): SchedulePosterDocum
 }
 
 /** Retain the site's complete dorm assignments; the poster chooses which occupants to show. */
-export function posterDraftForManual(doc: SchedulePosterDocument): ManualScheduleDraft & { dormLocks?: string[] } {
+export function posterDraftForManual(doc: SchedulePosterDocument): ManualScheduleDraft & { dormLocks?: string[]; dormSlotLocks?: ManualDormLock[] } {
   const draft = structuredClone(doc.draft);
   draft.externalOperatorNames = [...new Set(draft.shifts.flatMap(shift => Object.values(shift.rooms).flatMap(room => room.operators.filter((name): name is string => Boolean(name)))))];
   const reconciled = reconcileManualScheduleDraft(draft, doc.layout);
-  return doc.draft.dormLocks !== undefined
-    ? { ...reconciled, dormLocks: [...doc.draft.dormLocks] }
-    : reconciled;
+  return {
+    ...reconciled,
+    ...(doc.draft.dormLocks !== undefined ? { dormLocks: [...doc.draft.dormLocks] } : {}),
+    ...(reconciled.dormSlotLocks?.length ? { dormSlotLocks: reconciled.dormSlotLocks } : {}),
+  };
 }
 
 export function posterDraftForPersonalBox(
   doc: SchedulePosterDocument,
   personalBox: readonly OperBoxEntry[],
   layout: BaseBlueprint = doc.layout,
-): ManualScheduleDraft & { dormLocks?: string[] } {
+): ManualScheduleDraft & { dormLocks?: string[]; dormSlotLocks?: ManualDormLock[] } {
   const ownedInPersonal = new Set(personalBox.filter(entry => entry.own).map(entry => entry.name));
   const scheduledInDraft = new Set(
     doc.draft.shifts.flatMap(shift => Object.values(shift.rooms).flatMap(room => room.operators).concat(shift.fiammettaTarget))
@@ -237,7 +279,9 @@ export function posterDraftForPersonalBox(
     layout,
     [...personalBox],
   );
-  return doc.draft.dormLocks !== undefined
-    ? { ...reconciled, dormLocks: [...doc.draft.dormLocks] }
-    : reconciled;
+  return {
+    ...reconciled,
+    ...(doc.draft.dormLocks !== undefined ? { dormLocks: [...doc.draft.dormLocks] } : {}),
+    ...(reconciled.dormSlotLocks?.length ? { dormSlotLocks: reconciled.dormSlotLocks } : {}),
+  };
 }

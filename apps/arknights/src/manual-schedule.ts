@@ -28,6 +28,25 @@ import {
 import { normalizeProductForLevel } from "@riic/arknights-domain/factory-recipes";
 import { manualEditableRooms, withRecyclingRoom, type EditableRoom } from "./recycling-room.ts";
 import { shiftToRows, type RoomRow } from "./schedule.ts";
+import {
+  applyDormLocks,
+  dormLocksAt,
+  dormSlotLocksAt,
+  readManualDormLocks,
+  scheduledShiftWithDormLocks,
+  slotLocksToDormLockStrings,
+  type ManualDormLock,
+} from "./manual-dorm-locks.ts";
+
+export {
+  applyDormLocks,
+  dormLocksAt,
+  dormSlotLocksAt,
+  readManualDormLocks,
+  scheduledShiftWithDormLocks,
+  slotLocksToDormLockStrings,
+  type ManualDormLock,
+};
 
 export {
   DEFAULT_MANUAL_SHIFT_DURATIONS,
@@ -110,6 +129,8 @@ export interface ManualScheduleDraft {
   fiammettaEnabled: boolean;
   /** 宿舍锁定干员（0-based，例如 `"0:夜莺"` 或 `"0:1:阿米娅"`；缺失或为空表示无锁定）。 */
   dormLocks?: string[];
+  /** 前端逐床位宿舍锁（含空床位锁）；不随请求发送给后端契约，只用于本地编辑与回放展示。 */
+  dormSlotLocks?: ManualDormLock[];
   shifts: ManualShift[];
   source?: ManualScheduleSource;
   /** Backend-provided roundtrip metadata from /api/schedule/import. */
@@ -151,6 +172,7 @@ export function parseDormLock(raw: string): ParsedDormLock | null {
 export interface PruneDormLocksOptions {
   preserveMissingDormShifts?: boolean;
   sourceShifts?: readonly ManualShift[];
+  dormSlotLocks?: readonly ManualDormLock[];
 }
 
 function dormOperatorsInShift(shift: ManualShift, layout: BaseBlueprint): Set<string> {
@@ -164,6 +186,16 @@ function dormOperatorsInShift(shift: ManualShift, layout: BaseBlueprint): Set<st
     }
   }
   return result;
+}
+
+function effectiveShiftForDormLocks(
+  shift: ManualShift,
+  shiftIndex: number,
+  slotLocks: readonly ManualDormLock[] | undefined,
+): ManualShift {
+  if (!slotLocks?.length) return shift;
+  const active = slotLocks.filter((lock) => lock.fromShift <= shiftIndex);
+  return active.length ? applyDormLocks(shift, active) : shift;
 }
 
 function shiftHasMissingDormRoom(shift: ManualShift, layout: BaseBlueprint): boolean {
@@ -184,6 +216,7 @@ export function pruneDormLocks(
   if (!dormLocks?.length) return undefined;
   const preserveMissingDormShifts = Boolean(options?.preserveMissingDormShifts);
   const sourceShifts = options?.sourceShifts;
+  const slotLocks = options?.dormSlotLocks;
   const kept: string[] = [];
   const seen = new Set<string>();
   for (const raw of dormLocks) {
@@ -191,12 +224,16 @@ export function pruneDormLocks(
     const parsed = parseDormLock(raw);
     if (!parsed) continue;
     if (parsed.shiftIndex !== null) {
-      const shift = shifts[parsed.shiftIndex];
-      if (!shift) continue;
+      const rawShift = shifts[parsed.shiftIndex];
+      if (!rawShift) continue;
+      const shift = effectiveShiftForDormLocks(rawShift, parsed.shiftIndex, slotLocks);
       if (layout && !dormOperatorsInShift(shift, layout).has(parsed.operator)) {
         const sourceShift = sourceShifts?.[parsed.shiftIndex];
-        const wasPresentInExplicitSourceDorm = sourceShift
-          ? dormOperatorsInShift(sourceShift, layout).has(parsed.operator)
+        const effectiveSource = sourceShift
+          ? effectiveShiftForDormLocks(sourceShift, parsed.shiftIndex, slotLocks)
+          : undefined;
+        const wasPresentInExplicitSourceDorm = effectiveSource
+          ? dormOperatorsInShift(effectiveSource, layout).has(parsed.operator)
           : false;
         if (!(preserveMissingDormShifts && shiftHasMissingDormRoom(shift, layout) && !wasPresentInExplicitSourceDorm)) {
           continue;
@@ -209,11 +246,18 @@ export function pruneDormLocks(
       seen.add(canonical);
       kept.push(canonical);
     } else {
-      if (layout && !shifts.some((shift) => dormOperatorsInShift(shift, layout).has(parsed.operator))) {
-        const preservedByMissingDorm = preserveMissingDormShifts && shifts.some((shift, idx) => {
+      if (
+        layout
+        && !shifts.some((rawShift, idx) => dormOperatorsInShift(effectiveShiftForDormLocks(rawShift, idx, slotLocks), layout).has(parsed.operator))
+      ) {
+        const preservedByMissingDorm = preserveMissingDormShifts && shifts.some((rawShift, idx) => {
+          const shift = effectiveShiftForDormLocks(rawShift, idx, slotLocks);
           const sourceShift = sourceShifts?.[idx];
-          const wasPresentInExplicitSourceDorm = sourceShift
-            ? dormOperatorsInShift(sourceShift, layout).has(parsed.operator)
+          const effectiveSource = sourceShift
+            ? effectiveShiftForDormLocks(sourceShift, idx, slotLocks)
+            : undefined;
+          const wasPresentInExplicitSourceDorm = effectiveSource
+            ? dormOperatorsInShift(effectiveSource, layout).has(parsed.operator)
             : false;
           return shiftHasMissingDormRoom(shift, layout) && !wasPresentInExplicitSourceDorm;
         });
@@ -235,6 +279,11 @@ export function withPrunedDormLocks(
   const nextOptions: PruneDormLocksOptions = {
     preserveMissingDormShifts: options?.preserveMissingDormShifts ?? true,
     ...(options?.sourceShifts !== undefined ? { sourceShifts: options.sourceShifts } : {}),
+    ...(options?.dormSlotLocks !== undefined
+      ? { dormSlotLocks: options.dormSlotLocks }
+      : draft.dormSlotLocks?.length
+        ? { dormSlotLocks: draft.dormSlotLocks }
+        : {}),
   };
   const nextLocks = pruneDormLocks(draft.dormLocks, draft.shifts, layout, nextOptions);
   const currentLocks = draft.dormLocks ?? [];
@@ -295,6 +344,52 @@ export function isDormOperatorLocked(
   });
 }
 
+function reconcileDormSlotLocks(
+  slotLocks: readonly ManualDormLock[] | undefined,
+  shifts: readonly ManualShift[],
+  layout?: BaseBlueprint,
+  owned?: ReadonlySet<string> | null,
+): ManualDormLock[] | undefined {
+  const valid = readManualDormLocks(slotLocks, shifts.length);
+  if (!valid.length) return undefined;
+  const filtered: ManualDormLock[] = [];
+  for (const lock of valid) {
+    if (layout) {
+      const room = layout.rooms.find((candidate) => candidate.id === lock.roomId && candidate.kind === "dormitory");
+      if (!room || lock.slotIndex >= manualRoomCapacity(room)) continue;
+    }
+    filtered.push({
+      ...lock,
+      operator: lock.operator && owned && !owned.has(lock.operator) ? null : lock.operator,
+    });
+  }
+  return filtered.length ? filtered : undefined;
+}
+
+function unlockDormOperatorAcrossShifts(
+  draft: ManualScheduleDraft,
+  layout: BaseBlueprint,
+  fromShift: number,
+  operator: string,
+  cycle?: number,
+  cycles?: number,
+): string[] | undefined {
+  let current = draft.dormLocks ?? [];
+  if (!current.length) return undefined;
+  for (let shiftIndex = fromShift; shiftIndex < draft.shifts.length; shiftIndex += 1) {
+    const temp = toggleDormOperatorLock(
+      { ...draft, dormLocks: current },
+      layout,
+      shiftIndex,
+      operator,
+      cycle,
+      cycles,
+    );
+    current = temp.dormLocks ?? [];
+  }
+  return current.length ? current : undefined;
+}
+
 export function toggleDormOperatorLock(
   draft: ManualScheduleDraft,
   layout: BaseBlueprint,
@@ -303,7 +398,8 @@ export function toggleDormOperatorLock(
   cycle?: number,
   cycles?: number,
 ): ManualScheduleDraft {
-  const shift = draft.shifts[shiftIndex];
+  const rawShift = draft.shifts[shiftIndex];
+  const shift = rawShift ? effectiveShiftForDormLocks(rawShift, shiftIndex, draft.dormSlotLocks) : undefined;
   if (!shift || !operator || !dormOperatorsInShift(shift, layout).has(operator)) return draft;
   const targetCycle = cycle ?? 0;
   const key = cycle !== undefined
@@ -350,7 +446,7 @@ export function toggleDormOperatorLock(
         // 全局锁拆成其余班次的显式锁，避免误解锁其他班次或含缺失/占位宿舍的未知归属班次。
         for (let idx = 0; idx < draft.shifts.length; idx++) {
           if (idx === shiftIndex) continue;
-          const otherShift = draft.shifts[idx]!;
+          const otherShift = effectiveShiftForDormLocks(draft.shifts[idx]!, idx, draft.dormSlotLocks);
           if (dormOperatorsInShift(otherShift, layout).has(operator) || shiftHasMissingDormRoom(otherShift, layout)) {
             nextLocks.push(formatDormLock(idx, operator));
           }
@@ -367,13 +463,98 @@ export function toggleDormOperatorLock(
   } else {
     nextLocks = [...current, key];
   }
+  const next = structuredClone(draft);
+  if (hasMatchingLock && (cycle === undefined || cycle === 0) && next.dormSlotLocks?.length) {
+    const remainingSlotLocks = next.dormSlotLocks.filter(
+      (lock) => !(lock.operator === operator && lock.fromShift <= shiftIndex),
+    );
+    if (remainingSlotLocks.length) next.dormSlotLocks = remainingSlotLocks;
+    else delete next.dormSlotLocks;
+  }
   const pruned = pruneDormLocks(nextLocks, draft.shifts, layout, {
     preserveMissingDormShifts: true,
     sourceShifts: draft.shifts,
+    ...(next.dormSlotLocks?.length ? { dormSlotLocks: next.dormSlotLocks } : {}),
   });
-  const next = structuredClone(draft);
   if (pruned?.length) next.dormLocks = pruned;
   else delete next.dormLocks;
+  return next;
+}
+
+export function toggleManualDormLock(
+  draft: ManualScheduleDraft,
+  layout: BaseBlueprint,
+  shiftIndex: number,
+  roomId: string,
+  slotIndex: number,
+  cycle?: number,
+  cycles?: number,
+): ManualScheduleDraft {
+  const room = layout.rooms.find((candidate) => candidate.id === roomId && candidate.kind === "dormitory");
+  const rawShift = draft.shifts[shiftIndex];
+  if (!room || !rawShift || !Number.isInteger(slotIndex) || slotIndex < 0 || slotIndex >= manualRoomCapacity(room)) {
+    return draft;
+  }
+  const effectiveShift = scheduledShiftWithDormLocks(draft, shiftIndex) ?? rawShift;
+  const slotLocks = draft.dormSlotLocks ?? [];
+  const matchesBed = (lock: ManualDormLock) => lock.roomId === roomId && lock.slotIndex === slotIndex;
+  const activeBedLock = slotLocks.find((lock) => matchesBed(lock) && lock.fromShift <= shiftIndex);
+  const currentOperator = effectiveShift.rooms[roomId]?.operators[slotIndex] ?? null;
+
+  if (activeBedLock) {
+    const remainingSlotLocks = slotLocks.filter((lock) => !matchesBed(lock));
+    const next = structuredClone(draft);
+    if (remainingSlotLocks.length) next.dormSlotLocks = remainingSlotLocks;
+    else delete next.dormSlotLocks;
+    if (activeBedLock.operator) {
+      const nextDormLocks = unlockDormOperatorAcrossShifts(
+        next,
+        layout,
+        activeBedLock.fromShift,
+        activeBedLock.operator,
+        cycle,
+        cycles,
+      );
+      if (nextDormLocks?.length) next.dormLocks = nextDormLocks;
+      else delete next.dormLocks;
+    }
+    return next;
+  }
+
+  // If this bed's current operator is locked via string `dormLocks`, toggle that operator lock off cleanly.
+  if (currentOperator && isDormOperatorLocked(draft, shiftIndex, currentOperator, cycle ?? 0)) {
+    return toggleDormOperatorLock(draft, layout, shiftIndex, currentOperator, cycle, cycles);
+  }
+
+  const remainingSlotLocks = slotLocks.filter((lock) => !matchesBed(lock));
+  if (currentOperator && remainingSlotLocks.some((lock) => lock.operator === currentOperator)) {
+    return draft;
+  }
+
+  const next = structuredClone(draft);
+  const nextSlotLocks: ManualDormLock[] = [
+    ...remainingSlotLocks,
+    { roomId, slotIndex, fromShift: shiftIndex, operator: currentOperator },
+  ];
+  next.dormSlotLocks = nextSlotLocks;
+
+  if (currentOperator) {
+    const nextLocks = [...(next.dormLocks ?? [])];
+    const targetCycle = cycle ?? 0;
+    for (let s = shiftIndex; s < next.shifts.length; s += 1) {
+      if (!isDormOperatorLocked({ ...next, dormLocks: nextLocks }, s, currentOperator, targetCycle)) {
+        nextLocks.push(cycle !== undefined ? `${cycle}:${s}:${currentOperator}` : formatDormLock(s, currentOperator));
+      }
+    }
+    const pruned = pruneDormLocks(nextLocks, next.shifts, layout, {
+      preserveMissingDormShifts: true,
+      sourceShifts: next.shifts,
+      dormSlotLocks: nextSlotLocks,
+    });
+    if (pruned?.length) next.dormLocks = pruned;
+    else delete next.dormLocks;
+  }
+
   return next;
 }
 
@@ -939,10 +1120,7 @@ export function inspectManualScheduleStorage(storage: Pick<Storage, "getItem">):
     return { kind: "legacy_incompatible" };
   }
 
-  if (!isPlainObject(value) || value.version !== MANUAL_SCHEDULE_STORAGE_VERSION || !Array.isArray(value.shifts)) {
-    return { kind: "legacy_incompatible" };
-  }
-  if ("maaImport" in value && value.maaImport !== undefined) {
+  if (!isPlainObject(value) || (value.version !== MANUAL_SCHEDULE_STORAGE_VERSION && value.version !== 3) || !Array.isArray(value.shifts)) {
     return { kind: "legacy_incompatible" };
   }
   if (value.shifts.length === 0 || value.shifts.length > MAX_MANUAL_SHIFT_COUNT) {
@@ -954,9 +1132,6 @@ export function inspectManualScheduleStorage(storage: Pick<Storage, "getItem">):
     if (!isPlainObject(rawShift) || !isPlainObject(rawShift.rooms)) {
       return { kind: "legacy_incompatible" };
     }
-    if ("maaTraining" in rawShift && rawShift.maaTraining !== undefined) {
-      return { kind: "legacy_incompatible" };
-    }
     if (typeof rawShift.durationHours !== "number" || !Number.isFinite(rawShift.durationHours) || rawShift.durationHours <= 0) {
       return { kind: "legacy_incompatible" };
     }
@@ -965,11 +1140,14 @@ export function inspectManualScheduleStorage(storage: Pick<Storage, "getItem">):
       if (!isPlainObject(rawAssignment) || !Array.isArray(rawAssignment.operators)) {
         return { kind: "legacy_incompatible" };
       }
-      if ("maaSource" in rawAssignment && rawAssignment.maaSource !== undefined) {
-        return { kind: "legacy_incompatible" };
-      }
+      const legacyMaaSource = isPlainObject(rawAssignment.maaSource) ? rawAssignment.maaSource : null;
       const manualSkillEfficiencyPct = Number(rawAssignment.manualSkillEfficiencyPct);
-      const operators = rawAssignment.operators.map((name) => {
+      const rawOperatorsList = rawAssignment.operators.some((name) => typeof name === "string" && name.trim().length > 0)
+        ? rawAssignment.operators
+        : Array.isArray(legacyMaaSource?.primary)
+          ? legacyMaaSource.primary
+          : rawAssignment.operators;
+      const operators = rawOperatorsList.map((name) => {
         if (typeof name !== "string") return null;
         const trimmed = name.trim();
         return trimmed.length > 0 ? trimmed : null;
@@ -983,11 +1161,24 @@ export function inspectManualScheduleStorage(storage: Pick<Storage, "getItem">):
       const skillIndexes = Array.isArray(rawAssignment.skillIndexes)
         ? rawAssignment.skillIndexes.map((item) => (typeof item === "number" && Number.isInteger(item) ? item : null))
         : undefined;
-      const candidates = Array.isArray(rawAssignment.candidates)
-        ? rawAssignment.candidates.filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+      const rawCandidates = Array.isArray(rawAssignment.candidates)
+        ? rawAssignment.candidates
+        : Array.isArray(legacyMaaSource?.candidates)
+          ? legacyMaaSource.candidates
+          : undefined;
+      const candidates = rawCandidates
+        ? rawCandidates.filter((item): item is string => typeof item === "string" && item.trim().length > 0)
         : undefined;
-      const skip = typeof rawAssignment.skip === "boolean" ? rawAssignment.skip : undefined;
-      const useGroups = typeof rawAssignment.useGroups === "boolean" ? rawAssignment.useGroups : undefined;
+      const skip = typeof rawAssignment.skip === "boolean"
+        ? rawAssignment.skip
+        : typeof legacyMaaSource?.skip === "boolean"
+          ? legacyMaaSource.skip
+          : undefined;
+      const useGroups = typeof rawAssignment.useGroups === "boolean"
+        ? rawAssignment.useGroups
+        : typeof legacyMaaSource?.useGroups === "boolean"
+          ? legacyMaaSource.useGroups
+          : undefined;
       const maaGroupName = typeof rawAssignment.maaGroupName === "string" || rawAssignment.maaGroupName === null
         ? rawAssignment.maaGroupName
         : undefined;
@@ -1010,6 +1201,18 @@ export function inspectManualScheduleStorage(storage: Pick<Storage, "getItem">):
         delete normalizedAssignment.implicitDefault;
       }
       rooms[roomId] = normalizedAssignment;
+    }
+    if (Array.isArray(rawShift.maaTraining) && !rooms.training_room) {
+      const legacyTraining = rawShift.maaTraining[0] as { operatorsA?: unknown; operatorsB?: unknown } | undefined;
+      const trainee = Array.isArray(legacyTraining?.operatorsA) && typeof legacyTraining.operatorsA[0] === "string"
+        ? legacyTraining.operatorsA[0].trim() || null
+        : null;
+      const trainer = Array.isArray(legacyTraining?.operatorsB) && typeof legacyTraining.operatorsB[0] === "string"
+        ? legacyTraining.operatorsB[0].trim() || null
+        : null;
+      if (trainee || trainer) {
+        rooms.training_room = { operators: [trainee, trainer] };
+      }
     }
     const rawFiammetta = typeof rawShift.fiammettaTarget === "string" ? rawShift.fiammettaTarget.trim() : "";
     parsedShifts.push({
@@ -1040,9 +1243,27 @@ export function inspectManualScheduleStorage(storage: Pick<Storage, "getItem">):
         createdAt: new Date(rawSource.createdAt).toISOString(),
       }
     : undefined;
-  const rawDormLocks = Array.isArray(value.dormLocks)
-    ? pruneDormLocks(value.dormLocks, shifts)
-    : undefined;
+  const rawDormLockStrings: string[] = [];
+  const rawDormLockObjects: unknown[] = [];
+  if (Array.isArray(value.dormLocks)) {
+    for (const entry of value.dormLocks) {
+      if (typeof entry === "string") rawDormLockStrings.push(entry);
+      else if (isPlainObject(entry)) rawDormLockObjects.push(entry);
+    }
+  }
+  const parsedSlotLocks = readManualDormLocks(
+    [
+      ...(Array.isArray(value.dormSlotLocks) ? value.dormSlotLocks : []),
+      ...rawDormLockObjects,
+    ],
+    shifts.length,
+  );
+  const rawDormLocks = pruneDormLocks(
+    [...rawDormLockStrings, ...slotLocksToDormLockStrings(parsedSlotLocks, shifts.length)],
+    shifts,
+    undefined,
+    parsedSlotLocks.length ? { dormSlotLocks: parsedSlotLocks } : undefined,
+  );
   const importContext = isPlainObject(value.importContext)
     ? structuredClone(value.importContext) as ContractScheduleImportContext
     : value.importContext === null
@@ -1061,6 +1282,7 @@ export function inspectManualScheduleStorage(storage: Pick<Storage, "getItem">):
       activeShift,
       fiammettaEnabled: value.fiammettaEnabled === true,
       ...(rawDormLocks?.length ? { dormLocks: rawDormLocks } : {}),
+      ...(parsedSlotLocks.length ? { dormSlotLocks: parsedSlotLocks } : {}),
       shifts,
       ...(importContext !== undefined ? { importContext } : {}),
       ...(source ? { source } : {}),
@@ -1088,7 +1310,10 @@ export function resizeManualScheduleDraft(
     ...(draft.shifts[index] ?? emptyShift(normalizedDurations[index]!)),
     durationHours: normalizedDurations[index]!,
   }));
-  const dormLocks = pruneDormLocks(draft.dormLocks, shifts);
+  const dormSlotLocks = readManualDormLocks(draft.dormSlotLocks, shifts.length);
+  const dormLocks = pruneDormLocks(draft.dormLocks, shifts, undefined, {
+    ...(dormSlotLocks.length ? { dormSlotLocks } : {}),
+  });
   return {
     version: MANUAL_SCHEDULE_STORAGE_VERSION,
     scheduleMode: draft.scheduleMode,
@@ -1097,6 +1322,7 @@ export function resizeManualScheduleDraft(
     activeShift: Math.min(draft.activeShift, shifts.length - 1),
     fiammettaEnabled: draft.fiammettaEnabled,
     ...(dormLocks?.length ? { dormLocks } : {}),
+    ...(dormSlotLocks.length ? { dormSlotLocks } : {}),
     shifts,
     ...(draft.importContext !== undefined ? { importContext: structuredClone(draft.importContext) } : {}),
     ...(draft.source ? { source: { ...draft.source } } : {}),
@@ -1117,6 +1343,7 @@ export function reconcileManualScheduleDraft(
     ...normalizedExternalNames,
   ]) : null;
   const normalizedDurations = normalizeManualShiftDurations(draft.shifts.map((shift) => shift.durationHours));
+  const dormSlotLocks = reconcileDormSlotLocks(draft.dormSlotLocks, draft.shifts, layout, owned);
   const reconciled: ManualScheduleDraft = {
     version: MANUAL_SCHEDULE_STORAGE_VERSION,
     scheduleMode: draft.scheduleMode === "period" ? "period" : "sequential",
@@ -1125,6 +1352,7 @@ export function reconcileManualScheduleDraft(
     activeShift: Math.min(Math.max(0, draft.activeShift), Math.max(0, draft.shifts.length - 1)),
     fiammettaEnabled: draft.fiammettaEnabled === true,
     ...(draft.dormLocks?.length ? { dormLocks: [...draft.dormLocks] } : {}),
+    ...(dormSlotLocks?.length ? { dormSlotLocks } : {}),
     ...(draft.importContext !== undefined ? { importContext: structuredClone(draft.importContext) } : {}),
     ...(draft.source ? { source: { ...draft.source } } : {}),
     shifts: draft.shifts.map((shift, shiftIndex) => {
@@ -1220,6 +1448,7 @@ export function reconcileManualScheduleDraft(
   return withPrunedDormLocks(reconciled, layout, {
     preserveMissingDormShifts: true,
     sourceShifts: draft.shifts,
+    ...(dormSlotLocks?.length ? { dormSlotLocks } : {}),
   });
 }
 
@@ -1232,12 +1461,14 @@ export function manualScheduleDraftContentEqual(
     startTime: left.startTime,
     fiammettaEnabled: left.fiammettaEnabled,
     dormLocks: left.dormLocks ?? [],
+    dormSlotLocks: left.dormSlotLocks ?? [],
     shifts: left.shifts,
   }) === canonicalJsonStringify({
     scheduleMode: right.scheduleMode,
     startTime: right.startTime,
     fiammettaEnabled: right.fiammettaEnabled,
     dormLocks: right.dormLocks ?? [],
+    dormSlotLocks: right.dormSlotLocks ?? [],
     shifts: right.shifts,
   });
 }
@@ -1272,11 +1503,20 @@ export function assignManualOperator(input: {
   if (!room || !shift || slotIndex < 0 || slotIndex >= manualRoomCapacity(room)) {
     return { draft: input.draft, conflict: null };
   }
-  const currentAssignment = shift.rooms[roomId];
-  const currentOperator = currentAssignment?.operators[slotIndex] ?? null;
+  const slotLocks = dormSlotLocksAt(input.draft, shiftIndex);
+  const effectiveShift = scheduledShiftWithDormLocks(input.draft, shiftIndex) ?? shift;
+  const currentOperator = effectiveShift.rooms[roomId]?.operators[slotIndex] ?? null;
+  if (
+    slotLocks.some((lock) => (lock.roomId === roomId && lock.slotIndex === slotIndex) || (operator && lock.operator === operator))
+    || (room.kind === "dormitory" && currentOperator !== null && isDormOperatorLocked(input.draft, shiftIndex, currentOperator))
+    || (operator !== null && isDormOperatorLocked(input.draft, shiftIndex, operator))
+  ) {
+    return { draft: input.draft, conflict: null };
+  }
   if (operator !== null && operator === currentOperator) return { draft: input.draft, conflict: null };
 
-  const conflict = operator ? findManualOperatorConflict(shift, operator, roomId, slotIndex) : null;
+  const conflict = operator ? findManualOperatorConflict(effectiveShift, operator, roomId, slotIndex) : null;
+  const plannedConflict = operator ? findManualOperatorConflict(shift, operator, roomId, slotIndex) : null;
   if (conflict?.roomId === roomId) {
     const next = structuredClone(input.draft);
     const assignment = next.shifts[shiftIndex]!.rooms[roomId]!;
@@ -1300,12 +1540,12 @@ export function assignManualOperator(input: {
 
   const next = structuredClone(input.draft);
   const nextShift = next.shifts[shiftIndex]!;
-  if (conflict) {
-    const previous = nextShift.rooms[conflict.roomId];
+  if (plannedConflict) {
+    const previous = nextShift.rooms[plannedConflict.roomId];
     if (previous) {
       delete previous.implicitDefault;
-      previous.operators[conflict.slotIndex] = null;
-      if (previous.skillIndexes) previous.skillIndexes[conflict.slotIndex] = null;
+      previous.operators[plannedConflict.slotIndex] = null;
+      if (previous.skillIndexes) previous.skillIndexes[plannedConflict.slotIndex] = null;
       delete previous.useGroups;
       delete previous.maaGroupName;
       delete previous.candidates;
@@ -1472,9 +1712,20 @@ export function clearManualRoom(
   if (!room || !draft.shifts[shiftIndex]) return draft;
   const next = structuredClone(draft);
   if (room.kind === "recycle") delete next.shifts[shiftIndex]!.emptyRecycle;
-  const previousProduct = next.shifts[shiftIndex]!.rooms[roomId]?.product;
+  const previous = next.shifts[shiftIndex]!.rooms[roomId];
+  const previousProduct = previous?.product;
+  const slotLocks = dormSlotLocksAt(draft, shiftIndex);
+  const effectivePrevious = scheduledShiftWithDormLocks(draft, shiftIndex)?.rooms[roomId];
   next.shifts[shiftIndex]!.rooms[roomId] = {
-    operators: Array.from({ length: manualRoomCapacity(room) }, () => null),
+    operators: Array.from({ length: manualRoomCapacity(room) }, (_, slotIndex) => {
+      const slotLock = slotLocks.find((lock) => lock.roomId === roomId && lock.slotIndex === slotIndex);
+      if (slotLock) return slotLock.operator ?? previous?.operators[slotIndex] ?? null;
+      const existing = effectivePrevious?.operators[slotIndex] ?? previous?.operators[slotIndex] ?? null;
+      if (room.kind === "dormitory" && existing && isDormOperatorLocked(draft, shiftIndex, existing)) {
+        return existing;
+      }
+      return null;
+    }),
     ...(supportsMaaAutofill(room) ? { autofill: false } : {}),
     ...((room.kind === "trade_post" || room.kind === "factory")
       ? { product: previousProduct ? structuredClone(previousProduct) : roomProduct(room) }
@@ -1498,10 +1749,22 @@ export function clearManualShift(
   if (next.importContext) shift.maaGroups = [];
   else delete shift.maaGroups;
   delete shift.emptyRecycle;
+  const slotLocks = dormSlotLocksAt(draft, shiftIndex);
+  const effectiveShift = scheduledShiftWithDormLocks(draft, shiftIndex) ?? shift;
   shift.rooms = Object.fromEntries(manualEditableRooms(layout).map((room) => {
-    const previousProduct = shift.rooms[room.id]?.product;
+    const previous = shift.rooms[room.id];
+    const previousProduct = previous?.product;
+    const effectivePrevious = effectiveShift.rooms[room.id];
     return [room.id, {
-      operators: Array.from({ length: manualRoomCapacity(room) }, () => null),
+      operators: Array.from({ length: manualRoomCapacity(room) }, (_, slotIndex) => {
+        const slotLock = slotLocks.find((lock) => lock.roomId === room.id && lock.slotIndex === slotIndex);
+        if (slotLock) return slotLock.operator ?? previous?.operators[slotIndex] ?? null;
+        const existing = effectivePrevious?.operators[slotIndex] ?? previous?.operators[slotIndex] ?? null;
+        if (room.kind === "dormitory" && existing && isDormOperatorLocked(draft, shiftIndex, existing)) {
+          return existing;
+        }
+        return null;
+      }),
       ...(supportsMaaAutofill(room) ? { autofill: false } : {}),
       ...((room.kind === "trade_post" || room.kind === "factory")
         ? { product: previousProduct ? structuredClone(previousProduct) : roomProduct(room) }
@@ -1521,8 +1784,8 @@ export function restPreviousShiftOperators(
   shiftIndex: number,
 ): ManualScheduleDraft {
   if (shiftIndex <= 0 || !draft.shifts[shiftIndex] || !draft.shifts[shiftIndex - 1]) return draft;
-  const previous = draft.shifts[shiftIndex - 1]!;
-  const current = draft.shifts[shiftIndex]!;
+  const previous = scheduledShiftWithDormLocks(draft, shiftIndex - 1)!;
+  const current = scheduledShiftWithDormLocks(draft, shiftIndex) ?? draft.shifts[shiftIndex]!;
   const dormitories = layout.rooms.filter((room) => room.kind === "dormitory");
   const workingOperators = (shift: typeof current) => new Set(
     Object.entries(shift.rooms)
@@ -1531,6 +1794,15 @@ export function restPreviousShiftOperators(
       .filter((name): name is string => Boolean(name)),
   );
   const currentOperators = workingOperators(current);
+  const slotLocks = dormSlotLocksAt(draft, shiftIndex);
+  for (const { roomId, slotIndex, operator } of slotLocks) {
+    if (operator) currentOperators.add(operator);
+    const planned = current.rooms[roomId]?.operators[slotIndex];
+    if (planned) currentOperators.add(planned);
+  }
+  for (const op of dormOperatorsInShift(current, layout)) {
+    if (isDormOperatorLocked(draft, shiftIndex, op)) currentOperators.add(op);
+  }
   const available: string[] = [];
   const seen = new Set<string>();
   for (const [roomId, assignment] of Object.entries(previous.rooms)) {
@@ -1543,8 +1815,17 @@ export function restPreviousShiftOperators(
   let cursor = 0;
   for (const room of dormitories) {
     const count = manualRoomCapacity(room);
+    const rawPrevious = draft.shifts[shiftIndex]!.rooms[room.id];
     next.shifts[shiftIndex]!.rooms[room.id] = {
-      operators: Array.from({ length: count }, () => available[cursor++] ?? null),
+      operators: Array.from({ length: count }, (_, slotIndex) => {
+        const slotLock = slotLocks.find((lock) => lock.roomId === room.id && lock.slotIndex === slotIndex);
+        if (slotLock) return slotLock.operator ?? rawPrevious?.operators[slotIndex] ?? null;
+        const existing = current.rooms[room.id]?.operators[slotIndex] ?? rawPrevious?.operators[slotIndex] ?? null;
+        if (existing && isDormOperatorLocked(draft, shiftIndex, existing)) {
+          return existing;
+        }
+        return available[cursor++] ?? null;
+      }),
       autofill: false,
     };
   }
@@ -1577,7 +1858,10 @@ export function buildScheduleExportShiftsInput(
   const hasRecycleRoom = hasRecycleFacilityInLayout(layout);
   const trainingRoom = layout.rooms.find((room) => room.kind === "training_room");
 
-  return draft.shifts.map((shift) => {
+  return draft.shifts.map((rawShift, shiftIndex) => {
+    const shift = draft.dormSlotLocks?.length
+      ? applyDormLocks(rawShift, dormSlotLocksAt(draft, shiftIndex))
+      : rawShift;
     const rooms: ContractScheduleExportRoomInput[] = [];
     for (const room of editableRooms) {
       const assignment = shift.rooms[room.id];
@@ -1693,16 +1977,20 @@ export function buildManualEditorRows(input: {
   activeShift: number;
   activeEvaluationShift?: ContractScheduleShift;
   recyclingRoomLevel?: number;
+  activeDormLockCycle?: number | null;
 }): RoomRow[] {
-  const { layout, draft, activeShift, activeEvaluationShift, recyclingRoomLevel = 3 } = input;
+  const { layout, draft, activeShift, activeEvaluationShift, recyclingRoomLevel = 3, activeDormLockCycle = null } = input;
   const recycleRoom = layout.rooms.find((room) => room.kind === "recycle");
   const baseRows = shiftToRows(activeEvaluationShift, layout);
   const editableRows = recycleRoom
     ? withRecyclingRoom(baseRows, recycleRoom.level ?? recyclingRoomLevel, recycleRoom.id)
     : baseRows.filter((row) => row.group !== "recycle");
   const editableRooms = manualEditableRooms(layout, recyclingRoomLevel);
+  const effectiveShift = scheduledShiftWithDormLocks(draft, activeShift);
+  const activeSlotLocks = dormSlotLocksAt(draft, activeShift);
+  const cycleForDisplay = activeDormLockCycle ?? 0;
   return editableRows.map((row) => {
-    const assignment = draft.shifts[activeShift]?.rooms[row.roomId];
+    const assignment = effectiveShift?.rooms[row.roomId] ?? draft.shifts[activeShift]?.rooms[row.roomId];
     const room = editableRooms.find((candidate) => candidate.id === row.roomId)
       ?? (row.group === "recycle" ? recycleRoom : undefined);
     const capacity = room ? manualRoomCapacity(room) : 0;
@@ -1720,6 +2008,16 @@ export function buildManualEditorRows(input: {
               ? "由求解器选择"
               : "贵金属")
       : row.product;
+    const lockedSlotIndices = row.group === "dormitory"
+      ? [...new Set([
+          ...activeSlotLocks
+            .filter((lock) => lock.roomId === row.roomId && lock.slotIndex < capacity)
+            .map((lock) => lock.slotIndex),
+          ...(assignment?.operators ?? []).flatMap((op, idx) => (
+            op && idx < capacity && isDormOperatorLocked(draft, activeShift, op, cycleForDisplay) ? [idx] : []
+          )),
+        ])].sort((a, b) => a - b)
+      : undefined;
     return {
       ...row,
       ...(effectiveProduct ? { roomProduct: effectiveProduct, product: productText } : {}),
@@ -1737,6 +2035,7 @@ export function buildManualEditorRows(input: {
         ),
         unavailableSlotIndices: Array.from({ length: Math.max(0, visibleSlots - capacity) }, (_, index) => capacity + index),
       }),
+      ...(lockedSlotIndices?.length ? { lockedSlotIndices } : {}),
       autofill: Boolean((room?.kind === "dormitory" ? (assignment?.autofill ?? true) : assignment?.autofill) || assignment?.autofillSlots?.length),
       autofillSlotIndices: assignment?.autofillSlots,
       ...(room?.kind === "trade_post" || room?.kind === "factory" || room?.kind === "power_plant"

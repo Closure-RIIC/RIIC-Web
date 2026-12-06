@@ -44,7 +44,7 @@ export function ManualDraftReplaceDialog({
           </DialogTitle>
           <DialogDescription className="text-sm leading-6">
             {intl("components_ManualDraftReplaceDialog.creatingAManualScheduleFromTheWillReplaceYour", { sourceLabel: sourceLabel })}
-            {legacyIncompatible ? " 当前本地保存的是与新版本不兼容的旧版手排草稿，取消将完整保留原草稿数据，确认继续后才会覆盖。" : null}
+            {legacyIncompatible ? ` ${intl("components_ManualDraftReplaceDialog.legacyIncompatibleWarning")}` : null}
           </DialogDescription>
         </DialogHeader>
         <DialogFooter className="gap-2">

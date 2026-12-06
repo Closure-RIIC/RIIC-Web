@@ -526,20 +526,26 @@ export function InfraCalculator(props: InfraCalculatorProps) {
 
       {dronePickerOpen && <Suspense fallback={null}><DroneTargetPicker rows={rows} targetRoomId={droneTargetRoomId} manualSelection={manualDroneSelection} onTargetChange={onDroneTargetChange} onAutoAllocation={onAutoDroneAllocation} onOpenChange={setDronePickerOpen} /></Suspense>}
 
-      {resultClearNotice ? (
-        <aside className="fixed left-1/2 top-[max(5rem,calc(env(safe-area-inset-top)+5rem))] z-[70] w-[min(720px,calc(100vw-2rem))] -translate-x-1/2 border border-[#FFD800]/70 bg-[#313131] px-4 py-3 text-white shadow-[0_16px_44px_rgba(0,0,0,0.35)]" aria-live="polite">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="min-w-0">
-              <strong className="block text-sm font-semibold text-[#FFD800]">{intl("components_pages_InfraCalculator.previousResultCleared")}</strong>
-              <span className="mt-0.5 block text-xs text-white/68">{resultClearNotice}{intl("components_pages_InfraCalculator.runThePlannerAgain")}</span>
+      {resultClearNotice ? (() => {
+        const hasRecalculatePrompt = /[。！!.]$/.test(resultClearNotice)
+          || resultClearNotice.includes("重新计算")
+          || resultClearNotice.includes("重新計算")
+          || /recalculate/i.test(resultClearNotice);
+        return (
+          <aside className="fixed left-1/2 top-[max(5rem,calc(env(safe-area-inset-top)+5rem))] z-[70] w-[min(720px,calc(100vw-2rem))] -translate-x-1/2 border border-[#FFD800]/70 bg-[#313131] px-4 py-3 text-white shadow-[0_16px_44px_rgba(0,0,0,0.35)]" aria-live="polite">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="min-w-0">
+                <strong className="block text-sm font-semibold text-[#FFD800]">{intl("components_pages_InfraCalculator.previousResultCleared")}</strong>
+                <span className="mt-0.5 block text-xs text-white/68">{resultClearNotice}{hasRecalculatePrompt ? "" : intl("components_pages_InfraCalculator.runThePlannerAgain")}</span>
+              </div>
+              <div className="flex shrink-0 items-center gap-2">
+                <Button type="button" size="sm" variant="ghost" className="text-white hover:bg-white/10 hover:text-white" onClick={onClearResultNotice}>{intl("components_pages_InfraCalculator.gotIt")}</Button>
+                <Button type="button" size="sm" variant="outline" className="border-white/25 bg-transparent text-white hover:bg-white/10 hover:text-white" onClick={onDismissResultClearWarning}>{intl("components_pages_InfraCalculator.donTShowAgain")}</Button>
+              </div>
             </div>
-            <div className="flex shrink-0 items-center gap-2">
-              <Button type="button" size="sm" variant="ghost" className="text-white hover:bg-white/10 hover:text-white" onClick={onClearResultNotice}>{intl("components_pages_InfraCalculator.gotIt")}</Button>
-              <Button type="button" size="sm" variant="outline" className="border-white/25 bg-transparent text-white hover:bg-white/10 hover:text-white" onClick={onDismissResultClearWarning}>{intl("components_pages_InfraCalculator.donTShowAgain")}</Button>
-            </div>
-          </div>
-        </aside>
-      ) : null}
+          </aside>
+        );
+      })() : null}
       {operbox && scheduleResult ? (
         <Suspense fallback={null}>
           <UpgradeSimulationDialog

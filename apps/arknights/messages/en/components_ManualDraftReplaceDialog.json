@@ -4,5 +4,6 @@
   "replaceTheExistingManualDraft": "Replace the existing manual draft?",
   "creatingAManualScheduleFromTheWillReplaceYour": "Creating a manual schedule from the {sourceLabel} will replace your saved manual draft. This cannot be undone automatically.",
   "keepExistingDraft": "Keep existing draft",
-  "replaceAndContinue": "Replace and continue"
+  "replaceAndContinue": "Replace and continue",
+  "legacyIncompatibleWarning": "The currently saved local manual draft is from an incompatible legacy version. Canceling preserves it intact; confirming will overwrite it."
 }

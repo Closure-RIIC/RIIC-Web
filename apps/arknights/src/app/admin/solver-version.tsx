@@ -52,7 +52,7 @@ export function SolverVersion({
         <code
           className="mt-2 block break-all rounded-xl bg-muted/55 px-4 py-3 font-mono text-xs leading-5 ring-1 ring-foreground/5"
           data-solver-fingerprint={executableSha256 ?? "unavailable"}
-          data-solver-fingerprint-source="ping.result.solver_executable_sha256"
+          data-solver-fingerprint-source="health.solver_executable_sha256"
         >
           {executableSha256 ?? (intl("app_admin_solver_version.workerPingDidNotReturnAValidSolverExecutable"))}
         </code>
@@ -108,10 +108,6 @@ export function SolverVersion({
                   <dt className="text-xs text-muted-foreground">contract_version</dt>
                   <dd><FingerprintValue value={solverHealth?.contractVersion ?? null} unavailable={unavailable} /></dd>
                 </div>
-                <div>
-                  <dt className="text-xs text-muted-foreground">data_fingerprint</dt>
-                  <dd><FingerprintValue value={solverHealth?.dataFingerprint ?? null} unavailable={unavailable} /></dd>
-                </div>
               </dl>
               <p className="mt-4 text-xs text-muted-foreground">features</p>
               <div className="mt-2 flex flex-wrap gap-1.5">
@@ -134,7 +130,7 @@ export function SolverVersion({
                     data-plan-contract-version={solverHealth.contractVersion}
                   >
                     <span className="text-xs font-medium text-muted-foreground">v{solverHealth.contractVersion}</span>
-                    <code className="min-w-0 break-all text-right font-mono text-xs leading-5">{solverHealth.dataFingerprint ?? unavailable}</code>
+                    <code className="min-w-0 break-all text-right font-mono text-xs leading-5">{solverHealth.scheduleModel ?? unavailable}</code>
                   </div>
                 ) : (
                   <p className="px-3 py-2.5 text-xs text-muted-foreground">{intl("app_admin_solver_version.theWorkerDidNotReturnPerVersionContractFingerprints")}</p>

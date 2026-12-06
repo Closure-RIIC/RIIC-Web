@@ -105,5 +105,8 @@
   "regenerating": "重新排班中",
   "confirmAndRegenerate": "確認並重新排班",
   "additional1": "{hasDuration, select, yes {第 {index} 班 · {hours}h} other {{label}}}",
-  "starRating": "{rarity}星"
+  "starRating": "{rarity}星",
+  "dormSlotLocked": "床位已鎖定",
+  "lockDormSlot": "鎖定此床位",
+  "unlockDormSlot": "解鎖此床位"
 }

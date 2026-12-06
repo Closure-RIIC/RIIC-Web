@@ -72,5 +72,8 @@
   "signInRequired": "请先登录后再发起心情模拟计算。",
   "offlineBlocked": "当前处于离线状态，无法发起新计算；仍可查看已有模拟结果与拖动时间轴。",
   "signInAction": "前往登录",
-  "effectiveDormLocks": "生效宿舍锁：{locks}"
+  "effectiveDormLocks": "生效宿舍锁：{locks}",
+  "dormLockPosition": "第 {cycle} 周期 · 第 {shift} 班",
+  "dormLockShiftOnly": "第 {shift} 班",
+  "dormLockAllShifts": "全部班次"
 }

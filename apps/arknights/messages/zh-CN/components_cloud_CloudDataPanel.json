@@ -11,6 +11,7 @@
   "scheduleHistory": "排班历史",
   "calculationSettingsAreMissingThisPlanCannotBeRestored": "缺少计算配置，无法恢复",
   "maaBoxDoesNotMatchThisPlanCannotBe": "MAA Box 不一致，无法恢复",
+  "legacyPlanNeedsRecalculation": "旧版排班结果需重新计算（恢复后保留配置与 Box）",
   "cancelDeletingPlan": "取消删除排班：{title}",
   "cancelledDeletingPlan": "已取消删除排班：{title}。",
   "cancel": "取消",

@@ -177,6 +177,44 @@ test("TrainingPlanner localizes shortage item names across zh-CN, zh-TW and en a
         renderer.unmount();
       });
     }
+
+    store.set(
+      "arknights-infra-training-planner-v1:goals:test-user",
+      JSON.stringify([{
+        operatorId: "char_002_amiya",
+        currentElite: 0,
+        currentLevel: 1,
+        targetElite: 1,
+        targetLevel: 50,
+        currentSkillLevel: 1,
+        targetSkillLevel: 7,
+        currentMasteries: {},
+        targetMasteries: { skchr_amiya_1: 3 },
+        currentModules: {},
+        targetModules: {},
+      }]),
+    );
+    const enMessages = await loadMessages("en", ["TrainingPlanner", "ArknightsGameData"]);
+    let renderer;
+    await act(async () => {
+      renderer = TestRenderer.create(
+        React.createElement(
+          IntlProvider,
+          { locale: "en", messages: enMessages, timeZone: "Asia/Shanghai" },
+          React.createElement(TrainingPlanner),
+        ),
+      );
+    });
+    const summarySection = findByAttr(renderer.toJSON(), "aria-labelledby", "training-results-heading");
+    const shortagesSection = findByAttr(renderer.toJSON(), "aria-labelledby", "training-shortages-heading");
+    assert.ok(summarySection && shortagesSection);
+    const summaryText = extractText(summarySection);
+    assert.match(summaryText, /120,000|30,000|10,000|[\d,]+/);
+    // Mastery requires E2; residual targetMasteries under targetElite < 2 must not add mastery material shortages.
+    assert.doesNotMatch(extractText(shortagesSection), /D32|Bipolar/i);
+    await act(async () => {
+      renderer.unmount();
+    });
   } finally {
     if (previousWindow === undefined) delete globalThis.window;
     else globalThis.window = previousWindow;

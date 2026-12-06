@@ -7,7 +7,7 @@ export function resolveFiammettaRule(
 ): { enabled: boolean; mode: "specified" | "previous" | "auto"; wait: boolean } {
   const mode = rule?.mode ?? "specified";
   const hasTarget = Boolean(fiammettaTarget?.trim());
-  const enabled = mode === "specified" && !hasTarget ? false : (rule?.enabled ?? true);
+  const enabled = mode === "specified" ? hasTarget && rule?.enabled !== false : rule?.enabled === true;
   return { enabled, mode, wait: rule?.wait ?? false };
 }
 export function pruneSettings(settings: MoodSettings, shiftCount: number, names: ReadonlySet<string>, rooms: ReadonlySet<string>): MoodSettings {
@@ -34,10 +34,11 @@ export function readSettings(raw: string | null, signature: string): MoodSetting
       const row=r as Record<string,unknown>;
       if (Number.isInteger(Number(key)) && Number(key)>=0 &&
           (row?.enabled === undefined || typeof row.enabled === "boolean") &&
-          typeof row?.wait === "boolean" && ["specified","previous","auto"].includes(String(row.mode)))
+          (row?.wait === undefined || typeof row.wait === "boolean") &&
+          ["specified","previous","auto"].includes(String(row?.mode)))
         out.fiammetta[Number(key)]={
           ...(typeof row.enabled === "boolean" ? {enabled:row.enabled} : {}),
-          wait:row.wait,
+          ...(typeof row.wait === "boolean" ? {wait:row.wait} : {}),
           mode:row.mode as "specified"|"previous"|"auto",
         };
     }

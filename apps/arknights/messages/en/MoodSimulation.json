@@ -72,5 +72,8 @@
   "signInRequired": "Please sign in before running morale simulation.",
   "offlineBlocked": "You are offline and cannot start a new calculation. Existing results and timeline playback remain available.",
   "signInAction": "Sign in",
-  "effectiveDormLocks": "Active dorm locks: {locks}"
+  "effectiveDormLocks": "Active dorm locks: {locks}",
+  "dormLockPosition": "Cycle {cycle} · Shift {shift}",
+  "dormLockShiftOnly": "Shift {shift}",
+  "dormLockAllShifts": "All shifts"
 }

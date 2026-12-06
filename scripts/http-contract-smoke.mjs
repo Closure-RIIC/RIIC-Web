@@ -441,7 +441,7 @@ export async function runSmokeCli(argv = process.argv.slice(2), options = {}) {
   const webText = await readFile(path.join(repoRoot, "packages/contracts/solver-http.ts"), "utf8");
   assertNoSolverJsonValue(webText);
 
-  let infraCliPath = null;
+  let infraCliPath;
   try {
     infraCliPath = await resolveInfraCliPath(repoRoot, env);
   } catch (error) {

@@ -43,5 +43,6 @@
   "goldEquivalent": "赤金等效 = {efficiency}%（{daily}/日）",
   "goldAnchor": "，赤金基準 {daily}/日",
   "nextDay": "次日",
-  "dayNumber": "第 {day} 日"
+  "dayNumber": "第 {day} 日",
+  "specialOrderDaily": "特殊訂單（日產 {daily}）"
 }

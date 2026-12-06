@@ -147,7 +147,15 @@ test("RotationSettings, PlanTelemetry, and PlanResultSummary enforce auto vs mai
     }));
     assert.doesNotMatch(fixedMainBackupHtml, /data-rotation-auto/);
     assert.match(fixedMainBackupHtml, /data-combobox-value="main_backup_24_24"/);
-    assert.match(fixedMainBackupHtml, /主备轮换/);
+    assert.match(fixedMainBackupHtml, /主备轮换 · 24\/24/);
+
+    const fixedMainBackup12Html = render(React.createElement(RotationSettings, {
+      value: "main_backup_12_12",
+      onChange: () => {},
+      custom: DEFAULT_CUSTOM_ROTATION,
+      onCustomChange: () => {},
+    }));
+    assert.match(fixedMainBackup12Html, /主备轮换 · 12\/12/);
 
     // 2. PlanTelemetry keeps auto_rotation isolated from main_backup_24_24 even if profile came back normalized
     const layout = { template: "243", drone_cap: 235, scenario: {}, rooms: [{ id: "trade_1", kind: "trade_post", level: 3, product: { trade: { order: "gold" } } }] };

@@ -29,7 +29,7 @@ import {
   type ManualScheduleMode,
 } from "@/manual-schedule";
 import type { SchedulePosterDocument } from "@/schedule-poster-document";
-import { POSTER_HANDOFF_KEY } from "@/schedule-poster-storage";
+import { POSTER_HANDOFF_KEY, POSTER_WORKING_COPY_KEY } from "@/schedule-poster-storage";
 import { DEFAULT_MANUAL_SHIFT_START_TIME } from "@/manual-schedule-config";
 import { useWorkbench } from "@/workbench-context";
 import type { BaseBlueprint, OperBoxEntry } from "@riic/arknights-domain/types";
@@ -288,6 +288,7 @@ export function ManualScheduleRoute() {
       setReady(false);
       setRevision(value => value + 1);
       clearPosterWorkingCopy();
+      try { window.sessionStorage.removeItem(POSTER_WORKING_COPY_KEY); } catch { /* ignore */ }
       callbacks.current.onPosterTargetSwitched?.(targetKey);
     }
     previousTargetRef.current = targetKey;
@@ -309,7 +310,9 @@ export function ManualScheduleRoute() {
         }
         const handoffKey = `${POSTER_HANDOFF_KEY}.manual`;
         const handoff = code ? null : window.sessionStorage.getItem(handoffKey);
-        if (!code && !handoff) {
+        let cached: string | null = null;
+        try { cached = window.sessionStorage.getItem(POSTER_WORKING_COPY_KEY); } catch { /* ignore */ }
+        if (!code && !handoff && !cached) {
           callbacks.current.consumePendingPosterResume?.(targetKey);
           callbacks.current.onPosterTargetCleared?.();
           if (!controller.signal.aborted && mountedRef.current && activeRestoreIdRef.current === restoreId) {
@@ -321,14 +324,27 @@ export function ManualScheduleRoute() {
         callbacks.current.consumePendingPosterResume?.(targetKey);
         const { readPosterFile } = await import("@/schedule-poster-document");
         if (controller.signal.aborted || !mountedRef.current || activeRestoreIdRef.current !== restoreId) return;
+        let workingCopy: SchedulePosterDocument | null = null;
+        if (cached) {
+          try {
+            const saved = JSON.parse(cached) as { code?: string | null; document?: unknown };
+            if ((saved?.code ?? null) === (code ?? null)) {
+              workingCopy = readPosterFile(JSON.stringify(saved.document));
+            }
+          } catch { /* A broken local copy must not prevent importing a valid code or file. */ }
+        }
         if (code) {
           if (!/^[a-f0-9]{12}$/.test(code)) throw new Error("@manual:invalidCode");
-          const response = await fetch(`/api/schedule-posters?code=${code}`, { signal: controller.signal });
-          if (controller.signal.aborted || !mountedRef.current || activeRestoreIdRef.current !== restoreId) return;
-          const payload = await response.json();
-          if (controller.signal.aborted || !mountedRef.current || activeRestoreIdRef.current !== restoreId) return;
-          if (!response.ok) throw new Error(payload.error);
-          await importPoster(readPosterFile(JSON.stringify(payload.document)), controller.signal);
+          if (workingCopy) {
+            await importPoster(workingCopy, controller.signal);
+          } else {
+            const response = await fetch(`/api/schedule-posters?code=${code}`, { signal: controller.signal });
+            if (controller.signal.aborted || !mountedRef.current || activeRestoreIdRef.current !== restoreId) return;
+            const payload = await response.json();
+            if (controller.signal.aborted || !mountedRef.current || activeRestoreIdRef.current !== restoreId) return;
+            if (!response.ok) throw new Error(payload.error);
+            await importPoster(readPosterFile(JSON.stringify(payload.document)), controller.signal);
+          }
           if (!controller.signal.aborted && mountedRef.current && activeRestoreIdRef.current === restoreId) {
             completedTargetRef.current = targetKey;
           }
@@ -337,6 +353,17 @@ export function ManualScheduleRoute() {
           if (!controller.signal.aborted && mountedRef.current && activeRestoreIdRef.current === restoreId) {
             completedTargetRef.current = targetKey;
             window.sessionStorage.removeItem(handoffKey);
+          }
+        } else if (workingCopy) {
+          await importPoster(workingCopy, controller.signal);
+          if (!controller.signal.aborted && mountedRef.current && activeRestoreIdRef.current === restoreId) {
+            completedTargetRef.current = targetKey;
+          }
+        } else {
+          callbacks.current.onPosterTargetCleared?.();
+          if (!controller.signal.aborted && mountedRef.current && activeRestoreIdRef.current === restoreId) {
+            completedTargetRef.current = targetKey;
+            setReady(true);
           }
         }
       } catch (e) {
@@ -454,6 +481,7 @@ export function ManualScheduleRoute() {
     {error ? <p role="alert" className="mb-3 text-sm text-destructive">{error === "@manual:invalidCode" ? rawText.text(rawLocale, "invalidCode") : error === "@manual:loadFailed" ? rawText.text(rawLocale, "loadFailed") : error}</p> : null}
     {poster ? <div className="mb-3 flex flex-wrap items-center gap-3 border-y py-2 text-xs text-muted-foreground"><span>{rawText.rich(rawLocale, "scheduleCopyUsesTheScheduleSTrainingLevelsWhich", { part1: richValue((poster.meta.title)) })}</span>{manual.personalOperbox?.length ? <Button size="sm" variant="outline" data-poster-inherit-personal-box onClick={() => void inheritPersonalBox()}>{rawText.text(rawLocale, "inheritPersonalBox")}</Button> : null}<Button size="sm" variant="ghost" onClick={() => {
       manual.onExitPosterWorkingCopy?.();
+      try { window.sessionStorage.removeItem(POSTER_WORKING_COPY_KEY); } catch { /* ignore */ }
       clearPosterWorkingCopy();
       window.location.href = "/manual";
     }}>{rawText.text(rawLocale, "backToPersonalDraft")}</Button></div> : null}

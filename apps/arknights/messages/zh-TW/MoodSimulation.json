@@ -72,5 +72,8 @@
   "signInRequired": "請先登入後再發起心情模擬計算。",
   "offlineBlocked": "目前處於離線狀態，無法發起新計算；仍可檢視已有模擬結果與拖動時間軸。",
   "signInAction": "前往登入",
-  "effectiveDormLocks": "生效宿舍鎖：{locks}"
+  "effectiveDormLocks": "生效宿舍鎖：{locks}",
+  "dormLockPosition": "第 {cycle} 週期 · 第 {shift} 班",
+  "dormLockShiftOnly": "第 {shift} 班",
+  "dormLockAllShifts": "全部班次"
 }

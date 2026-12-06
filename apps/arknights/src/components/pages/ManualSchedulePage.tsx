@@ -47,7 +47,7 @@ import { downloadJson } from "@/download";
 import type { SchedulePosterDocument } from "@/schedule-poster-document";
 import { assignPosterDormOperator } from "@/schedule-poster-dorm";
 import { defaultPosterOperator, posterOperators } from "@/schedule-poster-operators";
-import { POSTER_STORAGE_KEY } from "@/schedule-poster-storage";
+import { POSTER_STORAGE_KEY, POSTER_WORKING_COPY_KEY } from "@/schedule-poster-storage";
 import type { PosterTarget } from "@/components/schedule-poster/SchedulePoster";
 import {
   buildManualEvaluationKey,
@@ -67,27 +67,32 @@ import {
   clearManualShift,
   createManualScheduleDraft,
   createManualScheduleDraftFromImportResponse,
+  dormSlotLocksAt,
   formatManualShiftDuration,
   inferCycleCountFromDormLocks,
   inspectManualScheduleStorage,
   isDormOperatorLocked,
   manualShiftTimeRanges,
   manualRoomCapacity,
+  parseDormLock,
   persistManualScheduleDraft,
   reconcileManualScheduleDraft,
   resizeManualScheduleDraft,
   restPreviousShiftOperators,
+  scheduledShiftWithDormLocks,
   setManualDormAutofill,
   setManualDroneTarget,
   setManualRoomSkillEfficiency,
   setManualRoomProduct,
   swapManualOperators,
   toggleDormOperatorLock,
+  toggleManualDormLock,
   withPrunedDormLocks,
   type ManualOperatorConflict,
   type ManualScheduleDraft,
   type ManualScheduleMode,
 } from "@/manual-schedule";
+import { MOOD_STORAGE_KEY, readSettings } from "@/mood-simulation/settings";
 import { BUILDING_SKILL_CATALOG, OPERATOR_CATALOG, operatorPortraitFor, operatorPresentationFor } from "@/operatorPortraits";
 import { addOperatorPresentations } from "@/schedule-presentation";
 import { type RoomRow } from "@/schedule";
@@ -400,6 +405,8 @@ export function ManualSchedulePage({
     return [...entries.values()];
   }, [sourceOperbox, assignedNamesKey, draft.fiammettaEnabled, posterSettings]);
   const [moodCycles, setMoodCycles] = useState(1);
+  const [replayState, setReplayState] = useState<{ replay: boolean; shift: number | null }>({ replay: false, shift: null });
+  const [multiCycleNotice, setMultiCycleNotice] = useState<string | null>(null);
   const [selectedDormLockCycle, setSelectedDormLockCycle] = useState<number | null>(null);
   const [mowerExportCycle, setMowerExportCycle] = useState(0);
   const activeEfficiencyMode: "native" | "manual" = posterSettings?.efficiencyMode
@@ -562,6 +569,17 @@ export function ManualSchedulePage({
           sourceOperbox ? operbox : null,
           Boolean(saved.importContext),
         );
+        if (persistDraft) {
+          try {
+            const restoredMood = readSettings(
+              window.localStorage.getItem(MOOD_STORAGE_KEY),
+              JSON.stringify(reconciled.shifts.map((shift) => shift.rooms)),
+            );
+            setMoodCycles(restoredMood.cycles);
+          } catch {
+            // Keep default moodCycles if mood settings cannot be parsed.
+          }
+        }
         setDraft(reconciled);
         onShiftDurationsChange(reconciled.shifts.map((shift) => shift.durationHours));
         onShiftStartTimeChange(reconciled.startTime || DEFAULT_MANUAL_SHIFT_START_TIME);
@@ -612,10 +630,17 @@ export function ManualSchedulePage({
   }, [canPersistDraft, draft, restored]);
 
   useEffect(() => {
-    if (!restored || !persistDraft || !posterDocument) return;
+    if (!restored || !posterDocument) return;
+    if (initialPosterDocument) {
+      try {
+        const code = new URLSearchParams(window.location.search).get("code");
+        window.sessionStorage.setItem(POSTER_WORKING_COPY_KEY, JSON.stringify({ code, document: posterDocument }));
+      } catch { /* ignore sessionStorage errors */ }
+    }
+    if (!persistDraft) return;
     try { window.localStorage.setItem(POSTER_STORAGE_KEY, JSON.stringify(posterDocument)); }
     catch { /* The user can still download the editable document. */ }
-  }, [persistDraft, restored, posterDocument]);
+  }, [initialPosterDocument, persistDraft, restored, posterDocument]);
   const activeShift = Math.min(draft.activeShift, Math.max(0, draft.shifts.length - 1));
   const shiftRanges = manualShiftTimeRanges(draft.startTime, draft.shifts.map((shift) => shift.durationHours));
   const maaDraft = useMemo(() => ({
@@ -635,9 +660,13 @@ export function ManualSchedulePage({
   ), [activeShift, draft.shifts, layout.rooms]);
   const activeEvaluationShift = result?.schedule.shifts[activeShift];
   const dormRooms = useMemo(() => layout.rooms.filter((room) => room.kind === "dormitory"), [layout.rooms]);
-  const dormBatchCapacity = useMemo(
-    () => dormRooms.reduce((total, room) => total + manualRoomCapacity(room), 0),
-    [dormRooms],
+  const activeDormSlotLocks = useMemo(
+    () => dormSlotLocksAt(draft, activeShift, activeDormLockCycle ?? 0),
+    [activeDormLockCycle, activeShift, draft],
+  );
+  const activeSchedule = useMemo(
+    () => scheduledShiftWithDormLocks(draft, activeShift),
+    [activeShift, draft],
   );
   const activeDormOperators = useMemo(() => {
     const seen = new Set<string>();
@@ -654,6 +683,33 @@ export function ManualSchedulePage({
     }
     return names;
   }, [activeShift, dormRooms, draft.shifts]);
+  const lockedDormOperators = useMemo(() => {
+    const locked = new Set<string>();
+    for (const lock of activeDormSlotLocks) {
+      if (lock.operator) locked.add(lock.operator);
+    }
+    for (const operator of activeDormOperators) {
+      if (isDormOperatorLocked(draft, activeShift, operator, activeDormLockCycle ?? 0)) {
+        locked.add(operator);
+      }
+    }
+    return locked;
+  }, [activeDormLockCycle, activeDormOperators, activeDormSlotLocks, activeShift, draft]);
+  const dormBatchCapacity = useMemo(() => {
+    const shift = draft.shifts[activeShift];
+    let total = 0;
+    for (const room of dormRooms) {
+      const capacity = manualRoomCapacity(room);
+      const operators = shift?.rooms[room.id]?.operators ?? [];
+      for (let index = 0; index < capacity; index++) {
+        const slotLocked = activeDormSlotLocks.some((lock) => lock.roomId === room.id && lock.slotIndex === index);
+        const operator = operators[index];
+        const operatorLocked = Boolean(operator && isDormOperatorLocked(draft, activeShift, operator, activeDormLockCycle ?? 0));
+        if (!slotLocked && !operatorLocked) total += 1;
+      }
+    }
+    return total;
+  }, [activeDormLockCycle, activeDormSlotLocks, activeShift, dormRooms, draft]);
   const rows = useMemo(
     () => addOperatorPresentations(buildManualEditorRows({
       layout,
@@ -661,8 +717,9 @@ export function ManualSchedulePage({
       activeShift,
       activeEvaluationShift,
       recyclingRoomLevel,
+      activeDormLockCycle: activeDormLockCycle ?? 0,
     })),
-    [activeEvaluationShift, activeShift, draft, layout, recyclingRoomLevel],
+    [activeDormLockCycle, activeEvaluationShift, activeShift, draft, layout, recyclingRoomLevel],
   );
   useEffect(() => {
     if (!restored) return;
@@ -673,13 +730,12 @@ export function ManualSchedulePage({
   const selectedOperator = picker?.kind === "slot"
     ? selectedAssignment?.operators[picker.slotIndex] ?? null
     : picker?.kind === "poster-hanger" ? posterSettings?.presentation.dormHangerOperators[picker.shift] ?? null : null;
-  const assignedOperatorNames = useMemo(() => new Set(
-    Object.values(draft.shifts[activeShift]?.rooms ?? {}).flatMap((room) => room.operators.filter(Boolean)),
-  ), [activeShift, draft.shifts]);
   const filteredOperators = useMemo(() => {
     const candidates = picker?.kind === "fiammetta"
-      ? ownedOperators.filter((operator) => assignedOperatorNames.has(operator.name))
-      : ownedOperators;
+      ? ownedOperators.filter((operator) => operator.name !== "菲亚梅塔")
+      : picker?.kind === "slot"
+        ? ownedOperators.filter((operator) => !lockedDormOperators.has(operator.name))
+        : ownedOperators;
     const filterableOwnedOperators = candidates.map((operator) => {
       const catalog = OPERATOR_CATALOG_BY_ID.get(operator.id) ?? OPERATOR_CATALOG_BY_NAME.get(operator.name);
       return {
@@ -699,7 +755,7 @@ export function ManualSchedulePage({
     )
       .filter((operator) => pickerRarity === null || operator.box.rarity === pickerRarity)
       .map((operator) => operator.box);
-  }, [assignedOperatorNames, ownedOperators, picker?.kind, pickerQuery, pickerRarity, pickerRoomFilter, pickerSkillTag, gameCatalog]);
+  }, [lockedDormOperators, ownedOperators, picker?.kind, pickerQuery, pickerRarity, pickerRoomFilter, pickerSkillTag, gameCatalog]);
   const previousShiftOperatorNames = useMemo(() => new Set(
     activeShift > 0
       ? Object.entries(draft.shifts[activeShift - 1]?.rooms ?? {})
@@ -713,13 +769,14 @@ export function ManualSchedulePage({
       .flatMap(([, room]) => room.operators.filter(Boolean)),
   ), [activeShift, draft.shifts, layout.rooms]);
   const dormFilteredOperators = useMemo(() => {
+    const unlocked = filteredOperators.filter((operator) => !lockedDormOperators.has(operator.name));
     const candidates = dormRestOnly
-      ? filteredOperators.filter((operator) => previousShiftOperatorNames.has(operator.name) && !currentShiftOperatorNames.has(operator.name))
-      : filteredOperators;
+      ? unlocked.filter((operator) => previousShiftOperatorNames.has(operator.name) && !currentShiftOperatorNames.has(operator.name))
+      : unlocked;
     const selectionOrder = new Map(dormBatchSelection.map((name, index) => [name, index]));
     return [...candidates].sort((a, b) =>
       (selectionOrder.get(a.name) ?? Number.MAX_SAFE_INTEGER) - (selectionOrder.get(b.name) ?? Number.MAX_SAFE_INTEGER));
-  }, [currentShiftOperatorNames, dormBatchSelection, dormRestOnly, filteredOperators, previousShiftOperatorNames]);
+  }, [currentShiftOperatorNames, dormBatchSelection, dormRestOnly, filteredOperators, lockedDormOperators, previousShiftOperatorNames]);
   const pickerPageCount = Math.max(1, Math.ceil(filteredOperators.length / MANUAL_PICKER_PAGE_SIZE));
   const dormPickerPageCount = Math.max(1, Math.ceil(dormFilteredOperators.length / dormPickerPageSize));
   const dormPickerPage = Math.min(pickerPage, dormPickerPageCount);
@@ -736,13 +793,44 @@ export function ManualSchedulePage({
   const activeAssignmentRoomByOperator = useMemo(() => {
     const assignments = new Map<string, string>();
     for (const row of rows) {
-      const room = draft.shifts[activeShift]?.rooms[row.roomId];
+      const room = activeSchedule?.rooms[row.roomId] ?? draft.shifts[activeShift]?.rooms[row.roomId];
       for (const name of room?.operators ?? []) {
         if (name) assignments.set(name, localizedRoomTitle(row.title, row.group, locale, gameCatalog));
       }
     }
     return assignments;
-  }, [activeShift, draft.shifts, gameCatalog, locale, rows]);
+  }, [activeSchedule, activeShift, draft.shifts, gameCatalog, locale, rows]);
+  const formatReadableDormLock = useCallback((lock: string) => {
+    const parsed = parseDormLock(lock);
+    if (!parsed) return lock;
+    const operatorLabel = localizedOperatorName(parsed.operator, locale, gameCatalog);
+    if (parsed.shiftIndex === null) {
+      return `${intl("components_pages_ManualSchedulePage.dormLockAllShifts")} · ${operatorLabel}`;
+    }
+    if (parsed.cycle !== null) {
+      return `${intl("components_pages_ManualSchedulePage.dormLockPosition", {
+        cycle: parsed.cycle + 1,
+        shift: parsed.shiftIndex + 1,
+      })} · ${operatorLabel}`;
+    }
+    return `${intl("components_pages_ManualSchedulePage.dormLockShiftOnly", {
+      shift: parsed.shiftIndex + 1,
+    })} · ${operatorLabel}`;
+  }, [gameCatalog, intl, locale]);
+  const readableDraftDormLocks = useMemo(() => {
+    const items = (draft.dormLocks ?? []).map(formatReadableDormLock);
+    for (const slotLock of draft.dormSlotLocks ?? []) {
+      if (slotLock.operator) continue;
+      const room = rows.find((row) => row.roomId === slotLock.roomId);
+      const roomTitle = room
+        ? localizedRoomTitle(room.title, room.group, locale, gameCatalog)
+        : slotLock.roomId;
+      items.push(
+        `${intl("components_pages_ManualSchedulePage.dormLockFromShift", { shift: slotLock.fromShift + 1 })} · ${intl("components_pages_ManualSchedulePage.dormSlotLockedEmpty", { room: roomTitle, slot: slotLock.slotIndex + 1 })}`,
+      );
+    }
+    return items;
+  }, [draft.dormLocks, draft.dormSlotLocks, formatReadableDormLock, gameCatalog, intl, locale, rows]);
 
   function setActiveShift(index: number) {
     setSortRoomId(null);
@@ -751,7 +839,7 @@ export function ManualSchedulePage({
   }
 
   function openSlotPicker(row: RoomRow, slotIndex: number) {
-    if (row.unavailableSlotIndices?.includes(slotIndex)) return;
+    if (row.unavailableSlotIndices?.includes(slotIndex) || row.lockedSlotIndices?.includes(slotIndex)) return;
     setPickerScrolling(false);
     setPickerQuery("");
     setPickerRoomFilter(ROOM_GROUP_TO_SKILL_PREFIX[row.group] ?? null);
@@ -763,9 +851,19 @@ export function ManualSchedulePage({
 
   function openDormBatchPicker() {
     const current = draft.shifts[activeShift];
-    const selected = dormRooms.flatMap((room) => current?.rooms[room.id]?.operators ?? []).filter(
-      (operator): operator is string => Boolean(operator),
-    );
+    const selected: string[] = [];
+    for (const room of dormRooms) {
+      const capacity = manualRoomCapacity(room);
+      const operators = current?.rooms[room.id]?.operators ?? [];
+      for (let index = 0; index < capacity; index++) {
+        const slotLocked = activeDormSlotLocks.some((lock) => lock.roomId === room.id && lock.slotIndex === index);
+        const operator = operators[index];
+        if (!operator || slotLocked || isDormOperatorLocked(draft, activeShift, operator, activeDormLockCycle ?? 0)) {
+          continue;
+        }
+        selected.push(operator);
+      }
+    }
     setDormBatchSelection(selected);
     setPickerQuery("");
     setPickerRoomFilter(null);
@@ -793,21 +891,43 @@ export function ManualSchedulePage({
       const next = structuredClone(current);
       const shift = next.shifts[activeShift];
       if (!shift) return current;
+      const slotLocks = dormSlotLocksAt(current, activeShift, activeDormLockCycle ?? 0);
       const selected = new Set(dormBatchSelection);
-      for (const room of Object.values(shift.rooms)) {
-        room.operators = room.operators.map((operator) => selected.has(operator ?? "") ? null : operator);
+      const dormRoomIds = new Set(dormRooms.map((room) => room.id));
+      for (const [roomId, room] of Object.entries(shift.rooms)) {
+        room.operators = room.operators.map((operator, index) => {
+          if (!operator || !selected.has(operator)) return operator;
+          if (dormRoomIds.has(roomId)) {
+            const slotLocked = slotLocks.some((lock) => lock.roomId === roomId && lock.slotIndex === index);
+            if (slotLocked || isDormOperatorLocked(current, activeShift, operator, activeDormLockCycle ?? 0)) {
+              return operator;
+            }
+          }
+          return null;
+        });
       }
       let offset = 0;
       for (const room of dormRooms) {
         const capacity = manualRoomCapacity(room);
+        const existingOperators = current.shifts[activeShift]?.rooms[room.id]?.operators ?? [];
+        const nextOperators = Array.from({ length: capacity }, (_, index) => {
+          const slotLock = slotLocks.find((lock) => lock.roomId === room.id && lock.slotIndex === index);
+          if (slotLock) return slotLock.operator ?? null;
+          const existing = existingOperators[index] ?? null;
+          if (existing && isDormOperatorLocked(current, activeShift, existing, activeDormLockCycle ?? 0)) {
+            return existing;
+          }
+          const candidate = dormBatchSelection[offset] ?? null;
+          offset += 1;
+          return candidate;
+        });
         const nextRoom = {
           ...shift.rooms[room.id],
-          operators: Array.from({ length: capacity }, (_, index) => dormBatchSelection[offset + index] ?? null),
+          operators: nextOperators,
           autofill: false,
         };
         delete nextRoom.autofillSlots;
         shift.rooms[room.id] = nextRoom;
-        offset += capacity;
       }
       return withPrunedDormLocks(next, layout);
     });
@@ -854,7 +974,7 @@ export function ManualSchedulePage({
   }
 
   function handleSlotClick(row: RoomRow, slotIndex: number) {
-    if (allowReplacementOperatorSort && sortRoomId === row.roomId) {
+    if (allowReplacementOperatorSort && sortRoomId === row.roomId && !row.lockedSlotIndices?.includes(slotIndex)) {
       handleSortSlotClick(row, slotIndex);
       return;
     }
@@ -923,7 +1043,7 @@ export function ManualSchedulePage({
       return;
     }
     if (picker.kind === "fiammetta") {
-      if (operator && !assignedOperatorNames.has(operator)) return;
+      if (operator === "菲亚梅塔") return;
       setDraft((current) => {
         const next = structuredClone(current);
         if (next.shifts[activeShift]) next.shifts[activeShift]!.fiammettaTarget = operator;
@@ -1076,7 +1196,8 @@ export function ManualSchedulePage({
   async function exportMaa() {
     if (exportingSchedule) return;
     if (isOffline || (typeof navigator !== "undefined" && navigator.onLine === false)) {
-      setMaaImportError("当前处于离线状态，无法导出排班文件，请联网后重试");
+      setMultiCycleNotice(null);
+      setMaaImportError(intl("components_pages_ManualSchedulePage.offlineExportFailed"));
       return;
     }
     setExportingSchedule(true);
@@ -1094,11 +1215,14 @@ export function ManualSchedulePage({
         },
       }));
       if (response.maa_documents_by_cycle && response.maa_documents_by_cycle.length > 1) {
-        for (let index = 0; index < response.maa_documents_by_cycle.length; index += 1) {
-          if (index > 0) await new Promise((resolve) => window.setTimeout(resolve, 50));
-          downloadJson(`arknights-infra-schedule-maa-cycle-${index + 1}.json`, response.maa_documents_by_cycle[index]!);
+        const cycleDocs = response.maa_documents_by_cycle;
+        setMultiCycleNotice(intl("components_pages_ManualSchedulePage.multiCycleMaaExportNotice", { count: cycleDocs.length }));
+        for (let index = 0; index < cycleDocs.length; index += 1) {
+          if (index > 0) await new Promise((resolve) => window.setTimeout(resolve, 120));
+          downloadJson(`arknights-infra-schedule-maa-cycle-${index + 1}.json`, cycleDocs[index]!);
         }
       } else if (response.maa_document) {
+        setMultiCycleNotice(null);
         downloadJson("arknights-infra-schedule-maa.json", response.maa_document);
       } else {
         throw new Error(intl("components_pages_ManualSchedulePage.maaExportFailed"));
@@ -1106,9 +1230,10 @@ export function ManualSchedulePage({
       setExportLossyNotes(response.lossy_notes ?? []);
       setMaaImportError(null);
     } catch (error) {
+      setMultiCycleNotice(null);
       setMaaImportError(
         isOfflineScheduleError(error)
-          ? "当前处于离线状态，无法导出排班文件，请联网后重试"
+          ? intl("components_pages_ManualSchedulePage.offlineExportFailed")
           : error instanceof Error && error.message.trim().length > 0
             ? error.message
             : intl("components_pages_ManualSchedulePage.maaExportFailed"),
@@ -1121,7 +1246,8 @@ export function ManualSchedulePage({
   async function exportMower() {
     if (exportingSchedule) return;
     if (isOffline || (typeof navigator !== "undefined" && navigator.onLine === false)) {
-      setMaaImportError("当前处于离线状态，无法导出排班文件，请联网后重试");
+      setMultiCycleNotice(null);
+      setMaaImportError(intl("components_pages_ManualSchedulePage.offlineExportFailed"));
       setMowerExportOpen(false);
       return;
     }
@@ -1143,13 +1269,15 @@ export function ManualSchedulePage({
       if (!response.mower_document) {
         throw new Error(intl("components_pages_ManualSchedulePage.mowerExportFailed"));
       }
+      setMultiCycleNotice(null);
       downloadJson("plan.json", response.mower_document);
       setExportLossyNotes(response.lossy_notes ?? []);
       setMaaImportError(null);
     } catch (error) {
+      setMultiCycleNotice(null);
       setMaaImportError(
         isOfflineScheduleError(error)
-          ? "当前处于离线状态，无法导出排班文件，请联网后重试"
+          ? intl("components_pages_ManualSchedulePage.offlineExportFailed")
           : error instanceof Error && error.message.trim().length > 0
             ? error.message
             : intl("components_pages_ManualSchedulePage.mowerExportFailed"),
@@ -1334,6 +1462,23 @@ export function ManualSchedulePage({
       });
     } catch (error) {
       signal.throwIfAborted();
+      if (isOfflineScheduleError(error)) {
+        throw new Error(intl("components_pages_ManualSchedulePage.offlineImportFailed"), { cause: error });
+      }
+      if (
+        error instanceof ApiClientError
+        && (
+          error.isNetworkError
+          || error.retryable
+          || error.retryAfterSeconds !== undefined
+          || error.code.startsWith("AIC-SYS-")
+          || error.code.startsWith("AIC-RATE-")
+          || error.code.startsWith("AIC-AUTH-")
+        )
+        && error.message.trim().length > 0
+      ) {
+        throw new Error(error.message, { cause: error });
+      }
       throw new Error(showMower ? intl("components_pages_ManualSchedulePage.invalidMowerOrMaaSchedule") : en === "en"
         ? intl("components_pages_ManualSchedulePage.invalidMaaSchedule")
         : error instanceof Error ? error.message : intl("components_pages_ManualSchedulePage.invalidMaaSchedule"), { cause: error });
@@ -1396,6 +1541,10 @@ export function ManualSchedulePage({
     : (intl("components_pages_ManualSchedulePage.originalPlan"));
   const previousRoomTitle = pendingMove ? rows.find((row) => row.roomId === pendingMove.conflict.roomId)?.title ?? pendingMove.conflict.roomId : "";
   const nextRoomTitle = pendingMove ? rows.find((row) => row.roomId === pendingMove.target.roomId)?.title ?? pendingMove.target.roomId : "";
+  const summaryShift = replayState.replay && replayState.shift !== null ? replayState.shift : activeShift;
+  const summaryFiammettaTarget = draft.shifts[summaryShift]?.fiammettaTarget ?? null;
+  const summaryFiammettaPortrait = summaryFiammettaTarget ? operatorPortraitFor(summaryFiammettaTarget) : null;
+
   const renderBoard = (simulation: MoodBoardState | null, visibility?: MoodVisibilityStore) => (
     <div data-manual-editor-board data-board-mode={simulation ? "simulation" : "edit"}>
       <MoodLayerVisibilityContext.Provider value={visibility ?? null}>
@@ -1414,16 +1563,17 @@ export function ManualSchedulePage({
           || Boolean(result?.schedule.dorm_locks?.length)
           || exportLossyNotes.length > 0
           || activeDormOperators.length > 0
+          || readableDraftDormLocks.length > 0
         ) ? (
           <div className="flex flex-col gap-2">
-            {activeDormOperators.length > 0 ? (
+            {activeDormOperators.length > 0 || readableDraftDormLocks.length > 0 ? (
               <div className="flex flex-wrap items-center gap-1.5 text-xs" data-dorm-locks-bar>
                 <span className="font-medium text-muted-foreground" title={intl("components_pages_ManualSchedulePage.dormLocksHint")}>
                   {intl("components_pages_ManualSchedulePage.dormLocksLabel")}
                 </span>
                 {effectiveCycles > 1 ? (
                   <select
-                    aria-label="宿舍锁周期"
+                    aria-label={intl("components_pages_ManualSchedulePage.dormLockCycleSelect")}
                     data-dorm-lock-cycle-select
                     className="h-7 rounded-md border border-input bg-background px-2 text-xs"
                     value={activeDormLockCycle === null ? "all" : String(activeDormLockCycle)}
@@ -1432,9 +1582,11 @@ export function ManualSchedulePage({
                       setSelectedDormLockCycle(raw === "all" ? null : Number(raw));
                     }}
                   >
-                    <option value="all">全部周期</option>
+                    <option value="all">{intl("components_pages_ManualSchedulePage.allCycles")}</option>
                     {Array.from({ length: effectiveCycles }, (_, cycleIndex) => (
-                      <option key={cycleIndex} value={String(cycleIndex)}>{`第 ${cycleIndex + 1} 周期`}</option>
+                      <option key={cycleIndex} value={String(cycleIndex)}>
+                        {intl("components_pages_ManualSchedulePage.cycleOption", { cycle: cycleIndex + 1 })}
+                      </option>
                     ))}
                   </select>
                 ) : null}
@@ -1456,9 +1608,9 @@ export function ManualSchedulePage({
                     </Button>
                   );
                 })}
-                {draft.dormLocks?.length ? (
+                {readableDraftDormLocks.length ? (
                   <span className="text-muted-foreground" data-draft-dorm-locks>
-                    {draft.dormLocks.join("、")}
+                    {readableDraftDormLocks.join("、")}
                   </span>
                 ) : null}
               </div>
@@ -1466,7 +1618,7 @@ export function ManualSchedulePage({
             {result?.schedule.dorm_locks?.length ? (
               <p className="text-xs text-muted-foreground" data-effective-dorm-locks>
                 {intl("components_pages_ManualSchedulePage.effectiveDormLocks", {
-                  locks: result.schedule.dorm_locks.join("、"),
+                  locks: result.schedule.dorm_locks.map(formatReadableDormLock).join("、"),
                 })}
               </p>
             ) : null}
@@ -1559,6 +1711,18 @@ export function ManualSchedulePage({
           </div>
         )}
         onSlotClick={simulation ? undefined : handleSlotClick}
+        onDormLockToggle={simulation ? undefined : (roomId, slotIndex) => {
+          setSortSelection(null);
+          setDraft((current) => toggleManualDormLock(
+            current,
+            layout,
+            activeShift,
+            roomId,
+            slotIndex,
+            activeDormLockCycle ?? undefined,
+            effectiveCycles,
+          ));
+        }}
         sortRoomId={!simulation && allowReplacementOperatorSort ? sortRoomId : null}
         sortSelection={simulation ? null : sortSelection}
         onSortToggle={!simulation && allowReplacementOperatorSort ? toggleSortMode : undefined}
@@ -1629,11 +1793,16 @@ export function ManualSchedulePage({
           {maaImportError}
         </p>
       ) : null}
+      {multiCycleNotice ? (
+        <p className="mb-3 text-xs text-muted-foreground" role="status" data-maa-multi-cycle-notice>
+          {multiCycleNotice}
+        </p>
+      ) : null}
       {legacyDraftPendingAction ? (
         <div role="alert" className="mb-4 flex flex-wrap items-center justify-between gap-3 border border-amber-700/35 bg-amber-50 px-3 py-2.5 text-sm text-amber-950" data-legacy-manual-draft-notice>
-          <span>检测到旧版手排本地草稿（与当前版本不兼容）。为避免误覆盖，已暂停写入本地存储；您可以重新导入兼容排班替换，或确认清空后新建。</span>
+          <span>{intl("components_pages_ManualSchedulePage.legacyIncompatibleDraftNotice")}</span>
           <Button type="button" size="sm" variant="outline" data-confirm-clear-legacy-draft onClick={confirmClearLegacyDraft}>
-            确认清空新建
+            {intl("components_pages_ManualSchedulePage.confirmClearLegacyDraft")}
           </Button>
         </div>
       ) : null}
@@ -1657,16 +1826,18 @@ export function ManualSchedulePage({
       {externalNames.length ? <p className="mb-3 text-xs text-muted-foreground">{rawText.rich(rawLocale, "exampleTrainingLevelsFromThisScheduleNotPersonalOwnership", { part1: richValue((externalNames.join("、"))) })}</p> : null}
       <ManualProductionSummary
         result={result}
-        activeShift={activeShift}
-        controlsSlot={(
+        activeShift={summaryShift}
+        controlsSlot={replayState.replay && replayState.shift === null ? (
+          <Skeleton className="col-span-2 min-h-[84px]" />
+        ) : (
           <PlanSupportSummary
-            droneTargetRoomId={draft.shifts[activeShift]?.droneTargetRoomId}
+            droneTargetRoomId={draft.shifts[summaryShift]?.droneTargetRoomId}
             layout={layout}
-            target={fiammettaEnabled ? fiammettaTarget : null}
-            portrait={fiammettaEnabled ? fiammettaPortrait : null}
+            target={fiammettaEnabled ? summaryFiammettaTarget : null}
+            portrait={fiammettaEnabled ? summaryFiammettaPortrait : null}
             automatic={false}
             automaticDisabled
-            onChooseFacility={() => setDronePickerOpen(true)}
+            onChooseFacility={() => { if (!replayState.replay) setDronePickerOpen(true); }}
           />
         )}
       />
@@ -1690,7 +1861,10 @@ export function ManualSchedulePage({
           onRequireWebsiteAccount={onRequireWebsiteAccount}
           isOffline={isOffline}
           persistSettings={persistDraft}
+          cycles={effectiveCycles}
+          minCycles={inferCycleCountFromDormLocks(draft.dormLocks)}
           onCyclesChange={setMoodCycles}
+          onReplayShiftChange={setReplayState}
           renderBoard={renderBoard}
           view={view} onViewChange={setView}
           posterContent={posterVisited ? posterSettings && posterDocument
@@ -1952,7 +2126,7 @@ export function ManualSchedulePage({
           </DialogHeader>
           {effectiveCycles > 1 ? (
             <div className="flex items-center gap-2 px-5 pb-2 text-sm sm:px-7">
-              <label htmlFor="mower-export-cycle-select" className="text-muted-foreground">导出周期</label>
+              <label htmlFor="mower-export-cycle-select" className="text-muted-foreground">{intl("components_pages_ManualSchedulePage.exportCycle")}</label>
               <select
                 id="mower-export-cycle-select"
                 data-mower-export-cycle
@@ -1961,7 +2135,9 @@ export function ManualSchedulePage({
                 onChange={(event) => setMowerExportCycle(Number(event.target.value))}
               >
                 {Array.from({ length: effectiveCycles }, (_, cycleIndex) => (
-                  <option key={cycleIndex} value={String(cycleIndex)}>{`第 ${cycleIndex + 1} 周期`}</option>
+                  <option key={cycleIndex} value={String(cycleIndex)}>
+                    {intl("components_pages_ManualSchedulePage.cycleOption", { cycle: cycleIndex + 1 })}
+                  </option>
                 ))}
               </select>
             </div>

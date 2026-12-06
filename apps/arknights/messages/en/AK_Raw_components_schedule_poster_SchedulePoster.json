@@ -43,5 +43,6 @@
   "goldEquivalent": "Pure Gold equivalent = {efficiency}% ({daily}/day)",
   "goldAnchor": ", gold baseline {daily}/day",
   "nextDay": "Next day ",
-  "dayNumber": "Day {day} "
+  "dayNumber": "Day {day} ",
+  "specialOrderDaily": "Special orders ({daily}/day)"
 }

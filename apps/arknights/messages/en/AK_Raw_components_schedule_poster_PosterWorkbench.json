@@ -86,5 +86,7 @@
   "shareUnavailable": "Could not generate a schedule code. Your schedule is preserved. Download the schedule file to share it, or retry when the network recovers.",
   "loadUnavailable": "Could not load the schedule. Check the code, website address and network, or import a schedule file. Your current schedule was not replaced.",
   "exportUnavailable": "Image export failed or timed out. Download your schedule file as a backup, then refresh and retry. Your schedule is preserved.",
-  "imageExportedWithFallback": "Image exported. Some fonts, portraits or backgrounds could not load. Fallback fonts or omitted images were used; please check the exported image."
+  "imageExportedWithFallback": "Image exported. Some fonts, portraits or backgrounds could not load. Fallback fonts or omitted images were used; please check the exported image.",
+  "maaExportOffline": "You are offline and cannot export schedule files. Reconnect and try again.",
+  "maaExportLossyNotes": " ({notes})"
 }

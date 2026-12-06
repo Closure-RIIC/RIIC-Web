@@ -4,5 +4,6 @@
   "replaceTheExistingManualDraft": "替换现有手动草稿？",
   "creatingAManualScheduleFromTheWillReplaceYour": "基于「{sourceLabel}」创建手动排班会替换你已保存的手动草稿，且无法自动撤销。",
   "keepExistingDraft": "保留现有草稿",
-  "replaceAndContinue": "替换并进入"
+  "replaceAndContinue": "替换并进入",
+  "legacyIncompatibleWarning": "当前本地保存的是与新版本不兼容的旧版手排草稿，取消将完整保留原草稿数据，确认继续后才会覆盖。"
 }

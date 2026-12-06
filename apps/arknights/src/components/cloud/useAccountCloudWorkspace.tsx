@@ -5,6 +5,7 @@ import { useCallback, useMemo, useState, type Dispatch, type SetStateAction } fr
 import { PRESETS } from "@riic/arknights-domain/blueprint";
 import type { CloudSyncStatus } from "@/cloud-sync";
 import { normalizeOperboxEntries } from "@riic/arknights-domain/operbox-normalization";
+import { encodeRotationKey, normalizeRotationProfile } from "@riic/arknights-domain/rotation-settings";
 import type {
   BaseBlueprint,
   BoxSource,
@@ -100,10 +101,15 @@ export function useAccountCloudWorkspace(value: AccountCloudWorkspaceInput | nul
     setLayoutDirty(state.layoutDirty);
     setLayoutSource(state.layoutSource);
     setLocalLayoutBackup(state.localLayoutBackup ? structuredClone(state.localLayoutBackup) : null);
+    const autoTiming = cloud.result?.schedule.rotation_mode === "auto_rotation"
+      ? cloud.result.schedule.auto_metadata?.timing
+      : undefined;
     if (setRotationSelection) {
-      setRotationSelection(state.rotationProfile);
+      setRotationSelection(autoTiming?.shift_hours?.length === 2
+        ? encodeRotationKey({ topology: "auto", shift_hours: [autoTiming.shift_hours[0]!, autoTiming.shift_hours[1]!] })
+        : state.rotationProfile);
     } else {
-      setRotationProfile(state.rotationProfile);
+      setRotationProfile(normalizeRotationProfile(state.rotationProfile));
     }
     setFiammettaEnabled(state.fiammettaEnabled);
     setResult(cloud.result);

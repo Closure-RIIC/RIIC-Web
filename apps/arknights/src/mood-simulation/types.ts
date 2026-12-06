@@ -4,7 +4,7 @@ import type { ManualScheduleDraft } from "../manual-schedule.ts";
 export interface FiammettaRule {
   enabled?: boolean;
   mode: "specified" | "previous" | "auto";
-  wait: boolean;
+  wait?: boolean;
 }
 export interface IdleRule { enabled: boolean; target?: string; dorm?: string }
 export interface MoodSettings {

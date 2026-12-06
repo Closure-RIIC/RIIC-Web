@@ -12,14 +12,44 @@ import type { GameCatalog } from "@/i18n/game-catalog";
 import { useState } from "react";
 
 import type { AgentPlanProjection } from "@/server/agent/plan-artifact";
+import { AgentPlanProductionSummary } from "./AgentPlanProductionSummary";
 
-const ROOM_TYPE_KEYS: Record<string, keyof typeof RawMessages> = {"control":"control","trading":"trading","manufacture":"manufacture","power":"power","dormitory":"dormitory","meeting":"meeting","hire":"hire","processing":"processing"};
+const ROOM_TYPE_KEYS: Record<string, keyof typeof RawMessages> = {
+  control: "control",
+  control_center: "control",
+  trade: "trading",
+  trading: "trading",
+  trade_post: "trading",
+  manu: "manufacture",
+  manufacture: "manufacture",
+  factory: "manufacture",
+  power: "power",
+  power_plant: "power",
+  dorm: "dormitory",
+  dormitory: "dormitory",
+  meeting: "meeting",
+  meeting_room: "meeting",
+  meet: "meeting",
+  office: "hire",
+  hire: "hire",
+  workshop: "processing",
+  processing: "processing",
+  training: "training",
+  training_room: "training",
+  train: "training",
+  recycle: "recycle",
+  recycling: "recycle",
+  recycling_station: "recycle",
+};
 
 function roomLabel(room: string, locale: AppLocale): string {
-  const match = room.match(/^([a-z]+)(\d+)$/);
+  const match = room.match(/^([a-z_]+?)(?:_?(\d+))?$/);
   if (!match) return room;
   const [, type, index] = match;
-  return `${ROOM_TYPE_KEYS[type] ? rawText.text(locale, ROOM_TYPE_KEYS[type]) : type} ${index}`;
+  const key = ROOM_TYPE_KEYS[type];
+  if (!key) return room;
+  const label = rawText.text(locale, key);
+  return index ? `${label} ${index}` : label;
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -40,14 +70,11 @@ function recommendationLine(item: unknown, locale: AppLocale, catalog: GameCatal
     .join(" ");
 }
 
-export function PlanArtifactView({ plan, dense = false }: { plan: AgentPlanProjection; dense?: boolean }) {
+export function PlanArtifactView({ plan, dense = false, showProduction = true }: { plan: AgentPlanProjection; dense?: boolean; showProduction?: boolean }) {
   const rawLocale = useRawLocale();
   const gameCatalog = useGameCatalog();
   const [activeShift, setActiveShift] = useState(0);
   const shift = plan.plans[activeShift] ?? plan.plans[0];
-  const production = plan.dailyProduction;
-  const productionEntries = Object.entries(production).filter(([key, value]) =>
-    typeof value === "number" && !key.startsWith("baseline"));
   const recommendations = plan.trainingAdvice?.recommendations ?? [];
 
   return (
@@ -56,12 +83,9 @@ export function PlanArtifactView({ plan, dense = false }: { plan: AgentPlanProje
         <span>{rawText.rich(rawLocale, "layout", { part1: richValue((<span className="font-medium text-foreground">{String(plan.layoutLabel ?? "?")}</span>)) })}</span>
         <span>{String(plan.operboxLabel ?? "")}</span>
         <span>{rawText.rich(rawLocale, "solvedInMs", { part1: richValue((String(plan.durationMs ?? "?"))) })}</span>
-        {productionEntries.length > 0 ? (
-          <span className="font-number">
-            {productionEntries.map(([key, value]) => `${key} ${value}`).join(" · ")}
-          </span>
-        ) : null}
       </div>
+
+      {showProduction ? <AgentPlanProductionSummary production={plan.dailyProduction} /> : null}
 
       <div className="flex flex-wrap gap-1.5" role="tablist" aria-label={rawText.text(rawLocale, "switchShifts")}>
         {plan.plans.map((item, index) => (

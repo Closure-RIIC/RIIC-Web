@@ -55,7 +55,6 @@ const MATERIAL_IDS = (() => {
     .sort((left, right) => (plannerData.items[right]?.rarity ?? 0) - (plannerData.items[left]?.rarity ?? 0)
       || (plannerData.items[left]?.name ?? left).localeCompare(plannerData.items[right]?.name ?? right, "zh-CN"));
 })();
-const numberText = (value: number) => value.toLocaleString("zh-CN");
 const EMPTY_GOALS: TrainingGoal[] = [];
 const EMPTY_INVENTORY: Record<string, number> = {};
 type StoredPlan = { identity: string; loaded: boolean; goals: TrainingGoal[] };
@@ -136,6 +135,7 @@ function inventoryLabel(itemId: string, translate: ReturnType<typeof useTranslat
 export function TrainingPlanner() {
   const t = useTranslations("TrainingPlanner");
   const locale = useLocale();
+  const numberText = (value: number) => value.toLocaleString(locale);
   const gameCatalog = useGameCatalog();
   const { trainingPlanner, inventory, agent } = useWorkbench();
   const onPageContextChange = agent.onPageContextChange;
@@ -253,12 +253,18 @@ export function TrainingPlanner() {
     setInventorySaveFailed(!saveTrainingInventory(identityKey, inventoryOverrides.values));
   }, [identityKey, inventoryOverrides]);
 
+  const effectiveGoals = useMemo(() => goals.map((goal) => (
+    goal.targetElite < 2 && Object.keys(goal.targetMasteries).length
+      ? { ...goal, targetMasteries: {} }
+      : goal
+  )), [goals]);
+
   const result = useMemo(() => calculateTrainingPlan({
-    goals,
+    goals: effectiveGoals,
     operators: OPERATOR_CATALOG.map(({ id, rarity }) => ({ id, rarity })),
     data: plannerData,
     inventory: stock,
-  }), [goals, stock]);
+  }), [effectiveGoals, stock]);
   const goalOperators = useMemo(() => goals.flatMap((goal) => {
     const operator = OPERATOR_BY_ID.get(goal.operatorId);
     return operator ? [{
@@ -281,7 +287,7 @@ export function TrainingPlanner() {
           ? "已同步森空岛库存并合并手动调整"
           : "使用已保存或手动库存";
     onPageContextChange("training-planner", buildTrainingPlannerContext({
-      goals,
+      goals: effectiveGoals,
       operators: goalOperators,
       data: plannerData,
       result,
@@ -290,7 +296,7 @@ export function TrainingPlanner() {
       dailyExperience,
       inventoryStatus: inventorySaveFailed ? `${inventoryStatus}；手动库存保存失败` : inventoryStatus,
     }));
-  }, [dailyExperience, dailyLmd, goalOperators, goals, identityKey, inventoryError, inventoryFetched, inventoryLoading, inventorySaveFailed, inventoryState, onPageContextChange, planState, result, stock]);
+  }, [dailyExperience, dailyLmd, effectiveGoals, goalOperators, identityKey, inventoryError, inventoryFetched, inventoryLoading, inventorySaveFailed, inventoryState, onPageContextChange, planState, result, stock]);
 
   useEffect(() => () => onPageContextChange("training-planner", null), [onPageContextChange]);
 
@@ -396,7 +402,12 @@ export function TrainingPlanner() {
                     </div>
                     <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-2">
                       <label className="col-span-2 text-xs font-medium text-muted-foreground">{t("target")}</label>
-                      {selectElement(t("elite", { level: goal.targetElite }), goal.targetElite, (next) => updateGoal(operator.id, (entry) => ({ ...entry, targetElite: next, targetLevel: Math.min(entry.targetLevel, manualLevelFor(operator.rarity, next)) })), currentEliteOptions)}
+                      {selectElement(t("elite", { level: goal.targetElite }), goal.targetElite, (next) => updateGoal(operator.id, (entry) => ({
+                        ...entry,
+                        targetElite: next,
+                        targetLevel: Math.min(entry.targetLevel, manualLevelFor(operator.rarity, next)),
+                        ...(next < 2 ? { targetMasteries: {} } : {}),
+                      })), currentEliteOptions)}
                       {selectElement(t("changeLevel"), goal.targetLevel, (next) => updateGoal(operator.id, (entry) => ({ ...entry, targetLevel: next })), Array.from({ length: targetLevelMax }, (_, index) => index + 1))}
                     </div>
                   </div>
@@ -411,7 +422,7 @@ export function TrainingPlanner() {
                       </div>
                       {costs.skills.map((skill, index) => {
                         const current = goal.currentMasteries[skill.id] ?? 0;
-                        const target = goal.targetMasteries[skill.id] ?? current;
+                        const target = goal.targetElite < 2 ? current : (goal.targetMasteries[skill.id] ?? current);
                         return <div key={skill.id} className="grid min-w-0 grid-cols-[minmax(0,1fr)_minmax(0,1fr)] items-end gap-2">
                           <span className="pb-2 text-xs text-muted-foreground">{t("masterySkill", { index: index + 1 })}</span>
                           {selectElement(t("targetMastery"), target, (next) => updateGoal(operator.id, (entry) => ({ ...entry, targetMasteries: { ...entry.targetMasteries, [skill.id]: next } })), [0, 1, 2, 3], goal.targetElite < 2)}

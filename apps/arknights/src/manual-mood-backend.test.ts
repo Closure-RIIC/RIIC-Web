@@ -1164,6 +1164,7 @@ test("ManualScheduleRoute & ManualSchedulePage isolate poster copies from person
         contents: `
           export { ManualScheduleRoute } from ${JSON.stringify(path.join(root, "src/components/workbench/ManualScheduleRoute.tsx"))};
           export { ManualSchedulePage } from ${JSON.stringify(path.join(root, "src/components/pages/ManualSchedulePage.tsx"))};
+          export { default as MoodSimulationPanel } from ${JSON.stringify(path.join(root, "src/components/manual-mood/MoodSimulationPanel.tsx"))};
           export { WorkbenchContext } from ${JSON.stringify(path.join(root, "src/workbench-context.tsx"))};
         `,
         resolveDir: root,
@@ -1202,9 +1203,11 @@ test("ManualScheduleRoute & ManualSchedulePage isolate poster copies from person
                 || sub === "agent-page-context"
                 || sub === "agent-page-context-shared"
                 || sub === "building-rooms"
+                || sub === "mood-simulation/playback"
                 || sub === "mood-simulation/presentation"
                 || sub === "mood-simulation/settings"
                 || sub === "mood-simulation/types"
+                || sub === "manual-dorm-locks"
                 || sub === "components/manual-mood/MoodSimulationPanel"
                 || sub === "components/pages/ManualSchedulePage"
               ) {
@@ -2010,6 +2013,7 @@ async function withWorkbenchAppHarness(
     ManualScheduleRoute: React.ComponentType;
     SetupDialog: React.ComponentType<Record<string, unknown>>;
     ManualSchedulePage: React.ComponentType<Record<string, unknown>>;
+    MoodSimulationPanel: React.ComponentType<Record<string, unknown>>;
     PosterWorkbench: React.ComponentType<Record<string, unknown>>;
     SklandStatus: React.ComponentType<Record<string, unknown>>;
     StubApiClientError: new (opts: { code: string; message: string; retryable?: boolean }) => Error;
@@ -2050,6 +2054,7 @@ async function withWorkbenchAppHarness(
           export { ManualScheduleRoute } from ${JSON.stringify(path.join(root, "src/components/workbench/ManualScheduleRoute.tsx"))};
           export { SetupDialog } from ${JSON.stringify(path.join(root, "src/setup-dialog.tsx"))};
           export { ManualSchedulePage } from ${JSON.stringify(path.join(root, "src/components/pages/ManualSchedulePage.tsx"))};
+          export { default as MoodSimulationPanel } from ${JSON.stringify(path.join(root, "src/components/manual-mood/MoodSimulationPanel.tsx"))};
           export { default as PosterWorkbench } from ${JSON.stringify(path.join(root, "src/components/schedule-poster/PosterWorkbench.tsx"))};
           export { SklandStatus } from ${JSON.stringify(path.join(root, "src/components/pages/SklandStatus.tsx"))};
           export { ApiClientError as StubApiClientError } from "@/api";
@@ -2145,9 +2150,11 @@ async function withWorkbenchAppHarness(
                 "i18n/helpers/App.ts": "src/i18n/helpers/App.ts",
                 "i18n/helpers/setup_dialog.ts": "src/i18n/helpers/setup_dialog.ts",
                 "i18n/helpers/components_pages_SklandStatus.ts": "src/i18n/helpers/components_pages_SklandStatus.ts",
+                "mood-simulation/playback": "src/mood-simulation/playback.ts",
                 "mood-simulation/presentation": "src/mood-simulation/presentation.ts",
                 "mood-simulation/settings": "src/mood-simulation/settings.ts",
                 "mood-simulation/types": "src/mood-simulation/types.ts",
+                "manual-dorm-locks": "src/manual-dorm-locks.ts",
                 "components/FiammettaSettings": "src/components/FiammettaSettings.tsx",
                 "components/SupportCombinationsSettings": "src/components/SupportCombinationsSettings.tsx",
                 "components/setup/ManualShiftTimeline": "src/components/setup/ManualShiftTimeline.tsx",
@@ -2312,7 +2319,7 @@ async function withWorkbenchAppHarness(
               if (args.path === "./api" || args.path === "./api.ts" || args.path === "@/api") {
                 return {
                   contents: `
-                    export class ApiClientError extends Error { constructor(opts) { super(opts?.message || "err"); this.code = opts?.code || "ERR"; this.retryable = Boolean(opts?.retryable); } }
+                    export class ApiClientError extends Error { constructor(opts) { super(opts?.message || "err"); this.code = opts?.code || "ERR"; this.retryable = Boolean(opts?.retryable); this.isNetworkError = opts?.isNetworkError; this.retryAfterSeconds = opts?.retryAfterSeconds; } }
                     export const computePlan = async (...args) => typeof globalThis.__TEST_COMPUTE_PLAN__ === "function"
                       ? globalThis.__TEST_COMPUTE_PLAN__(...args)
                       : (() => { throw new Error("unused"); })();
@@ -2582,7 +2589,7 @@ async function withWorkbenchAppHarness(
       ],
     });
 
-    const { WorkbenchApp, ManualScheduleRoute, SetupDialog, ManualSchedulePage, PosterWorkbench, SklandStatus, StubApiClientError, useWorkbench, useRenderedPathname } = await import(pathToFileURL(entry).href);
+    const { WorkbenchApp, ManualScheduleRoute, SetupDialog, ManualSchedulePage, MoodSimulationPanel, PosterWorkbench, SklandStatus, StubApiClientError, useWorkbench, useRenderedPathname } = await import(pathToFileURL(entry).href);
 
     const lsStore = new Map<string, string>();
     const ssStore = new Map<string, string>();
@@ -2684,6 +2691,7 @@ async function withWorkbenchAppHarness(
         ManualScheduleRoute,
         SetupDialog,
         ManualSchedulePage,
+        MoodSimulationPanel,
         PosterWorkbench,
         SklandStatus,
         StubApiClientError,
@@ -8598,7 +8606,8 @@ test("R19 #3: ManualSchedulePage exportMaa surfaces backend ApiClientError, offl
             await new Promise((r) => setTimeout(r, 10));
           });
           assert.equal(downloadCalls, 0);
-          assert.match(getAlertText(offlineRenderer!), /当前处于离线状态，无法导出排班文件/);
+          const expectedOffline = (messagesByLocale[locale].components_pages_ManualSchedulePage as Record<string, string>).offlineExportFailed!;
+          assert.ok(getAlertText(offlineRenderer!).includes(expectedOffline), `expected localized offline error for ${locale}`);
         } finally {
           if (offlineRenderer) {
             await act(async () => { offlineRenderer!.unmount(); });
@@ -8718,9 +8727,11 @@ test("Wave 2 UI integrations: MoodSimulationPanel (#822/#830), ManualScheduleRou
                 "agent-page-context-shared",
                 "building-rooms",
                 "cloud-sync",
+                "mood-simulation/playback",
                 "mood-simulation/presentation",
                 "mood-simulation/settings",
                 "mood-simulation/types",
+                "manual-dorm-locks",
                 "components/manual-mood/MoodSimulationPanel",
                 "components/pages/ManualSchedulePage",
                 "components/workbench/ManualScheduleRoute",
@@ -9296,6 +9307,385 @@ test("#828: App keeps canonicalResult pure under withDefaultDormAutofill/swaps, 
       delete (globalThis as Record<string, unknown>).__TEST_COMPUTE_PLAN__;
       if (renderer) {
         await act(async () => { renderer!.unmount(); });
+      }
+    }
+  });
+});
+
+test("mood playback reducer, MoodSimulationPanel, Fiammetta picker scope, multi-cycle sync, prepareMaaImport errors, and POSTER_WORKING_COPY_KEY F5 restore", async () => {
+  const {
+    createMoodPlayback,
+    moodPlaybackInput,
+    moodPlaybackReducer,
+  } = await import("./mood-simulation/playback.ts");
+  const { MOOD_STORAGE_KEY } = await import("./mood-simulation/settings.ts");
+  const { POSTER_WORKING_COPY_KEY } = await import("./schedule-poster-storage.ts");
+  const { createPosterDocument } = await import("./schedule-poster-document.ts");
+
+  // 1. Pure playback reducer: enters at activeShift, keeps cursor on non-schedule recalc, preserves result on pending & offline.
+  const twoShiftDraft = reconcileManualScheduleDraft(createManualScheduleDraft([12, 12]), layout, operbox);
+  twoShiftDraft.activeShift = 1;
+  const baseInput = moodPlaybackInput({
+    layout,
+    operbox,
+    draft: twoShiftDraft,
+    settings: defaultMoodSettings(),
+    fiammettaEnabled: false,
+  });
+  let pb = createMoodPlayback(baseInput);
+  const simResult = {
+    total: 24,
+    segments: [
+      { start: 0, end: 12, cycle: 0, shift: 0, rooms: {} },
+      { start: 12, end: 24, cycle: 0, shift: 1, rooms: {} },
+    ],
+  };
+  pb = moodPlaybackReducer(pb, { type: "result", calculationKey: baseInput.calculationKey, result: simResult });
+  assert.equal(pb.cursor, 12);
+
+  // Seek inside shift 1, then trigger non-schedule settings change (cycles 1 -> 2): cursor stays at 15 while pending and after result.
+  pb = moodPlaybackReducer(pb, { type: "seek", time: 15 });
+  assert.equal(pb.cursor, 15);
+  const nextInput = moodPlaybackInput({
+    layout,
+    operbox,
+    draft: twoShiftDraft,
+    settings: { ...defaultMoodSettings(), cycles: 2 },
+    fiammettaEnabled: false,
+  });
+  pb = moodPlaybackReducer(pb, { type: "input", input: nextInput });
+  assert.equal(pb.status, "pending");
+  assert.equal(pb.result, simResult);
+  assert.equal(pb.cursor, 15);
+  const simResult2 = {
+    total: 48,
+    segments: [
+      ...simResult.segments,
+      { start: 24, end: 36, cycle: 1, shift: 0, rooms: {} },
+      { start: 36, end: 48, cycle: 1, shift: 1, rooms: {} },
+    ],
+  };
+  pb = moodPlaybackReducer(pb, { type: "result", calculationKey: nextInput.calculationKey, result: simResult2 });
+  assert.equal(pb.cursor, 15);
+
+  // Offline keeps existing result; auth clears result.
+  const offlinePb = moodPlaybackReducer(pb, { type: "blocked", calculationKey: nextInput.calculationKey, reason: "offline" });
+  assert.equal(offlinePb.result, simResult2);
+  const authPb = moodPlaybackReducer(pb, { type: "blocked", calculationKey: nextInput.calculationKey, reason: "auth" });
+  assert.equal(authPb.result, null);
+
+  // 2. UI integration inside withWorkbenchAppHarness.
+  const messagesEn = await loadMessages("en");
+  const messagesZh = await loadMessages("zh-CN");
+  await withWorkbenchAppHarness(async ({
+    ManualSchedulePage,
+    MoodSimulationPanel,
+    StubApiClientError,
+  }) => {
+    const fullBox: OperBoxEntry[] = [
+      { id: "char_wulian", name: "巫恋", own: true, elite: 2, level: 80, potential: 1, rarity: 5 },
+      { id: "char_nightingale", name: "夜莺", own: true, elite: 2, level: 80, potential: 1, rarity: 6 },
+      { id: "char_fiammetta", name: "菲亚梅塔", own: true, elite: 2, level: 80, potential: 1, rarity: 6 },
+      { id: "char_gravel", name: "砾", own: true, elite: 2, level: 60, potential: 1, rarity: 4 },
+    ];
+    let lockedDraft = reconcileManualScheduleDraft(createManualScheduleDraft([12, 12]), layout, fullBox);
+    lockedDraft = assignManualOperator({ draft: lockedDraft, layout, shiftIndex: 0, roomId: "trade_1", slotIndex: 0, operator: "巫恋" }).draft;
+    lockedDraft = assignManualOperator({ draft: lockedDraft, layout, shiftIndex: 0, roomId: "dorm_1", slotIndex: 0, operator: "夜莺" }).draft;
+    lockedDraft = {
+      ...lockedDraft,
+      fiammettaEnabled: true,
+      dormLocks: ["0:0:夜莺"],
+      dormSlotLocks: [{ roomId: "dorm_1", slotIndex: 0, fromShift: 0, operator: "夜莺" }],
+    };
+    lockedDraft = reconcileManualScheduleDraft(lockedDraft, layout, fullBox);
+    // 2a. MoodSimulationPanel: keep result during pending, render readable effectiveDormLocks & general warnings, and reset Fiammetta enabled on mode switch (#822).
+    let resolveSecond!: (res: MoodSimulateResponse) => void;
+    let simCall = 0;
+    const makeMoodResponse = (inputVersion: string, warnings: string[]): MoodSimulateResponse => ({
+      input_version: inputVersion,
+      elapsed_ms: 1,
+      total_hours: 24,
+      names: ["巫恋", "夜莺", "菲亚梅塔"],
+      breakpoints: [],
+      segments: [
+        { start: 0, end: 12, cycle: 0, shift: 0, rooms: { trade_1: ["巫恋"], dorm_1: ["夜莺"] }, rates: {} },
+        { start: 12, end: 24, cycle: 0, shift: 1, rooms: { trade_1: [], dorm_1: [] }, rates: {} },
+      ],
+      points: [
+        { time: 0, moods: { 巫恋: 24, 夜莺: 24, 菲亚梅塔: 24 }, rates: {} },
+        { time: 12, moods: { 巫恋: 12, 夜莺: 24, 菲亚梅塔: 24 }, rates: {} },
+        { time: 24, moods: { 巫恋: 12, 夜莺: 24, 菲亚梅塔: 24 }, rates: {} },
+      ],
+      events: [],
+      cycle_ends: [{ 巫恋: 12, 夜莺: 24, 菲亚梅塔: 24 }],
+      idle_candidates: [],
+      effective_dorm_locks: ["0:0:夜莺"],
+      warnings,
+    });
+    let resolveFirstCalled!: () => void;
+    const firstCalled = new Promise<void>((resolve) => { resolveFirstCalled = resolve; });
+    let resolveSecondCalled!: () => void;
+    const secondCalled = new Promise<void>((resolve) => { resolveSecondCalled = resolve; });
+    let lastInputVersion = "v1:2";
+    const simRunner = async (payload: { input_version: string }): Promise<MoodSimulateResponse> => {
+      simCall += 1;
+      lastInputVersion = payload.input_version;
+      if (simCall === 1) {
+        resolveFirstCalled();
+        return makeMoodResponse(payload.input_version, ["砾", "第 1 班菲亚梅塔未找到目标"]);
+      }
+      resolveSecondCalled();
+      return await new Promise((resolve) => { resolveSecond = resolve; });
+    };
+    let moodPanel!: ReturnType<typeof create>;
+    const renderPanel = (shift0Target: string | null, open = false) => React.createElement(
+      IntlProvider,
+      {
+        locale: "zh-CN",
+        messages: messagesZh,
+        timeZone: "Asia/Shanghai",
+        children: React.createElement(MoodSimulationPanel, {
+          layout,
+          operbox: fullBox,
+          draft: {
+            ...lockedDraft,
+            shifts: lockedDraft.shifts.map((s, idx) => idx === 0 ? { ...s, fiammettaTarget: shift0Target } : s),
+          },
+          fiammettaEnabled: true,
+          onFiammettaEnabledChange: () => {},
+          onTargetChange: () => {},
+          renderBoard: () => null,
+          settingsOpen: open,
+          onSettingsOpenChange: () => {},
+          view: "simulation",
+          authenticated: true,
+          authPending: false,
+          persistSettings: false,
+          simulateRunner: simRunner,
+        }),
+      },
+    );
+    await act(async () => {
+      moodPanel = create(renderPanel("巫恋", true));
+    });
+    await act(async () => {
+      await firstCalled;
+      await new Promise((r) => setTimeout(r, 30));
+    });
+    const serialized1 = JSON.stringify(moodPanel.toJSON());
+    assert.ok(serialized1.includes("第 1 周期 · 第 1 班 · 夜莺"), "effectiveDormLocks must be human-readable");
+    assert.ok(!serialized1.includes("0:0:夜莺"), "must not expose raw 0:0:夜莺");
+    assert.ok(serialized1.includes("缺失练度"), "missing training operator warning rendered");
+    assert.ok(serialized1.includes("第 1 班菲亚梅塔未找到目标"), "general backend warning rendered");
+    const warningsList = moodPanel.root.findAll((n) => n.props["data-mood-simulation-warnings"] !== undefined);
+    assert.equal(warningsList.length, 1);
+
+    // Switch shift 0 Fiammetta target mode from "specified" to "previous": switch resets to enabled:false (#822).
+    const modeInput = moodPanel.root.find((n) => n.props["aria-label"] === "第 1 班目标模式");
+    const modeCombobox = modeInput.parent;
+    assert.ok(modeCombobox && typeof modeCombobox.props.onValueChange === "function");
+    await act(async () => {
+      modeCombobox.props.onValueChange({ value: "previous", label: "同宿舍前一位" });
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    const shift0SwitchAfter = moodPanel.root.find((n) => n.type === "input" && n.props.type === "checkbox" && String(n.props.id).endsWith("-shift-0"));
+    assert.equal(shift0SwitchAfter.props.checked, false);
+
+    // Trigger pending recalculation -> result remains inspectable (no skeleton flash while result exists).
+    await act(async () => {
+      moodPanel.update(renderPanel("夜莺", false));
+    });
+    await act(async () => {
+      await secondCalled;
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    const effectiveLocksStillVisible = moodPanel.root.findAll((n) => n.props["data-mood-effective-dorm-locks"] !== undefined);
+    assert.equal(effectiveLocksStillVisible.length, 1, "existing result remains visible while pending");
+    if (typeof resolveSecond === "function") {
+      await act(async () => {
+        resolveSecond(makeMoodResponse(lastInputVersion, []));
+        await Promise.resolve();
+      });
+    }
+    await act(async () => { moodPanel.unmount(); });
+
+    // 2b. ManualSchedulePage: resting Fiammetta picker excludes Fiammetta & includes resting Gravel;
+    // readable toolbar locks; prepareMaaImport preserves 429 error under showMower + en; multi-cycle sync avoids resultOutdated flicker.
+    const globalHooks = globalThis as Record<string, unknown>;
+    const originalImportHook = globalHooks.__TEST_IMPORT_SCHEDULE__;
+    const originalExportHook = globalHooks.__TEST_EXPORT_SCHEDULE__;
+    const originalDownloadHook = globalHooks.__TEST_DOWNLOAD_JSON__;
+
+    globalHooks.__TEST_IMPORT_SCHEDULE__ = async () => {
+      throw new StubApiClientError({ code: "AIC-RATE-4290", message: "Too many import requests", retryable: true });
+    };
+    const downloadedFiles: string[] = [];
+    globalHooks.__TEST_DOWNLOAD_JSON__ = (filename: string) => { downloadedFiles.push(filename); };
+    globalHooks.__TEST_EXPORT_SCHEDULE__ = async () => ({
+      maa_documents_by_cycle: [{ plans: [{ name: "c1" }] }, { plans: [{ name: "c2" }] }],
+      lossy_notes: [],
+    });
+
+    // Prepare synchronous localStorage restore with cycles: 2 and cached evaluation for cycles: 2.
+    const lsMap = new Map<string, string>();
+    const ssMap = new Map<string, string>();
+    const origWindow = (globalThis as Record<string, unknown>).window as Record<string, unknown>;
+    const origLocalStorage = (globalThis as Record<string, unknown>).localStorage;
+    const makeStore = (m: Map<string, string>) => ({
+      getItem: (k: string) => m.get(k) ?? null,
+      setItem: (k: string, v: string) => { m.set(k, String(v)); },
+      removeItem: (k: string) => { m.delete(k); },
+      clear: () => { m.clear(); },
+    });
+    const lsMock = makeStore(lsMap);
+    const ssMock = makeStore(ssMap);
+    (globalThis as Record<string, unknown>).localStorage = lsMock;
+    (globalThis as Record<string, unknown>).window = { ...origWindow, localStorage: lsMock, sessionStorage: ssMock };
+
+    const sig = JSON.stringify(lockedDraft.shifts.map((s) => s.rooms));
+    lsMap.set(MOOD_STORAGE_KEY, JSON.stringify({ signature: sig, settings: { ...defaultMoodSettings(), cycles: 2 } }));
+    const twoCycleKey = buildManualEvaluationKey({ layout, draft: lockedDraft, operbox: fullBox, mode: "schedule", cycles: 2 });
+    const cachedEvalResult = await assembleNativeManualPlanResult({
+      draft: lockedDraft,
+      layout,
+      operbox: fullBox,
+      evaluationKey: twoCycleKey,
+      evaluator: async () => {
+        const base = makeBackendResponse("schedule");
+        return {
+          ...base,
+          schedule: {
+            ...base.schedule,
+            dorm_locks: ["0:0:夜莺"],
+            shifts: base.schedule.shifts.map((s, idx) => idx === 0
+              ? { ...s, rooms: [...s.rooms, { room_id: "dorm_1", facility: "dormitory" as const, level: 5, slots: [{ operator: "夜莺" }] }] }
+              : s),
+          },
+        };
+      },
+    });
+
+    let pageRenderer!: ReturnType<typeof create>;
+    try {
+      await act(async () => {
+        pageRenderer = create(
+          React.createElement(
+            IntlProvider,
+            {
+              locale: "en",
+              messages: messagesEn,
+              timeZone: "Asia/Shanghai",
+              children: React.createElement(ManualSchedulePage, {
+                persistDraft: true,
+                initialPosterDocument: createPosterDocument(layout, lockedDraft, fullBox),
+                layout,
+                operbox: fullBox,
+                authenticated: true,
+                authPending: false,
+                sourceName: "Personal Box",
+                shiftDurations: [12, 12],
+                shiftStartTime: "08:00",
+                scheduleMode: "sequential",
+                fiammettaEnabled: true,
+                initialDraft: lockedDraft,
+                restorationReady: true,
+                onInitialDraftConsumed: () => {},
+                result: cachedEvalResult,
+                evaluationPending: false,
+                onEvaluate: async () => undefined,
+                onPaperEvaluate: async () => undefined,
+                onRestoreEvaluation: () => {},
+                onOpenCalculator: () => {},
+                onShiftDurationsChange: () => {},
+                onShiftStartTimeChange: () => {},
+                onScheduleModeChange: () => {},
+                onImportedLayoutChange: () => {},
+                onFiammettaEnabledChange: () => {},
+                onOpenSetup: () => {},
+                strictMaaOperatorOrder: true,
+                allowReplacementOperatorSort: false,
+                showMower: true,
+              }),
+            },
+          ),
+        );
+        await new Promise((r) => setTimeout(r, 40));
+      });
+
+      // Multi-cycle evaluation does NOT falsely flash resultOutdated, and POSTER_WORKING_COPY_KEY is persisted in sessionStorage!
+      assert.equal(pageRenderer.root.findAll((n) => n.props["data-manual-result-outdated"] !== undefined).length, 0);
+      assert.ok(ssMap.get(POSTER_WORKING_COPY_KEY)?.includes("夜莺"), "POSTER_WORKING_COPY_KEY persisted to sessionStorage");
+
+      // Switch from poster tab to edit tab so ScheduleBoard & toolbar render.
+      const boardModeTabs = pageRenderer.root.find((n) => n.props.value === "poster" && typeof n.props.onValueChange === "function");
+      await act(async () => {
+        boardModeTabs.props.onValueChange("edit");
+        await new Promise((r) => setTimeout(r, 20));
+      });
+
+      // Readable dorm locks in toolbar (no raw 0:0:夜莺).
+      const draftLocksEl = pageRenderer.root.find((n) => n.props["data-draft-dorm-locks"] !== undefined);
+      const effLocksEl = pageRenderer.root.find((n) => n.props["data-effective-dorm-locks"] !== undefined);
+      assert.ok(!draftLocksEl.children.join("").includes("0:0:夜莺"));
+      assert.ok(!effLocksEl.children.join("").includes("0:0:夜莺"));
+
+      // Open Fiammetta picker via ScheduleBoard shiftTabsSlot: resting Gravel IS available, Fiammetta herself is excluded!
+      const boardDiv = pageRenderer.root
+        .find((n) => n.props["data-manual-editor-board"] !== undefined)
+        .find((n) => n.props["data-schedule-board"] !== undefined);
+      const boardProps = (boardDiv.parent?.props ?? boardDiv.props) as Record<string, unknown>;
+      assert.deepEqual((boardDiv.props.rows as Array<{ roomId: string; lockedSlotIndices?: number[] }>).find((r) => r.roomId === "dorm_1")?.lockedSlotIndices, [0]);
+      const shiftTabsSlotEl = boardProps.shiftTabsSlot as { props?: { children?: Array<{ props?: { onClick?: () => void } } | null> } } | undefined;
+      const shiftTabsChildren = shiftTabsSlotEl?.props?.children;
+      const fiammettaChipEl = shiftTabsChildren?.find((child) => child && typeof child.props?.onClick === "function");
+      assert.ok(fiammettaChipEl, "expected FiammettaTargetChip in shiftTabsSlot");
+      await act(async () => {
+        fiammettaChipEl!.props!.onClick!();
+        await new Promise((r) => setTimeout(r, 20));
+      });
+      const choiceNames = pageRenderer.root
+        .findAll((n) => n.props["data-manual-operator-choice"] !== undefined)
+        .map((n) => n.parent?.props?.operator?.name as string)
+        .filter(Boolean);
+      assert.ok(choiceNames.includes("砾"), `resting owned operator 砾 must appear in Fiammetta picker, got: ${choiceNames.join(",")}`);
+      assert.ok(!choiceNames.includes("菲亚梅塔"), "Fiammetta herself must be excluded");
+
+      // Toggle an empty bed lock on dorm_1 slot 2 via onDormLockToggle: toolbar renders readable empty bed lock without raw strings.
+      await act(async () => {
+        (boardProps.onDormLockToggle as (roomId: string, slotIndex: number) => void)("dorm_1", 2);
+        await new Promise((r) => setTimeout(r, 20));
+      });
+      const updatedDraftLocksText = pageRenderer.root.find((n) => n.props["data-draft-dorm-locks"] !== undefined).children.join("");
+      assert.match(updatedDraftLocksText, /empty bed #3/i);
+
+      // Multi-cycle MAA export triggers notice & downloads both cycle files.
+      const exportLabel = (messagesEn.components_pages_ManualSchedulePage as Record<string, string>).exportMaa!;
+      const exportBtn = pageRenderer.root.findAllByType("button").find((b) => b.children.some((c) => String(c).includes(exportLabel)))!;
+      await act(async () => {
+        exportBtn.props.onClick();
+        await new Promise((r) => setTimeout(r, 200));
+      });
+      assert.deepEqual(downloadedFiles, [
+        "arknights-infra-schedule-maa-cycle-1.json",
+        "arknights-infra-schedule-maa-cycle-2.json",
+      ]);
+      const notice = pageRenderer.root.findAll((n) => n.props["data-maa-multi-cycle-notice"] !== undefined);
+      assert.equal(notice.length, 1);
+
+      // prepareMaaImport preserves 429 error even under showMower=true and en="en"!
+      const uploader = pageRenderer.root.findAll((n) => typeof n.props.onTriggerUpload === "function")[0]!;
+      await assert.rejects(
+        () => uploader.props.onTriggerUpload({ name: "plan.json", size: 10, text: async () => "{\"plans\":[]}" }),
+        /Too many import requests/,
+      );
+    } finally {
+      globalHooks.__TEST_IMPORT_SCHEDULE__ = originalImportHook;
+      globalHooks.__TEST_EXPORT_SCHEDULE__ = originalExportHook;
+      globalHooks.__TEST_DOWNLOAD_JSON__ = originalDownloadHook;
+      (globalThis as Record<string, unknown>).window = origWindow;
+      (globalThis as Record<string, unknown>).localStorage = origLocalStorage;
+      if (pageRenderer) {
+        await act(async () => { pageRenderer.unmount(); });
       }
     }
   });

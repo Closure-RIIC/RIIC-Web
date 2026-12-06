@@ -54,7 +54,7 @@ import { messageRecord } from "@/i18n/translate";
 import { LayoutEditor, PresetSelector } from "./components";
 import { countOwned } from "@riic/arknights-domain/operbox";
 import type { SetupStep } from "./onboarding";
-import { ALLOWED_CYCLE_HOURS, DEFAULT_ROTATION_PROFILE, isRotationProfile } from "@riic/arknights-domain/rotation-settings";
+import { ALLOWED_CYCLE_HOURS, AUTO_ROTATION_PREFIX, DEFAULT_ROTATION_PROFILE, isRotationProfile } from "@riic/arknights-domain/rotation-settings";
 import type { CustomRotation } from "@riic/arknights-domain/rotation-settings";
 import type { BaseBlueprint, BoxSource, DisplayError, OperBoxEntry, PresetDef, RoomProduct, SklandScheduleSnapshot } from "@riic/arknights-domain/types";
 
@@ -969,18 +969,24 @@ export function SetupDialog({
                       <FiammettaSettings
                         enabled={fiammettaEnabled}
                         operbox={operbox}
-                        rotation={isRotationProfile(rotationProfile) ? rotationProfile : DEFAULT_ROTATION_PROFILE}
+                        rotation={rotationProfile === "auto" || rotationProfile.startsWith(AUTO_ROTATION_PREFIX)
+                          ? "auto"
+                          : isRotationProfile(rotationProfile)
+                            ? rotationProfile
+                            : DEFAULT_ROTATION_PROFILE}
                         onEnabledChange={onFiammettaEnabledChange}
                         mode={mode}
                       />
                     </div>
 
-                    <div className="border-t border-border/70 pt-5">
-                      <SupportCombinationsSettings
-                        enabled={supportCombinationsEnabled}
-                        onEnabledChange={onSupportCombinationsEnabledChange}
-                      />
-                    </div>
+                    {!(rotationProfile === "auto" || rotationProfile.startsWith(AUTO_ROTATION_PREFIX)) ? (
+                      <div className="border-t border-border/70 pt-5">
+                        <SupportCombinationsSettings
+                          enabled={supportCombinationsEnabled}
+                          onEnabledChange={onSupportCombinationsEnabledChange}
+                        />
+                      </div>
+                    ) : null}
 
                     <details className="setup-quiet-details pt-1">
                       <summary className="min-h-11 cursor-pointer py-3 text-sm font-medium">{intl("setup_dialog.advancedTools")}</summary>

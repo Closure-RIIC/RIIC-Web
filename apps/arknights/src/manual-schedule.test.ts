@@ -34,6 +34,7 @@ import {
   restPreviousShiftOperators,
   setManualDormAutofill,
   toggleDormOperatorLock,
+  toggleManualDormLock,
   updateManualShiftBoundary,
   moveManualShiftBoundaryByHour,
   snapManualShiftDurationsToHours,
@@ -171,7 +172,7 @@ test("hourly timeline boundaries snap, cannot cross and retain a complete day", 
   ]);
 });
 
-test("saved v4 one-shift drafts retain assignments while legacy v1/v2/v3 one-shift drafts (including HEAD v3 without maaImport) are flagged legacy_incompatible without storage overwrite", () => {
+test("saved v4 and legacy v3 drafts retain assignments (with lossless v3->v4 migration) while v1/v2 drafts remain legacy_incompatible", () => {
   const savedV4 = JSON.stringify({
     version: 4,
     activeShift: 0,
@@ -191,7 +192,21 @@ test("saved v4 one-shift drafts retain assignments while legacy v1/v2/v3 one-shi
   assert.equal(restored?.shifts[0]?.durationHours, 24);
   assert.deepEqual(restored?.shifts[0]?.rooms.trade_1?.operators, ["阿米娅", null, null]);
 
-  for (const legacyVersion of [1, 2, 3]) {
+  const v3Raw = JSON.stringify({
+    version: 3,
+    activeShift: 0,
+    fiammettaEnabled: false,
+    shifts: [{ durationHours: 24, rooms: { trade_1: { operators: ["阿米娅", null, null] } }, fiammettaTarget: null }],
+  });
+  const migratedV3 = inspectManualScheduleStorage({ getItem: () => v3Raw });
+  assert.equal(migratedV3.kind, "valid");
+  if (migratedV3.kind === "valid") {
+    assert.equal(migratedV3.draft.version, 4);
+    assert.deepEqual(migratedV3.draft.shifts[0]?.rooms.trade_1?.operators, ["阿米娅", null, null]);
+  }
+  assert.equal(loadManualScheduleDraft({ getItem: () => v3Raw, setItem: () => assert.fail("must not overwrite") })?.version, 4);
+
+  for (const legacyVersion of [1, 2]) {
     const raw = JSON.stringify({
       version: legacyVersion,
       activeShift: 0,
@@ -536,52 +551,60 @@ test("custom recycle rooms expose real roomId, level, and slots in editor rows a
   }
 });
 
-test("inspectManualScheduleStorage distinguishes empty, valid v4, and legacy_incompatible (including HEAD v3) payloads without mutating storage", () => {
+test("inspectManualScheduleStorage distinguishes empty, valid/migrated v3/maaImport, and legacy_incompatible payloads without mutating storage", () => {
   assert.deepEqual(inspectManualScheduleStorage({ getItem: () => null }), { kind: "empty" });
   assert.deepEqual(inspectManualScheduleStorage({ getItem: () => "   " }), { kind: "empty" });
   assert.deepEqual(inspectManualScheduleStorage({ getItem: () => "{corrupt-json" }), { kind: "legacy_incompatible" });
-  assert.deepEqual(
-    inspectManualScheduleStorage({
-      getItem: () => JSON.stringify({
-        version: 3,
-        scheduleMode: "sequential",
-        externalOperatorNames: [],
-        startTime: "08:00",
-        activeShift: 0,
-        fiammettaEnabled: false,
-        shifts: [{ durationHours: 24, rooms: { trade_1: { operators: ["阿米娅"] } }, fiammettaTarget: null, droneTargetRoomId: null }],
-      }),
+
+  const v3Inspected = inspectManualScheduleStorage({
+    getItem: () => JSON.stringify({
+      version: 3,
+      scheduleMode: "sequential",
+      externalOperatorNames: [],
+      startTime: "08:00",
+      activeShift: 0,
+      fiammettaEnabled: false,
+      dormLocks: [{ roomId: "dorm_1", slotIndex: 0, fromShift: 0, operator: "夜莺" }],
+      shifts: [{
+        durationHours: 24,
+        rooms: {
+          trade_1: { operators: ["阿米娅"] },
+          dorm_1: { operators: ["夜莺", null, null, null, null] },
+        },
+        fiammettaTarget: null,
+        droneTargetRoomId: null,
+      }],
     }),
-    { kind: "legacy_incompatible" },
-  );
-  assert.deepEqual(
-    inspectManualScheduleStorage({
-      getItem: () => JSON.stringify({
-        version: 4,
-        maaImport: "{\"plans\":[]}",
-        shifts: [{ durationHours: 24, rooms: {} }],
-      }),
+  });
+  assert.equal(v3Inspected.kind, "valid");
+  if (v3Inspected.kind === "valid") {
+    assert.equal(v3Inspected.draft.version, 4);
+    assert.deepEqual(v3Inspected.draft.shifts[0]?.rooms.trade_1?.operators, ["阿米娅"]);
+    assert.deepEqual(v3Inspected.draft.dormSlotLocks, [{ roomId: "dorm_1", slotIndex: 0, fromShift: 0, operator: "夜莺" }]);
+    assert.deepEqual(v3Inspected.draft.dormLocks, ["0:夜莺"]);
+  }
+
+  const maaImportInspected = inspectManualScheduleStorage({
+    getItem: () => JSON.stringify({
+      version: 4,
+      maaImport: "{\"plans\":[]}",
+      shifts: [{
+        durationHours: 24,
+        maaTraining: [{ operatorsA: ["砾"], operatorsB: ["艾丽妮"] }],
+        rooms: {
+          trade_1: { operators: [], maaSource: { primary: ["能天使", "德克萨斯"], candidates: ["拉普兰德"], skip: true, useGroups: true } },
+        },
+      }],
     }),
-    { kind: "legacy_incompatible" },
-  );
-  assert.deepEqual(
-    inspectManualScheduleStorage({
-      getItem: () => JSON.stringify({
-        version: 4,
-        shifts: [{ durationHours: 24, maaTraining: [{}], rooms: {} }],
-      }),
-    }),
-    { kind: "legacy_incompatible" },
-  );
-  assert.deepEqual(
-    inspectManualScheduleStorage({
-      getItem: () => JSON.stringify({
-        version: 4,
-        shifts: [{ durationHours: 24, rooms: { trade_1: { operators: [], maaSource: { primary: [] } } } }],
-      }),
-    }),
-    { kind: "legacy_incompatible" },
-  );
+  });
+  assert.equal(maaImportInspected.kind, "valid");
+  if (maaImportInspected.kind === "valid") {
+    assert.deepEqual(maaImportInspected.draft.shifts[0]?.rooms.trade_1?.operators, ["能天使", "德克萨斯"]);
+    assert.deepEqual(maaImportInspected.draft.shifts[0]?.rooms.trade_1?.candidates, ["拉普兰德"]);
+    assert.equal(maaImportInspected.draft.shifts[0]?.rooms.trade_1?.skip, true);
+    assert.equal(maaImportInspected.draft.shifts[0]?.rooms.trade_1?.useGroups, true);
+    assert.deepEqual(maaImportInspected.draft.shifts[0]?.rooms.training_room?.operators, ["砾", "艾丽妮"]);
+  }
 
   const valid = {
     ...createManualScheduleDraft([12, 12]),
@@ -637,19 +660,24 @@ test("dormLocks uses 0-based cycle:shift:operator contract across parse, prune, 
   ]);
 
   const replaced = assignManualOperator({ draft: locked, layout, shiftIndex: 0, roomId: "dorm_1", slotIndex: 0, operator: null }).draft;
-  assert.deepEqual(replaced.dormLocks, ["1:巫恋"]);
+  assert.deepEqual(replaced.dormLocks, ["0:夜莺", "1:巫恋"]);
+  assert.equal(replaced.shifts[0]?.rooms.dorm_1?.operators[0], "夜莺");
 
   const movedOut = assignManualOperator({ draft: locked, layout, shiftIndex: 0, roomId: "trade_1", slotIndex: 1, operator: "夜莺", moveExisting: true }).draft;
-  assert.deepEqual(movedOut.dormLocks, ["1:巫恋"]);
+  assert.deepEqual(movedOut.dormLocks, ["0:夜莺", "1:巫恋"]);
+  assert.equal(movedOut.shifts[0]?.rooms.dorm_1?.operators[0], "夜莺");
 
   const clearedRoom = clearManualRoom(locked, layout, 0, "dorm_1");
-  assert.deepEqual(clearedRoom.dormLocks, ["1:巫恋"]);
+  assert.deepEqual(clearedRoom.dormLocks, ["0:夜莺", "1:巫恋"]);
+  assert.deepEqual(clearedRoom.shifts[0]?.rooms.dorm_1?.operators, ["夜莺", null, null, null, null]);
 
   const clearedShift = clearManualShift(locked, layout, 1);
-  assert.deepEqual(clearedShift.dormLocks, ["0:夜莺"]);
+  assert.deepEqual(clearedShift.dormLocks, ["0:夜莺", "1:巫恋"]);
+  assert.deepEqual(clearedShift.shifts[1]?.rooms.dorm_1?.operators, ["巫恋", null, null, null, null]);
 
   const rested = restPreviousShiftOperators(locked, layout, 1);
-  assert.deepEqual(rested.dormLocks, ["0:夜莺"]);
+  assert.deepEqual(rested.dormLocks, ["0:夜莺", "1:巫恋"]);
+  assert.equal(rested.shifts[1]?.rooms.dorm_1?.operators[0], "巫恋");
 
   const shrunk = resizeManualScheduleDraft(locked, [24]);
   assert.deepEqual(shrunk.dormLocks, ["0:夜莺"]);
@@ -657,6 +685,59 @@ test("dormLocks uses 0-based cycle:shift:operator contract across parse, prune, 
   const missingBox = expandedBox.filter((entry) => entry.name !== "巫恋");
   const reconciled = reconcileManualScheduleDraft(locked, layout, missingBox);
   assert.deepEqual(reconciled.dormLocks, ["0:夜莺"]);
+});
+
+test("bed-level dormSlotLocks supports occupied and empty beds, protects locked beds on edit/clear, and populates lockedSlotIndices", () => {
+  const expandedBox: OperBoxEntry[] = ["夜莺", "巫恋", "但书"].map((name, index) => ({
+    id: String(index), name, own: true, elite: 2, level: 80, potential: 1, rarity: 6,
+  }));
+  let draft = reconcileManualScheduleDraft(createManualScheduleDraft([12, 12]), layout, expandedBox);
+  draft = assignManualOperator({ draft, layout, shiftIndex: 0, roomId: "dorm_1", slotIndex: 0, operator: "夜莺" }).draft;
+  draft = toggleManualDormLock(draft, layout, 0, "dorm_1", 0);
+  draft = toggleManualDormLock(draft, layout, 0, "dorm_1", 2);
+
+  assert.equal(draft.dormSlotLocks?.length, 2);
+  assert.deepEqual(draft.dormSlotLocks?.[0], { roomId: "dorm_1", slotIndex: 0, fromShift: 0, operator: "夜莺" });
+  assert.deepEqual(draft.dormSlotLocks?.[1], { roomId: "dorm_1", slotIndex: 2, fromShift: 0, operator: null });
+  assert.deepEqual(draft.dormLocks, ["0:夜莺", "1:夜莺"]);
+
+  const shift0Rows = buildManualEditorRows({ layout, draft, activeShift: 0 });
+  const shift1Rows = buildManualEditorRows({ layout, draft, activeShift: 1 });
+  assert.deepEqual(shift0Rows.find((r) => r.roomId === "dorm_1")?.lockedSlotIndices, [0, 2]);
+  assert.deepEqual(shift1Rows.find((r) => r.roomId === "dorm_1")?.lockedSlotIndices, [0, 2]);
+  assert.equal(shift1Rows.find((r) => r.roomId === "dorm_1")?.slotAssignments?.[0]?.name, "夜莺");
+
+  // Locked empty bed at slot 2 cannot be filled by assignManualOperator.
+  const attemptEmptyBed = assignManualOperator({
+    draft,
+    layout,
+    shiftIndex: 1,
+    roomId: "dorm_1",
+    slotIndex: 2,
+    operator: "但书",
+  }).draft;
+  assert.equal(attemptEmptyBed.shifts[1]?.rooms.dorm_1?.operators[2] ?? null, null);
+
+  // Shift 1 restPreviousShiftOperators respects locked empty bed slot 2 and places resters around it.
+  let withPrevWorker = assignManualOperator({ draft, layout, shiftIndex: 0, roomId: "trade_1", slotIndex: 0, operator: "但书" }).draft;
+  withPrevWorker = assignManualOperator({ draft: withPrevWorker, layout, shiftIndex: 0, roomId: "trade_1", slotIndex: 1, operator: "巫恋" }).draft;
+  const rested = restPreviousShiftOperators(withPrevWorker, layout, 1);
+  const dormOpsShift1 = rested.shifts[1]?.rooms.dorm_1?.operators ?? [];
+  assert.equal(dormOpsShift1[0], "夜莺");
+  assert.equal(dormOpsShift1[1], "但书");
+  assert.equal(dormOpsShift1[2], null);
+  assert.equal(dormOpsShift1[3], "巫恋");
+
+  // Export shifts input overlays occupied locked beds onto subsequent shifts while keeping locked empty beds null.
+  const exportedShifts = buildScheduleExportShiftsInput(draft, layout);
+  const exportedDorm1 = exportedShifts[1]?.rooms?.find((r) => r.room_id === "dorm_1");
+  assert.equal(exportedDorm1?.slots?.[0]?.operator, "夜莺");
+  assert.equal(exportedDorm1?.slots?.[2]?.operator, null);
+
+  // Toggling bed 0 and bed 2 again removes their locks.
+  const unlocked = toggleManualDormLock(toggleManualDormLock(draft, layout, 0, "dorm_1", 0), layout, 0, "dorm_1", 2);
+  assert.equal(unlocked.dormSlotLocks, undefined);
+  assert.equal(unlocked.dormLocks, undefined);
 });
 
 test("dormLocks cycle-prefixed entries respect single-cycle UI visibility and preserve other cycles on toggle", () => {

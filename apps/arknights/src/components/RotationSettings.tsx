@@ -102,7 +102,7 @@ export function RotationSettings({
   const rotationComboboxOptions = [
     ...ROTATION_OPTIONS.map((option) => ({
       value: option.profile as string,
-      label: rotationDisplayLabel(option.profile, en),
+      label: `${rotationDisplayLabel(option.profile, en)} · ${option.durations.join("/")}`,
     })),
     { value: AUTO_OPTION, label: autoLabel },
     ...(allowCustom ? [{ value: CUSTOM_OPTION, label: customLabel }] : []),

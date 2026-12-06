@@ -24,9 +24,9 @@
     "assets/locales/us/material.json": "630a53355e2eb486f64fe0e6b3b2fda879d517f1dcf0cb6ac30eb1bf49674af7"
   },
   "outputs": {
-    "apps/arknights/src/generated/i18n/zh-CN/ArknightsGameData.json": "487b467788a5c6373bb122f2ac436a2f0755eb30f1d2845f50613bf8eb2cc381",
-    "apps/arknights/src/generated/i18n/zh-TW/ArknightsGameData.json": "f2eda4e859c233a9dc23e2c5c968bb4ee79de1af21975aa9c44052b3e673cb69",
-    "apps/arknights/src/generated/i18n/en/ArknightsGameData.json": "bae400e51f1dec32660d6ff46ed38b273623445c301e15148dd11a32f4e8d7cb",
+    "apps/arknights/src/generated/i18n/zh-CN/ArknightsGameData.json": "0d78a4c9876650641136fcf9c4852c6ffa9e428ee0b85dc69723bbc63a71a5a2",
+    "apps/arknights/src/generated/i18n/zh-TW/ArknightsGameData.json": "9ded9172159ce69471a25671fdb342496872be30a899776332f43230fedb3f7c",
+    "apps/arknights/src/generated/i18n/en/ArknightsGameData.json": "7ce38c20c94fbb3f56424355425fc8d66d9b77bf7d600b5c7f66a05b8ee72b7a",
     "apps/arknights/src/generated/i18n/operator-aliases.json": "f9f8028aa8db4ab4612912e36cb8a69ebfc11b722fe57d73eae1cb176f7a409d"
   },
   "coverage": {

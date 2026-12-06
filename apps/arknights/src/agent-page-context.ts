@@ -34,6 +34,32 @@ function productionLines(result: PublicPlanData | null): string[] {
   ];
 }
 
+type OptionalDroneEvents = {
+  drone_order?: string | null;
+  drone_rule?: string | null;
+};
+
+function droneMetadataHints(events: ContractScheduleShift["events"] | undefined): string {
+  if (!events) return "";
+  const extra = events as ContractScheduleShift["events"] & OptionalDroneEvents;
+  const parts: string[] = [];
+  if (extra.drone_order === "pre" || extra.drone_order === "post") {
+    parts.push(`执行顺序 ${extra.drone_order === "pre" ? "换班前" : "换班后"}`);
+  }
+  const rule = text(extra.drone_rule, 100);
+  if (rule) parts.push(`规则 ${rule}`);
+  const summary = events.drone_summary;
+  if (summary) {
+    const gains = [
+      summary.lmd_per_day > 0 ? `龙门币 ${summary.lmd_per_day}` : "",
+      summary.pure_gold_per_day > 0 ? `赤金 ${summary.pure_gold_per_day}` : "",
+      summary.battle_records_per_day > 0 ? `经验 ${summary.battle_records_per_day}` : "",
+    ].filter(Boolean);
+    if (gains.length) parts.push(`日增 ${gains.join("、")}`);
+  }
+  return parts.length ? `；${parts.join("；")}` : "";
+}
+
 function droneLine(shift: ContractScheduleShift | undefined, layout: BaseBlueprint): string {
   const targetRoomId = shift?.events?.drone_target_room_id;
   if (!targetRoomId) return "无人机：未启用。";
@@ -41,7 +67,7 @@ function droneLine(shift: ContractScheduleShift | undefined, layout: BaseBluepri
   const label = targetRoom
     ? `${targetRoom.kind === "trade_post" ? "贸易站" : "制造站"} ${layout.rooms.filter((r) => r.kind === targetRoom.kind).findIndex((r) => r.id === targetRoom.id) + 1}`
     : targetRoomId;
-  return `无人机：${label}。`;
+  return `无人机：${label}${droneMetadataHints(shift?.events)}。`;
 }
 
 function shiftLines(input: {
@@ -125,8 +151,9 @@ export function buildManualScheduleContext(input: {
     const drone = item.droneTargetRoomId
       ? rows.find((row) => row.roomId === item.droneTargetRoomId)
       : undefined;
+    const droneHints = drone ? droneMetadataHints(result?.schedule.shifts[index]?.events) : "";
     return [
-      `班次 ${index + 1}/${draft.shifts.length}：${item.durationHours} 小时；无人机目标 ${drone?.title ?? "未设置"}。`,
+      `班次 ${index + 1}/${draft.shifts.length}：${item.durationHours} 小时；无人机目标 ${drone?.title ?? "未设置"}${droneHints}。`,
       ...roomLines(assignedRows),
     ];
   });

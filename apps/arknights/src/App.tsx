@@ -146,10 +146,12 @@ import {
 import type { RoomRow } from "./schedule";
 import {
   ALLOWED_CYCLE_HOURS,
+  AUTO_ROTATION_PREFIX,
   DEFAULT_CUSTOM_ROTATION,
   customRotationFromKey,
   decodeRotationKey,
   encodeRotationKey,
+  isCustomRotationKey,
   toRotationTiming,
   validateCustomRotation,
   DEFAULT_ROTATION_PROFILE,
@@ -185,6 +187,35 @@ type ScheduleDisplayOverride = {
   roomSlots?: Record<number, Record<string, ContractShiftSlotAssignment[]>>;
   droneTargets?: Record<number, string | null>;
 };
+
+const SCHEDULE_DISPLAY_OVERRIDES_STORAGE_KEY = "aic-schedule-display-overrides-v1";
+
+function readScheduleDisplayOverrides(): Record<string, ScheduleDisplayOverride> {
+  if (typeof window === "undefined") return {};
+  try {
+    const raw = window.sessionStorage.getItem(SCHEDULE_DISPLAY_OVERRIDES_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, ScheduleDisplayOverride>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeScheduleDisplayOverrides(value: Readonly<Record<string, ScheduleDisplayOverride>>) {
+  if (typeof window === "undefined") return;
+  try {
+    if (Object.keys(value).length === 0) {
+      window.sessionStorage.removeItem(SCHEDULE_DISPLAY_OVERRIDES_STORAGE_KEY);
+    } else {
+      window.sessionStorage.setItem(SCHEDULE_DISPLAY_OVERRIDES_STORAGE_KEY, JSON.stringify(value));
+    }
+  } catch {
+    // Ignore sessionStorage quota or availability errors.
+  }
+}
 
 const CLIENT_SKLAND_ENABLED = process.env.APP_CLIENT_SKLAND_ENABLED === "1";
 const CLIENT_ACCOUNT_CLOUD_SYNC_ENABLED = process.env.APP_CLIENT_ACCOUNT_CLOUD_SYNC_ENABLED === "1";
@@ -720,36 +751,61 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
 
   function commitCanonicalResult(
     next: PublicPlanData | null,
-    options?: { baseline?: PublicPlanData | null; variant?: "baseline" | "trial" },
+    options?: { baseline?: PublicPlanData | null; variant?: "baseline" | "trial"; preserveOverrides?: boolean },
   ) {
     canonicalResultRef.current = next;
     setCanonicalResult(next);
     setComparisonBaseline(options?.baseline ?? null);
     setScheduleVariant(options?.variant ?? "baseline");
-    setScheduleDisplayOverrides({});
-    setManualDroneShifts({});
+    if (!options?.preserveOverrides) {
+      setScheduleDisplayOverrides({});
+      writeScheduleDisplayOverrides({});
+      setManualDroneShifts({});
+    }
   }
 
   const applyCloudResult = useCallback<Dispatch<SetStateAction<PublicPlanData | null>>>((next) => {
     workspaceMutationEpochRef.current += 1;
-    setCanonicalResult((current) => {
-      const resolved = typeof next === "function" ? next(current) : next;
-      canonicalResultRef.current = resolved;
-      return resolved;
-    });
+    const resolved = typeof next === "function" ? next(canonicalResultRef.current) : next;
+    canonicalResultRef.current = resolved;
+    setCanonicalResult(resolved);
     setComparisonBaseline(null);
     setScheduleVariant("baseline");
-    setScheduleDisplayOverrides({});
-    setManualDroneShifts({});
+    const restoredOverride = resolved?.diagnosticId
+      ? readScheduleDisplayOverrides()[resolved.diagnosticId]
+      : undefined;
+    const nextOverrides = resolved?.diagnosticId && restoredOverride
+      ? { [resolved.diagnosticId]: restoredOverride }
+      : {};
+    setScheduleDisplayOverrides(nextOverrides);
+    writeScheduleDisplayOverrides(nextOverrides);
+    setManualDroneShifts(
+      restoredOverride?.droneTargets
+        ? Object.fromEntries(Object.keys(restoredOverride.droneTargets).map((key) => [Number(key), true]))
+        : {},
+    );
   }, []);
 
+  const planTaskMessages = useMemo(() => ({
+    legacyRecalculationRequired: intl("App.legacyResultRecalculationRequired"),
+    noResult: intl("App.planTaskNoResult"),
+    taskAlreadyRunning: intl("App.planTaskAlreadyRunning"),
+    cancelled: intl("App.planTaskCancelled"),
+    cancelPending: intl("App.planTaskCancelPending"),
+  }), [intl]);
+
   const planTask = usePlanTask({
+    messages: planTaskMessages,
     onDone: (rawResult) => {
       agentRuntime.flush();
       agentHistoryStore.startNew();
       workspaceMutationEpochRef.current += 1;
       setCliReady(true);
       setActiveShift(0);
+      if (rawResult.schedule.rotation_mode === "auto_rotation" && rawResult.schedule.auto_metadata?.timing?.shift_hours?.length === 2) {
+        const hours = rawResult.schedule.auto_metadata.timing.shift_hours;
+        setRotationKey(encodeRotationKey({ topology: "auto", shift_hours: [hours[0]!, hours[1]!] }));
+      }
       commitCanonicalResult(rawResult);
       setLoading(false);
       if (currentBoxSourceRef.current !== "sample") completeOnboarding();
@@ -766,7 +822,7 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
       setLoading(false);
       commitCanonicalResult(null);
       setActiveShift(0);
-      setResultClearNotice("自动排班旧结果已不兼容当前版本，您的 Box 与基建布局已完整保留，请点击重新计算");
+      setResultClearNotice(languageEffectRef.current.intl("App.legacyResultRecalculationRequired"));
     },
     onFailed: (message) => {
       setLoading(false);
@@ -776,6 +832,7 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
   const progressionAdjustmentTask = usePlanTask({
     // 调整练度依赖尚未同步的本地 BOX，刷新后缺少上下文，不能冒充普通排班恢复。
     storageKey: null,
+    messages: planTaskMessages,
     onDone: () => undefined,
     onFailed: () => undefined,
   });
@@ -1015,7 +1072,7 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
     result: canonicalResult,
     setResult: applyCloudResult,
     onLegacyResultRejected: () => {
-      setResultClearNotice("自动排班旧结果已不兼容当前版本，您的 Box 与基建布局已完整保留，请点击重新计算");
+      setResultClearNotice(languageEffectRef.current.intl("App.legacyResultRecalculationRequired"));
     },
     activeShift,
     setActiveShift,
@@ -1142,10 +1199,23 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
         // 选中值与自定义时长一起恢复，避免刷新后回到默认换班方式。
         setRotationKey(restored.rotationSelection ?? restored.rotationProfile);
         setFiammettaEnabled(Boolean(restored.fiammettaEnabled));
-        commitCanonicalResult(restoredResult);
+        const restoredOverride = restoredResult?.diagnosticId
+          ? readScheduleDisplayOverrides()[restoredResult.diagnosticId]
+          : undefined;
+        const nextOverrides = restoredResult?.diagnosticId && restoredOverride
+          ? { [restoredResult.diagnosticId]: restoredOverride }
+          : {};
+        setScheduleDisplayOverrides(nextOverrides);
+        writeScheduleDisplayOverrides(nextOverrides);
+        setManualDroneShifts(
+          restoredOverride?.droneTargets
+            ? Object.fromEntries(Object.keys(restoredOverride.droneTargets).map((key) => [Number(key), true]))
+            : {},
+        );
+        commitCanonicalResult(restoredResult, { preserveOverrides: true });
         setActiveShift(restoredResult ? restored.activeShift : 0);
         if (restored.legacyResultRejected) {
-          setResultClearNotice("自动排班旧结果已不兼容当前版本，您的 Box 与基建布局已完整保留，请点击重新计算");
+          setResultClearNotice(languageEffectRef.current.intl("App.legacyResultRecalculationRequired"));
         }
         initialLayoutForRestore.current = restoredLayout;
         initialBoxSource.current = restoredBoxSource;
@@ -1236,6 +1306,11 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
   const reportPersistenceFailure = useEffectEvent(() => {
     setStorageNotice(displayError("AIC-LOCAL-7001", intl("App.theBrowserCouldNotSaveLocalDataButSchedules")));
   });
+  useEffect(() => {
+    if (!hasRestoredSession || typeof window === "undefined") return;
+    writeScheduleDisplayOverrides(scheduleDisplayOverrides);
+  }, [hasRestoredSession, scheduleDisplayOverrides]);
+
   useEffect(() => {
     if (!hasRestoredSession || typeof window === "undefined") return;
     if (skipNextPersistence.current) {
@@ -2151,7 +2226,7 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
   async function handleDownloadMaa() {
     if (!scheduleResult?.schedule) return;
     if (typeof navigator !== "undefined" && navigator.onLine === false) {
-      setApiError(displayError("AIC-PLAN-3004", "当前处于离线状态，无法导出排班文件，请联网后重试"));
+      setApiError(displayError("AIC-PLAN-3004", intl("App.maaExportOffline")));
       return;
     }
     try {
@@ -2186,7 +2261,7 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
         || (!(error instanceof ApiClientError) && error instanceof TypeError);
       setApiError(
         offline
-          ? displayError("AIC-PLAN-3004", "当前处于离线状态，无法导出排班文件，请联网后重试")
+          ? displayError("AIC-PLAN-3004", intl("App.maaExportOffline"))
           : toDisplayError(error, intl("App.theScheduleRequestFailedTryAgainLater")),
       );
     }
@@ -2516,12 +2591,23 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
       return;
     }
 
-    const environment = intl("App.environmentDetails", { duration: Math.round(canonicalResult.durationMs), shift: activeShift + 1, rotation: activeRotationProfile, layout: preset.label });
+    const environment = intl("App.environmentDetails", { duration: Math.round(canonicalResult.durationMs), shift: activeShift + 1, rotation: rotationKey, layout: preset.label });
     const note = `${issueDraftNote.trim()}\n\n[${intl("App.environment")}] ${environment}`;
+    const reproductionRotation: RotationProfile = canonicalResult.schedule.rotation_mode === "auto_rotation"
+      || rotationKey === "auto"
+      || rotationKey.startsWith(AUTO_ROTATION_PREFIX)
+      ? "auto"
+      : isCustomRotationKey(rotationKey)
+        ? (customRotation.topology === "single"
+          ? "generic_single"
+          : customRotation.topology === "main_backup"
+            ? "generic_main_backup"
+            : "generic_abc")
+        : activeRotationProfile;
     const reproduction = {
       layout: structuredClone(layout),
       operbox: normalizeOperboxEntries(operbox),
-      rotation: activeRotationProfile,
+      rotation: reproductionRotation,
       fiammettaEnabled: effectiveFiammettaEnabled,
       sourceType: boxSource,
     };
@@ -3489,6 +3575,9 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
       : statusError,
     completed: progressionAdjustmentActivity.active ? progressionAdjustmentActivity.completed : planTask.status === "done",
     completedSchedule: progressionAdjustmentActivity.active ? progressionAdjustmentActivity.schedule : planTask.result?.schedule,
+    completedDescription: !progressionAdjustmentActivity.active && planTask.result?.schedule.rotation_mode === "auto_rotation"
+      ? intl("components_ui_live_activity.autoQueueResultReady")
+      : undefined,
     kind: progressionAdjustmentActivity.active ? "progression-adjustment" : "schedule",
     queued: progressionAdjustmentActivity.active
       ? progressionAdjustmentActivity.loading && (
@@ -3738,13 +3827,18 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
           setLayoutDirty(JSON.stringify(restoredLayout) !== JSON.stringify(buildBlueprint(restoredPreset)));
           setLayoutSource("local");
           setLocalLayoutBackup(null);
-          setRotationKey(context.rotationProfile);
+          const autoTiming = saved.result?.schedule.rotation_mode === "auto_rotation"
+            ? saved.result.schedule.auto_metadata?.timing
+            : undefined;
+          setRotationKey(autoTiming?.shift_hours?.length === 2
+            ? encodeRotationKey({ topology: "auto", shift_hours: [autoTiming.shift_hours[0]!, autoTiming.shift_hours[1]!] })
+            : context.rotationProfile);
           setFiammettaEnabled(context.fiammettaEnabled);
           workspaceMutationEpochRef.current += 1;
           commitCanonicalResult(saved.result);
           setActiveShift(0);
           if (saved.resultStatus === "legacy_recalculation_required" && !saved.result) {
-            setResultClearNotice("云端保存的旧版排班结果已不兼容当前版本，已为您恢复 Box 与基建设置，请点击重新计算");
+            setResultClearNotice(intl("App.cloudLegacyResultRecalculationRequired"));
           } else {
             setResultClearNotice(null);
           }

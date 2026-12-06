@@ -38,6 +38,7 @@ export interface RoomRow {
   /** Fixed-position slots used by editors; unlike operatorSlots, empty gaps are preserved. */
   slotAssignments?: Array<RoomOperatorSlot | undefined>;
   unavailableSlotIndices?: number[];
+  lockedSlotIndices?: number[];
   /** Slots explicitly marked as automatic in a manual assignment. */
   autofillSlotIndices?: number[];
   positionSlots?: RoomPositionSlot[];

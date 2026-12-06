@@ -50,5 +50,12 @@
   "agentArtifactLoading": "正在載入…",
   "environmentDetails": "求解耗時：{duration} ms；班次：{shift}；換班方式：{rotation}；配置：{layout}",
   "powerShortfallSummary": "電力不足 {value1} · {consumed}/{generated}",
-  "rotationCycleInvalidSummary": "總計時長只支援 {allowed} 小時"
+  "rotationCycleInvalidSummary": "總計時長只支援 {allowed} 小時",
+  "legacyResultRecalculationRequired": "自動排班舊結果已不相容當前版本，您的 Box 與基建配置已完整保留，請點擊重新計算",
+  "cloudLegacyResultRecalculationRequired": "雲端儲存的舊版排班結果已不相容當前版本，已為您恢復 Box 與基建設定，請點擊重新計算",
+  "maaExportOffline": "目前處於離線狀態，無法匯出排班檔案，請連線後重試",
+  "planTaskNoResult": "排班任務已完成，但沒有返回可用結果。",
+  "planTaskAlreadyRunning": "已有排班任務正在查詢，請等待完成後再試。",
+  "planTaskCancelled": "任務已取消。",
+  "planTaskCancelPending": "取消請求未確認，任務仍會繼續查詢。"
 }

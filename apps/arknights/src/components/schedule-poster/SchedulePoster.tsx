@@ -169,13 +169,15 @@ export function SchedulePoster(props: Props) {
           const efficiencyDetail = evaluation
             ? [
                 isSpecialTrade
-                  ? rawText.text(rawLocale, "specialOrders")
+                  ? (typeof evaluation.daily_output === "number" && Number.isFinite(evaluation.daily_output) && evaluation.daily_output > 0
+                    ? rawText.text(rawLocale, "specialOrderDaily", { daily: detailNumber(evaluation.daily_output) })
+                    : rawText.text(rawLocale, "specialOrders"))
                   : rawText.text(rawLocale, "regularOrders"),
                 rawText.text(rawLocale, "totalEfficiency", { base: Math.round(evaluation.base_efficiency * 1000) / 10, skill: Math.round(evaluation.skill_efficiency * 1000) / 10, global: Math.round(evaluation.global_efficiency * 1000) / 10, total: Math.round(evaluation.total_efficiency * 1000) / 10 }),
-                rawText.text(rawLocale, "finalEfficiency", { multiplier: evaluation.order_multiplier, final: Math.round(evaluation.final_efficiency * 1000) / 10 }),
+                rawText.text(rawLocale, "finalEfficiency", { multiplier: Math.round(evaluation.order_multiplier * 1000) / 1000, final: Math.round(evaluation.final_efficiency * 1000) / 10 }),
                 ...(showTradeEquivalent ? [rawText.text(rawLocale, "tradeEquivalent", { value: Math.round((evaluation.trade_equivalent_efficiency ?? 0) * 1000) / 10 })] : []),
                 ...(showGoldEquivalent ? [rawText.text(rawLocale, "goldEquivalent", { efficiency: Math.round(evaluation.gold_equivalent_efficiency * 1000) / 10, daily: number(evaluation.gold_equivalent_efficiency * 10_000) })] : []),
-              ].join("；")
+              ].join(rawLocale === "en" ? "; " : "；")
             : rawText.text(rawLocale, "explainEfficiency");
           const timing = timingFor(index);
           const dormTargets = variant === "dorm"

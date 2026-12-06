@@ -14,8 +14,11 @@ export function pointAt(result: MoodSimulationResult,time: number) {
     return [n,from+(to-from)*ratio];
   }));
 }
-export function segmentAt(result: MoodSimulationResult,time: number) {
-  return result.segments.find(s => s.start<=time && s.end>time) ?? result.segments[result.segments.length-1]!;
+export function segmentAt<T extends { start: number; end: number; cycle: number; shift: number }>(
+  result: { segments: readonly T[] },
+  time: number,
+): T {
+  return result.segments.find((s) => s.start <= time && s.end > time) ?? result.segments[result.segments.length - 1]!;
 }
 
 export function moodSummary(result: MoodSimulationResult, name: string) {

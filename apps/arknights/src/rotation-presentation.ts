@@ -38,12 +38,20 @@ export function rotationTeamLabel(profile: RotationProfile | string, team: strin
   return team;
 }
 
+export function isAutoRotationProfile(profile?: string | null): boolean {
+  if (!profile) return false;
+  return profile === "auto"
+    || profile === "auto_rotation"
+    || /^auto_\d+(?:\.\d+)?_\d+(?:\.\d+)?$/.test(profile);
+}
+
 export function shiftTabLabel(
   shift: { duration_hours: number } | undefined,
   index: number,
   locale: AppLocale = "zh-CN",
+  options?: { hideDuration?: boolean },
 ): string {
-  if (!shift) return text.text(locale, "shift", { index: index + 1 });
+  if (!shift || options?.hideDuration) return text.text(locale, "shift", { index: index + 1 });
   return text.text(locale, "shiftDuration", { index: index + 1, hours: compactNumber(shift.duration_hours) });
 }
 

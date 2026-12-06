@@ -341,3 +341,24 @@ test("readPosterFile rejects documents at 256 KiB raw when schema defaults push 
   assert.ok(Buffer.byteLength(serializePosterDocument(validNormalized), "utf8") <= POSTER_MAX_BYTES);
   assert.deepEqual(readPosterFile(serializePosterFileDownload(validNormalized)), validNormalized);
 });
+
+test("readPosterFile losslessly imports legacy origin/develop object-array dormLocks including empty beds", () => {
+  const draft = createManualScheduleDraft([12, 12]);
+  const base = createPosterDocument(layout, draft);
+  const withDevelopDormLocks = {
+    ...base,
+    draft: {
+      ...base.draft,
+      dormLocks: [
+        { roomId: "dorm_1", slotIndex: 0, fromShift: 0, operator: "砾" },
+        { roomId: "dorm_1", slotIndex: 2, fromShift: 1, operator: null },
+      ],
+    },
+  };
+  const imported = readPosterFile(JSON.stringify(withDevelopDormLocks));
+  assert.deepEqual(imported.draft.dormSlotLocks, [
+    { roomId: "dorm_1", slotIndex: 0, fromShift: 0, operator: "砾" },
+    { roomId: "dorm_1", slotIndex: 2, fromShift: 1, operator: null },
+  ]);
+  assert.deepEqual(imported.draft.dormLocks, ["0:砾", "1:砾"]);
+});
