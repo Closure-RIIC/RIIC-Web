@@ -9,6 +9,7 @@ import { gatewaySettings } from "./gateway-config.ts";
 import { buildAgentSystemPrompt } from "./persona.ts";
 import { createAgentStreamPolicy } from "./stream-policy.ts";
 import { buildAgentTools } from "./tools.ts";
+import { latestUserMessageText, userProfilePrompt } from "./user-profile/index.ts";
 import { prepareAgentHistory } from "./message-history.ts";
 import { withAgentAnswerBoundary } from "./answer-boundary.ts";
 import type { AgentResourcePolicy } from "./resource-policy.ts";
@@ -34,13 +35,13 @@ export async function gatewayChat(request: Request, userId: string, requestId: s
   };
   await check(personaContent ?? "", "persona");
   const messages = await prepareAgentHistory(body.messages, check);
-  const system = `${await buildAgentSystemPrompt(personaContent, resources?.policy)}${agentPageContextPrompt(body.pageContext ?? null)}`;
+  const system = `${await buildAgentSystemPrompt(personaContent, resources?.policy)}${agentPageContextPrompt(body.pageContext ?? null)}${await userProfilePrompt(userId, new Date(), latestUserMessageText(body.messages))}`;
   await check(system, "system");
   const runId = await beginAgentRun({ userId, conversationId, idempotencyKey: attemptId,
     requestHash: createHash("sha256").update(JSON.stringify({ messages, system, resources: resources?.id })).digest("hex"), rates: policies.rates, filterVersion: policies.filter.id });
   const run = createGatewayRun({ runId, sessionId: agentSessionId(userId, conversationId), requestId, userId, filterVersion: policies.filter.id, filter });
   try {
-    const tools: ToolSet = buildAgentTools({ request, userId, gatewayBilling: true, resources: resources?.policy });
+    const tools: ToolSet = buildAgentTools({ request, userId, gatewayBilling: true, resources: resources?.policy, latestUserText: latestUserMessageText(body.messages) });
     for (const [name, tool] of Object.entries(tools)) {
       const execute = tool.execute;
       if (!execute) continue;

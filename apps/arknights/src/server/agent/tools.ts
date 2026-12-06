@@ -26,12 +26,15 @@ import { buildHealthTools } from "./health-tools.ts";
 import { chargeAgentTool, refundFailedAgentTool } from "@/server/billing/service";
 import { SOLVE_TOOL_POINTS } from "@/server/billing/config";
 import { resourceSkill, type AgentResourcePolicy } from "./resource-policy.ts";
+import { buildUserProfileTools } from "./user-profile/index.ts";
 
 export interface AgentToolContext {
   request: Request;
   userId: string;
   gatewayBilling?: boolean;
   resources?: AgentResourcePolicy;
+  /** 博士本轮的原话，画像工具用它拦截与原话相反的写入。 */
+  latestUserText?: string;
 }
 
 const ROTATION_PROFILES: RotationProfile[] = ["abc_12_6_6", "abc_12_12_12", "main_backup_12_12", "fiammetta_8_8_4_4", "abyssal_7_5_7_5"];
@@ -306,6 +309,7 @@ export function buildAgentTools(ctx: AgentToolContext) {
       () => loadAgentTrainingResources(ctx),
     ),
     ...buildHealthTools(ctx, (name, input, run) => guarded(ctx.userId, name, input, run)),
+    ...buildUserProfileTools(ctx.userId, (name, input, run) => guarded(ctx.userId, name, input, run), ctx.latestUserText),
     diagnose_account: tool({
       description:
         "账号诊断：查看当前用户的森空岛绑定状态、干员池概览（总数、精二数、稀有度分布、精二六星名单）、当前游戏内基建布局、最近保存的排班。可通过 operators 精确查询指定干员的 own/elite/level；示例池个人状态为未知。判断个人持有与练度时使用。",

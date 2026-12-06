@@ -8,6 +8,7 @@ import {
   numeric,
   pgSchema,
   pgTable,
+  primaryKey,
   text,
   timestamp,
   uniqueIndex,
@@ -505,6 +506,28 @@ export const agentPlanArtifact = appSchema.table("agent_plan_artifact", {
   index("agent_plan_artifact_user_created_at_idx").on(table.userId, table.createdAt),
   index("agent_plan_artifact_expires_at_idx").on(table.expiresAt),
 ]);
+
+/**
+ * Agent 用户画像（长期记忆）：每个网站账号一行。profile 是 user-profile/core.ts 的 UserProfile，
+ * 只存用户明说的约束、受控词表内的偏好标签和不含数值的事实；账号注销时随 user 级联删除。
+ */
+export const agentUserProfile = appSchema.table("agent_user_profile", {
+  userId: text("user_id").primaryKey().references(() => user.id, { onDelete: "cascade" }),
+  profile: jsonb("profile").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+});
+
+/**
+ * 画像的冷存储：已归档（超出可见配额）与已退休（被改口替代）的事实。
+ * 主画像只保留活跃内容，每轮读取的体积不随使用时长增长；这里只在写入画像和检索记忆时读取。
+ */
+export const agentUserMemoryArchive = appSchema.table("agent_user_memory_archive", {
+  userId: text("user_id").notNull().references(() => user.id, { onDelete: "cascade" }),
+  factId: text("fact_id").notNull(),
+  fact: jsonb("fact").notNull(),
+  archivedAt: timestamp("archived_at", { withTimezone: true }).defaultNow().notNull(),
+}, (table) => [primaryKey({ columns: [table.userId, table.factId] })]);
 
 /** Agent 计费原型：余额按永久积分与月卡积分分桶，账本记录每次变动。 */
 export const billingWallet = appSchema.table("billing_wallet", {
