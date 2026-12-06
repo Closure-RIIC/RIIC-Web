@@ -1,11 +1,20 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { access, mkdtemp, readFile, rm } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { register } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import process from "node:process";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
+
+let tsLoaderRegistered = false;
+
+export async function sha256File(filePath) {
+  const bytes = await readFile(filePath);
+  return createHash("sha256").update(bytes).digest("hex");
+}
 
 async function fileExists(targetPath) {
   try {
@@ -65,8 +74,8 @@ export async function assertContractMatchesGenerated(repoRoot, infraCliPath) {
   }
 }
 
-async function resolveInfraCliPath(repoRoot) {
-  const envPath = process.env.INFRA_CLI_PATH?.trim();
+export async function resolveInfraCliPath(repoRoot, env = process.env) {
+  const envPath = env.INFRA_CLI_PATH?.trim();
   if (envPath) {
     if (!(await fileExists(envPath))) {
       throw new Error(`Configured INFRA_CLI_PATH does not exist: ${envPath}`);
@@ -78,8 +87,8 @@ async function resolveInfraCliPath(repoRoot) {
     path.resolve(repoRoot, "bin", binaryName),
     path.resolve(repoRoot, "../ArkInfraCalc/target/release", binaryName),
   ];
-  if (process.env.CARGO_TARGET_DIR?.trim()) {
-    candidates.unshift(path.resolve(process.env.CARGO_TARGET_DIR.trim(), "release", binaryName));
+  if (env.CARGO_TARGET_DIR?.trim()) {
+    candidates.unshift(path.resolve(env.CARGO_TARGET_DIR.trim(), "release", binaryName));
   }
   for (const candidate of candidates) {
     if (await fileExists(candidate)) {
@@ -111,7 +120,105 @@ async function httpJson(baseUrl, method, route, body) {
   return { status: response.status, payload };
 }
 
-export async function runLiveHttpSmoke(repoRoot, infraCliPath) {
+async function loadSolverHttpClientModule() {
+  if (!tsLoaderRegistered) {
+    register("./ts-path-loader.mjs", import.meta.url);
+    tsLoaderRegistered = true;
+  }
+  return import("../packages/platform-server/src/solver-http-client.ts");
+}
+
+async function runCase(cases, id, fn) {
+  const startedAt = Date.now();
+  try {
+    await fn();
+    cases.push({ id, status: "passed", duration_ms: Date.now() - startedAt });
+  } catch (error) {
+    cases.push({
+      id,
+      status: "failed",
+      duration_ms: Date.now() - startedAt,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    throw error;
+  }
+}
+
+export function extractSolverVersionMeta(caps) {
+  if (!caps || typeof caps !== "object") return null;
+  return {
+    http_api_version: typeof caps.http_api_version === "string" ? caps.http_api_version : null,
+    contract_version: typeof caps.contract_version === "number" ? caps.contract_version : null,
+    schedule_model: typeof caps.schedule_model === "string" ? caps.schedule_model : null,
+    solver_git_commit: typeof caps.solver_git_commit === "string" ? caps.solver_git_commit : null,
+    solver_built_at: typeof caps.solver_built_at === "string" ? caps.solver_built_at : null,
+    solver_executable_sha256: typeof caps.solver_executable_sha256 === "string" ? caps.solver_executable_sha256 : null,
+    data_fingerprint: typeof caps.data_fingerprint === "string" ? caps.data_fingerprint : null,
+  };
+}
+
+/**
+ * Exercise the real Web consumer wrapper (`SolverHttpClient`) against a live HTTP v1 solver:
+ * - valid path: healthz -> capabilities -> solve
+ * - invalid path: minimal malformed solve request rejected with 4xx and zero side effects
+ */
+export async function runConsumerSmoke(baseUrl, { layout, operbox }, cases = []) {
+  const { SolverHttpClient, SolverHttpError } = await loadSolverHttpClientModule();
+  const client = new SolverHttpClient({ baseUrl, defaultTimeoutMs: 15_000 });
+  let capabilities = null;
+
+  await runCase(cases, "consumer:healthz", async () => {
+    const health = await client.healthz();
+    assert.equal(health.ok, true);
+    assert.equal(health.http_api_version, "v1");
+  });
+
+  await runCase(cases, "consumer:capabilities", async () => {
+    const caps = await client.capabilities();
+    validateCapabilitiesResponse(caps);
+    capabilities = caps;
+  });
+
+  await runCase(cases, "consumer:solve-valid", async () => {
+    const { response } = await client.solve({
+      contract_version: 2,
+      layout,
+      operbox,
+      options: { rotation: "single_24", fiammetta_enable: false },
+    });
+    assert.equal(response?.schedule?.shifts?.length, 1);
+  });
+
+  await runCase(cases, "consumer:solve-invalid-rejected", async () => {
+    let rejected = null;
+    try {
+      await client.solve({
+        contract_version: 999,
+        layout: { rooms: [] },
+        operbox: [],
+        options: { rotation: "single_24" },
+      });
+    } catch (error) {
+      rejected = error;
+    }
+    assert.ok(
+      rejected instanceof SolverHttpError,
+      `Expected SolverHttpError on invalid request, got: ${rejected}`,
+    );
+    assert.ok(
+      rejected.status >= 400 && rejected.status < 500,
+      `Expected 4xx rejection status, got ${rejected.status}`,
+    );
+    // Verify no side effects: solver remains healthy immediately after rejecting invalid input.
+    const postHealth = await client.healthz();
+    assert.equal(postHealth.ok, true);
+  });
+
+  return { cases, capabilities };
+}
+
+export async function runLiveHttpSmoke(repoRoot, infraCliPath, options = {}) {
+  const expectedBinarySha256 = options.expectedBinarySha256 ?? await sha256File(infraCliPath);
   const fixtureDir = await resolveDataFixtureDir(repoRoot);
   assert.ok(fixtureDir, "Unable to locate fixture directory containing operbox_full_e2.json");
   const operbox = JSON.parse(await readFile(path.join(fixtureDir, "operbox_full_e2.json"), "utf8"));
@@ -132,6 +239,8 @@ export async function runLiveHttpSmoke(repoRoot, infraCliPath) {
     stderrBuffer += chunk.toString("utf8");
   });
 
+  const cases = [];
+  let capabilitiesPayload = null;
   try {
     const deadline = Date.now() + 15000;
     let baseUrl = null;
@@ -148,61 +257,99 @@ export async function runLiveHttpSmoke(repoRoot, infraCliPath) {
     }
     assert.ok(baseUrl, `Timed out waiting for http-serve bind address. stderr=${stderrBuffer}`);
 
-    const health = await httpJson(baseUrl, "GET", "/healthz");
-    assert.equal(health.status, 200);
-    assert.equal(health.payload?.ok, true);
-    assert.equal(health.payload?.http_api_version, "v1");
-
-    const caps = await httpJson(baseUrl, "GET", "/v1/capabilities");
-    assert.equal(caps.status, 200);
-    validateCapabilitiesResponse(caps.payload);
-
-    const solvedSingle = await httpJson(baseUrl, "POST", "/v1/solve", {
-      contract_version: 2,
-      layout,
-      operbox,
-      options: { rotation: "single_24", fiammetta_enable: false },
+    await runCase(cases, "direct:healthz", async () => {
+      const health = await httpJson(baseUrl, "GET", "/healthz");
+      assert.equal(health.status, 200);
+      assert.equal(health.payload?.ok, true);
+      assert.equal(health.payload?.http_api_version, "v1");
     });
-    assert.equal(solvedSingle.status, 200);
-    assert.equal(solvedSingle.payload?.schedule?.shifts?.length, 1);
 
-    const imp = await httpJson(baseUrl, "POST", "/v1/schedule/import", {
-      contract_version: 2,
-      raw_text: JSON.stringify({ plans: [{ name: "Smoke1", rooms: { dormitory: [{ operators: ["阿米娅"], autofill: false, skip: false }] } }] }),
-      current_layout: layout,
+    await runCase(cases, "direct:capabilities", async () => {
+      const caps = await httpJson(baseUrl, "GET", "/v1/capabilities");
+      assert.equal(caps.status, 200);
+      validateCapabilitiesResponse(caps.payload);
+      if (typeof caps.payload?.solver_executable_sha256 === "string" && /^[0-9a-f]{64}$/u.test(caps.payload.solver_executable_sha256)) {
+        assert.equal(
+          caps.payload.solver_executable_sha256,
+          expectedBinarySha256,
+          "Live solver /v1/capabilities executable sha256 does not match binary file sha256",
+        );
+      }
+      capabilitiesPayload = caps.payload;
     });
-    assert.equal(imp.status, 200);
-    assert.equal(imp.payload?.detected_format, "maa");
-    assert.ok(Array.isArray(imp.payload?.schedule?.shifts) && imp.payload.schedule.shifts.length >= 1);
 
-    const exp = await httpJson(baseUrl, "POST", "/v1/schedule/export", {
-      contract_version: 2,
-      target_format: "maa",
-      source_kind: "manual",
-      rotation_mode: "manual",
-      execution_complete: true,
-      layout: imp.payload.layout,
-      shifts: imp.payload.schedule.shifts,
-      fiammetta_enabled: false,
+    await runCase(cases, "direct:solve-single", async () => {
+      const solvedSingle = await httpJson(baseUrl, "POST", "/v1/solve", {
+        contract_version: 2,
+        layout,
+        operbox,
+        options: { rotation: "single_24", fiammetta_enable: false },
+      });
+      assert.equal(solvedSingle.status, 200);
+      assert.equal(solvedSingle.payload?.schedule?.shifts?.length, 1);
     });
-    assert.equal(exp.status, 200);
-    assert.ok(exp.payload?.maa_document);
-    assert.ok(Array.isArray(exp.payload?.lossy_notes));
 
-    const legacyReject = await httpJson(baseUrl, "POST", "/v1/solve", {
-      schema_version: 8,
-      layout,
-      operbox,
+    let importedPayload = null;
+    await runCase(cases, "direct:schedule-import", async () => {
+      const imp = await httpJson(baseUrl, "POST", "/v1/schedule/import", {
+        contract_version: 2,
+        raw_text: JSON.stringify({
+          plans: [{ name: "Smoke1", rooms: { dormitory: [{ operators: ["阿米娅"], autofill: false, skip: false }] } }],
+        }),
+        current_layout: layout,
+      });
+      assert.equal(imp.status, 200);
+      assert.equal(imp.payload?.detected_format, "maa");
+      assert.ok(Array.isArray(imp.payload?.schedule?.shifts) && imp.payload.schedule.shifts.length >= 1);
+      importedPayload = imp.payload;
     });
-    assert.ok(legacyReject.status >= 400 && legacyReject.status < 500);
+
+    await runCase(cases, "direct:schedule-export", async () => {
+      const exp = await httpJson(baseUrl, "POST", "/v1/schedule/export", {
+        contract_version: 2,
+        target_format: "maa",
+        source_kind: "manual",
+        rotation_mode: "manual",
+        execution_complete: true,
+        layout: importedPayload.layout,
+        shifts: importedPayload.schedule.shifts,
+        fiammetta_enabled: false,
+      });
+      assert.equal(exp.status, 200);
+      assert.ok(exp.payload?.maa_document);
+      assert.ok(Array.isArray(exp.payload?.lossy_notes));
+    });
+
+    await runCase(cases, "direct:legacy-reject", async () => {
+      const legacyReject = await httpJson(baseUrl, "POST", "/v1/solve", {
+        schema_version: 8,
+        layout,
+        operbox,
+      });
+      assert.ok(legacyReject.status >= 400 && legacyReject.status < 500);
+    });
+
+    // Real Web consumer path through SolverHttpClient
+    const consumerResult = await runConsumerSmoke(baseUrl, { layout, operbox }, cases);
+    return {
+      cases,
+      solverBinarySha256: expectedBinarySha256,
+      solverVersion: extractSolverVersionMeta(consumerResult.capabilities ?? capabilitiesPayload),
+    };
   } finally {
     child.kill();
-    await new Promise((resolve) => child.once("exit", resolve));
+    await new Promise((resolve) => {
+      if (child.exitCode !== null || child.signalCode !== null) {
+        resolve();
+      } else {
+        child.once("exit", resolve);
+      }
+    });
     await rm(spoolDir, { recursive: true, force: true });
   }
 }
 
-function supportsHttpV1(infraCliPath) {
+export function supportsHttpV1(infraCliPath) {
   const probe = spawnSync(infraCliPath, ["http-serve", "--help"], {
     encoding: "utf8",
     timeout: 10000,
@@ -210,35 +357,190 @@ function supportsHttpV1(infraCliPath) {
   return probe.status === 0;
 }
 
-async function main() {
-  const repoRoot = process.cwd();
+export function parseSmokeArgs(argv) {
+  let allowSkipMissingBinary = false;
+  let reportPath = null;
+  let candidateSha = null;
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === "--allow-skip-missing-binary") {
+      allowSkipMissingBinary = true;
+    } else if (arg === "--report") {
+      reportPath = argv[++i] ?? null;
+      if (!reportPath) throw new Error("--report requires a file path");
+    } else if (arg === "--candidate-sha") {
+      candidateSha = argv[++i] ?? null;
+      if (!candidateSha) throw new Error("--candidate-sha requires a commit SHA");
+    } else {
+      throw new Error(`Unknown option: ${arg}`);
+    }
+  }
+  return { allowSkipMissingBinary, reportPath, candidateSha };
+}
+
+function resolveCandidateSha(repoRoot, explicitSha, env = process.env) {
+  const fromArgOrEnv = explicitSha?.trim() || env.CANDIDATE_SHA?.trim() || env.GITHUB_SHA?.trim();
+  if (fromArgOrEnv) return fromArgOrEnv;
+  const git = spawnSync("git", ["rev-parse", "HEAD"], { cwd: repoRoot, encoding: "utf8" });
+  return git.status === 0 ? git.stdout.trim() : null;
+}
+
+export function buildSmokeSummary({
+  status,
+  candidateSha,
+  solverBinary,
+  solverBinarySha256 = null,
+  solverVersion = null,
+  cases,
+  reason = null,
+}) {
+  const executed = cases.filter((c) => c.status === "passed" || c.status === "failed").length;
+  const passed = cases.filter((c) => c.status === "passed").length;
+  const failed = cases.filter((c) => c.status === "failed").length;
+  const skipped = status === "SKIPPED"
+    ? Math.max(1, cases.filter((c) => c.status === "skipped").length)
+    : cases.filter((c) => c.status === "skipped").length;
+  return {
+    schema_version: 1,
+    suite: "http-contract-smoke",
+    status,
+    candidate_sha: candidateSha,
+    solver_binary: solverBinary,
+    solver_binary_sha256: solverBinarySha256,
+    solver_version: solverVersion,
+    executed,
+    passed,
+    failed,
+    skipped,
+    ...(reason ? { reason } : {}),
+    cases,
+  };
+}
+
+async function emitSummary(summary, reportPath) {
+  const rendered = `${JSON.stringify(summary, null, 2)}\n`;
+  if (reportPath) {
+    await mkdir(path.dirname(path.resolve(reportPath)), { recursive: true });
+    await writeFile(reportPath, rendered, "utf8");
+  }
+  if (summary.status === "FAILED") {
+    process.stderr.write(rendered);
+  } else {
+    process.stdout.write(rendered);
+  }
+}
+
+export async function runSmokeCli(argv = process.argv.slice(2), options = {}) {
+  const repoRoot = options.repoRoot ?? process.cwd();
+  const env = options.env ?? process.env;
+  const parsed = parseSmokeArgs(argv);
+  const candidateSha = resolveCandidateSha(repoRoot, parsed.candidateSha, env);
+  const requireSmoke = env.REQUIRE_HTTP_CONTRACT_SMOKE === "1";
+  const allowSkip = parsed.allowSkipMissingBinary && !requireSmoke;
+
   const webText = await readFile(path.join(repoRoot, "packages/contracts/solver-http.ts"), "utf8");
   assertNoSolverJsonValue(webText);
 
-  const explicitEnv = Boolean(process.env.INFRA_CLI_PATH?.trim());
-  const infraCliPath = await resolveInfraCliPath(repoRoot);
+  let infraCliPath = null;
+  try {
+    infraCliPath = await resolveInfraCliPath(repoRoot, env);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    const summary = buildSmokeSummary({
+      status: "FAILED",
+      candidateSha,
+      solverBinary: env.INFRA_CLI_PATH?.trim() || null,
+      cases: [],
+      reason: message,
+    });
+    await emitSummary(summary, parsed.reportPath);
+    return 1;
+  }
+
   if (!infraCliPath) {
-    if (process.env.REQUIRE_HTTP_CONTRACT_SMOKE === "1") {
-      throw new Error("REQUIRE_HTTP_CONTRACT_SMOKE=1 set, but infra-cli binary was not found.");
+    const reason = "infra-cli binary not found (set INFRA_CLI_PATH or place binary in bin/; pass --allow-skip-missing-binary only for local binary-less dev)";
+    if (allowSkip) {
+      const summary = buildSmokeSummary({
+        status: "SKIPPED",
+        candidateSha,
+        solverBinary: null,
+        cases: [],
+        reason,
+      });
+      await emitSummary(summary, parsed.reportPath);
+      return 0;
     }
-    process.stdout.write(
-      "HTTP contract smoke skipped: infra-cli binary not present in CI/worktree (SolverJsonValue check passed).\n",
-    );
-    return;
+    const summary = buildSmokeSummary({
+      status: "FAILED",
+      candidateSha,
+      solverBinary: null,
+      cases: [],
+      reason: requireSmoke
+        ? `REQUIRE_HTTP_CONTRACT_SMOKE=1: ${reason}`
+        : `Fail-closed: ${reason}`,
+    });
+    await emitSummary(summary, parsed.reportPath);
+    return 1;
   }
 
-  if (!explicitEnv && process.env.REQUIRE_HTTP_CONTRACT_SMOKE !== "1" && !supportsHttpV1(infraCliPath)) {
-    process.stdout.write(
-      `HTTP contract smoke skipped: auto-discovered binary (${infraCliPath}) does not yet support HTTP v1 (set INFRA_CLI_PATH or REQUIRE_HTTP_CONTRACT_SMOKE=1 to enforce).\n`,
-    );
-    return;
+  const solverBinarySha256 = await sha256File(infraCliPath);
+
+  if (!supportsHttpV1(infraCliPath)) {
+    const reason = `solver binary does not support HTTP v1 (http-serve --help failed): ${infraCliPath}`;
+    if (allowSkip && !env.INFRA_CLI_PATH?.trim()) {
+      const summary = buildSmokeSummary({
+        status: "SKIPPED",
+        candidateSha,
+        solverBinary: infraCliPath,
+        solverBinarySha256,
+        cases: [],
+        reason,
+      });
+      await emitSummary(summary, parsed.reportPath);
+      return 0;
+    }
+    const summary = buildSmokeSummary({
+      status: "FAILED",
+      candidateSha,
+      solverBinary: infraCliPath,
+      solverBinarySha256,
+      cases: [],
+      reason: `Fail-closed: ${reason}`,
+    });
+    await emitSummary(summary, parsed.reportPath);
+    return 1;
   }
 
-  await assertContractMatchesGenerated(repoRoot, infraCliPath);
-  await runLiveHttpSmoke(repoRoot, infraCliPath);
-  process.stdout.write(`HTTP contract smoke passed against real solver binary: ${infraCliPath}\n`);
+  try {
+    await assertContractMatchesGenerated(repoRoot, infraCliPath);
+    const liveResult = await runLiveHttpSmoke(repoRoot, infraCliPath, {
+      expectedBinarySha256: solverBinarySha256,
+    });
+    const summary = buildSmokeSummary({
+      status: "PASSED",
+      candidateSha,
+      solverBinary: infraCliPath,
+      solverBinarySha256: liveResult.solverBinarySha256,
+      solverVersion: liveResult.solverVersion,
+      cases: liveResult.cases,
+    });
+    await emitSummary(summary, parsed.reportPath);
+    return 0;
+  } catch (error) {
+    const summary = buildSmokeSummary({
+      status: "FAILED",
+      candidateSha,
+      solverBinary: infraCliPath,
+      solverBinarySha256,
+      cases: [],
+      reason: error instanceof Error ? error.message : String(error),
+    });
+    await emitSummary(summary, parsed.reportPath);
+    return 1;
+  }
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
-  await main();
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+  const code = await runSmokeCli();
+  process.exit(code);
 }
