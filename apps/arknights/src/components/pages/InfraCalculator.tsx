@@ -323,7 +323,7 @@ export function InfraCalculator(props: InfraCalculatorProps) {
   const renderSearch = () => (
     <div className={cn("flex min-w-0 items-center gap-2 max-md:col-span-2", !mobileSearchOpen && !operatorQuery && "max-md:hidden")}>
       <label className="relative block min-w-0 flex-1">
-        <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
+        <Search className="pointer-events-none absolute inset-y-0 left-3 my-auto size-4 text-muted-foreground" aria-hidden="true" />
         <Input
           ref={searchInputRef}
           value={operatorQuery}
@@ -336,7 +336,7 @@ export function InfraCalculator(props: InfraCalculatorProps) {
           <button
             type="button"
             onClick={() => { setOperatorQuery(""); setMobileSearchOpen(false); (window.matchMedia("(max-width: 767px)").matches ? searchToggleRef : searchInputRef).current?.focus(); }}
-            className="absolute top-1/2 right-0 grid size-9 -translate-y-1/2 place-items-center text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#FFD800] max-md:size-11"
+            className="absolute inset-y-0 right-0 my-auto grid size-9 place-items-center text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#FFD800] max-md:size-11"
             aria-label={intl("components_pages_InfraCalculator.clearScheduleSearch")}
           >
             <X className="size-4" aria-hidden="true" />

@@ -666,6 +666,37 @@ html.schedule-layout-return::view-transition-new(.schedule-room-entering) {
     0 2px 6px rgb(12 19 24 / 0.08);
 }
 
+/* Keep the release notice and onboarding checklist centered independently of the scale animation.
+   Older embedded browsers can ignore individual translate and dvh units. */
+[data-release-dialog].dialog-popup,
+[data-onboarding-checklist].dialog-popup {
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  margin: auto;
+  translate: none;
+  width: calc(100% - 2rem);
+  height: fit-content;
+  max-height: calc(100vh - 2rem);
+  max-height: calc(100dvh - 2rem);
+}
+
+[data-release-dialog].dialog-popup { max-width: 600px; }
+[data-onboarding-checklist].dialog-popup { max-width: 760px; }
+
+@supports not (color: oklch(0.97 0 0)) {
+  .dialog-surface {
+    background-color: #f5f5f5;
+    color: #171717;
+  }
+
+  .dark .dialog-surface {
+    background-color: #262626;
+    color: #fafafa;
+  }
+}
+
 .dialog-surface::before {
   content: "";
   pointer-events: none;
@@ -1373,6 +1404,61 @@ html[data-agent-keyboard] [data-agent-composer] {
     --level-diamond-height: 16px;
     --level-diamond-width: 8px;
     --level-diamond-gap: 1.5px;
+  }
+}
+
+/* Size each crew row from the room’s actual slots, including empty positions. */
+.infra-room-crew,
+.infra-room-list[data-room-group="control"] .infra-list-operator-grid {
+  display: grid;
+  grid-template-columns: repeat(var(--room-slot-count), minmax(0, 76px));
+  grid-auto-flow: row;
+  align-items: start;
+}
+
+.infra-room-crew > .infra-operator-slot {
+  max-width: 100%;
+}
+
+@media (max-width: 1023px) {
+  .infra-room-list {
+    flex-direction: column;
+    height: auto;
+  }
+
+  .infra-room-list > div:first-child { width: 100%; }
+  .infra-room-list > div:nth-child(2) {
+    flex-direction: column;
+    align-items: stretch;
+    height: auto;
+    padding: 4px 12px 12px;
+    gap: 0;
+  }
+
+  .infra-room-list .infra-list-operator-grid {
+    width: 100%;
+    display: grid;
+    position: relative;
+    left: auto !important; /* Desktop functional rooms have an inline offset. */
+    grid-template-columns: repeat(var(--room-slot-count), minmax(0, 1fr));
+    max-width: calc(var(--room-slot-count) * 76px);
+    column-gap: 4px;
+    height: auto;
+    flex: none;
+  }
+
+  .infra-room-list .infra-operator-slot,
+  .infra-room-list .infra-operator-slot .aspect-square {
+    position: relative;
+    top: auto;
+    width: 100%;
+    height: auto;
+    translate: none;
+  }
+
+  .infra-room-list .infra-operator-slot > span:last-child {
+    position: static;
+    width: 100%;
   }
 }
 

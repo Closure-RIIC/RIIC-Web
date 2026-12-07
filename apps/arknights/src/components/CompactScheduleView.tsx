@@ -196,6 +196,7 @@ const CompactRoomCard = memo(function CompactRoomCard({
   const isPower = row.group === "power";
   const gridTone = roomGridTone(row.group);
   const rowStyle = {
+    "--room-slot-count": slots.length,
     "--room-accent": visual.accent,
     "--room-level": visual.level,
     "--room-grid-color": gridTone.color,
@@ -386,7 +387,7 @@ const CompactRoomCard = memo(function CompactRoomCard({
 
   if (horizontal) {
     const operatorArea = (
-      <div className={`relative z-10 ${COMPACT_POWER_OPERATOR_ROW_CLASS}`}>
+      <div className={`relative z-10 ${COMPACT_POWER_OPERATOR_ROW_CLASS} infra-room-crew`}>
         {operators}
       </div>
     );
@@ -424,7 +425,7 @@ const CompactRoomCard = memo(function CompactRoomCard({
           row.group === "dormitory" ? COMPACT_DORM_OPERATOR_AREA_CLASS : !compactProductControls && (isTrade || isFactory) ? "mt-auto" : ""
         }`}
       >
-        <div className={COMPACT_OPERATOR_ROW_CLASS}>{operators}</div>
+        <div className={`${COMPACT_OPERATOR_ROW_CLASS} infra-room-crew`}>{operators}</div>
       </div>
     </div>
   );

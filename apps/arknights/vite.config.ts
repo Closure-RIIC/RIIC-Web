@@ -4,6 +4,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { defineConfig, loadEnv } from "vite";
 import { tanstackStart } from "@tanstack/react-start/plugin/vite";
 import react from "@vitejs/plugin-react-swc";
+import { transform } from "lightningcss";
 import tailwindcss from "@tailwindcss/vite";
 import { nitro } from "nitro/vite";
 import { i18nDevJsonModules } from "../../scripts/vite-i18n-json.ts";
@@ -97,7 +98,16 @@ export default defineConfig(({ mode }) => {
           next();
         });
       },
-    }, { name: "riic-build-metadata", apply: "build", closeBundle() { mkdirSync(new URL("./dist/", import.meta.url), { recursive: true }); writeFileSync(new URL("./dist/riic-build.json", import.meta.url), JSON.stringify({ sklandEnabled, buildId: publicEnvironment.APP_CLIENT_BUILD_ID })); } }, tailwindcss(), tanstackStart(), nitro({ preset: "node-server", compressPublicAssets: true,
+    }, { name: "riic-build-metadata", apply: "build", closeBundle() { mkdirSync(new URL("./dist/", import.meta.url), { recursive: true }); writeFileSync(new URL("./dist/riic-build.json", import.meta.url), JSON.stringify({ sklandEnabled, buildId: publicEnvironment.APP_CLIENT_BUILD_ID })); } }, tailwindcss(), {
+      name: "arknights-compatible-utilities",
+      enforce: "pre",
+      transform(css, id) {
+        if (!id.split("?")[0]?.endsWith("/src/app/globals.css")) return;
+        // Lower Tailwind's nested selectors, range media queries and modern colors
+        // before Vite serves or bundles them for older Chromium-based browsers.
+        return transform({ filename: "globals.css", code: Buffer.from(css), targets: { chrome: 99 << 16 } }).code.toString();
+      },
+    }, tanstackStart(), nitro({ preset: "node-server", compressPublicAssets: true,
       plugins: ["./src/server/nitro-http.ts"],
       routeRules: { "/assets/**": { headers: { "Cache-Control": "public, max-age=31536000, immutable" } } },
     }), react(), {

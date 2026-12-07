@@ -728,7 +728,7 @@ export function LevelDiamonds({
         ))}
       </span>
       {variant === "list" ? (
-        <span className="shrink-0 text-xs font-semibold tracking-[0.02em] text-white/68">
+        <span className="shrink-0 text-xs font-semibold tracking-[0.02em] text-[rgba(255,255,255,0.68)]">
           Lv<span className="font-number">.{level}/{maxLevel ?? level}</span>
         </span>
       ) : null}
@@ -1666,6 +1666,7 @@ function ScheduleBoardImpl({
                   : Array.from({ length: slotCount }, (_, index) => ({ slot: row.slotAssignments ? row.slotAssignments[index] : row.operatorSlots[index] }));
                 const gridTone = roomGridTone(row.group);
                 const rowStyle = {
+                  "--room-slot-count": slots.length,
                   "--room-accent": rowVisual.accent,
                   "--room-level": rowVisual.level,
                   "--room-grid-color": gridTone.color,
@@ -1678,6 +1679,7 @@ function ScheduleBoardImpl({
                     key={row.key}
                     className={cn(
                       "infra-room-surface relative flex w-full overflow-hidden text-white max-[819px]:h-auto max-[819px]:flex-col",
+                      "infra-room-list",
                       listRoomHeightClass(row.group),
                       compactInlineRoom && "[container-type:inline-size]",
                       listFunctionalRoomSpanClass(row.group, functionalPowerCount),
