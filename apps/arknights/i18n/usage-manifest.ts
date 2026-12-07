@@ -14856,59 +14856,39 @@ export const references = [
     "source": "apps/arknights/src/components/RichTextInteractive.tsx:97"
   },
   {
-    "key": "components_RotationSettings.autoDefaultDescription",
+    "key": "components_RotationSettings.autoDescription",
     "prefix": false,
-    "source": "apps/arknights/src/components/RotationSettings.tsx:316"
-  },
-  {
-    "key": "components_RotationSettings.autoDefaultMode",
-    "prefix": false,
-    "source": "apps/arknights/src/components/RotationSettings.tsx:271"
-  },
-  {
-    "key": "components_RotationSettings.autoExplicitMode",
-    "prefix": false,
-    "source": "apps/arknights/src/components/RotationSettings.tsx:274"
-  },
-  {
-    "key": "components_RotationSettings.autoHourMustBePositive",
-    "prefix": false,
-    "source": "apps/arknights/src/components/RotationSettings.tsx:311"
-  },
-  {
-    "key": "components_RotationSettings.autoMode",
-    "prefix": false,
-    "source": "apps/arknights/src/components/RotationSettings.tsx:264"
+    "source": "apps/arknights/src/components/RotationSettings.tsx:196"
   },
   {
     "key": "components_RotationSettings.chooseARotation",
     "prefix": false,
-    "source": "apps/arknights/src/components/RotationSettings.tsx:241"
+    "source": "apps/arknights/src/components/RotationSettings.tsx:175"
   },
   {
     "key": "components_RotationSettings.custom",
     "prefix": false,
-    "source": "apps/arknights/src/components/RotationSettings.tsx:100"
+    "source": "apps/arknights/src/components/RotationSettings.tsx:74"
   },
   {
     "key": "components_RotationSettings.cycleNotAllowed",
     "prefix": false,
-    "source": "apps/arknights/src/components/RotationSettings.tsx:368"
+    "source": "apps/arknights/src/components/RotationSettings.tsx:247"
   },
   {
     "key": "components_RotationSettings.cycleTotal",
     "prefix": false,
-    "source": "apps/arknights/src/components/RotationSettings.tsx:310"
+    "source": "apps/arknights/src/components/RotationSettings.tsx:253"
   },
   {
     "key": "components_RotationSettings.hourMustBePositiveInteger",
     "prefix": false,
-    "source": "apps/arknights/src/components/RotationSettings.tsx:373"
+    "source": "apps/arknights/src/components/RotationSettings.tsx:252"
   },
   {
     "key": "components_RotationSettings.noMatchingRotation",
     "prefix": false,
-    "source": "apps/arknights/src/components/RotationSettings.tsx:245"
+    "source": "apps/arknights/src/components/RotationSettings.tsx:179"
   },
   {
     "key": "components_RotationSettings.rotation",
@@ -14918,17 +14898,17 @@ export const references = [
   {
     "key": "components_RotationSettings.shiftCount",
     "prefix": false,
-    "source": "apps/arknights/src/components/RotationSettings.tsx:325"
+    "source": "apps/arknights/src/components/RotationSettings.tsx:204"
   },
   {
     "key": "components_RotationSettings.shiftCountN",
     "prefix": false,
-    "source": "apps/arknights/src/components/RotationSettings.tsx:333"
+    "source": "apps/arknights/src/components/RotationSettings.tsx:212"
   },
   {
     "key": "components_RotationSettings.shiftHoursLabel",
     "prefix": false,
-    "source": "apps/arknights/src/components/RotationSettings.tsx:287"
+    "source": "apps/arknights/src/components/RotationSettings.tsx:223"
   },
   {
     "key": "components_setup_ManualOperboxPicker.allShifts",
@@ -20433,22 +20413,22 @@ export const references = [
   {
     "key": "rotation_settings.hours",
     "prefix": false,
-    "source": "packages/arknights-domain/src/rotation-settings.ts:118"
+    "source": "packages/arknights-domain/src/rotation-settings.ts:125"
   },
   {
     "key": "RotationLabels.abc_12_12_12",
     "prefix": false,
-    "source": "packages/arknights-domain/src/rotation-settings.ts:111"
+    "source": "packages/arknights-domain/src/rotation-settings.ts:118"
   },
   {
     "key": "RotationLabels.abc_12_6_6",
     "prefix": false,
-    "source": "packages/arknights-domain/src/rotation-settings.ts:111"
+    "source": "packages/arknights-domain/src/rotation-settings.ts:118"
   },
   {
     "key": "RotationLabels.abyssal_7_5_7_5",
     "prefix": false,
-    "source": "packages/arknights-domain/src/rotation-settings.ts:111"
+    "source": "packages/arknights-domain/src/rotation-settings.ts:118"
   },
   {
     "key": "RotationLabels.auto",
@@ -20458,17 +20438,17 @@ export const references = [
   {
     "key": "RotationLabels.fiammetta_8_8_4_4",
     "prefix": false,
-    "source": "packages/arknights-domain/src/rotation-settings.ts:111"
+    "source": "packages/arknights-domain/src/rotation-settings.ts:118"
   },
   {
     "key": "RotationLabels.fiammetta_witch_12_12",
     "prefix": false,
-    "source": "packages/arknights-domain/src/rotation-settings.ts:111"
+    "source": "packages/arknights-domain/src/rotation-settings.ts:118"
   },
   {
     "key": "RotationLabels.generic_abc",
     "prefix": false,
-    "source": "packages/arknights-domain/src/rotation-settings.ts:111"
+    "source": "packages/arknights-domain/src/rotation-settings.ts:118"
   },
   {
     "key": "RotationLabels.generic_main_backup",
@@ -20478,22 +20458,22 @@ export const references = [
   {
     "key": "RotationLabels.generic_single",
     "prefix": false,
-    "source": "packages/arknights-domain/src/rotation-settings.ts:111"
+    "source": "packages/arknights-domain/src/rotation-settings.ts:118"
   },
   {
     "key": "RotationLabels.main_backup_12_12",
     "prefix": false,
-    "source": "packages/arknights-domain/src/rotation-settings.ts:111"
+    "source": "packages/arknights-domain/src/rotation-settings.ts:118"
   },
   {
     "key": "RotationLabels.main_backup_24_24",
     "prefix": false,
-    "source": "packages/arknights-domain/src/rotation-settings.ts:111"
+    "source": "packages/arknights-domain/src/rotation-settings.ts:118"
   },
   {
     "key": "RotationLabels.single_24",
     "prefix": false,
-    "source": "packages/arknights-domain/src/rotation-settings.ts:111"
+    "source": "packages/arknights-domain/src/rotation-settings.ts:118"
   },
   {
     "key": "RotationPresentation.backup",

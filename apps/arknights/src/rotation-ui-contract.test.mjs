@@ -55,7 +55,11 @@ function buildUiPlugin(root) {
           export const TabsList = ({ children, ...props }) => createElement("div", props, children ?? null);
           export const TabsTrigger = ({ children, ...props }) => createElement("button", { "data-tab-trigger": props.value, ...props }, children ?? null);
           export const TabsContent = ({ children }) => createElement("div", null, children ?? null);
-          export const Combobox = ({ children, value, inputValue }) => createElement("div", { "data-combobox-value": value?.value ?? "", "data-combobox-label": inputValue ?? "" }, children ?? null);
+          export const Combobox = ({ children, value, inputValue, items = [] }) => createElement("div", {
+            "data-combobox-value": value?.value ?? "",
+            "data-combobox-label": inputValue ?? "",
+            "data-combobox-items": JSON.stringify(items.map((item) => item.label)),
+          }, children ?? null);
           export const ComboboxContent = ({ children }) => createElement("div", null, typeof children === "function" ? null : (children ?? null));
           export const ComboboxEmpty = ({ children }) => createElement("div", null, children ?? null);
           export const ComboboxInput = (props) => createElement("input", props);
@@ -104,40 +108,47 @@ test("RotationSettings, PlanTelemetry, and PlanResultSummary enforce auto vs mai
       React.createElement(IntlProvider, { locale: "zh-CN", messages, timeZone: "Asia/Shanghai" }, element),
     );
 
-    // 1. Bare "auto" vs explicit "auto_16_8" vs "main_backup_24_24" in RotationSettings
+    // 1. RotationSettings exposes only the 5 public options in order, hides explicit auto hours, and preserves legacy display
+    const expectedMenuLabels = [
+      "一天两换三班倒 · 12/12/12",
+      "一天三换三班倒 · 12/6/6",
+      "主备两班轮换 · 24/24",
+      "一键自动轮换",
+      "自定义时长",
+    ];
+    const extractMenuItems = (html) => {
+      const match = /data-combobox-items="([^"]*)"/.exec(html);
+      assert.ok(match, "Combobox should serialize selectable option labels");
+      return JSON.parse(match[1].replaceAll("&quot;", '"'));
+    };
+
     const bareAutoHtml = render(React.createElement(RotationSettings, {
       value: "auto",
       onChange: () => {},
       custom: DEFAULT_CUSTOM_ROTATION,
       onCustomChange: () => {},
     }));
+    assert.deepEqual(extractMenuItems(bareAutoHtml), expectedMenuLabels);
     assert.match(bareAutoHtml, /data-rotation-auto="true"/);
-    assert.match(bareAutoHtml, /data-rotation-auto-mode="default"/);
     assert.match(bareAutoHtml, /data-combobox-value="auto"/);
-    assert.match(bareAutoHtml, /自动轮换/);
+    assert.match(bareAutoHtml, /data-combobox-label="一键自动轮换"/);
+    assert.match(bareAutoHtml, /每个设施分别配置主力和替补，使用游戏内置队列换班。/);
+    assert.doesNotMatch(bareAutoHtml, /data-rotation-auto-trigger/);
+    assert.doesNotMatch(bareAutoHtml, /指定班次时长/);
     assert.doesNotMatch(bareAutoHtml, /主备轮换/);
 
-    const explicitAutoHtml = render(React.createElement(RotationSettings, {
+    const legacyExplicitAutoHtml = render(React.createElement(RotationSettings, {
       value: "auto_16_8",
       onChange: () => {},
       custom: DEFAULT_CUSTOM_ROTATION,
       onCustomChange: () => {},
     }));
-    assert.match(explicitAutoHtml, /data-rotation-auto-mode="explicit"/);
-    assert.match(explicitAutoHtml, /value="16"/);
-    assert.match(explicitAutoHtml, /value="8"/);
-    assert.doesNotMatch(explicitAutoHtml, /min="0\.5"/);
-    assert.match(explicitAutoHtml, /总计 24 小时/);
-    assert.doesNotMatch(explicitAutoHtml, /主备轮换/);
-
-    const subHalfHourAutoHtml = render(React.createElement(RotationSettings, {
-      value: "auto_0.25_23.75",
-      onChange: () => {},
-      custom: DEFAULT_CUSTOM_ROTATION,
-      onCustomChange: () => {},
-    }));
-    assert.doesNotMatch(subHalfHourAutoHtml, /data-invalid="true"/);
-    assert.match(subHalfHourAutoHtml, /总计 24 小时/);
+    assert.deepEqual(extractMenuItems(legacyExplicitAutoHtml), expectedMenuLabels);
+    assert.match(legacyExplicitAutoHtml, /data-rotation-auto="true"/);
+    assert.match(legacyExplicitAutoHtml, /data-combobox-value="auto"/);
+    assert.match(legacyExplicitAutoHtml, /data-combobox-label="一键自动轮换"/);
+    assert.doesNotMatch(legacyExplicitAutoHtml, /data-rotation-auto-trigger/);
+    assert.doesNotMatch(legacyExplicitAutoHtml, /指定班次时长/);
 
     const fixedMainBackupHtml = render(React.createElement(RotationSettings, {
       value: "main_backup_24_24",
@@ -145,17 +156,27 @@ test("RotationSettings, PlanTelemetry, and PlanResultSummary enforce auto vs mai
       custom: DEFAULT_CUSTOM_ROTATION,
       onCustomChange: () => {},
     }));
+    assert.deepEqual(extractMenuItems(fixedMainBackupHtml), expectedMenuLabels);
     assert.doesNotMatch(fixedMainBackupHtml, /data-rotation-auto/);
     assert.match(fixedMainBackupHtml, /data-combobox-value="main_backup_24_24"/);
-    assert.match(fixedMainBackupHtml, /主备轮换 · 24\/24/);
+    assert.match(fixedMainBackupHtml, /data-combobox-label="主备两班轮换 · 24\/24"/);
 
-    const fixedMainBackup12Html = render(React.createElement(RotationSettings, {
-      value: "main_backup_12_12",
-      onChange: () => {},
-      custom: DEFAULT_CUSTOM_ROTATION,
-      onCustomChange: () => {},
-    }));
-    assert.match(fixedMainBackup12Html, /主备轮换 · 12\/12/);
+    for (const [legacyProfile, expectedLabel] of [
+      ["main_backup_12_12", "主备轮换 · 12/12"],
+      ["single_24", "单班不换 · 24"],
+      ["fiammetta_8_8_4_4", "菲亚梅塔轮换 · 8/8/4/4"],
+      ["abyssal_7_5_7_5", "深海猎人轮换 · 7/5/7/5"],
+    ]) {
+      const legacyHtml = render(React.createElement(RotationSettings, {
+        value: legacyProfile,
+        onChange: () => {},
+        custom: DEFAULT_CUSTOM_ROTATION,
+        onCustomChange: () => {},
+      }));
+      assert.deepEqual(extractMenuItems(legacyHtml), expectedMenuLabels);
+      assert.match(legacyHtml, new RegExp(`data-combobox-value="${legacyProfile}"`));
+      assert.match(legacyHtml, new RegExp(`data-combobox-label="${expectedLabel.replaceAll("/", "\\/")}"`));
+    }
 
     // 2. PlanTelemetry keeps auto_rotation isolated from main_backup_24_24 even if profile came back normalized
     const layout = { template: "243", drone_cap: 235, scenario: {}, rooms: [{ id: "trade_1", kind: "trade_post", level: 3, product: { trade: { order: "gold" } } }] };
@@ -210,7 +231,8 @@ test("RotationSettings, PlanTelemetry, and PlanResultSummary enforce auto vs mai
     };
     const telemetryHtml = render(React.createElement(PlanTelemetry, { layout, schedule, activeShift: 0 }));
     assert.match(telemetryHtml, /data-rotation-mode="auto_rotation"/);
-    assert.match(telemetryHtml, /自动轮换/);
+    assert.match(telemetryHtml, /一键自动轮换/);
+    assert.doesNotMatch(telemetryHtml, /主备两班轮换/);
     assert.doesNotMatch(telemetryHtml, /主备轮换/);
 
     // 3. PlanResultSummary renders schedule.warnings verbatim and displays auto_rotation completeness

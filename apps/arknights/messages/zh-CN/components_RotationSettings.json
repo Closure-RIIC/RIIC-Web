@@ -2,16 +2,12 @@
   "rotation": "换班方式",
   "chooseARotation": "选择换班方式",
   "noMatchingRotation": "没有匹配的换班方式",
-  "custom": "自定义",
+  "custom": "自定义时长",
   "shiftCount": "班次",
   "shiftCountN": "{count} 班",
   "shiftHoursLabel": "第 {index} 班时长（小时）",
   "cycleTotal": "总计 {total} 小时",
   "cycleNotAllowed": "总计 {total} 小时，只支持 {allowed} 小时",
   "hourMustBePositiveInteger": "每班至少 1 小时，且必须是整数",
-  "autoMode": "自动轮换模式",
-  "autoDefaultMode": "默认 24/24",
-  "autoExplicitMode": "指定班次时长",
-  "autoDefaultDescription": "按默认 24 / 24 小时双班自动轮换。",
-  "autoHourMustBePositive": "每班时长必须为大于 0 的数字（至少 1 分钟）"
+  "autoDescription": "每个设施分别配置主力和替补，使用游戏内置队列换班。"
 }

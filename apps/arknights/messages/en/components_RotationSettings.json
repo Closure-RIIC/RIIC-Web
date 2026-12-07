@@ -2,16 +2,12 @@
   "rotation": "Rotation",
   "chooseARotation": "Choose a rotation",
   "noMatchingRotation": "No matching rotation",
-  "custom": "Custom",
+  "custom": "Custom durations",
   "shiftCount": "Shifts",
   "shiftCountN": "{count} shifts",
   "shiftHoursLabel": "Shift {index} hours",
   "cycleTotal": "Total {total} h",
   "cycleNotAllowed": "Total {total} h — only {allowed} h cycles are supported",
   "hourMustBePositiveInteger": "Each shift needs at least 1 whole hour",
-  "autoMode": "Auto rotation mode",
-  "autoDefaultMode": "Default 24/24",
-  "autoExplicitMode": "Explicit shift hours",
-  "autoDefaultDescription": "Uses the default 24 / 24 hour automatic rotation.",
-  "autoHourMustBePositive": "Each shift duration must be a positive number (at least 1 minute)"
+  "autoDescription": "Set primary and backup teams for each facility using the in-game rotation queue."
 }
