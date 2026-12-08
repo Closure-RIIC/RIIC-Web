@@ -10,7 +10,7 @@ import {
   type ManualScheduleDraft,
 } from "./manual-schedule.ts";
 import { manualEditableRooms } from "./recycling-room.ts";
-import { LEGACY_RECYCLE_ROOM_ID, normalizeRecycleRoomInLayout, RECYCLE_ROOM_ID } from "@riic/arknights-domain/blueprint";
+import { LEGACY_RECYCLE_ROOM_ID, normalizeRecycleRoomInLayout } from "@riic/arknights-domain/blueprint";
 import { validateLayoutJson } from "@riic/arknights-domain/layout-validation";
 import type { BaseBlueprint, OperBoxEntry } from "@riic/arknights-domain/types";
 
@@ -161,10 +161,10 @@ export function parsePosterDocument(value: unknown): SchedulePosterDocument {
 
   const normalizedLayout = normalizeRecycleRoomInLayout(rawDoc.layout);
   const recycleRoom = normalizedLayout.rooms.find(room => room.kind === "recycle");
-  const recycleId = recycleRoom?.id ?? RECYCLE_ROOM_ID;
   const normalizedDraft = { ...rawDoc.draft };
   const normalizedPresentation = { ...rawDoc.presentation };
-  if (recycleId !== LEGACY_RECYCLE_ROOM_ID) {
+  if (recycleRoom && recycleRoom.id !== LEGACY_RECYCLE_ROOM_ID) {
+    const recycleId = recycleRoom.id;
     normalizedDraft.shifts = rawDoc.draft.shifts.map((shift, index) => {
       const legacyAssignment = shift.rooms[LEGACY_RECYCLE_ROOM_ID];
       if (!legacyAssignment) return shift;
@@ -179,6 +179,8 @@ export function parsePosterDocument(value: unknown): SchedulePosterDocument {
     normalizedPresentation.hiddenFacilities = [...new Set(
       rawDoc.presentation.hiddenFacilities.map(id => id === LEGACY_RECYCLE_ROOM_ID ? recycleId : id),
     )];
+  } else if (!recycleRoom && rawDoc.presentation.hiddenFacilities.includes(LEGACY_RECYCLE_ROOM_ID)) {
+    throw new SchedulePosterClientError(`未知设施 ${LEGACY_RECYCLE_ROOM_ID}`, 400);
   }
   const doc = { ...rawDoc, layout: normalizedLayout, draft: normalizedDraft, presentation: normalizedPresentation };
   if (doc.draft.maaImport) {

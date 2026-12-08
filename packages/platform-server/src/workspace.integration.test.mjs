@@ -7,6 +7,7 @@ import process from "node:process";
 import test from "node:test";
 import { hashPassword } from "better-auth/crypto";
 import { eq } from "drizzle-orm";
+import { normalizeRecycleRoomInLayout } from "@riic/arknights-domain/blueprint";
 
 const databaseUrl = process.env.AUTH_INTEGRATION_DATABASE_URL?.trim();
 if (!databaseUrl || !/(?:test|integration)/i.test(new URL(databaseUrl).pathname)) {
@@ -1580,7 +1581,15 @@ test("P0 cloud asset preservation: retired dual-track saved plans return legacy_
       assert.equal(ws.exists, true);
       assert.equal(ws.result, null);
       assert.equal(ws.resultStatus, "legacy_recalculation_required");
-      assert.deepEqual(ws.state, state);
+      const expectedState = {
+        ...state,
+        layout: normalizeRecycleRoomInLayout(layout),
+        localLayoutBackup: normalizeRecycleRoomInLayout(localLayoutBackup),
+      };
+      assert.deepEqual(ws.state, expectedState);
+      const recycle = { id: "recycle", kind: "recycle", level: 3 };
+      assert.deepEqual(ws.state.layout.rooms, [...layout.rooms, recycle]);
+      assert.deepEqual(ws.state.localLayoutBackup.rooms, [...localLayoutBackup.rooms, recycle]);
       assert.deepEqual(ws.operbox, operbox);
 
       // 2. listSavedPlans & updateSavedPlan keep legacy plan visible and operable
@@ -1643,7 +1652,7 @@ test("P0 cloud asset preservation: retired dual-track saved plans return legacy_
       const hmacMismatchGet = await getWorkspace(userId);
       assert.equal(hmacMismatchGet.result, null);
       assert.equal(hmacMismatchGet.resultStatus, "none");
-      assert.deepEqual(hmacMismatchGet.state, { ...state });
+      assert.deepEqual(hmacMismatchGet.state, expectedState);
       assert.deepEqual(hmacMismatchGet.operbox, operbox);
 
       // 6. Tampered encrypted operbox payload still fails closed with AIC-SYS-5000
@@ -1729,7 +1738,7 @@ test("P0 cloud asset preservation: retired dual-track saved plans return legacy_
     assert.equal(got.result, null);
     assert.equal(got.resultStatus, "legacy_recalculation_required");
     assert.deepEqual(got.operbox, operbox);
-    assert.deepEqual(got.state.localLayoutBackup, localLayoutBackup);
+    assert.deepEqual(got.state.localLayoutBackup, normalizeRecycleRoomInLayout(localLayoutBackup));
 
     const listed = await listSavedPlans(legacyNullCtxUserId);
     assert.equal(listed.plans.length, 1);

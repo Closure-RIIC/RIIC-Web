@@ -226,6 +226,7 @@ test("the display helper keeps empty states and existing recycling assignments i
 
 test("the recycling room level stays within its level one through three range", () => {
   for (const [input, expected] of [[0, 1], [2, 2], [4, 3]]) {
+    assert.equal(recyclingRoom(input).level, expected);
     assert.deepEqual(withRecyclingRoomInLayout(layoutWithoutRecycle, input).rooms.at(-1), {
       id: "recycle", kind: "recycle", level: expected,
     });
