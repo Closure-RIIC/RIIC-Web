@@ -10,6 +10,12 @@ import type {
   PublicPlanData,
   RotationProfile,
 } from "./types";
+import {
+  LEGACY_RECYCLE_ROOM_ID,
+  RECYCLE_ROOM_ID,
+  hasSupportedLayoutRoomCount,
+  normalizeRecycleRoomInLayout,
+} from "./blueprint.ts";
 import { stripInternalFields } from "./internal-field-safety.ts";
 import { TELEMETRY_SESSION_STORAGE_KEY } from "./telemetry-contract.ts";
 import { parseTrainingAdviceReport } from "./training-advice-contract.ts";
@@ -125,12 +131,12 @@ function validLayout(value: unknown): value is BaseBlueprint {
   if (!isObject(value) || typeof value.template !== "string" || !Array.isArray(value.rooms) || !isObject(value.scenario)) {
     return false;
   }
-  return value.rooms.length <= 64 && value.rooms.every((room) =>
+  return value.rooms.every((room) =>
     isObject(room)
     && typeof room.id === "string"
     && typeof room.kind === "string"
     && Number.isInteger(room.level)
-  );
+  ) && hasSupportedLayoutRoomCount(value.rooms);
 }
 
 function validOperbox(value: unknown): value is OperBoxEntry[] {
@@ -247,6 +253,9 @@ export function normalizePersistedPlanData(
       const sanitizedRoom = sanitizedShift.rooms[roomIdx];
       const rawRoom = rawRooms[roomIdx];
       if (!sanitizedRoom || !rawRoom || typeof rawRoom !== "object") continue;
+      if (sanitizedRoom.facility === "recycle" && sanitizedRoom.room_id === LEGACY_RECYCLE_ROOM_ID) {
+        sanitizedRoom.room_id = RECYCLE_ROOM_ID;
+      }
       const rawCandidates = (rawRoom as { candidates?: unknown }).candidates;
       if (Array.isArray(rawCandidates) && rawCandidates.every((item) => typeof item === "string")) {
         sanitizedRoom.candidates = [...rawCandidates];
@@ -379,7 +388,7 @@ function normalizeSession(value: unknown, now: number): PersistedSessionV5 | nul
         : isObject(value.preset) && typeof value.preset.label === "string"
           ? value.preset.label
           : layout.template,
-    layout: structuredClone(layout),
+    layout: normalizeRecycleRoomInLayout(layout),
     operbox: operbox ? structuredClone(operbox) : null,
     sourceName: boxSource === "skland" ? SKLAND_SOURCE_NAME : rawSourceName,
     boxSource,
@@ -389,7 +398,7 @@ function normalizeSession(value: unknown, now: number): PersistedSessionV5 | nul
       : boxSource === "skland" && !layoutDirty
         ? "skland"
         : "local",
-    localLayoutBackup: localLayoutBackup ? structuredClone(localLayoutBackup) : null,
+    localLayoutBackup: localLayoutBackup ? normalizeRecycleRoomInLayout(localLayoutBackup) : null,
     rotationProfile,
     ...(rotationSelection !== undefined ? { rotationSelection } : {}),
     customRotation,

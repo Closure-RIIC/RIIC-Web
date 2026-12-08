@@ -116,6 +116,84 @@ test("saved plans retain only the calculation context needed to render the origi
   assert.equal(validateSavedPlanCalculationContext({ ...context, rotationProfile: "invalid" }), null);
 });
 
+test("workspace writes and saved plan contexts normalize missing and legacy recycling rooms consistently", () => {
+  const workspaceState = state("sample");
+  const layout = {
+    template: "243",
+    drone_cap: 235,
+    scenario: { sui_facility_count: 2, initial_global: { monster_cuisine: 1 } },
+    rooms: [
+      { id: "control", kind: "control_center", level: 5 },
+      { id: "power", kind: "power_plant", level: 3 },
+      { id: "factory", kind: "factory", level: 3, product: { factory: { recipe: "battle_record" } } },
+    ],
+  };
+  for (const legacy of [false, true]) {
+    const level = legacy ? 2 : 3;
+    const inputLayout = {
+      ...layout,
+      rooms: [...layout.rooms, ...(legacy ? [{ id: "recycling_station", kind: "recycle", level }] : [])],
+    };
+    const expectedRoom = { id: "recycle", kind: "recycle", level };
+    const expectedLayout = { ...layout, rooms: [...layout.rooms, expectedRoom] };
+    const rawState = { ...workspaceState, layout: inputLayout, localLayoutBackup: inputLayout };
+    const workspace = validateWorkspacePutRequest({ state: rawState });
+    assert.ok("state" in workspace);
+    assert.deepEqual(workspace.state.layout, expectedLayout);
+    assert.deepEqual(workspace.state.localLayoutBackup, expectedLayout);
+    assert.deepEqual(Object.keys(workspace.state.layout.rooms.at(-1)!), ["id", "kind", "level"]);
+
+    const context = validateSavedPlanCalculationContext(rawState);
+    assert.ok(context);
+    assert.deepEqual(context.layout, expectedLayout);
+    assert.equal(workspaceMatchesSavedPlanContext(workspace.state, context, workspace.operbox), true);
+    assert.equal(workspaceMatchesSavedPlanContext(
+      { ...workspace.state, layout: { ...workspace.state.layout, rooms: workspace.state.layout.rooms.slice(0, -1) } },
+      context,
+      workspace.operbox,
+    ), !legacy);
+  }
+});
+
+test("workspace writes and saved plan contexts reject invalid layouts before recycling-room normalization", () => {
+  const rawState = state("sample");
+  const { layout } = rawState;
+  const invalidLayouts = [
+    { ...layout, rooms: layout.rooms.filter((room) => room.kind !== "control_center") },
+    { ...layout, rooms: [...layout.rooms, { id: "power", kind: "recycle", level: 3 }] },
+    { ...layout, rooms: [...layout.rooms, { id: "recycling_station", kind: "recycle", level: 4 }] },
+  ];
+  for (const invalidLayout of invalidLayouts) {
+    const invalidState = { ...rawState, layout: invalidLayout };
+    assert.throws(() => validateWorkspacePutRequest({ state: invalidState }), { code: "AIC-DATA-8003" });
+    assert.throws(() => validateWorkspacePutRequest({ state: { ...rawState, localLayoutBackup: invalidLayout } }), {
+      code: "AIC-DATA-8003",
+    });
+    assert.equal(validateSavedPlanCalculationContext(invalidState), null);
+  }
+});
+
+test("a full cloud layout can round trip with the added recycling room within the size limit", () => {
+  const rawState = state("sample");
+  const layout = {
+    ...rawState.layout,
+    rooms: [...rawState.layout.rooms, ...Array.from({ length: 62 }, (_, index) => ({
+      id: `power_${index}`, kind: "power_plant", level: 3,
+    }))],
+  };
+  const workspace = validateWorkspacePutRequest({ state: { ...rawState, layout } });
+  assert.ok("state" in workspace);
+  assert.equal(workspace.state.layout.rooms.length, 65);
+  assert.deepEqual(workspace.state.layout.rooms.at(-1), { id: "recycle", kind: "recycle", level: 3 });
+  assert.deepEqual(validateWorkspacePutRequest(workspace), workspace);
+  const context = validateSavedPlanCalculationContext(workspace.state);
+  assert.ok(context);
+  assert.equal(workspaceMatchesSavedPlanContext(workspace.state, context, workspace.operbox), true);
+
+  layout.rooms.push({ id: "extra_power", kind: "power_plant", level: 3 });
+  assert.throws(() => validateWorkspacePutRequest({ state: { ...rawState, layout } }), { code: "AIC-DATA-8003" });
+});
+
 function validContractResult() {
   return {
     contractVersion: 2,

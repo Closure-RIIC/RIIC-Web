@@ -1,3 +1,4 @@
+import { hasSupportedLayoutRoomCount, normalizeRecycleRoomInLayout } from "@riic/arknights-domain/blueprint";
 import { validateLayoutJson } from "@riic/arknights-domain/layout-validation";
 import { assertOperbox } from "@riic/arknights-domain/operbox";
 import { normalizePersistedPlanData } from "@riic/arknights-domain/persistence";
@@ -55,7 +56,9 @@ function sanitizeLayout(value: unknown): BaseBlueprint {
     scenario: Record<string, unknown>;
     rooms: Array<Record<string, unknown>>;
   };
-  if (rawLayout.template.length > 120 || rawLayout.rooms.length > 64) return invalidWorkspace("工作区布局超过大小限制。");
+  if (rawLayout.template.length > 120 || !hasSupportedLayoutRoomCount(rawLayout.rooms)) {
+    return invalidWorkspace("工作区布局超过大小限制。");
+  }
   const rawScenario = rawLayout.scenario;
   const baseWorkforce = rawScenario.base_workforce;
   if (baseWorkforce !== undefined && (
@@ -91,7 +94,12 @@ function sanitizeLayout(value: unknown): BaseBlueprint {
     if (room.kind === "dormitory" && raw.dorm_beds !== undefined) room.dorm_beds = Number(raw.dorm_beds);
     return room;
   });
-  return { template: rawLayout.template, drone_cap: Number(rawLayout.drone_cap), scenario, rooms };
+  return normalizeRecycleRoomInLayout({
+    template: rawLayout.template,
+    drone_cap: Number(rawLayout.drone_cap),
+    scenario,
+    rooms,
+  });
 }
 
 export function validateWorkspaceState(value: unknown): CloudWorkspaceState {

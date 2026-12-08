@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import type { ContractScheduleModel, TimedRotationProfile } from "@riic/contracts/solver-http";
-import type { PublicPlanData, RotationProfile } from "./types.ts";
+import type { BaseBlueprint, PublicPlanData, RotationProfile } from "./types.ts";
+import { defaultRecycleRoom, normalizeRecycleRoomInLayout } from "./blueprint.ts";
 import { DEFAULT_ROTATION_PROFILE, rotationDurations } from "./rotation-settings.ts";
 import {
   applyLocalLayoutPatch,
@@ -45,6 +46,8 @@ const layout = {
   scenario: {},
   rooms: [{ id: "control", kind: "control_center" as const, level: 5 }],
 };
+const recycleRoom = { id: "recycle", kind: "recycle", level: 3 } as const;
+const layoutWithRecycle = { ...layout, rooms: [...layout.rooms, recycleRoom] };
 const operbox = [{ id: "char_1", name: "测试干员", elite: 2, level: 90, own: true, potential: 1, rarity: 6 }];
 
 function makeV2Schedule(
@@ -209,7 +212,7 @@ test("v5 persistence stores source, expiry metadata, and strips debug fields", (
   assert.equal(saved.layoutSource, "local");
   assert.deepEqual(saved.localLayoutBackup, layout);
   const reloaded = loadPersistedSession(storage, now);
-  assert.deepEqual(reloaded?.localLayoutBackup, layout);
+  assert.deepEqual(reloaded?.localLayoutBackup, layoutWithRecycle);
   assert.deepEqual(reloaded?.result?.schedule.shifts[0]?.rooms[0]?.candidates, ["凯尔希", "B"]);
   assert.equal((JSON.parse(storage.getItem(SESSION_KEY_V5) ?? "{}").result as Record<string, unknown>).debug, undefined);
 });
@@ -282,9 +285,9 @@ test("P0: v5 and legacy sessions with valid assets and retired legacy result kee
   assert.ok(restored);
   assert.equal(storageV5.removedKeys.includes(SESSION_KEY_V5), false);
   assert.ok(storageV5.getItem(SESSION_KEY_V5));
-  assert.deepEqual(restored.layout, layout);
+  assert.deepEqual(restored.layout, layoutWithRecycle);
   assert.deepEqual(restored.operbox, operbox);
-  assert.deepEqual(restored.localLayoutBackup, backupLayout);
+  assert.deepEqual(restored.localLayoutBackup, { ...backupLayout, rooms: [...backupLayout.rooms, recycleRoom] });
   assert.equal(restored.rotationSelection, "custom_zb_16_8");
   assert.deepEqual(restored.customRotation, { topology: "main_backup", hours: [16, 8] });
   assert.equal(restored.fiammettaEnabled, true);
@@ -326,13 +329,118 @@ test("P0: v5 and legacy sessions with valid assets and retired legacy result kee
     }));
     const migrated = loadPersistedSession(storageLegacy, now);
     assert.equal(migrated?.version, 5);
-    assert.deepEqual(migrated?.layout, layout);
+    assert.deepEqual(migrated?.layout, layoutWithRecycle);
     assert.deepEqual(migrated?.operbox, operbox);
     assert.equal(migrated?.result, null);
     assert.equal(migrated?.legacyResultRejected, true);
     assert.equal(storageLegacy.getItem(legacyKey), null);
     assert.ok(storageLegacy.getItem(SESSION_KEY_V5));
   }
+});
+
+test("v2 through v5 restore missing and legacy recycling rooms without losing player assets", () => {
+  const layoutWithRecipe: BaseBlueprint = {
+    ...layout,
+    scenario: { initial_global: { monster_cuisine: 2 } },
+    rooms: [...layout.rooms, { id: "factory_1", kind: "factory", level: 3, product: { factory: { recipe: "battle_record" } } }],
+  };
+  const storageKeys = [SESSION_KEY_V2, SESSION_KEY_V3, SESSION_KEY_V4, SESSION_KEY_V5];
+  const now = Date.parse("2026-07-28T00:00:00.000Z");
+  for (const [index, key] of storageKeys.entries()) {
+    for (const legacy of [false, true]) {
+      const storage = new MemoryStorage();
+      const legacyRoom = { id: "recycling_station", kind: "recycle", level: 2 } as const;
+      const storedLayout = {
+        ...layoutWithRecipe,
+        rooms: [...layoutWithRecipe.rooms, ...(legacy ? [legacyRoom] : [])],
+      };
+      const result = makeV2Result(2, "generic_main_backup", [16, 8]);
+      if (legacy) {
+        for (const shift of result.schedule.shifts) {
+          shift.rooms.push({ room_id: legacyRoom.id, facility: "recycle", level: 2, slots: [] });
+        }
+      }
+      const settings = {
+        rotationProfile: "main_backup_12_12",
+        rotationSelection: "custom_zb_16_8",
+        customRotation: { topology: "main_backup", hours: [16, 8] },
+        fiammettaEnabled: true,
+        activeShift: 1,
+      };
+      storage.setItem(key, JSON.stringify({
+        version: index + 2,
+        layout: storedLayout,
+        localLayoutBackup: { ...storedLayout, template: "252" },
+        operbox,
+        result,
+        ...settings,
+      }));
+
+      const restored = loadPersistedSession(storage, now);
+      assert.ok(restored);
+      const expectedRoom = { ...recycleRoom, level: legacy ? 2 : 3 };
+      const expectedLayout = { ...layoutWithRecipe, rooms: [...layoutWithRecipe.rooms, expectedRoom] };
+      assert.deepEqual(restored.layout, expectedLayout);
+      assert.deepEqual(restored.localLayoutBackup, { ...expectedLayout, template: "252" });
+      assert.deepEqual(restored.operbox, operbox);
+      for (const [key, expected] of Object.entries(settings)) {
+        assert.deepEqual(restored[key as keyof typeof settings], expected);
+      }
+      assert.deepEqual(restored.result?.schedule.shifts, result.schedule.shifts.map((shift) => ({
+        ...shift,
+        rooms: shift.rooms.map((room) => room.facility === "recycle" ? { ...room, room_id: "recycle" } : room),
+      })));
+      assert.deepEqual(loadPersistedSession(storage, now), restored);
+    }
+  }
+});
+
+test("recycling room normalization respects custom and occupied IDs, clamps levels, and clones layouts", () => {
+  for (const [level, expected] of [[-2, 1], [2.9, 2], [9, 3], [NaN, 3], [Infinity, 3]] as const) {
+    assert.deepEqual(defaultRecycleRoom(level), { ...recycleRoom, level: expected });
+  }
+  const occupied: BaseBlueprint = {
+    ...layout,
+    rooms: [{ ...layout.rooms[0]!, id: "recycle" }],
+  };
+  assert.deepEqual(normalizeRecycleRoomInLayout(occupied), occupied);
+  const input: BaseBlueprint = {
+    ...occupied,
+    rooms: [
+      ...occupied.rooms,
+      { id: "recycling_station", kind: "recycle", level: 5, product: { factory: { recipe: "gold" } } },
+      { id: "custom_recycle", kind: "recycle", level: 0 },
+    ],
+  };
+  const snapshot = structuredClone(input);
+  const normalized = normalizeRecycleRoomInLayout(input);
+  assert.deepEqual(input, snapshot);
+  assert.notEqual(normalized.scenario, input.scenario);
+  assert.notEqual(normalized.rooms[0], input.rooms[0]);
+  assert.deepEqual(normalized.rooms, [
+    ...occupied.rooms,
+    { id: "recycling_station", kind: "recycle", level: 3 },
+    { id: "custom_recycle", kind: "recycle", level: 1 },
+  ]);
+  assert.deepEqual(normalizeRecycleRoomInLayout(normalized), normalized);
+});
+
+test("a full legacy layout still reloads after its canonical recycling room is written back", () => {
+  const storage = new MemoryStorage();
+  const fullLayout = {
+    ...layout,
+    rooms: [...layout.rooms, ...Array.from({ length: 63 }, (_, index) => ({
+      id: `room_${index}`, kind: "factory", level: 1, product: { factory: { recipe: "gold" } },
+    }))],
+  };
+  storage.setItem(SESSION_KEY_V5, JSON.stringify({ layout: fullLayout, localLayoutBackup: fullLayout }));
+  const now = Date.parse("2026-07-28T00:00:00.000Z");
+  const restored = loadPersistedSession(storage, now);
+  const expected = { ...fullLayout, rooms: [...fullLayout.rooms, recycleRoom] };
+  assert.deepEqual(restored?.layout, expected);
+  assert.deepEqual(restored?.localLayoutBackup, expected);
+  assert.deepEqual(loadPersistedSession(storage, now), restored);
+  assert.deepEqual(storage.removedKeys, []);
 });
 
 test("legacy Skland sessions discard UID-bearing source and plan labels during migration", () => {

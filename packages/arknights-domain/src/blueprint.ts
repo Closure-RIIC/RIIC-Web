@@ -1,14 +1,49 @@
-import layout153 from "./layouts/153.json";
-import layout243 from "./layouts/243.json";
-import layout252 from "./layouts/252.json";
-import layout333 from "./layouts/333.json";
-import layout342 from "./layouts/342.json";
-import { BaseBlueprint, BlueprintRoom, PresetDef, RoomKind, TradeProduct } from "./types";
-import { factoryRecipeFromMaaProduct, normalizeProductForLevel, type FactoryRecipe } from "./factory-recipes";
+import layout153 from "./layouts/153.json" with { type: "json" };
+import layout243 from "./layouts/243.json" with { type: "json" };
+import layout252 from "./layouts/252.json" with { type: "json" };
+import layout333 from "./layouts/333.json" with { type: "json" };
+import layout342 from "./layouts/342.json" with { type: "json" };
+import type { BaseBlueprint, BlueprintRoom, PresetDef, RoomKind, TradeProduct } from "./types.ts";
+import { factoryRecipeFromMaaProduct, normalizeProductForLevel, type FactoryRecipe } from "./factory-recipes.ts";
 
 export { factoryRecipeFromMaaProduct };
-export type { FactoryRecipe } from "./factory-recipes";
+export type { FactoryRecipe } from "./factory-recipes.ts";
 export type TradeOrder = TradeProduct["trade"]["order"];
+
+export const RECYCLE_ROOM_ID = "recycle" as const;
+export const LEGACY_RECYCLE_ROOM_ID = "recycling_station" as const;
+
+export function defaultRecycleRoom(level = 3): BlueprintRoom {
+  const normalizedLevel = Number.isFinite(level) ? Math.max(1, Math.min(3, Math.trunc(level))) : 3;
+  return { id: RECYCLE_ROOM_ID, kind: "recycle", level: normalizedLevel };
+}
+
+export function normalizeRecycleRoomInLayout(layout: BaseBlueprint, defaultLevel = 3): BaseBlueprint {
+  let canonicalIdOccupied = layout.rooms.some((room) => room.id === RECYCLE_ROOM_ID);
+  let hasRecycleRoom = false;
+  const rooms = layout.rooms.map((room) => {
+    if (room.kind !== "recycle") return structuredClone(room);
+    hasRecycleRoom = true;
+    const normalized = defaultRecycleRoom(room.level);
+    if (room.id === LEGACY_RECYCLE_ROOM_ID && !canonicalIdOccupied) {
+      canonicalIdOccupied = true;
+    } else {
+      normalized.id = room.id;
+    }
+    return normalized;
+  });
+  if (!hasRecycleRoom && !canonicalIdOccupied) rooms.push(defaultRecycleRoom(defaultLevel));
+  return { ...layout, scenario: structuredClone(layout.scenario), rooms };
+}
+
+export function hasSupportedLayoutRoomCount(rooms: readonly { id?: unknown; kind?: unknown }[]): boolean {
+  const maxRooms = 64;
+  if (rooms.length <= maxRooms) return true;
+  if (rooms.length !== maxRooms + 1) return false;
+  // A full legacy layout can gain one canonical recycling room during migration.
+  const recycleRooms = rooms.filter((room) => room.kind === "recycle");
+  return recycleRooms.length === 1 && recycleRooms[0]?.id === RECYCLE_ROOM_ID;
+}
 
 export const PRESETS: PresetDef[] = [
   { label: "243", trading: 2, manufacture: 4, power: 3, layout: layout243 as BaseBlueprint },
