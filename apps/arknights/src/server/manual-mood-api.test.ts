@@ -5,6 +5,7 @@ import { register } from "node:module";
 import process from "node:process";
 import test from "node:test";
 
+import type { MoodSimulateV2Response } from "@riic/arknights-domain/mood-v2-contract";
 import type { BaseBlueprint, OperBoxEntry } from "@riic/arknights-domain/types";
 
 register("../../../../scripts/ts-path-loader.mjs", import.meta.url);
@@ -31,6 +32,12 @@ function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
 function sendJson(res: ServerResponse, status: number, body: unknown) {
   res.writeHead(status, { "Content-Type": "application/json" });
   res.end(JSON.stringify(body));
+}
+
+function deferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => { resolve = done; });
+  return { promise, resolve };
 }
 
 async function loadSamplePayload(): Promise<{ layout: BaseBlueprint; operbox: OperBoxEntry[] }> {
@@ -119,7 +126,9 @@ test("/api/manual/evaluate and /api/mood/simulate reject anonymous callers with 
 
 test("/api/manual/evaluate and /api/mood/simulate validate payloads, forward authenticated calls, and sanitize DTOs", async () => {
   const received: Array<{ url: string; body: Record<string, unknown> }> = [];
-  let scenario: "ok" | "bad_manual_empty" | "bad_mood_empty" | "upstream_422" = "ok";
+  let scenario: "ok" | "bad_manual_empty" | "bad_mood_empty" | "held_mood" | "upstream_422" = "ok";
+  const moodStarted = deferred();
+  const releaseMood = deferred();
   const server = createServer(async (req, res) => {
     const body = await readJsonBody(req);
     received.push({ url: req.url ?? "/", body });
@@ -179,6 +188,10 @@ test("/api/manual/evaluate and /api/mood/simulate validate payloads, forward aut
       });
     }
     if (req.url === "/v1/mood/simulate") {
+      if (scenario === "held_mood") {
+        moodStarted.resolve();
+        await releaseMood.promise;
+      }
       if (scenario === "bad_mood_empty") {
         return sendJson(res, 200, {});
       }
@@ -268,7 +281,7 @@ test("/api/manual/evaluate and /api/mood/simulate validate payloads, forward aut
     assert.equal("secret_hint" in (manualWarnings[0] ?? {}), false);
     assert.equal(received[0]?.url, "/v1/manual/evaluate");
 
-    // Valid authenticated mood/simulate + nested points/events whitelist projection
+    // Valid authenticated mood/simulate + compact response whitelist
     const moodRes = await moodRoute.POST(authedRequest("http://127.0.0.1:5174/api/mood/simulate", {
       input_version: "1",
       layout: sample.layout,
@@ -276,16 +289,15 @@ test("/api/manual/evaluate and /api/mood/simulate validate payloads, forward aut
       shifts: [{ duration_hours: 12 }],
     }, authCookie));
     assert.equal(moodRes.status, 200);
-    const moodBody = await moodRes.json() as { success: boolean; data: Record<string, unknown> };
+    const moodBody = await moodRes.json() as { success: boolean; data: MoodSimulateV2Response };
     assert.equal(moodBody.success, true);
+    assert.equal(moodBody.data.schema_version, 2);
+    assert.deepEqual(moodBody.data.operators, ["阿米娅"]);
     assert.equal(moodBody.data.total_hours, 12);
     assert.deepEqual(moodBody.data.warnings, ["simulate-warning"]);
-    assert.equal("stderr" in moodBody.data, false);
-    const points = moodBody.data.points as Array<Record<string, unknown>>;
-    assert.equal(points.length, 1);
-    assert.equal("internal_secret" in points[0], false);
-    const events = moodBody.data.events as Array<Record<string, unknown>>;
-    assert.equal("private_trace" in events[0], false);
+    assert.deepEqual(moodBody.data.tracks, [{ op: 0, pieces: [], point_rate_overrides: [[0, 1]] }]);
+    assert.deepEqual(moodBody.data.events, [{ seq: 1, time: 6, cycle: 0, shift: 0, kind: "shift_change", op: 0 }]);
+    assert.doesNotMatch(JSON.stringify(moodBody.data), /stderr|internal_secret|private_trace|\/secret\//);
     assert.equal(received[1]?.url, "/v1/mood/simulate");
 
     // Incomplete 200 responses must be rejected as 502 AIC-PLAN-3004
@@ -307,6 +319,29 @@ test("/api/manual/evaluate and /api/mood/simulate validate payloads, forward aut
     }, authCookie));
     assert.equal(emptyMoodRes.status, 502);
 
+    scenario = "held_mood";
+    const sendMood = () => moodRoute.POST(authedRequest("http://127.0.0.1:5174/api/mood/simulate", {
+      input_version: "1",
+      layout: sample.layout,
+      operbox: sample.operbox,
+      shifts: [{ duration_hours: 12 }],
+    }, authCookie));
+    const pendingMood = sendMood();
+    await Promise.race([
+      moodStarted.promise,
+      pendingMood.then((response) => assert.fail(`First mood request completed before admission check: ${response.status}`)),
+    ]);
+    const beforeDuplicate = received.length;
+    const duplicateMood = await sendMood();
+    assert.equal(duplicateMood.status, 429);
+    assert.equal(duplicateMood.headers.get("Retry-After"), "1");
+    assert.equal((await duplicateMood.json()).error.code, "AIC-PLAN-3002");
+    assert.equal(received.length, beforeDuplicate);
+    releaseMood.resolve();
+    assert.equal((await pendingMood).status, 200);
+    scenario = "ok";
+    assert.equal((await sendMood()).status, 200);
+
     // Upstream 422 message must be sanitized (no URL or filesystem path leak)
     scenario = "upstream_422";
     const upstream422Res = await manualRoute.POST(authedRequest("http://127.0.0.1:5174/api/manual/evaluate", {
@@ -319,6 +354,7 @@ test("/api/manual/evaluate and /api/mood/simulate validate payloads, forward aut
     const upstream422Body = await upstream422Res.json() as { error?: { message?: string } };
     assert.doesNotMatch(String(upstream422Body.error?.message ?? ""), /\/opt\/solver|127\.0\.0\.1:9999/);
   } finally {
+    releaseMood.resolve();
     process.env.INFRA_SOLVER_URL = previousSolverUrl;
     process.env.APP_DEPLOYMENT_ENV = previousDeployEnv;
     await new Promise<void>((resolve) => server.close(() => resolve()));

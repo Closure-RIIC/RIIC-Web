@@ -54,6 +54,8 @@
     "./http/skland/training-sync/route": "./src/http/skland/training-sync/route.ts",
     "./http/workspace/route": "./src/http/workspace/route.ts",
     "./infra": "./src/infra.ts",
+    "./json-compression": "./src/json-compression.ts",
+    "./mood-v2-adapter": "./src/mood-v2-adapter.ts",
     "./plan-cache": "./src/plan-cache.ts",
     "./plan-cache-key": "./src/plan-cache-key.ts",
     "./plan-cache-wait": "./src/plan-cache-wait.ts",

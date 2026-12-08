@@ -11,16 +11,23 @@ import {
   assertPlanCollectionLimits,
   assertSameOrigin,
   createRequestId,
+  enforceRateLimit,
   failureResponse,
   PublicApiError,
   readJsonBody,
+  requestClientIp,
   successResponse,
 } from "@riic/platform-server/api-contract";
 import { requireWebsiteSession } from "@riic/platform-server/auth/authorization";
 import { localTestSession } from "@riic/platform-server/auth/local-test-account";
 import { simulateMoodWithBackend } from "@riic/platform-server/infra";
 import { assertUniqueOperboxIdentities } from "@riic/platform-server/plan-solver-input";
-import { toPublicMoodSimulateData } from "@riic/platform-server/public-plan";
+
+const activeMoodSimulations = new Set<string>();
+
+export function resetMoodSimulateConcurrencyForTests(): void {
+  activeMoodSimulations.clear();
+}
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -88,6 +95,7 @@ export async function POST(request: Request) {
         message: "请登录网站账号后再使用心情模拟。",
       });
     }
+    enforceRateLimit("mood-simulate", requestClientIp(request), 60, 60_000);
 
     const body = await readJsonBody(request, 2 * 1024 * 1024) as {
       contract_version?: unknown;
@@ -227,8 +235,17 @@ export async function POST(request: Request) {
       ...(isPlainRecord(body.idle_rules) ? { idle_rules: body.idle_rules as MoodSimulateRequest["idle_rules"] } : {}),
     };
 
-    const rawResponse = await simulateMoodWithBackend(requestPayload, { signal: request.signal });
-    return successResponse(toPublicMoodSimulateData(rawResponse), requestId);
+    const userId = session.user.id;
+    if (activeMoodSimulations.size >= 4 || activeMoodSimulations.has(userId)) {
+      throw new PublicApiError("AIC-PLAN-3002", { retryAfter: 1 });
+    }
+    activeMoodSimulations.add(userId);
+    try {
+      const result = await simulateMoodWithBackend(requestPayload, { signal: request.signal });
+      return successResponse(result, requestId);
+    } finally {
+      activeMoodSimulations.delete(userId);
+    }
   } catch (error) {
     return failureResponse(error, requestId, "/api/mood/simulate", startedAt, "AIC-SYS-5000", request);
   }

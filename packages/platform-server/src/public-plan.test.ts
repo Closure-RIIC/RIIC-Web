@@ -398,6 +398,10 @@ test("toPublicManualEvaluateData, toPublicMoodSimulateData, and toPublicSchedule
     stdout: "/secret/mood",
   } as never);
   assert.equal("stdout" in (mood as unknown as Record<string, unknown>), false);
+  assert.equal(mood.schema_version, 2);
+  assert.deepEqual(mood.operators, ["阿米娅"]);
+  assert.deepEqual(mood.cycle_ends, [[]]);
+  assert.deepEqual(toPublicMoodSimulateData(mood), mood);
 
   const imported = toPublicScheduleImportData({
     detected_format: "maa",

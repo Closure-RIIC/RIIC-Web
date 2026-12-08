@@ -15,7 +15,6 @@ import {
   type ManualEvaluateRequest,
   type ManualEvaluateResponse,
   type MoodSimulateRequest,
-  type MoodSimulateResponse,
   type ScheduleExportRequest,
   type ScheduleExportResponse,
   type ScheduleImportRequest,
@@ -23,6 +22,7 @@ import {
   type SolveRequest,
   type SolveResponse,
 } from "@riic/contracts/solver-http";
+import type { MoodSimulateV2Response } from "@riic/arknights-domain/mood-v2-contract";
 import type {
   AdminReproductionData,
   AdminReproductionUnavailableReason,
@@ -68,10 +68,10 @@ import { BUSINESS_DATA_TTL_MS, isBusinessDatabaseReadEnabled, isBusinessFileFall
 import { solverTimeoutMs } from "./solver-timeout";
 import { normalizeSolverOperbox, projectSolverOperboxEntry } from "./plan-solver-input";
 import { legacyPlanReproductionContext } from "./business-backfill";
+import { validateAndProjectMoodSimulateToV2 } from "./mood-v2-adapter.ts";
 import {
   assertCompleteSolverOutput,
   assertValidManualEvaluateResponse,
-  assertValidMoodSimulateResponse,
   assertValidScheduleExportResponse,
   assertValidScheduleImportResponse,
   normalizeSha256,
@@ -2355,7 +2355,7 @@ export async function evaluateManualScheduleWithBackend(
 export async function simulateMoodWithBackend(
   request: MoodSimulateRequest,
   options: { signal?: AbortSignal } = {},
-): Promise<MoodSimulateResponse> {
+): Promise<MoodSimulateV2Response> {
   try {
     if (!isHttpSolverBackendConfigured()) {
       throw new PublicApiError("AIC-PLAN-3001", { message: "心情模拟后端服务未配置，请稍后重试。" });
@@ -2370,8 +2370,16 @@ export async function simulateMoodWithBackend(
         : [],
     };
     const response = await httpClient.simulateMood(sanitizedRequest, { timeoutMs: 30_000, signal: options.signal });
+    if (options.signal?.aborted) {
+      throw new SolverHttpError({
+        message: "Solver backend request was aborted.",
+        status: 499,
+        code: "ABORTED",
+        retryable: false,
+      });
+    }
     try {
-      assertValidMoodSimulateResponse(response, request.input_version ?? undefined);
+      return validateAndProjectMoodSimulateToV2(response, request.input_version ?? undefined);
     } catch (validationError) {
       throw new SolverHttpError({
         message: validationError instanceof Error ? validationError.message : "Mood simulate response is invalid.",
@@ -2381,7 +2389,6 @@ export async function simulateMoodWithBackend(
         cause: validationError,
       });
     }
-    return response;
   } catch (error) {
     throw mapSolverHttpErrorToPublicApiError(error);
   }

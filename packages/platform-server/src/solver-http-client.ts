@@ -19,6 +19,7 @@ import {
   type SolveRequest,
   type SolveResponse,
 } from "@riic/contracts/solver-http";
+import type { MoodSimulateV2Response } from "@riic/arknights-domain/mood-v2-contract";
 import { resolveSolverBackendUrl } from "./runtime-data.ts";
 
 export class SolverHttpError extends Error {
@@ -135,6 +136,50 @@ function isAbortLikeError(error: unknown): boolean {
   return error instanceof Error && (error.name === "AbortError" || error.name === "TimeoutError");
 }
 
+async function readLimitedResponseText(response: Response, maxBytes: number, signal: AbortSignal): Promise<string> {
+  const tooLarge = () => new SolverHttpError({
+    message: "Solver backend response exceeded the response size limit.",
+    status: 502,
+    code: "INVALID_RESPONSE",
+    retryable: false,
+  });
+  if (Number(response.headers.get("content-length")) > maxBytes) {
+    void response.body?.cancel().catch(() => {});
+    throw tooLarge();
+  }
+
+  const reader = response.body?.getReader();
+  if (!reader) {
+    const text = await response.text();
+    if (Buffer.byteLength(text) > maxBytes) throw tooLarge();
+    return text;
+  }
+
+  const cancel = () => { void reader.cancel().catch(() => {}); };
+  signal.addEventListener("abort", cancel, { once: true });
+  const decoder = new TextDecoder();
+  let bytes = 0;
+  let text = "";
+  try {
+    if (signal.aborted) cancel();
+    signal.throwIfAborted();
+    for (;;) {
+      const { done, value } = await reader.read();
+      signal.throwIfAborted();
+      if (done) return text + decoder.decode();
+      bytes += value.byteLength;
+      if (bytes > maxBytes) {
+        cancel();
+        throw tooLarge();
+      }
+      text += decoder.decode(value, { stream: true });
+    }
+  } finally {
+    signal.removeEventListener("abort", cancel);
+    reader.releaseLock();
+  }
+}
+
 function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
   if (ms <= 0) return Promise.resolve();
   return new Promise((resolve, reject) => {
@@ -184,6 +229,7 @@ export class SolverHttpClient {
       headers?: Record<string, string>;
       timeoutMs?: number;
       signal?: AbortSignal;
+      maxBytes?: number;
     } = {},
   ): Promise<{ data: T; identity: SolverResponseIdentity }> {
     const timeoutMs = Math.max(1, options.timeoutMs ?? this.defaultTimeoutMs);
@@ -219,7 +265,9 @@ export class SolverHttpClient {
         signal: controller.signal,
       });
 
-      const rawText = await response.text();
+      const rawText = options.maxBytes === undefined
+        ? await response.text()
+        : await readLimitedResponseText(response, options.maxBytes, controller.signal);
       if (options.signal?.aborted) {
         throw new SolverHttpError({
           message: "Solver backend request was aborted.",
@@ -324,6 +372,7 @@ export class SolverHttpClient {
       headers?: Record<string, string>;
       timeoutMs?: number;
       signal?: AbortSignal;
+      maxBytes?: number;
     } = {},
   ): Promise<T> {
     const { data } = await this.requestJsonWithHeaders<T>(method, path, options);
@@ -835,14 +884,15 @@ export class SolverHttpClient {
   async simulateMood(
     request: MoodSimulateRequest,
     options?: { timeoutMs?: number; signal?: AbortSignal },
-  ): Promise<MoodSimulateResponse> {
-    const data = await this.requestJson<MoodSimulateResponse>("POST", "/v1/mood/simulate", {
+  ): Promise<MoodSimulateResponse | MoodSimulateV2Response> {
+    const data = await this.requestJson<MoodSimulateResponse | MoodSimulateV2Response>("POST", "/v1/mood/simulate", {
       body: {
         ...request,
         contract_version: request.contract_version ?? SOLVER_HTTP_CONTRACT_VERSION,
       },
       timeoutMs: options?.timeoutMs ?? 30_000,
       signal: options?.signal,
+      maxBytes: 128 * 1024 * 1024,
     });
     if (!isObjectRecord(data)) {
       throw new SolverHttpError({

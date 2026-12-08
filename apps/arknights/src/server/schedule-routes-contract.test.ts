@@ -450,6 +450,7 @@ test("schedule import/export/manual/mood/plan/tasks routes enforce size limits, 
         moodLegacy: moodLegacy.status,
         moodDupName: moodDupName.status,
         moodOk: moodOk.status,
+        moodSchemaVersion: (await moodOk.json()).data?.schema_version,
         planLegacy: planLegacy.status,
         tasksLegacy: tasksLegacy.status,
         planMaaDupName: planMaaDupName.status,
@@ -519,6 +520,7 @@ test("schedule import/export/manual/mood/plan/tasks routes enforce size limits, 
     assert.equal(outcome.moodLegacy, 400);
     assert.equal(outcome.moodDupName, 422);
     assert.equal(outcome.moodOk, 200);
+  assert.equal(outcome.moodSchemaVersion, 2);
 
     assert.equal(outcome.planLegacy, 400);
     assert.equal(outcome.tasksLegacy, 400);

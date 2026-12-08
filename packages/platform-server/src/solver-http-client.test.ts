@@ -8,6 +8,7 @@ import { register } from "node:module";
 import test from "node:test";
 
 import type { BaseBlueprint, OperBoxEntry } from "@riic/arknights-domain/types";
+import type { MoodSimulateRequest } from "@riic/contracts/solver-http";
 
 register("../../../scripts/ts-path-loader.mjs", import.meta.url);
 
@@ -26,6 +27,77 @@ process.env.BETA_STORAGE_DIR = tempStorage;
 process.env.BETA_CLI_RUN_DIR = path.join(tempStorage, "cli-runs");
 
 const infra = await import("./infra.ts");
+
+const moodSizeTestRequest: MoodSimulateRequest = {
+  contract_version: 2,
+  layout: { template: "243", drone_cap: 235, rooms: [] },
+  operbox: [],
+  shifts: [{ duration_hours: 24 }],
+  input_version: "size-test",
+};
+
+test("simulateMood rejects an oversized declared length before reading and cancels the response", async () => {
+  let cancelled = false;
+  let pulls = 0;
+  const body = new ReadableStream({
+    pull() { pulls++; },
+    cancel() { cancelled = true; },
+  }, { highWaterMark: 0 });
+  const client = new SolverHttpClient({
+    baseUrl: "http://solver.test",
+    fetchImpl: async () => new Response(body, { headers: { "Content-Length": String(128 * 1024 * 1024 + 1) } }),
+  });
+  await assert.rejects(client.simulateMood(moodSizeTestRequest), { status: 502, code: "INVALID_RESPONSE" });
+  assert.equal(pulls, 0);
+  assert.equal(cancelled, true);
+});
+
+test("counts streamed bytes despite an understated length, including split UTF-8 sequences", async () => {
+  const payload = new TextEncoder().encode('{"name":"阿米娅"}');
+  const chunks = [payload.subarray(0, 10), payload.subarray(10)];
+  let cancelled = 0;
+  const client = new SolverHttpClient({
+    baseUrl: "http://solver.test",
+    fetchImpl: async () => {
+      let offset = 0;
+      const body = new ReadableStream({
+        pull(controller) {
+          const chunk = chunks[offset++];
+          if (chunk) controller.enqueue(chunk);
+          else controller.close();
+        },
+        cancel() { cancelled++; },
+      }, { highWaterMark: 0 });
+      return new Response(body, { headers: { "Content-Length": "1" } });
+    },
+  });
+  await assert.rejects(
+    client["requestJsonWithHeaders"]("GET", "/size-test", { maxBytes: payload.byteLength - 1 }),
+    { status: 502, code: "INVALID_RESPONSE" },
+  );
+  assert.equal(cancelled, 1);
+  const exact = await client["requestJsonWithHeaders"]("GET", "/size-test", { maxBytes: payload.byteLength });
+  assert.deepEqual(exact.data, { name: "阿米娅" });
+});
+
+test("aborting a mood request cancels an in-progress response read", async () => {
+  const controller = new AbortController();
+  let markStarted!: () => void;
+  const started = new Promise<void>((resolve) => { markStarted = resolve; });
+  let cancelled = false;
+  const client = new SolverHttpClient({
+    baseUrl: "http://solver.test",
+    fetchImpl: async () => new Response(new ReadableStream({
+      pull() { markStarted(); },
+      cancel() { cancelled = true; },
+    }, { highWaterMark: 0 })),
+  });
+  const pending = client.simulateMood(moodSizeTestRequest, { signal: controller.signal });
+  await started;
+  controller.abort();
+  await assert.rejects(pending, { status: 499, code: "ABORTED" });
+  assert.equal(cancelled, true);
+});
 
 test.after(async () => {
   process.env.BETA_STORAGE_DIR = originalEnv.BETA_STORAGE_DIR;
