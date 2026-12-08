@@ -79,6 +79,7 @@ import {
   buildBlueprint,
   computePowerBudget,
   FactoryRecipe,
+  normalizeRecycleRoomInLayout,
   PRESETS,
   TradeOrder,
   updateFactoryRecipe,
@@ -305,7 +306,10 @@ function parseLayoutJson(value: unknown): BaseBlueprint | null {
     return { ...room, level } as BlueprintRoom;
   });
   if (rooms.some((room) => room === null) || !rooms.some((room) => room?.kind === "control_center")) return null;
-  return { ...layout, drone_cap: Number(layout.drone_cap ?? 0), scenario: layout.scenario, rooms: rooms as BlueprintRoom[] } as BaseBlueprint;
+  return normalizeRecycleRoomInLayout({
+    ...layout, template: layout.template, drone_cap: Number(layout.drone_cap ?? 0),
+    scenario: layout.scenario, rooms: rooms as BlueprintRoom[],
+  });
 }
 
 function layoutValidationError(layout: BaseBlueprint, en: AppLocale = "zh-CN"): string | null {
@@ -2785,7 +2789,7 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
   }
 
   function handleManualImportedLayout(nextLayout: BaseBlueprint) {
-    setLayout(structuredClone(nextLayout));
+    setLayout(normalizeRecycleRoomInLayout(nextLayout));
     setPreset(PRESETS.find((candidate) => candidate.label === nextLayout.template) ?? preset);
     setLayoutDirty(true);
     setLayoutSource("local");
@@ -3766,7 +3770,6 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
       onScheduleModeChange: setManualScheduleMode,
       onImportedLayoutChange: handleManualImportedLayout,
       showMower: userSettings.showMower,
-      recyclingRoomLevel: userSettings.recyclingRoomLevel,
       onFiammettaEnabledChange: setManualFiammettaEnabled,
       onOpenSetup: handleManualSetup,
       strictMaaOperatorOrder: userSettings.strictMaaOperatorOrder,
@@ -4169,7 +4172,6 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
         onFactoryRecipeChange={isManualPosterSetup ? (roomId, recipe) => setManualPosterLayoutGuarded((current) => current ? updateFactoryRecipe(current, roomId, recipe) : current) : handleFactoryRecipeChange}
         onTradeOrderChange={isManualPosterSetup ? (roomId, order) => setManualPosterLayoutGuarded((current) => current ? updateTradeOrder(current, roomId, order) : current) : handleTradeOrderChange}
         onRoomLevelChange={isManualPosterSetup ? (roomId, level) => setManualPosterLayoutGuarded((current) => current ? updateRoomLevel(current, roomId, level) : current) : handleRoomLevelChange}
-        recyclingRoomLevel={userSettings.recyclingRoomLevel}
         powerBudget={isManualPosterSetup && manualPosterLayout ? computePowerBudget(manualPosterLayout) : powerBudget}
         onFinish={closeSetup}
         onSkip={closeSetup}

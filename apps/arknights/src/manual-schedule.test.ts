@@ -491,7 +491,7 @@ test("manual draft loading preserves only valid calculator source metadata", () 
 });
 
 test("custom recycle rooms expose real roomId, level, and slots in editor rows across reassignment and clear", () => {
-  for (const id of ["recycling_station", "custom_recycle"]) {
+  for (const id of ["recycle", "custom_recycle"]) {
     const current: BaseBlueprint = {
       ...structuredClone(layout),
       rooms: [...structuredClone(layout.rooms), { id, kind: "recycle", level: 2 }],
@@ -549,6 +549,30 @@ test("custom recycle rooms expose real roomId, level, and slots in editor rows a
     assert.deepEqual(clearedRow?.operators, []);
     assert.deepEqual(clearedRow?.slotAssignments, [undefined, undefined]);
   }
+});
+
+test("stored and in-memory drafts migrate recycling_station while preserving canonical assignments", () => {
+  const current: BaseBlueprint = {
+    ...layout,
+    rooms: [...layout.rooms, { id: "recycle", kind: "recycle", level: 2 }],
+  };
+  const draft = createManualScheduleDraft([12, 12]);
+  const legacy = { operators: [null, "稀音"], autofill: true, autofillSlots: [0], candidates: ["红云"] };
+  const canonical = { operators: ["克洛丝", null], autofill: false };
+  draft.shifts[0]!.rooms.recycling_station = legacy;
+  draft.shifts[1]!.rooms.recycling_station = legacy;
+  draft.shifts[1]!.rooms.recycle = canonical;
+  const stored = loadManualScheduleDraft({
+    getItem: () => JSON.stringify(draft),
+    setItem: () => assert.fail("reading an old draft must not write to storage"),
+  });
+  assert.ok(stored);
+  for (const migrated of [stored, reconcileManualScheduleDraft(draft, current)]) {
+    assert.deepEqual(migrated.shifts[0]!.rooms.recycle, legacy);
+    assert.deepEqual(migrated.shifts[1]!.rooms.recycle, canonical);
+    assert.ok(migrated.shifts.every(shift => !Object.hasOwn(shift.rooms, "recycling_station")));
+  }
+  assert.deepEqual(draft.shifts[0]!.rooms.recycling_station, legacy);
 });
 
 test("inspectManualScheduleStorage distinguishes empty, valid/migrated v3/maaImport, and legacy_incompatible payloads without mutating storage", () => {
@@ -844,7 +868,7 @@ test("R30 #4: layout without recycle suppresses empty_recycle in both manual eva
     ...structuredClone(layoutWithoutRecycle),
     rooms: [
       ...layoutWithoutRecycle.rooms,
-      { id: "recycling_station", kind: "recycle", level: 2 },
+      { id: "recycle", kind: "recycle", level: 2 },
     ],
   };
   const draft = reconcileManualScheduleDraft(

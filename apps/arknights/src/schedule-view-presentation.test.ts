@@ -401,7 +401,7 @@ test("ShiftTabs hides duration on auto_rotation, LayoutEditor matches layout.roo
       scenario: {},
       rooms: [
         { id: "control", kind: "control_center", level: 5 },
-        { id: "recycling_station", kind: "recycle", level: 1 },
+        { id: "recycle", kind: "recycle", level: 1 },
       ],
     };
     const editorWithRecycleHtml = render(React.createElement(LayoutEditor, {
@@ -440,7 +440,7 @@ test("ShiftTabs hides duration on auto_rotation, LayoutEditor matches layout.roo
       rooms: [
         { id: "control", kind: "control_center", level: 5 },
         { id: "dorm_1", kind: "dormitory", level: 5 },
-        { id: "recycling_station", kind: "recycle", level: 1 },
+        { id: "recycle", kind: "recycle", level: 1 },
       ],
     };
     const compactRows = shiftToRows(undefined, compactLayout).map((row) => (
@@ -478,7 +478,7 @@ test("ShiftTabs hides duration on auto_rotation, LayoutEditor matches layout.roo
       rooms: [
         { id: "control", kind: "control_center", level: 5 },
         { id: "dorm_1", kind: "dormitory", level: 5 },
-        { id: "recycling_station", kind: "recycle", level: 2 },
+        { id: "recycle", kind: "recycle", level: 2 },
       ],
     };
     const compactLv2Html = render(React.createElement(CompactScheduleView, {

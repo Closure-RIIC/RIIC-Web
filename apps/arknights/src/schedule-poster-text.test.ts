@@ -84,6 +84,27 @@ test("bulk text round-trips operator-level autofill markers without facility dir
   assert.deepEqual(result.draft.shifts.map(shift => shift.rooms.dorm_1?.autofill), [true, false, true]);
 });
 
+test("recycling text round-trips auto and free while training room auto is rejected", () => {
+  const initial = empty();
+  const imported = applyScheduleText("回收站：auto、杜宾 | Free | -", layout, initial, names);
+  assert.deepEqual(imported.errors, []);
+  const assignments = [
+    { operators: [null, "杜宾"], autofill: true, autofillSlots: [0] },
+    { operators: [null], autofill: true, autofillSlots: [0] },
+    { operators: [], autofill: false },
+  ];
+  assert.deepEqual(imported.draft.shifts.map(shift => shift.rooms.recycle), assignments);
+  const exported = scheduleDraftToText(layout, imported.draft);
+  assert.match(exported, /回收站：auto、杜宾 \| auto \| -/);
+  const restored = applyScheduleText(exported, layout, initial, names);
+  assert.deepEqual(restored.errors, []);
+  assert.deepEqual(restored.draft.shifts.map(shift => shift.rooms.recycle), assignments);
+
+  const rejected = applyScheduleText("训练室：auto | - | -", layout, initial, names);
+  assert.match(rejected.errors.join("\n"), /训练室不支持 MAA 自动填充/);
+  assert.deepEqual(rejected.draft, initial);
+});
+
 test("bulk text exports the default empty marker as an operator-level auto", () => {
   const draft = empty();
   const before = structuredClone(draft);

@@ -210,7 +210,6 @@ export interface ManualSchedulePageProps {
   shiftViewControl?: "tabs" | "select";
   showImages?: boolean;
   showMower?: boolean;
-  recyclingRoomLevel?: number;
 }
 
 type PickerTarget =
@@ -338,7 +337,6 @@ export function ManualSchedulePage({
   shiftViewControl = "tabs",
   showImages = true,
   showMower = false,
-  recyclingRoomLevel = 3,
 }: ManualSchedulePageProps) {
   const rawLocale = useRawLocale();
   const intl = useTranslations();
@@ -716,10 +714,9 @@ export function ManualSchedulePage({
       draft,
       activeShift,
       activeEvaluationShift,
-      recyclingRoomLevel,
       activeDormLockCycle: activeDormLockCycle ?? 0,
     })),
-    [activeDormLockCycle, activeEvaluationShift, activeShift, draft, layout, recyclingRoomLevel],
+    [activeDormLockCycle, activeEvaluationShift, activeShift, draft, layout],
   );
   useEffect(() => {
     if (!restored) return;

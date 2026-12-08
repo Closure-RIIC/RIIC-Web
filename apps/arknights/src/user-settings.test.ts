@@ -6,6 +6,7 @@ import {
   loadUserSettings,
   persistUserSettings,
   USER_SETTINGS_STORAGE_KEY,
+  type UserSettings,
 } from "./user-settings.ts";
 
 function memoryStorage(): Storage {
@@ -31,41 +32,29 @@ test("invalid or unknown stored settings do not overwrite defaults", () => {
 test("user settings persist and fall back to defaults", () => {
   const storage = memoryStorage();
   assert.deepEqual(loadUserSettings(storage), DEFAULT_USER_SETTINGS);
-  persistUserSettings(storage, {
+  const settings: UserSettings = {
     strictMaaOperatorOrder: false,
     showProgressionRecalculate: false,
     showManualScheduleEdit: false,
     showMower: true,
     highlightNoLayoutSkill: true,
-  scheduleViewControl: "select",
-  linkShiftViewControl: false,
-  shiftViewControl: "select",
-  imageExportScope: "all",
-  loadEnglishResources: false,
+    scheduleViewControl: "select",
+    linkShiftViewControl: false,
+    shiftViewControl: "select",
+    imageExportScope: "all",
+    loadEnglishResources: false,
     skillPagination: "manual",
     showFeedback: false,
     showImages: false,
     allowReplacementOperatorSort: true,
-    recyclingRoomLevel: 2,
     showFloatingAgent: false,
-});
-assert.equal(storage.getItem(USER_SETTINGS_STORAGE_KEY), "{\"strictMaaOperatorOrder\":false,\"showProgressionRecalculate\":false,\"showManualScheduleEdit\":false,\"showMower\":true,\"highlightNoLayoutSkill\":true,\"scheduleViewControl\":\"select\",\"linkShiftViewControl\":false,\"shiftViewControl\":\"select\",\"imageExportScope\":\"all\",\"loadEnglishResources\":false,\"skillPagination\":\"manual\",\"showFeedback\":false,\"showImages\":false,\"allowReplacementOperatorSort\":true,\"recyclingRoomLevel\":2,\"showFloatingAgent\":false}");
-assert.deepEqual(loadUserSettings(storage), {
-  strictMaaOperatorOrder: false,
-  showProgressionRecalculate: false,
-  showManualScheduleEdit: false,
-  showMower: true,
-  highlightNoLayoutSkill: true,
-  scheduleViewControl: "select",
-  linkShiftViewControl: false,
-  shiftViewControl: "select",
-  imageExportScope: "all",
-  loadEnglishResources: false,
-  skillPagination: "manual",
-  showFeedback: false,
-  showImages: false,
-  allowReplacementOperatorSort: true,
-  recyclingRoomLevel: 2,
-  showFloatingAgent: false,
-});
+  };
+  persistUserSettings(storage, settings);
+  assert.equal(storage.getItem(USER_SETTINGS_STORAGE_KEY), JSON.stringify(settings));
+  assert.deepEqual(loadUserSettings(storage), settings);
+
+  const legacy = JSON.stringify({ ...settings, recyclingRoomLevel: 2 });
+  storage.setItem(USER_SETTINGS_STORAGE_KEY, legacy);
+  assert.deepEqual(loadUserSettings(storage), settings);
+  assert.equal(storage.getItem(USER_SETTINGS_STORAGE_KEY), legacy);
 });

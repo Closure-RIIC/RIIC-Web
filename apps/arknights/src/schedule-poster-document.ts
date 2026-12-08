@@ -10,6 +10,7 @@ import {
   type ManualScheduleDraft,
 } from "./manual-schedule.ts";
 import { manualEditableRooms } from "./recycling-room.ts";
+import { LEGACY_RECYCLE_ROOM_ID, normalizeRecycleRoomInLayout, RECYCLE_ROOM_ID } from "@riic/arknights-domain/blueprint";
 import { validateLayoutJson } from "@riic/arknights-domain/layout-validation";
 import type { BaseBlueprint, OperBoxEntry } from "@riic/arknights-domain/types";
 
@@ -151,8 +152,35 @@ function validateLegacyMaaImportJson(raw: string): void {
 export function parsePosterDocument(value: unknown): SchedulePosterDocument {
   const parsed = schema.safeParse(value);
   if (!parsed.success) throw new SchedulePosterClientError(`作业文件格式不正确：${parsed.error.issues[0]?.path.join(".")} ${parsed.error.issues[0]?.message}`, 400);
-  const doc = parsed.data;
-  const errors = validateLayoutJson(doc.layout);
+  const rawDoc = parsed.data;
+  const errors = validateLayoutJson(rawDoc.layout);
+  if (!rawDoc.layout.rooms.some(room => room.kind === "recycle") && rawDoc.layout.rooms.length >= 25) {
+    errors.push("补入回收站后设施总数不能超过 25。");
+  }
+  if (errors.length) throw new SchedulePosterClientError(errors.join("\n"), 400);
+
+  const normalizedLayout = normalizeRecycleRoomInLayout(rawDoc.layout);
+  const recycleRoom = normalizedLayout.rooms.find(room => room.kind === "recycle");
+  const recycleId = recycleRoom?.id ?? RECYCLE_ROOM_ID;
+  const normalizedDraft = { ...rawDoc.draft };
+  const normalizedPresentation = { ...rawDoc.presentation };
+  if (recycleId !== LEGACY_RECYCLE_ROOM_ID) {
+    normalizedDraft.shifts = rawDoc.draft.shifts.map((shift, index) => {
+      const legacyAssignment = shift.rooms[LEGACY_RECYCLE_ROOM_ID];
+      if (!legacyAssignment) return shift;
+      if (Object.hasOwn(shift.rooms, recycleId)) {
+        errors.push(`第 ${index + 1} 班同时包含 ${LEGACY_RECYCLE_ROOM_ID} 与 ${recycleId} 回收站配置。`);
+        return shift;
+      }
+      const rooms = { ...shift.rooms, [recycleId]: legacyAssignment };
+      delete rooms[LEGACY_RECYCLE_ROOM_ID];
+      return { ...shift, rooms };
+    });
+    normalizedPresentation.hiddenFacilities = [...new Set(
+      rawDoc.presentation.hiddenFacilities.map(id => id === LEGACY_RECYCLE_ROOM_ID ? recycleId : id),
+    )];
+  }
+  const doc = { ...rawDoc, layout: normalizedLayout, draft: normalizedDraft, presentation: normalizedPresentation };
   if (doc.draft.maaImport) {
     validateLegacyMaaImportJson(doc.draft.maaImport);
   }
@@ -166,7 +194,7 @@ export function parsePosterDocument(value: unknown): SchedulePosterDocument {
       if (!room) { errors.push(`未知设施 ${id}`); continue; }
       if (assignment.operators.length > manualRoomCapacity(room)) errors.push(`${id} 人数超过容量。`);
       if (new Set(assignment.autofillSlots ?? []).size !== (assignment.autofillSlots ?? []).length) errors.push(`${id} 的 AUTO 槽位重复。`);
-      if (assignment.autofillSlots?.length && ["training_room", "recycle"].includes(room.kind)) errors.push(`${id} 不支持 MAA 自动填充。`);
+      if (assignment.autofillSlots?.length && room.kind === "training_room") errors.push(`${id} 不支持 MAA 自动填充。`);
       for (const slotIndex of assignment.autofillSlots ?? []) {
         if (slotIndex >= manualRoomCapacity(room)) errors.push(`${id} 的 AUTO 槽位超过设施容量。`);
         if (assignment.operators[slotIndex]) errors.push(`${id} 的 AUTO 槽位不能同时安排固定干员。`);

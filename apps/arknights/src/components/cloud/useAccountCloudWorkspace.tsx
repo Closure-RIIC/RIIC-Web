@@ -2,7 +2,7 @@
 
 import { useCallback, useMemo, useState, type Dispatch, type SetStateAction } from "react";
 
-import { PRESETS } from "@riic/arknights-domain/blueprint";
+import { normalizeRecycleRoomInLayout, PRESETS } from "@riic/arknights-domain/blueprint";
 import type { CloudSyncStatus } from "@/cloud-sync";
 import { normalizeOperboxEntries } from "@riic/arknights-domain/operbox-normalization";
 import { encodeRotationKey, normalizeRotationProfile } from "@riic/arknights-domain/rotation-settings";
@@ -94,13 +94,13 @@ export function useAccountCloudWorkspace(value: AccountCloudWorkspaceInput | nul
     if (!cloud.exists || !cloud.state) return;
     const state = cloud.state;
     setPreset(PRESETS.find((item) => item.label === state.presetLabel) ?? PRESETS[0]);
-    setLayout(structuredClone(state.layout));
+    setLayout(normalizeRecycleRoomInLayout(state.layout));
     setOperbox(cloud.operbox ? normalizeOperboxEntries(cloud.operbox) : null);
     setFileName(state.sourceName);
     setBoxSource(state.boxSource);
     setLayoutDirty(state.layoutDirty);
     setLayoutSource(state.layoutSource);
-    setLocalLayoutBackup(state.localLayoutBackup ? structuredClone(state.localLayoutBackup) : null);
+    setLocalLayoutBackup(state.localLayoutBackup ? normalizeRecycleRoomInLayout(state.localLayoutBackup) : null);
     const autoTiming = cloud.result?.schedule.rotation_mode === "auto_rotation"
       ? cloud.result.schedule.auto_metadata?.timing
       : undefined;

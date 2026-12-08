@@ -17,7 +17,7 @@ export function scheduleTextRoomLabel(room: EditableRoom, layout: BaseBlueprint)
 }
 const compact = (value: string) => value.replace(/\s/g, "");
 const automaticEfficiencyTokens = new Set(["自动", "效率自动", "auto-efficiency"]);
-const supportsMaaAutofill = (room: EditableRoom) => !["training_room", "recycle"].includes(room.kind);
+const supportsMaaAutofill = (room: EditableRoom) => room.kind !== "training_room";
 const productLabel = (room: EditableRoom, assignment: ManualScheduleDraft["shifts"][number]["rooms"][string]) => {
   const product = assignment?.product ?? (room.kind === "recycle" ? undefined : room.product);
   if (product && "trade" in product) return product.trade.order === "gold" ? "龙门币" : "合成玉";

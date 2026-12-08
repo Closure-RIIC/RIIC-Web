@@ -15,7 +15,7 @@
   "unknownDirective": "{shift} 班无法识别设置“@{directive}”。",
   "capacity": "{room}最多 {capacity} 位，第 {shift} 班填写了 {actual} 位。",
   "unknownOperator": "{shift} 班未知干员“{name}”。请使用图鉴全名。",
-  "autofill": "训练室和回收站不支持 MAA 自动填充。",
+  "autofill": "训练室不支持 MAA 自动填充。",
   "efficiencyRange": "技能效率应在 0%～10000% 之间。",
   "efficiencyRoom": "只有贸易、制造、发电设施可以填写效率。",
   "tradeLevel": "合成玉需要 3 级贸易站，请在 Box 与排班设置中调整等级。",

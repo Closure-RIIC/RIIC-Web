@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { manualEditableRooms, RECYCLING_ROOM, RECYCLING_ROOM_ID, recyclingRoom, withRecyclingRoom } from "./recycling-room.ts";
+import { manualEditableRooms, RECYCLING_ROOM, RECYCLING_ROOM_ID, recyclingRoom, withRecyclingRoom, withRecyclingRoomInLayout } from "./recycling-room.ts";
 import {
   assignManualOperator,
   buildScheduleExportShiftsInput,
@@ -219,14 +219,40 @@ test("the display helper keeps empty states and existing recycling assignments i
   const row = { key: "control", roomId: "control", group: "control" as const, groupLabel: "控制中枢", title: "控制中枢", index: 0, operators: [], operatorSlots: [], autofill: false, rule: "", suspicious: false };
   const rows = withRecyclingRoom([row]);
   assert.equal(rows.length, 2);
+  assert.equal(rows[1]!.roomId, "recycle");
   assert.equal(rows[1]!.level, 3);
   assert.equal(withRecyclingRoom(rows), rows);
 });
 
 test("the recycling room level stays within its level one through three range", () => {
-  assert.equal(recyclingRoom(0).level, 1);
-  assert.equal(recyclingRoom(2).level, 2);
-  assert.equal(recyclingRoom(4).level, 3);
+  for (const [input, expected] of [[0, 1], [2, 2], [4, 3]]) {
+    assert.deepEqual(withRecyclingRoomInLayout(layoutWithoutRecycle, input).rooms.at(-1), {
+      id: "recycle", kind: "recycle", level: expected,
+    });
+  }
   const row = { key: "control", roomId: "control", group: "control" as const, groupLabel: "控制中枢", title: "控制中枢", index: 0, operators: [], operatorSlots: [], autofill: false, rule: "", suspicious: false };
   assert.equal(withRecyclingRoom([row], 2)[1]?.level, 2);
+});
+
+test("normalizing a legacy or incomplete layout keeps the saved recycle assignment", () => {
+  const legacyLayout: BaseBlueprint = {
+    ...layoutWithoutRecycle,
+    rooms: [...layoutWithoutRecycle.rooms, { id: "recycling_station", kind: "recycle", level: 2 }],
+  };
+  const draft = createManualScheduleDraft([24]);
+  const assignment = { operators: [null, "阿米娅"], candidates: ["杜宾"], skip: true };
+  draft.shifts[0]!.rooms.recycling_station = assignment;
+  draft.shifts[0]!.rooms.control = { operators: ["银灰", null, null, null, null] };
+  const restored = loadManualScheduleDraft({ getItem: () => JSON.stringify(draft), setItem: () => {} });
+  assert.ok(restored);
+
+  for (const [original, level] of [[legacyLayout, 2], [layoutWithoutRecycle, 3]] as const) {
+    const normalized = withRecyclingRoomInLayout(original);
+    assert.deepEqual(normalized.rooms, [...layoutWithoutRecycle.rooms, { id: "recycle", kind: "recycle", level }]);
+    assert.deepEqual(withRecyclingRoomInLayout(normalized), normalized);
+    const reconciled = reconcileManualScheduleDraft(restored, normalized);
+    assert.deepEqual(reconciled.shifts[0]!.rooms.recycle, assignment);
+    assert.deepEqual(reconciled.shifts[0]!.rooms.control, draft.shifts[0]!.rooms.control);
+    assert.equal(reconciled.shifts[0]!.rooms.recycling_station, undefined);
+  }
 });

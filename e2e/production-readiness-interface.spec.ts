@@ -690,15 +690,15 @@ test("layout level steppers respect bounds and keep recycling power at zero", as
   for (const name of ["控制中枢", "会客室", "加工站", "办公室", "训练室", "回收站"]) {
     await expect(functionGroup.getByText(name, { exact: true })).toBeVisible();
   }
-  const recyclingLevel = dialog.locator('output[aria-label="recycling_station 等级"]');
+  const recyclingLevel = dialog.locator('output[aria-label="recycle 等级"]');
   await expect(recyclingLevel).toHaveText("3");
-  await expect(dialog.getByRole("button", { name: "recycling_station 等级加一" })).toBeDisabled();
+  await expect(dialog.getByRole("button", { name: "recycle 等级加一" })).toBeDisabled();
   const initialPowerStatus = await dialog.locator('[data-setup-footer] [role="status"]').innerText();
-  for (let count = 0; count < 2; count++) await dialog.getByRole("button", { name: "recycling_station 等级减一" }).click();
+  for (let count = 0; count < 2; count++) await dialog.getByRole("button", { name: "recycle 等级减一" }).click();
   await expect(recyclingLevel).toHaveText("1");
-  await expect(dialog.getByRole("button", { name: "recycling_station 等级减一" })).toBeDisabled();
+  await expect(dialog.getByRole("button", { name: "recycle 等级减一" })).toBeDisabled();
   expect(await dialog.locator('[data-setup-footer] [role="status"]').innerText()).toBe(initialPowerStatus);
-  for (let count = 0; count < 2; count++) await dialog.getByRole("button", { name: "recycling_station 等级加一" }).click();
+  for (let count = 0; count < 2; count++) await dialog.getByRole("button", { name: "recycle 等级加一" }).click();
   await expect(recyclingLevel).toHaveText("3");
   await expect.poll(() => page.evaluate(() => {
     const session = JSON.parse(localStorage.getItem("arknights-infra-calc-session-v5") ?? "{}");

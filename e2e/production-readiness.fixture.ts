@@ -1620,7 +1620,7 @@ export async function mockApis(
       const convertRooms = (key: string, idPrefix: string | null, facility: ContractFacilityKind) => {
         const list = Array.isArray(roomsMap[key]) ? roomsMap[key] : [];
         return list.map((room, roomIdx) => {
-          const roomId = idPrefix ? `${idPrefix}_${roomIdx + 1}` : (key === "recycle" ? "recycling_station" : key === "processing" ? "workshop" : key);
+          const roomId = idPrefix ? `${idPrefix}_${roomIdx + 1}` : (key === "processing" ? "workshop" : key);
           const rawOps = Array.isArray(room.operators) ? room.operators : [];
           const useGroups = Boolean(room.use_operator_groups);
           const resolvedEntries: Array<{ name: string | null; skillIndex: number | null }> = useGroups && typeof rawOps[0] === "string" && groupMap.has(rawOps[0])
@@ -1823,7 +1823,7 @@ export async function mockApis(
                     : room.room_id === "meeting" ? [["meeting", 0]]
                       : room.room_id === "hire" ? [["hire", 0]]
                         : room.room_id === "workshop" ? [["processing", 0]]
-                          : room.room_id === "recycling_station" ? [["recycle", 0]] : [];
+                          : room.room_id === "recycle" ? [["recycle", 0]] : [];
           for (const [group, idx] of groupInfo) {
             baseRooms[group] ??= [];
             const prevRoom = baseRooms[group]![idx] ?? {};

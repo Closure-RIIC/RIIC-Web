@@ -29,7 +29,7 @@ test("editable work file preserves shift products, efficiency, training roles an
   draft.shifts[1]!.rooms.trade_1 = { operators: ["能天使"], product: { trade: { order: "originium" } }, manualSkillEfficiencyPct: 100 };
   draft.shifts[0]!.rooms.training_room = { operators: ["银灰", "杜宾"] };
   draft.shifts[0]!.maaGroups = [{ name: "回收组", operators: ["克洛丝"] }];
-  draft.shifts[0]!.rooms.recycling_station = {
+  draft.shifts[0]!.rooms.recycle = {
     operators: ["克洛丝", null],
     useGroups: true,
     candidates: ["香草"],
@@ -50,6 +50,64 @@ test("editable work file preserves shift products, efficiency, training roles an
   const persisted = loadManualScheduleDraft({ getItem: () => JSON.stringify(edited), setItem: () => {} });
   assert.deepEqual(persisted?.shifts[1]!.rooms.trade_1?.product, draft.shifts[1]!.rooms.trade_1?.product);
 });
+test("poster work files accept recycle autofill and reject training room autofill", () => {
+  const doc = createPosterDocument(layout, createManualScheduleDraft([24]));
+  const assignment = { operators: [null, "克洛丝"], autofill: true, autofillSlots: [0] };
+  doc.draft.shifts[0]!.rooms.recycle = assignment;
+  const decoded = readPosterFile(JSON.stringify(doc));
+  assert.deepEqual(decoded.draft.shifts[0]!.rooms.recycle, assignment);
+  assert.deepEqual(posterDraftForManual(decoded).shifts[0]!.rooms.recycle, assignment);
+
+  doc.draft.shifts[0]!.rooms.training_room = { operators: [null], autofill: true, autofillSlots: [0] };
+  assert.throws(() => readPosterFile(JSON.stringify(doc)), {
+    name: "SchedulePosterClientError", status: 400, message: /training_room 不支持 MAA 自动填充/,
+  });
+});
+
+test("poster work files normalize legacy recycle assignments and hidden facilities idempotently", () => {
+  const legacyLayout = { ...layout, rooms: layout.rooms.filter(room => room.kind !== "recycle") };
+  for (const recycle of [
+    undefined,
+    { id: "recycling_station", kind: "recycle", level: 2 },
+    { id: "custom_recycle", kind: "recycle", level: 2 },
+  ] as const) {
+    const doc = createPosterDocument(recycle ? { ...legacyLayout, rooms: [...legacyLayout.rooms, recycle] } : legacyLayout);
+    const recycleId = recycle?.id === "custom_recycle" ? recycle.id : "recycle";
+    const assignment = { operators: [null, "克洛丝"], candidates: ["香草"], skip: true, autofill: true, autofillSlots: [0] };
+    doc.draft.shifts[0]!.rooms.recycling_station = assignment;
+    doc.presentation.hiddenFacilities = ["trade_1", "recycling_station", "control", recycleId];
+
+    const decoded = readPosterFile(JSON.stringify(doc));
+    assert.deepEqual(decoded.layout.rooms.find(room => room.kind === "recycle"), {
+      id: recycleId, kind: "recycle", level: recycle?.level ?? 3,
+    });
+    assert.deepEqual(decoded.draft.shifts[0]!.rooms[recycleId], assignment);
+    assert.equal(decoded.draft.shifts[0]!.rooms.recycling_station, undefined);
+    assert.deepEqual(decoded.presentation.hiddenFacilities, ["trade_1", recycleId, "control"]);
+    assert.deepEqual(readPosterFile(serializePosterDocument(decoded)), decoded);
+  }
+});
+
+test("poster work files reject conflicting recycle keys within the same shift", () => {
+  const doc = createPosterDocument(layout);
+  doc.draft.shifts[1]!.rooms.recycle = { operators: [] };
+  doc.draft.shifts[1]!.rooms.recycling_station = { operators: ["克洛丝"] };
+  assert.throws(() => readPosterFile(JSON.stringify(doc)), {
+    name: "SchedulePosterClientError", status: 400, message: /第 2 班同时包含 recycling_station 与 recycle/,
+  });
+});
+
+test("poster work files enforce the 25-room limit after adding a missing recycle room", () => {
+  const rooms = layout.rooms.filter(room => room.kind !== "recycle");
+  while (rooms.length < 25) rooms.push({ id: `office_${rooms.length}`, kind: "office", level: 1 });
+  const withinLimit = createPosterDocument({ ...layout, rooms: rooms.slice(0, 24) });
+  assert.equal(readPosterFile(JSON.stringify(withinLimit)).layout.rooms.length, 25);
+  const overLimit = createPosterDocument({ ...layout, rooms });
+  assert.throws(() => readPosterFile(JSON.stringify(overLimit)), {
+    name: "SchedulePosterClientError", status: 400, message: /设施总数不能超过 25/,
+  });
+});
+
 test("downloaded schedule files retain the full operator pool, unowned entries and dormLocks", () => {
   const draft = {
     ...createManualScheduleDraft([24]),

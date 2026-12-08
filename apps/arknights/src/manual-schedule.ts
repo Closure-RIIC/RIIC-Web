@@ -26,7 +26,13 @@ import {
   MIN_MANUAL_SHIFT_COUNT,
 } from "./manual-schedule-config.ts";
 import { normalizeProductForLevel } from "@riic/arknights-domain/factory-recipes";
-import { manualEditableRooms, withRecyclingRoom, type EditableRoom } from "./recycling-room.ts";
+import {
+  LEGACY_RECYCLE_ROOM_ID,
+  RECYCLING_ROOM_ID,
+  manualEditableRooms,
+  withRecyclingRoom,
+  type EditableRoom,
+} from "./recycling-room.ts";
 import { shiftToRows, type RoomRow } from "./schedule.ts";
 import {
   applyDormLocks,
@@ -1202,6 +1208,11 @@ export function inspectManualScheduleStorage(storage: Pick<Storage, "getItem">):
       }
       rooms[roomId] = normalizedAssignment;
     }
+    const legacyRecycle = rooms[LEGACY_RECYCLE_ROOM_ID];
+    if (legacyRecycle) {
+      rooms[RECYCLING_ROOM_ID] ??= legacyRecycle;
+      delete rooms[LEGACY_RECYCLE_ROOM_ID];
+    }
     if (Array.isArray(rawShift.maaTraining) && !rooms.training_room) {
       const legacyTraining = rawShift.maaTraining[0] as { operatorsA?: unknown; operatorsB?: unknown } | undefined;
       const trainee = Array.isArray(legacyTraining?.operatorsA) && typeof legacyTraining.operatorsA[0] === "string"
@@ -1371,7 +1382,11 @@ export function reconcileManualScheduleDraft(
           room.id === shift.droneTargetRoomId && (room.kind === "trade_post" || room.kind === "factory")
         )) ? shift.droneTargetRoomId : null,
         rooms: Object.fromEntries(manualEditableRooms(layout).flatMap((room): Array<[string, ManualRoomAssignment]> => {
-          const assignment = shift.rooms[room.id];
+          const assignment = shift.rooms[room.id] ?? (
+            room.kind === "recycle" && room.id === RECYCLING_ROOM_ID
+              ? shift.rooms[LEGACY_RECYCLE_ROOM_ID]
+              : undefined
+          );
           const capacity = manualRoomCapacity(room);
           if (!assignment || isImplicitRoomPlaceholder(assignment)) {
             if (!draft.importContext) {
@@ -1976,16 +1991,15 @@ export function buildManualEditorRows(input: {
   draft: ManualScheduleDraft;
   activeShift: number;
   activeEvaluationShift?: ContractScheduleShift;
-  recyclingRoomLevel?: number;
   activeDormLockCycle?: number | null;
 }): RoomRow[] {
-  const { layout, draft, activeShift, activeEvaluationShift, recyclingRoomLevel = 3, activeDormLockCycle = null } = input;
+  const { layout, draft, activeShift, activeEvaluationShift, activeDormLockCycle = null } = input;
   const recycleRoom = layout.rooms.find((room) => room.kind === "recycle");
   const baseRows = shiftToRows(activeEvaluationShift, layout);
   const editableRows = recycleRoom
-    ? withRecyclingRoom(baseRows, recycleRoom.level ?? recyclingRoomLevel, recycleRoom.id)
+    ? withRecyclingRoom(baseRows, recycleRoom.level, recycleRoom.id)
     : baseRows.filter((row) => row.group !== "recycle");
-  const editableRooms = manualEditableRooms(layout, recyclingRoomLevel);
+  const editableRooms = manualEditableRooms(layout);
   const effectiveShift = scheduledShiftWithDormLocks(draft, activeShift);
   const activeSlotLocks = dormSlotLocksAt(draft, activeShift);
   const cycleForDisplay = activeDormLockCycle ?? 0;

@@ -92,11 +92,21 @@ test("manual recycling assignments preserve the second slot across reload and mo
   await picker.getByLabel('搜索可选干员或基建技能').fill('阿米娅');
   await picker.getByRole('button', { name: /阿米娅/ }).click();
   await expect(compact.locator('[data-operator-identity="阿米娅"]')).toBeVisible();
-  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('arknights-infra-manual-schedule-v1')!).shifts[0].rooms.recycling_station.operators)).toEqual([null, '阿米娅']);
+  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('arknights-infra-manual-schedule-v1')!).shifts[0].rooms.recycle.operators)).toEqual([null, '阿米娅']);
+  await page.evaluate(() => {
+    const key = 'arknights-infra-manual-schedule-v1';
+    const draft = JSON.parse(localStorage.getItem(key)!);
+    const rooms = draft.shifts[0].rooms;
+    rooms.recycling_station = rooms.recycle;
+    delete rooms.recycle;
+    localStorage.setItem(key, JSON.stringify(draft));
+  });
   await page.reload();
   await expect(page.locator('[data-workbench-hydrated="true"]')).toBeVisible({ timeout: 30_000 });
   await expect(compact.locator('[data-operator-identity="阿米娅"]')).toBeVisible();
-  expect(await compact.locator('[data-operator-identity]').evaluateAll(nodes => nodes.map(node => node.getAttribute('data-operator-identity')))).toEqual(['empty', '阿米娅']);
+  await expect.poll(() => compact.locator('[data-operator-identity]').evaluateAll(
+    nodes => nodes.map(node => node.getAttribute('data-operator-identity')),
+  )).toEqual(['empty', '阿米娅']);
   await page.setViewportSize({ width: 390, height: 844 });
   const mobile = page.locator('[data-manual-editor-board] [data-schedule-view="list"] [data-room-group="recycle"]');
   await expect(mobile).toBeVisible();

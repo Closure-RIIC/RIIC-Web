@@ -432,19 +432,16 @@ export function LayoutEditor({
   onFactoryRecipeChange,
   onTradeOrderChange,
   onRoomLevelChange,
-  recyclingRoomLevel = 3,
 }: {
   layout: BaseBlueprint;
   onFactoryRecipeChange: (roomId: string, recipe: FactoryRecipe) => void;
   onTradeOrderChange: (roomId: string, order: TradeOrder) => void;
   onRoomLevelChange: (roomId: string, level: number) => void;
   /** 只有导入的旧布局缺少回收站时才补一座，等级取这里。 */
-  recyclingRoomLevel?: number;
 }) {
   const intl = useTranslations();
   const locale = useLocale();
   const gameCatalog = useGameCatalog();
-  void recyclingRoomLevel;
 
   const factoryRecipesUnlocked = hasUnlockedFactoryRecipes(layout);
   const roomGroups: Array<{ key: string; label: string; rooms: BaseBlueprint["rooms"][number][] }> = [

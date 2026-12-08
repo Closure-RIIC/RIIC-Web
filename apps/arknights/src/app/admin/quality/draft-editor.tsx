@@ -19,7 +19,7 @@ export function DraftEditor({ draft, input, setInput, busy, onSave }: { draft: Q
   const t = useTranslations("QualityWorkbench");
   const dirty = reproductionInputKey(input) !== reproductionInputKey(draft.input);
   const changed = reproductionInputKey(input) !== reproductionInputKey(draft.original);
-  const names: Record<string, string> = { control_center: t("controlCenter"), power_plant: t("powerPlant"), factory: t("factory"), trade_post: t("tradingPost"), dormitory: t("dormitory"), meeting_room: t("reception"), office: t("office"), workshop: t("workshop"), training_room: t("trainingRoom") };
+  const names: Record<string, string> = { control_center: t("controlCenter"), power_plant: t("powerPlant"), factory: t("factory"), trade_post: t("tradingPost"), dormitory: t("dormitory"), meeting_room: t("reception"), office: t("office"), workshop: t("workshop"), training_room: t("trainingRoom"), recycle: t("recycle") };
   const products = [{ value: "all", label: t("allProducts") }, { value: "gold", label: t("preciousMetals") }, { value: "battle_record", label: t("battleRecords") }, { value: "originium", label: t("originiumShards") }];
   const originalOperators = new Map(draft.original.operbox.map(operator => [operator.id, operator]));
   const changedOperators = input.operbox.filter(operator => Object.entries(operator).some(([key, value]) => originalOperators.get(operator.id)?.[key as keyof typeof operator] !== value)).map(operator => operator.name);
