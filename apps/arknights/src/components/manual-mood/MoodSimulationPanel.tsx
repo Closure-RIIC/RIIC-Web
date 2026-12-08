@@ -35,8 +35,8 @@ import { localizedBuildingSkill, localizedOperatorName, localizedRoomTitle } fro
 import { useGameCatalog } from "@/i18n/game-data-client";
 import { OPERATOR_CATALOG } from "@/operatorPortraits";
 import { ApiClientError, simulateMood } from "@/api";
-import type { MoodSimulateRequest, MoodSimulateResponse } from "@riic/contracts/solver-http";
-import { moodSummary, segmentAt, shiftMoodSummaries } from "@/mood-simulation/presentation";
+import type { MoodSimulateRequest } from "@riic/contracts/solver-http";
+import type { MoodSimulateV2Response } from "@riic/arknights-domain/mood-v2-contract";
 import {
   createMoodPlayback,
   moodPlaybackInput,
@@ -45,17 +45,23 @@ import {
   type MoodPlaybackState,
 } from "@/mood-simulation/playback";
 import { MOOD_STORAGE_KEY, pruneSettings, readSettings, resolveFiammettaRule } from "@/mood-simulation/settings";
-import { defaultMoodSettings, type FiammettaRule, type MoodSettings, type MoodSimulationInput, type MoodSimulationResult } from "@/mood-simulation/types";
+import { defaultMoodSettings, type FiammettaRule, type MoodSettings, type MoodSimulationInput } from "@/mood-simulation/types";
 import {
   MoodDetailStore,
   MoodPlaybackStore,
   MoodViewStore,
   MoodVisibilityStore,
+  activeMoodFrame,
   buildMoodSimulateRequest,
+  chartSeriesFromV2,
   createMoodSimulationSchedulerState,
   detailAtBackend,
-  moodAtBackend,
+  findBottleneckFromV2,
+  isCycleStableFromV2,
+  moodSummaryFromV2,
   scheduleMoodSimulationRequest,
+  segmentAtBackend,
+  shiftMoodSummariesFromV2,
   useMood,
   useMoodCursor,
   useMoodDetail,
@@ -146,19 +152,17 @@ const MoodCursorOverlay = memo(function MoodCursorOverlay({playback,width,total}
   return <div ref={lineRef} aria-hidden className="pointer-events-none absolute w-[1.5px]" style={{left:30,transform:`translateX(${initialOffset}px)`,top:12,bottom:30,backgroundColor:"var(--foreground)"}}/>;
 });
 
-const MoodFrameWriter = function MoodFrameWriter({playback,result,store,moodAt,selected}: {
+const MoodFrameWriter = function MoodFrameWriter({playback,result,store,selected}: {
   playback:MoodPlaybackStore; result:AdaptedMoodSimulation|null; store:MoodViewStore;
-  moodAt:(name:string,time:number) => number; selected:string;
+  selected:string;
 }) {
   useEffect(() => {
     const update=() => {
-      if (!result) return;
-      const cursor=playback.getCursor();
-      store.setFrame(Object.fromEntries(result.names.map(name => [name,moodAt(name,cursor)])),selected);
+      store.setFrame(result ? activeMoodFrame(result,playback.getCursor()) : {},selected);
     };
     update();
     return playback.subscribe(update);
-  },[playback,result,store,moodAt,selected]);
+  },[playback,result,store,selected]);
   return null;
 };
 
@@ -187,8 +191,8 @@ const MoodCurrentTime = memo(function MoodCurrentTime({playback,clock,total}: {p
   return <output className="ml-auto font-number text-sm" data-mood-time={cursor}>{clock(cursor)} / {clock(total)}</output>;
 });
 
-const MoodPlaybackToolbar = memo(function MoodPlaybackToolbar({total,valid,settings,minCycles,setSettings,playing,togglePlay,setTime,speed,setSpeed,playback,clock}: {
-  playback:MoodPlaybackStore; total:number; valid:boolean; settings:MoodSettings; minCycles:number;
+const MoodPlaybackToolbar = memo(function MoodPlaybackToolbar({total,valid,playDisabled,settings,minCycles,setSettings,playing,togglePlay,setTime,speed,setSpeed,playback,clock}: {
+  playback:MoodPlaybackStore; total:number; valid:boolean; playDisabled:boolean; settings:MoodSettings; minCycles:number;
   setSettings:(updater:(current:MoodSettings) => MoodSettings) => void; playing:boolean; togglePlay:() => void;
   setTime:(time:number) => void; speed:number; setSpeed:(speed:number) => void; clock:(hours:number) => string;
 }) {
@@ -199,7 +203,7 @@ const MoodPlaybackToolbar = memo(function MoodPlaybackToolbar({total,valid,setti
   );
   return <div className="flex flex-wrap items-center gap-2" data-mood-playback-controls>
     <div className="flex items-center gap-2 text-sm"><span>{t("cycles")}</span><MoodSelect label={t("cycles")} className="w-20" value={String(Math.max(minCycles,settings.cycles))} onChange={value => setSettings(current => ({...current,cycles:Math.max(minCycles,Number(value))}))} options={cycleOptions}/></div>
-    <Button disabled={!valid} onClick={togglePlay}>{playing?<Pause/>:<Play/>}{playing?t("pause"):t("play")}</Button>
+    <Button disabled={playDisabled} onClick={togglePlay}>{playing?<Pause/>:<Play/>}{playing?t("pause"):t("play")}</Button>
     <Button variant="outline" disabled={!valid} onClick={() => setTime(0)}><RotateCcw/>{t("reset")}</Button>
     <MoodSelect label={t("speed")} className="w-28" value={String(speed)} onChange={value => setSpeed(Number(value))} options={[1,60,600,3600].map(n => ({value:String(n),label:`${n}×`}))}/>
     <MoodCurrentTime playback={playback} clock={clock} total={total}/>
@@ -353,7 +357,7 @@ export default function MoodSimulationPanel({
   onRequireWebsiteAccount?: () => void;
   isOffline?: boolean;
   persistSettings?: boolean;
-  simulateRunner?: (payload: MoodSimulateRequest, options?: { signal?: AbortSignal }) => Promise<MoodSimulateResponse>;
+  simulateRunner?: (payload: MoodSimulateRequest, options?: { signal?: AbortSignal }) => Promise<MoodSimulateV2Response>;
   cycles?: number;
   minCycles?: number;
   onCyclesChange?: (cycles: number) => void;
@@ -379,7 +383,7 @@ export default function MoodSimulationPanel({
   const [ready,setReady]=useState(false);
   const [localMode,setLocalMode]=useState("edit");
   const mode=view ?? localMode;
-  const [retrying,setRetrying]=useState(false);
+  const shouldSimulate=mode!=="poster" && (mode==="simulation" || settingsOpen);
   const [storageWarning,setStorageWarning]=useState(false);
   const [speed,setSpeed]=useState(1);
   const [selected,setSelected]=useState("");
@@ -429,16 +433,18 @@ export default function MoodSimulationPanel({
     inputRef.current=input;
   },[input]);
   const navigationInput=useMemo(() => moodPlaybackInput(input),[input]);
-  const [navigation,dispatchNavigation]=useReducer(reducePlaybackAtCursor,navigationInput,createMoodPlayback);
+  const [navigation,dispatchNavigation]=useReducer(
+    reducePlaybackAtCursor,navigationInput,input => createMoodPlayback(input,{deferred:true}),
+  );
   const dispatch=useCallback((action: MoodPlaybackAction<AdaptedMoodSimulation>) => {
     dispatchNavigation({action,cursor:playback.getCursor()});
   },[playback]);
   const previousNavigationInput=useRef(navigationInput);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (previousNavigationInput.current===navigationInput) return;
     previousNavigationInput.current=navigationInput;
-    dispatch({type:"input",input:navigationInput});
-  },[dispatch,navigationInput]);
+    dispatch({type:"input",input:navigationInput,deferred:!shouldSimulate});
+  },[dispatch,navigationInput,shouldSimulate]);
   useLayoutEffect(() => {
     playback.setCursor(navigation.cursor);
   },[navigation.cursor,playback]);
@@ -446,7 +452,7 @@ export default function MoodSimulationPanel({
   const error=navigation.error;
   const blockedReason=navigation.blockedReason;
   const authRequired=blockedReason==="auth";
-  const pending=navigation.status==="pending" || retrying;
+  const pending=shouldSimulate && navigation.status==="pending";
   const playing=navigation.playing;
   const setMode=useCallback((value: string) => {
     setLocalMode(value);
@@ -481,9 +487,17 @@ export default function MoodSimulationPanel({
   },[result,mode,pending]);
   const fallbackTotal=useMemo(() => draft.shifts.reduce((sum,shift) => sum + shift.durationHours, 0) * effectiveSettings.cycles,[draft.shifts,effectiveSettings.cycles]);
   const runner=simulateRunner ?? simulateMood;
-  useEffect(() => {
-    if (!ready || authPending) return;
-    const activeCalculationKey=navigationInput.calculationKey;
+  const activeCalculationKey=navigationInput.calculationKey;
+  const currentNavigation=useRef(navigation);
+  useLayoutEffect(() => { currentNavigation.current=navigation; },[navigation]);
+  useLayoutEffect(() => {
+    if (!shouldSimulate || authPending) {
+      dispatch({type:"idle"});
+      return;
+    }
+    if (!ready) return;
+    const {resultCalculationKey,status}=currentNavigation.current;
+    if (authenticated!==false && resultCalculationKey===activeCalculationKey && status!=="error") return;
     const currentInput=inputRef.current;
     return scheduleMoodSimulationRequest({
       state:schedulerState.current,
@@ -492,25 +506,22 @@ export default function MoodSimulationPanel({
       debounceMs:250,
       buildPayload:(inputVersion) => buildMoodSimulateRequest({...currentInput,inputVersion}),
       runner,
-      onStart:() => {setRetrying(true);},
+      onStart:() => dispatch({type:"start",calculationKey:activeCalculationKey}),
       onResult:(adapted) => {
         detailStore.set(null);
-        setRetrying(false);
         dispatch({type:"result",calculationKey:activeCalculationKey,result:adapted});
         setSelected(current => adapted.names.includes(current) ? current : adapted.names[0] ?? "");
       },
       onBlocked:(reason) => {
-        setRetrying(false);
         dispatch({type:"blocked",calculationKey:activeCalculationKey,reason});
       },
       onError:(cause) => {
-        setRetrying(false);
         dispatch({type:"error",calculationKey:activeCalculationKey,message:cause instanceof Error ? cause.message : String(cause)});
       },
       isAuthError:(cause) => cause instanceof ApiClientError && cause.code==="AIC-AUTH-2008",
       isOfflineError:(cause) => cause instanceof ApiClientError && cause.isNetworkError===true,
     });
-  },[authenticated,authPending,detailStore,dispatch,isOffline,navigationInput.calculationKey,ready,runner]);
+  },[activeCalculationKey,authenticated,authPending,detailStore,dispatch,isOffline,ready,runner,shouldSimulate]);
   useEffect(() => {
     if (!playing || !result) return;
     const activeCalculationKey=navigationInput.calculationKey;
@@ -523,12 +534,9 @@ export default function MoodSimulationPanel({
     return () => clearInterval(timer);
     // Cursor is advanced by this clock; restarting the interval per tick loses elapsed time.
   },[dispatch,navigationInput.calculationKey,playing,speed,result,playback]);
-  const moodAt=useCallback((operatorName: string,time: number) => (
-    result ? moodAtBackend(result,operatorName,time) : 24
-  ),[result]);
   const segment=useSyncExternalStore(
     playback.subscribe,
-    useCallback(() => result ? segmentAt(result as unknown as MoodSimulationResult,playback.getCursor()) : null,[result,playback]),
+    useCallback(() => result ? segmentAtBackend(result,playback.getCursor()) : null,[result,playback]),
     () => null,
   );
   // Build every shift's rows once when the worker result arrives. Switching
@@ -635,9 +643,9 @@ export default function MoodSimulationPanel({
     const row=rows.find(r => r.roomId===id);
     return row ? localizedRoomTitle(row.title,row.group,locale,gameCatalog) : id;
   },[rows,locale,gameCatalog]);
-  const stats=useMemo(() => result && selected ? moodSummary(result as unknown as MoodSimulationResult,selected) : null,[result,selected]);
-  const shiftStats=useMemo(() => result && selected ? shiftMoodSummaries(result as unknown as MoodSimulationResult,selected) : [],[result,selected]);
-  const chart=useMemo(() => result?.points.map(point => ({time:point.time,mood:point.moods[selected] ?? 24})) ?? [],[result,selected]);
+  const stats=useMemo(() => result && selected ? moodSummaryFromV2(result,selected) : null,[result,selected]);
+  const shiftStats=useMemo(() => result && selected ? shiftMoodSummariesFromV2(result,selected) : [],[result,selected]);
+  const chart=useMemo(() => result && selected ? chartSeriesFromV2(result,selected) : [],[result,selected]);
   const graphEvents=useMemo(() => result?.events.filter(e => e.kind!=="skipped" && (e.operator===selected || e.target===selected)) ?? [],[result,selected]);
   const selectedEvents=useMemo(() => result?.events.filter(e => e.operator===selected || e.target===selected) ?? [],[result,selected]);
   const currentRoom=useMemo(() => segment ? Object.entries(segment.rooms).find(([,names]) => names.includes(selected))?.[0] : null,[segment,selected]);
@@ -656,8 +664,8 @@ export default function MoodSimulationPanel({
     onReplayShiftChange?.(replayState);
   },[onReplayShiftChange,replayState]);
   const cycles=useMemo(() => result?.cycleEnds ?? [], [result]);
-  const stable=useMemo(() => cycles.length>=2 && Object.keys(cycles[cycles.length-1]!).every(n => Math.abs(cycles[cycles.length-1]![n]!-cycles[cycles.length-2]![n]!)<1e-9),[cycles]);
-  const bottleneck=useMemo(() => result?.points.find(p => Object.values(p.moods).some(v => v===0)),[result]);
+  const stable=useMemo(() => result && isCycleStableFromV2(result),[result]);
+  const bottleneck=useMemo(() => result && findBottleneckFromV2(result),[result]);
   const formatEffectiveDormLock=useCallback((lock: string) => {
     const parsed=parseDormLock(lock);
     if (!parsed) return lock;
@@ -720,9 +728,9 @@ export default function MoodSimulationPanel({
         ) : null}
       </div>
     )}
-    <MoodFrameWriter playback={playback} result={result} store={moodStore} moodAt={moodAt} selected={selected}/>
+    <MoodFrameWriter playback={playback} result={result} store={moodStore} selected={selected}/>
     <MoodDetailRequester playback={playback} result={result} selected={selected} detailStore={detailStore}/>
-    <MoodPlaybackToolbar playback={playback} total={result?.total ?? fallbackTotal} valid={canInspectExisting} settings={effectiveSettings} minCycles={minimumCycles} setSettings={setSettings} playing={playing} togglePlay={togglePlay} setTime={setTime} speed={speed} setSpeed={setSpeed} clock={clock}/>
+    <MoodPlaybackToolbar playback={playback} total={result?.total ?? fallbackTotal} valid={canInspectExisting} playDisabled={Boolean(authPending || authRequired || (mode!=="edit" && !canInspectExisting))} settings={effectiveSettings} minCycles={minimumCycles} setSettings={setSettings} playing={playing} togglePlay={togglePlay} setTime={setTime} speed={speed} setSpeed={setSpeed} clock={clock}/>
     <MoodTimelineSlider playback={playback} total={result?.total ?? fallbackTotal} valid={canInspectExisting} setTime={setTime} togglePlay={togglePlay}/>
     {mode==="simulation" && canInspectExisting && result && segment && <div className="space-y-5">
       {result.effectiveDormLocks.length > 0 ? (
@@ -733,7 +741,7 @@ export default function MoodSimulationPanel({
       <div className="flex flex-wrap gap-x-6 gap-y-2 text-sm text-muted-foreground">
         <span>{t("position",{cycle:segment.cycle+1,shift:segment.shift+1})}</span>
         <span>{cycles.length<2?t("needCycles"):stable?t("stable"):t("notStable")}</span>
-        <span>{bottleneck?t("bottleneck",{time:clock(bottleneck.time),names:Object.entries(bottleneck.moods).filter(([,v]) => v===0).map(([n]) => name(n)).join("、")}):t("noRed")}</span>
+        <span>{bottleneck?t("bottleneck",{time:clock(bottleneck.time),names:bottleneck.operators.map(name).join("、")}):t("noRed")}</span>
       </div>
       <div className="grid min-w-0 gap-5 xl:grid-cols-[240px_minmax(0,1fr)]">
         <div className="min-w-0 space-y-2">

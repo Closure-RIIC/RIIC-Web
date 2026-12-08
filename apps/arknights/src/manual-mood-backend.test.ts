@@ -14,9 +14,8 @@ import type {
   ManualEvaluateMode,
   ManualEvaluateRequest,
   ManualEvaluateResponse,
-  MoodOperatorRateLedger,
-  MoodSimulateResponse,
 } from "@riic/contracts/solver-http";
+import type { MoodRateLedgerV2, MoodSimulateV2Response, MoodTrackPieceV2 } from "@riic/arknights-domain/mood-v2-contract";
 import type { BaseBlueprint, OperBoxEntry } from "@riic/arknights-domain/types";
 import { presentRoomEfficiency } from "@riic/arknights-domain/efficiency";
 import { contractEfficiencyToRoomEfficiency } from "./schedule.ts";
@@ -65,11 +64,16 @@ import {
   MoodViewStore,
   adaptMoodSimulateResponse,
   buildMoodSimulateRequest,
+  chartSeriesFromV2,
   createMoodSimulationSchedulerState,
   detailAtBackend,
+  findBottleneckFromV2,
+  isCycleStableFromV2,
   moodAtBackend,
+  moodSummaryFromV2,
   pointAtBackend,
   scheduleMoodSimulationRequest,
+  shiftMoodSummariesFromV2,
 } from "./mood-view-store.ts";
 
 const layout: BaseBlueprint = {
@@ -468,83 +472,54 @@ test("manual evaluation cache rejects legacy v5 payloads and round-trips v6 eval
   assert.deepEqual(restored?.schedule.dorm_locks, ["0:0:夜莺"]);
 });
 
-function rateLedger(consume: number, recover: number, label: string): MoodOperatorRateLedger {
+function rateLedger(consume: number, recover: number, label: string, owner?: number): MoodRateLedgerV2 {
   return {
-    consume,
-    recover,
-    net: consume - recover,
+    c: consume,
+    r: recover,
+    n: recover - consume,
     items: [
-      ...(consume > 0 ? [{ applied: true, delta: consume, label, owner: null, rule_id: "base", scope: "facility", side: "consume" as const, skill: null }] : []),
-      ...(recover > 0 ? [{ applied: true, delta: recover, label, owner: null, rule_id: "dorm", scope: "dorm", side: "recover" as const, skill: null }] : []),
+      ...(consume > 0 ? [{ applied: true, delta: consume, label, owner, rule_id: "base", scope: "facility", side: "consume" as const }] : []),
+      ...(recover > 0 ? [{ applied: true, delta: recover, label, owner, rule_id: "dorm", scope: "dorm", side: "recover" as const }] : []),
     ],
   };
 }
 
-test("mood-view-store reconstructs pre-event left limits from events[i].moods_before and keeps t-ε / t / t+ε / total_hours local with 0 backend calls", () => {
-  const backendPayload: MoodSimulateResponse = {
+test("mood.v2 keeps jump limits, exact rate overrides and final mood local", () => {
+  const backendPayload: MoodSimulateV2Response = {
+    schema_version: 2,
     input_version: "v1:9",
-    names: ["砾", "夜莺"],
+    operators: ["砾", "夜莺", "菲亚梅塔"],
+    rooms: ["trade_1", "dorm_1"],
     total_hours: 24,
-    breakpoints: [0, 12, 24],
-    // Backend `points` only emits post-event right limit at t = 12 (`砾: 24`, swapped with `夜莺: 12`).
-    points: [
-      {
-        time: 0,
-        moods: { 砾: 24, 夜莺: 24 },
-        rates: { 砾: rateLedger(1.0, 0, "work"), 夜莺: rateLedger(1.0, 0, "dorm_or_wait") },
-      },
-      {
-        time: 12,
-        moods: { 砾: 24, 夜莺: 12 },
-        rates: { 砾: rateLedger(0, 3.0, "dorm_recover"), 夜莺: rateLedger(1.0, 0, "work_shift2") },
-      },
-      {
-        time: 24,
-        moods: { 砾: 24, 夜莺: 0 },
-        rates: { 砾: rateLedger(0, 0, "full"), 夜莺: rateLedger(1.0, 0, "work_shift2") },
-      },
+    rate_ledgers: [
+      rateLedger(1, 0, "work", 0),
+      rateLedger(0, 3, "dorm_recover"),
+      rateLedger(0, 0, "idle"),
+      rateLedger(9.9, 0, "exact_point_only"),
+      rateLedger(1, 0, "work_shift2"),
+      rateLedger(1, 0, "dorm_or_wait"),
     ],
-    events: [
-      {
-        seq: 1,
-        time: 12,
-        cycle: 0,
-        shift: 1,
-        kind: "entry",
-        operator: "菲亚梅塔",
-        target: "砾",
-        moods_before: { 砾: 12, 夜莺: 24 },
-        moods_after: { 砾: 24, 夜莺: 12 },
-        rooms_before: { trade_1: ["砾"] },
-        rooms_after: { dorm_1: ["砾"], trade_1: ["夜莺"] },
-      },
+    tracks: [
+      { op: 0, pieces: [[0, 12, 24, 12, 0], [12, 24, 24, 24, 1]], point_rate_overrides: [[24, 2]] },
+      { op: 1, pieces: [[0, 12, 24, 24, 2], [12, 24, 12, 0, 4]], point_rate_overrides: [[0, 5]] },
     ],
-    segments: [
-      {
-        start: 0,
-        end: 12,
-        cycle: 0,
-        shift: 0,
-        rooms: { trade_1: ["砾"], dorm_1: [] },
-        rates: { 砾: rateLedger(1.0, 0, "work"), 夜莺: rateLedger(0, 0, "idle") },
-      },
-      {
-        start: 12,
-        end: 24,
-        cycle: 0,
-        shift: 1,
-        rooms: { dorm_1: ["砾"], trade_1: ["夜莺"] },
-        rates: { 砾: rateLedger(0, 3.0, "dorm_recover"), 夜莺: rateLedger(1.0, 0, "work_shift2") },
-      },
+    events: [{ seq: 1, time: 12, cycle: 0, shift: 1, kind: "entry", op: 2, target: "砾", room: 0 }],
+    room_segments: [
+      { start: 0, end: 12, cycle: 0, shift: 0, rooms: [[0, [0]]] },
+      { start: 12, end: 24, cycle: 0, shift: 1, rooms: [[0, [1]], [1, [0]]] },
     ],
     idle_candidates: [],
-    cycle_ends: [{ 砾: 24, 夜莺: 0 }],
+    cycle_ends: [[[1, 0]]],
     effective_dorm_locks: ["0:0:夜莺"],
     warnings: [],
     elapsed_ms: 8,
   };
 
   const adapted = adaptMoodSimulateResponse(backendPayload);
+  assert.equal(adapted.tracks[0], backendPayload.tracks[0]!.pieces);
+  assert.equal(detailAtBackend(adapted, 0, "砾").items[0]?.owner, "砾");
+  assert.equal(adapted.events[0]?.room, "trade_1");
+  assert.equal(adapted.events[0]?.operator, "菲亚梅塔");
   const eps = 1e-6;
 
   // Before t=12 swap (t-ε): 砾 must approach pre-event moods_before=12, NOT 24!
@@ -561,16 +536,11 @@ test("mood-view-store reconstructs pre-event left limits from events[i].moods_be
 
   // Strictly open-interval probes within <= 1e-12h of a breakpoint must read segment.rates, never point.rates!
   const subEps = 5e-13;
-  const subEpsPayload: MoodSimulateResponse = {
+  const subEpsPayload: MoodSimulateV2Response = {
     ...backendPayload,
-    points: [
-      backendPayload.points[0]!,
-      {
-        time: 12,
-        moods: { 砾: 24, 夜莺: 12 },
-        rates: { 砾: rateLedger(9.9, 0, "exact_point_only"), 夜莺: rateLedger(1.0, 0, "work_shift2") },
-      },
-      backendPayload.points[2]!,
+    tracks: [
+      { ...backendPayload.tracks[0]!, point_rate_overrides: [[12, 3], [24, 2]] },
+      backendPayload.tracks[1]!,
     ],
   };
   const subEpsAdapted = adaptMoodSimulateResponse(subEpsPayload);
@@ -619,67 +589,47 @@ test("local backend trajectory/detail lookup matches reference engine simulate/d
   const simInput: MoodSimulationInput = { layout, operbox, draft, settings, fiammettaEnabled: false };
   const ref = simulate(simInput);
 
-  // Convert reference output into MoodSimulateResponse shape using segment-resolved rates from detailAt.
-  const simRatesAt = (t: number): Record<string, MoodOperatorRateLedger> => Object.fromEntries(
-    ref.names.map((name) => {
-      const r = detailAt(simInput, ref, t, name);
-      return [name, {
-        consume: r.consume,
-        recover: r.recover,
-        net: r.net,
-        items: r.items.map((item) => ({
-          applied: item.applied,
-          delta: item.value,
-          label: item.label,
-          owner: item.owner ?? null,
-          rule_id: item.group,
-          scope: item.group,
-          side: item.side,
-          skill: item.skill ?? null,
-        })),
-      }];
-    }),
-  );
-
-  // Collapse duplicate timestamps into right-limit-only points just like the Rust backend contract.
-  const rightLimitPoints = new Map<number, MoodSimulationResult["points"][number]>();
-  for (const pt of ref.points) rightLimitPoints.set(pt.time, pt);
-
-  const wire: MoodSimulateResponse = {
+  const rooms = layout.rooms.map(room => room.id);
+  const rate_ledgers: MoodRateLedgerV2[] = [];
+  const ledgerAt = (t: number, name: string) => {
+    const rate = detailAt(simInput, ref, t, name);
+    return rate_ledgers.push({ c: rate.consume, r: rate.recover, n: rate.net, items: [] }) - 1;
+  };
+  const tracks: MoodSimulateV2Response["tracks"] = ref.names.map((name, op) => {
+    const pieces: MoodTrackPieceV2[] = [];
+    const overrides = new Map<number, number>();
+    for (const [i, point] of ref.points.entries()) {
+      const next = ref.points[i + 1];
+      const t0 = point.time;
+      overrides.set(t0, ledgerAt(t0, name));
+      if (next && next.time > t0) {
+        pieces.push([t0, next.time, point.moods[name] ?? 24, next.moods[name] ?? 24, ledgerAt((t0 + next.time) / 2, name)]);
+      }
+    }
+    return { op, pieces, end_mood: pointAt(ref, ref.total)[name], point_rate_overrides: [...overrides] };
+  });
+  const wire: MoodSimulateV2Response = {
+    schema_version: 2,
     input_version: "v1:parity",
-    names: ref.names,
+    operators: ref.names,
+    rooms,
     total_hours: ref.total,
-    breakpoints: [...rightLimitPoints.keys()],
-    points: [...rightLimitPoints.values()].map((pt) => ({
-      time: pt.time,
-      moods: pt.moods,
-      rates: simRatesAt(pt.time),
-    })),
+    rate_ledgers,
+    tracks,
     events: ref.events.map((ev, seq) => ({
-      seq,
-      time: ev.time,
-      cycle: 0,
-      shift: 0,
-      kind: ev.kind,
-      operator: ev.operator,
-      target: ev.target ?? null,
-      room: ev.room ?? null,
-      reason: ev.reason ?? null,
-      moods_before: pointAt(ref, Math.max(0, ev.time - 1e-6)),
-      moods_after: pointAt(ref, ev.time),
-      rooms_before: {},
-      rooms_after: {},
+      seq, time: ev.time, cycle: 0, shift: 0, kind: ev.kind,
+      op: ev.operator ? ref.names.indexOf(ev.operator) : null,
+      target: ev.target, room: ev.room ? rooms.indexOf(ev.room) : undefined, reason: ev.reason,
     })),
-    segments: ref.segments.map((seg) => ({
-      start: seg.start,
-      end: seg.end,
-      cycle: seg.cycle,
-      shift: seg.shift,
-      rooms: seg.rooms,
-      rates: simRatesAt(seg.start),
+    room_segments: ref.segments.map(seg => ({
+      ...seg,
+      rooms: Object.entries(seg.rooms).map(([room, names]) => [rooms.indexOf(room), names.map(name => ref.names.indexOf(name))]),
     })),
     idle_candidates: [],
-    cycle_ends: ref.cycleEnds,
+    cycle_ends: ref.cycleEnds.map(end => ref.names.flatMap((name, op) => {
+      const mood = end[name];
+      return mood === undefined || mood === 24 ? [] : [[op, mood]];
+    })),
     effective_dorm_locks: [],
     warnings: ref.warnings,
     elapsed_ms: 1,
@@ -724,6 +674,25 @@ test("buildMoodSimulateRequest expands dorm_locks across cycles and carries inpu
   assert.deepEqual(req.idle_rules?.["0:1:砾"], { enabled: false, dorm: "dorm_1" });
 });
 
+function makeMoodRes(input_version: string, total_hours: number): MoodSimulateV2Response {
+  return {
+    schema_version: 2,
+    input_version,
+    operators: ["砾"],
+    rooms: [],
+    total_hours,
+    rate_ledgers: [{ c: 0, r: 0, n: 0, items: [] }],
+    tracks: [{ op: 0, pieces: [[0, total_hours, 24, 12, 0]] }],
+    events: [],
+    room_segments: [{ start: 0, end: total_hours, cycle: 0, shift: 0, rooms: [] }],
+    idle_candidates: [],
+    cycle_ends: [[[0, 12]]],
+    effective_dorm_locks: [],
+    warnings: [],
+    elapsed_ms: 2,
+  };
+}
+
 test("scheduleMoodSimulationRequest debounces, aborts superseded runs, discards stale out-of-order responses, and blocks auth/offline", async () => {
   const draft = reconcileManualScheduleDraft(createManualScheduleDraft([12, 12]), layout, operbox);
   const settings = defaultMoodSettings();
@@ -760,7 +729,7 @@ test("scheduleMoodSimulationRequest debounces, aborts superseded runs, discards 
   // Rapid updates within debounce window: only the second fires.
   const sentVersions: string[] = [];
   const signals: AbortSignal[] = [];
-  const resolvers: Array<(res: MoodSimulateResponse) => void> = [];
+  const resolvers: Array<(res: MoodSimulateV2Response) => void> = [];
   const appliedVersions: string[] = [];
 
   const cleanup1 = scheduleMoodSimulationRequest({
@@ -771,7 +740,7 @@ test("scheduleMoodSimulationRequest debounces, aborts superseded runs, discards 
     runner: (payload, opts) => {
       sentVersions.push(payload.input_version ?? "");
       if (opts?.signal) signals.push(opts.signal);
-      return new Promise<MoodSimulateResponse>((resolve) => resolvers.push(resolve));
+      return new Promise<MoodSimulateV2Response>((resolve) => resolvers.push(resolve));
     },
     onStart: () => {},
     onResult: (res) => appliedVersions.push(res.inputVersion),
@@ -788,7 +757,7 @@ test("scheduleMoodSimulationRequest debounces, aborts superseded runs, discards 
     runner: (payload, opts) => {
       sentVersions.push(payload.input_version ?? "");
       if (opts?.signal) signals.push(opts.signal);
-      return new Promise<MoodSimulateResponse>((resolve) => resolvers.push(resolve));
+      return new Promise<MoodSimulateV2Response>((resolve) => resolvers.push(resolve));
     },
     onStart: () => {},
     onResult: (res) => appliedVersions.push(res.inputVersion),
@@ -807,7 +776,7 @@ test("scheduleMoodSimulationRequest debounces, aborts superseded runs, discards 
     runner: (payload, opts) => {
       sentVersions.push(payload.input_version ?? "");
       if (opts?.signal) signals.push(opts.signal);
-      return new Promise<MoodSimulateResponse>((resolve) => resolvers.push(resolve));
+      return new Promise<MoodSimulateV2Response>((resolve) => resolvers.push(resolve));
     },
     onStart: () => {},
     onResult: (res) => appliedVersions.push(res.inputVersion),
@@ -819,23 +788,6 @@ test("scheduleMoodSimulationRequest debounces, aborts superseded runs, discards 
   assert.equal(signals[0]!.aborted, true);
   assert.equal(signals[1]!.aborted, false);
 
-  const makeMoodRes = (input_version: string, total_hours: number): MoodSimulateResponse => ({
-    input_version,
-    names: ["砾"],
-    total_hours,
-    breakpoints: [0, total_hours],
-    points: [
-      { time: 0, moods: { 砾: 24 }, rates: {} },
-      { time: total_hours, moods: { 砾: 12 }, rates: {} },
-    ],
-    events: [],
-    segments: [{ start: 0, end: total_hours, cycle: 0, shift: 0, rooms: {}, rates: {} }],
-    idle_candidates: [],
-    cycle_ends: [{ 砾: 12 }],
-    effective_dorm_locks: [],
-    warnings: [],
-    elapsed_ms: 2,
-  });
 
   // Resolve newer run first, then resolve older stale run out-of-order.
   resolvers[1]!(makeMoodRes(sentVersions[1]!, 24));
@@ -949,7 +901,7 @@ test("training room trainee-only schedule model never promotes trainee into trai
   assert.equal(moodReq.shifts[1]!.training_assist, "杜宾");
 });
 
-test("mood scheduler surfaces terminal error on invalid input_version, adapts omitted moods_before as 24, aggregates shift stats, and separates network errors from online 500", async () => {
+test("mood scheduler surfaces invalid input_version and separates network errors from online 500", async () => {
   // 1. Invalid/empty/missing input_version must invoke onError (not stall in pending).
   const state = createMoodSimulationSchedulerState();
   const errors: string[] = [];
@@ -963,20 +915,7 @@ test("mood scheduler surfaces terminal error on invalid input_version, adapts om
       authenticated: true,
       debounceMs: 5,
       buildPayload: (inputVersion) => buildMoodSimulateRequest({ layout, operbox, draft, settings, fiammettaEnabled: false, inputVersion }),
-      runner: async () => ({
-        input_version: badVersion,
-        names: ["砾"],
-        total_hours: 24,
-        breakpoints: [0, 24],
-        points: [{ time: 0, moods: { 砾: 24 }, rates: {} }, { time: 24, moods: { 砾: 12 }, rates: {} }],
-        events: [],
-        segments: [{ start: 0, end: 24, cycle: 0, shift: 0, rooms: {}, rates: {} }],
-        idle_candidates: [],
-        cycle_ends: [{ 砾: 12 }],
-        effective_dorm_locks: [],
-        warnings: [],
-        elapsed_ms: 1,
-      }),
+      runner: async () => makeMoodRes(badVersion, 24),
       onStart: () => {},
       onResult: () => { resultCount += 1; },
       onBlocked: () => {},
@@ -1019,41 +958,47 @@ test("mood scheduler surfaces terminal error on invalid input_version, adapts om
     globalThis.fetch = origFetch;
   }
 
-  // 3. Omitted moods_before keys default to 24 instead of leaking post-event point.moods.
-  const adapted = adaptMoodSimulateResponse({
-    input_version: "v1:before",
-    names: ["砾", "夜莺"],
-    total_hours: 12,
-    breakpoints: [0, 12],
-    points: [
-      { time: 0, moods: { 砾: 24, 夜莺: 24 }, rates: {} },
-      { time: 12, moods: { 砾: 24, 夜莺: 12 }, rates: {} },
-    ],
-    events: [
-      {
-        seq: 1,
-        time: 12,
-        cycle: 0,
-        shift: 1,
-        kind: "entry",
-        operator: "菲亚梅塔",
-        target: "夜莺",
-        moods_before: { 砾: 12 }, // 夜莺 omitted because she was 24 before swap!
-        moods_after: { 砾: 24, 夜莺: 12 },
-        rooms_before: {},
-        rooms_after: {},
-      },
-    ],
-    segments: [{ start: 0, end: 12, cycle: 0, shift: 0, rooms: {}, rates: {} }],
-    idle_candidates: [],
-    cycle_ends: [{ 砾: 24, 夜莺: 12 }],
-    effective_dorm_locks: [],
-    warnings: [],
-    elapsed_ms: 1,
-  });
-  assert.equal(pointAtBackend(adapted, 12 - 1e-6).夜莺, 24);
-  assert.equal(pointAtBackend(adapted, 12).夜莺, 12);
+});
 
+test("mood.v2 summaries include gaps, final jumps, and left-limit bottlenecks", () => {
+  const wire: MoodSimulateV2Response = {
+    ...makeMoodRes("v1:summary", 12),
+    operators: ["砾", "夜莺", "菲亚梅塔", "阿米娅"],
+    tracks: [
+      { op: 0, pieces: [[0, 6, 24, 0, 0], [6, 8, 12, 12, 0]], end_mood: 18 },
+      { op: 1, pieces: [[6, 8, 0, 0, 0], [8, 10, 0, 0, 0]], end_mood: 12 },
+      { op: 2, pieces: [], end_mood: 0 },
+    ],
+    room_segments: [
+      { start: 0, end: 4, cycle: 0, shift: 0, rooms: [] },
+      { start: 4, end: 12, cycle: 0, shift: 0, rooms: [] },
+    ],
+    cycle_ends: [[[0, 18], [1, 12]], [[1, 12]]],
+  };
+  const sim = adaptMoodSimulateResponse(wire);
+  assert.equal(moodAtBackend(sim, "夜莺", 6 - 1e-6), 24);
+  assert.equal(moodAtBackend(sim, "夜莺", 6), 0);
+  assert.equal(moodAtBackend(sim, "夜莺", 10), 24);
+  assert.equal(moodAtBackend(sim, "夜莺", 12), 12);
+  assert.equal(moodAtBackend(sim, "菲亚梅塔", 12), 0);
+  assert.deepEqual(findBottleneckFromV2(sim), { time: 6, operators: ["砾"] });
+  assert.deepEqual(moodSummaryFromV2(sim, "夜莺"), {
+    min: 0, max: 24, minTime: 6, maxTime: 0, red: [[6, 10]], end: 12,
+  });
+  assert.deepEqual(chartSeriesFromV2(sim, "夜莺").filter(point => [6, 10, 12].includes(point.time)), [
+    { time: 6, mood: 24 }, { time: 6, mood: 0 },
+    { time: 10, mood: 0 }, { time: 10, mood: 24 },
+    { time: 12, mood: 24 }, { time: 12, mood: 12 },
+  ]);
+  assert.ok(chartSeriesFromV2(sim, "夜莺").length <= 300);
+  assert.deepEqual(shiftMoodSummariesFromV2(sim, "砾"), [
+    { start: 0, end: 12, cycle: 0, shift: 0, rooms: {}, min: 0, meanNet: 2 },
+  ]);
+  assert.equal(isCycleStableFromV2(sim), false);
+  assert.equal(isCycleStableFromV2(adaptMoodSimulateResponse({ ...wire, cycle_ends: [[], []] })), true);
+});
+
+test("legacy shift summaries aggregate segments and handle empty points", () => {
   // 4. shiftMoodSummaries aggregates multi-segment shifts and presentation guards empty points.
   const splitShiftResult: MoodSimulationResult = {
     revision: "1",
@@ -9399,26 +9344,20 @@ test("mood playback reducer, MoodSimulationPanel, Fiammetta picker scope, multi-
     };
     lockedDraft = reconcileManualScheduleDraft(lockedDraft, layout, fullBox);
     // 2a. MoodSimulationPanel: keep result during pending, render readable effectiveDormLocks & general warnings, and reset Fiammetta enabled on mode switch (#822).
-    let resolveSecond!: (res: MoodSimulateResponse) => void;
+    let resolveSecond!: (res: MoodSimulateV2Response) => void;
+    let resolveThird!: (res: MoodSimulateV2Response) => void;
+    let thirdSignal: AbortSignal | undefined;
     let simCall = 0;
-    const makeMoodResponse = (inputVersion: string, warnings: string[]): MoodSimulateResponse => ({
-      input_version: inputVersion,
+    const makeMoodResponse = (inputVersion: string, warnings: string[]): MoodSimulateV2Response => ({
+      ...makeMoodRes(inputVersion, 24),
       elapsed_ms: 1,
-      total_hours: 24,
-      names: ["巫恋", "夜莺", "菲亚梅塔"],
-      breakpoints: [],
-      segments: [
-        { start: 0, end: 12, cycle: 0, shift: 0, rooms: { trade_1: ["巫恋"], dorm_1: ["夜莺"] }, rates: {} },
-        { start: 12, end: 24, cycle: 0, shift: 1, rooms: { trade_1: [], dorm_1: [] }, rates: {} },
+      operators: ["巫恋", "夜莺", "菲亚梅塔"],
+      rooms: ["trade_1", "dorm_1"],
+      room_segments: [
+        { start: 0, end: 12, cycle: 0, shift: 0, rooms: [[0, [0]], [1, [1]]] },
+        { start: 12, end: 24, cycle: 0, shift: 1, rooms: [] },
       ],
-      points: [
-        { time: 0, moods: { 巫恋: 24, 夜莺: 24, 菲亚梅塔: 24 }, rates: {} },
-        { time: 12, moods: { 巫恋: 12, 夜莺: 24, 菲亚梅塔: 24 }, rates: {} },
-        { time: 24, moods: { 巫恋: 12, 夜莺: 24, 菲亚梅塔: 24 }, rates: {} },
-      ],
-      events: [],
-      cycle_ends: [{ 巫恋: 12, 夜莺: 24, 菲亚梅塔: 24 }],
-      idle_candidates: [],
+      tracks: [{ op: 0, pieces: [[0, 12, 24, 12, 0], [12, 24, 12, 12, 0]] }],
       effective_dorm_locks: ["0:0:夜莺"],
       warnings,
     });
@@ -9427,18 +9366,25 @@ test("mood playback reducer, MoodSimulationPanel, Fiammetta picker scope, multi-
     let resolveSecondCalled!: () => void;
     const secondCalled = new Promise<void>((resolve) => { resolveSecondCalled = resolve; });
     let lastInputVersion = "v1:2";
-    const simRunner = async (payload: { input_version: string }): Promise<MoodSimulateResponse> => {
+    let resolveThirdCalled!: () => void;
+    const thirdCalled = new Promise<void>((resolve) => { resolveThirdCalled = resolve; });
+    const simRunner = async (payload: { input_version: string }, options?: { signal?: AbortSignal }): Promise<MoodSimulateV2Response> => {
       simCall += 1;
       lastInputVersion = payload.input_version;
       if (simCall === 1) {
         resolveFirstCalled();
         return makeMoodResponse(payload.input_version, ["砾", "第 1 班菲亚梅塔未找到目标"]);
       }
-      resolveSecondCalled();
-      return await new Promise((resolve) => { resolveSecond = resolve; });
+      if (simCall === 2) {
+        resolveSecondCalled();
+        return await new Promise((resolve) => { resolveSecond = resolve; });
+      }
+      thirdSignal = options?.signal;
+      resolveThirdCalled();
+      return await new Promise((resolve) => { resolveThird = resolve; });
     };
     let moodPanel!: ReturnType<typeof create>;
-    const renderPanel = (shift0Target: string | null, open = false) => React.createElement(
+    const renderPanel = (shift0Target: string | null, open = false, view?: string) => React.createElement(
       IntlProvider,
       {
         locale: "zh-CN",
@@ -9457,7 +9403,7 @@ test("mood playback reducer, MoodSimulationPanel, Fiammetta picker scope, multi-
           renderBoard: () => null,
           settingsOpen: open,
           onSettingsOpenChange: () => {},
-          view: "simulation",
+          view,
           authenticated: true,
           authPending: false,
           persistSettings: false,
@@ -9466,12 +9412,27 @@ test("mood playback reducer, MoodSimulationPanel, Fiammetta picker scope, multi-
       },
     );
     await act(async () => {
-      moodPanel = create(renderPanel("巫恋", true));
+      moodPanel = create(renderPanel("巫恋", true, "poster"));
     });
+    const toolbarButton = (label: string) => moodPanel.root.find(
+      (node) => node.type === "button" && node.children.includes(label),
+    );
+    const waitPastDebounce = () => new Promise<void>((resolve) => setTimeout(resolve, 300));
+    await act(waitPastDebounce);
+    assert.equal(simCall, 0, "poster never requests simulation, including while settingsOpen is true");
+    await act(async () => { moodPanel.update(renderPanel("巫恋")); });
+    await act(waitPastDebounce);
+    assert.equal(simCall, 0, "idle editor never requests simulation");
+    assert.equal(toolbarButton("开始播放").props.disabled, false);
+    assert.equal(toolbarButton("回到起点").props.disabled, true);
+    await act(async () => { toolbarButton("开始播放").props.onClick(); });
     await act(async () => {
       await firstCalled;
       await new Promise((r) => setTimeout(r, 30));
     });
+    assert.equal(toolbarButton("暂停").props.disabled, false);
+    await act(async () => { toolbarButton("暂停").props.onClick(); });
+    await act(async () => { moodPanel.update(renderPanel("巫恋", true)); });
     const serialized1 = JSON.stringify(moodPanel.toJSON());
     assert.ok(serialized1.includes("第 1 周期 · 第 1 班 · 夜莺"), "effectiveDormLocks must be human-readable");
     assert.ok(!serialized1.includes("0:0:夜莺"), "must not expose raw 0:0:夜莺");
@@ -9507,6 +9468,13 @@ test("mood playback reducer, MoodSimulationPanel, Fiammetta picker scope, multi-
         await Promise.resolve();
       });
     }
+    await act(async () => { moodPanel.update(renderPanel("巫恋", false)); });
+    await act(async () => { await thirdCalled; });
+    await act(async () => { moodPanel.update(renderPanel("巫恋", false, "poster")); });
+    assert.equal(thirdSignal?.aborted, true);
+    await act(async () => { resolveThird(makeMoodResponse(lastInputVersion, ["unexpected late warning"])); });
+    await act(async () => { moodPanel.update(renderPanel("夜莺", false)); });
+    assert.equal(JSON.stringify(moodPanel.toJSON()).includes("unexpected late warning"), false);
     await act(async () => { moodPanel.unmount(); });
 
     // 2b. ManualSchedulePage: resting Fiammetta picker excludes Fiammetta & includes resting Gravel;

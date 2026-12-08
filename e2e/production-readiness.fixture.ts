@@ -6,15 +6,11 @@ import type {
   ContractShiftRoom,
   ContractShiftSlotAssignment,
   ManualEvaluateRequest,
-  MoodOperatorRateLedger,
-  MoodIdleCandidate,
   MoodSimulateRequest,
-  MoodSimulateResponse,
-  MoodTimelinePoint,
-  MoodTimelineSegment,
   ScheduleExportRequest,
   ScheduleImportRequest,
 } from "@riic/contracts/solver-http";
+import type { MoodRateLedgerV2, MoodSimulateV2Response, MoodTrackPieceV2 } from "@riic/arknights-domain/mood-v2-contract";
 import type { PublicPlanData } from "@riic/arknights-domain/types";
 import { droneTargetShiftIndex } from "@riic/arknights-domain/drone-plan-mapping";
 import { installMockSessionRefresh } from "./mock-session-refresh";
@@ -1297,109 +1293,88 @@ export async function mockApis(
         (room.slots ?? []).map((slot) => slot.operator).filter((op): op is string => Boolean(op))
       ))),
     ]));
-    const currentMoods: Record<string, number> = Object.fromEntries(names.map((name) => [name, 24]));
-    const segments: MoodTimelineSegment[] = [];
-    const points: MoodTimelinePoint[] = [];
-    const idleCandidates: MoodIdleCandidate[] = [];
-    const breakpoints: number[] = [0];
-    const cycleEnds: Record<string, number>[] = [];
-    const dormIds = (req.layout?.rooms ?? []).filter((room) => room.kind === "dormitory").map((room) => room.id);
+    const operators = new Map(names.map((name, op) => [name, op]));
+    const rooms = Array.from(new Set([
+      ...(req.layout?.rooms ?? []).map(room => room.id),
+      ...reqShifts.flatMap(shift => (shift.rooms ?? []).map(room => room.room_id)),
+    ]));
+    const roomIndex = new Map(rooms.map((room, id) => [room, id]));
+    const dormIds = (req.layout?.rooms ?? []).filter(room => room.kind === "dormitory").map(room => roomIndex.get(room.id)!);
+    const currentMoods = names.map(() => 24);
+    const tracks = names.map((_, op) => ({ op, pieces: [] as MoodTrackPieceV2[] }));
+    const roomSegments: MoodSimulateV2Response["room_segments"] = [];
+    const idleCandidates: MoodSimulateV2Response["idle_candidates"] = [];
+    const cycleEnds: MoodSimulateV2Response["cycle_ends"] = [];
+    const rateLedgers: MoodRateLedgerV2[] = [];
+    const ledgerIds = new Map<string, number>();
+    const ledgerFor = (op: number, assignment: "work" | "dorm" | "idle") => {
+      const key = `${op}:${assignment}`;
+      const existing = ledgerIds.get(key);
+      if (existing !== undefined) return existing;
+      const ledger: MoodRateLedgerV2 = assignment === "dorm"
+        ? { c: 0, r: 2, n: 2, items: [{ applied: true, delta: 2, label: "宿舍恢复", owner: op, rule_id: "dorm_base", scope: "dorm", side: "recover" }] }
+        : assignment === "work"
+          ? { c: 1, r: 0, n: -1, items: [{ applied: true, delta: 1, label: "进驻消耗", owner: op, rule_id: "work_base", scope: "room", side: "consume" }] }
+          : { c: 0, r: 0, n: 0, items: [{ applied: false, delta: 0, label: "未进驻", owner: op, rule_id: "idle", scope: "idle", side: "consume" }] };
+      const id = rateLedgers.push(ledger) - 1;
+      ledgerIds.set(key, id);
+      return id;
+    };
     let cursor = 0;
-
     for (let cycle = 0; cycle < cycles; cycle++) {
-      for (let shiftIndex = 0; shiftIndex < reqShifts.length; shiftIndex++) {
-        const shift = reqShifts[shiftIndex]!;
+      for (const [shiftIndex, shift] of reqShifts.entries()) {
         const duration = Math.max(0.25, shift.duration_hours || 12);
         const start = cursor;
         const end = Number((start + duration).toFixed(6));
         cursor = end;
-        const rooms: Record<string, string[]> = {};
-        const working = new Set<string>();
-        const resting = new Set<string>();
+        const assignments = new Map<number, number[]>();
+        const working = new Set<number>();
+        const resting = new Set<number>();
         for (const room of shift.rooms ?? []) {
-          const ops = (room.slots ?? []).map((slot) => slot.operator).filter((op): op is string => Boolean(op));
-          if (ops.length) rooms[room.room_id] = ops;
-          for (const op of ops) {
-            if (room.room_id.startsWith("dorm_")) resting.add(op);
-            else working.add(op);
-          }
+          const id = roomIndex.get(room.room_id)!;
+          const ops = (room.slots ?? []).flatMap(slot => {
+            const op = slot.operator ? operators.get(slot.operator) : undefined;
+            return op === undefined ? [] : [op];
+          });
+          if (ops.length) assignments.set(id, ops);
+          for (const op of ops) (room.room_id.startsWith("dorm_") ? resting : working).add(op);
         }
-        for (const name of names) {
-          if (working.has(name) || resting.has(name)) continue;
-          const mood = currentMoods[name] ?? 24;
-          if (mood < 24 && dormIds.length > 0) {
+        const shiftStartMoods = [...currentMoods];
+        for (const { op, pieces } of tracks) {
+          const mood = currentMoods[op] ?? 24;
+          const assignment = resting.has(op) ? "dorm" : working.has(op) ? "work" : "idle";
+          if (assignment === "idle" && mood < 24 && dormIds.length > 0) {
             idleCandidates.push({
-              cycle,
-              shift: shiftIndex,
-              operator: name,
-              mood,
-              room: null,
-              options: dormIds.map((dormId) => {
-                const ops = rooms[dormId] ?? [];
-                return {
-                  room: dormId,
-                  free: ops.length < 5,
-                  operators: ops.map((op) => ({ name: op, mood: currentMoods[op] ?? 24 })),
-                };
+              cycle, shift: shiftIndex, op, mood, room: null,
+              options: dormIds.map(room => {
+                const ops = assignments.get(room) ?? [];
+                return { room, free: ops.length < 5, ops: ops.map(id => [id, shiftStartMoods[id] ?? 24]) };
               }),
             });
           }
+          const ledgerId = ledgerFor(op, assignment);
+          const net = rateLedgers[ledgerId]!.n;
+          const nextMood = Math.max(0, Math.min(24, Number((mood + net * duration).toFixed(4))));
+          pieces.push([start, end, mood, nextMood, ledgerId]);
+          currentMoods[op] = nextMood;
         }
-        const rates: Record<string, MoodOperatorRateLedger> = Object.fromEntries(names.map((name) => {
-          if (resting.has(name)) {
-            return [name, {
-              consume: 0,
-              recover: 2,
-              net: 2,
-              items: [{ applied: true, delta: 2, label: "宿舍恢复", owner: name, rule_id: "dorm_base", scope: "dorm", side: "recover", skill: null }],
-            }];
-          }
-          if (working.has(name)) {
-            return [name, {
-              consume: 1,
-              recover: 0,
-              net: -1,
-              items: [{ applied: true, delta: 1, label: "进驻消耗", owner: name, rule_id: "work_base", scope: "room", side: "consume", skill: null }],
-            }];
-          }
-          return [name, {
-            consume: 0,
-            recover: 0,
-            net: 0,
-            items: [{ applied: false, delta: 0, label: "未进驻", owner: name, rule_id: "idle", scope: "idle", side: "consume", skill: null }],
-          }];
-        }));
-        points.push({
-          time: start,
-          moods: { ...currentMoods },
-          rates,
-        });
-        for (const name of names) {
-          currentMoods[name] = Math.max(0, Math.min(24, Number((currentMoods[name]! + rates[name]!.net * duration).toFixed(4))));
-        }
-        segments.push({ cycle, shift: shiftIndex, start, end, rooms, rates });
-        breakpoints.push(end);
+        roomSegments.push({ cycle, shift: shiftIndex, start, end, rooms: [...assignments] });
       }
-      cycleEnds.push({ ...currentMoods });
+      cycleEnds.push(currentMoods.flatMap((mood, op) => mood === 24 ? [] : [[op, mood]]));
     }
-    if (segments.length > 0) {
-      points.push({
-        time: cursor,
-        moods: { ...currentMoods },
-        rates: segments[segments.length - 1]!.rates,
-      });
-    }
-    const data: MoodSimulateResponse = {
-      breakpoints,
+    const data: MoodSimulateV2Response = {
+      schema_version: 2,
       cycle_ends: cycleEnds,
       effective_dorm_locks: req.dorm_locks ?? [],
       elapsed_ms: 1.5,
       events: [],
       idle_candidates: idleCandidates,
       input_version: req.input_version,
-      names,
-      points,
-      segments,
+      operators: names,
+      rooms,
+      rate_ledgers: rateLedgers,
+      tracks,
+      room_segments: roomSegments,
       total_hours: cursor,
       warnings: [],
     };

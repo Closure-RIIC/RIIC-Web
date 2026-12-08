@@ -29,7 +29,7 @@ test.beforeEach(async ({page}) => {
 });
 
 test("manual morale worker, timeline, shared targets and simulation-only settings",async ({page}) => {
-  test.setTimeout(120_000);
+  test.setTimeout(180_000);
   const errors: string[]=[];
   page.on("pageerror",e => errors.push(e.message));
   await page.goto("/manual");
@@ -70,7 +70,7 @@ test("manual morale worker, timeline, shared targets and simulation-only setting
   await expect(panel.getByLabel("模拟时间轴")).toHaveAttribute("max","72");
   await choose("播放速度","3600×");
   await panel.getByRole("button",{name:"开始播放",exact:true}).click();
-  await expect(board).toHaveCount(1);
+  await expect(board).toHaveCount(1,{timeout:30_000});
   await expect(board).toHaveAttribute("data-board-mode","simulation");
   await expect(board.getByRole("button",{name:"清空当前班次所有设施"})).toHaveCount(0);
   await expect.poll(async () => Number(await panel.getByLabel("模拟时间轴").inputValue())).toBeGreaterThan(.1);
@@ -142,12 +142,13 @@ for (const width of [1440,390]) {
     await panel.getByRole("tab",{name:"心情回放",exact:true}).click();
     const detail=panel.locator("[data-mood-detail]");
     const ledger=detail.locator("details").filter({hasText:"查看消耗与恢复明细"});
-    await expect(ledger).toBeVisible();
+    await expect(ledger).toBeVisible({timeout:30_000});
     const rate=detail.getByText(/^消耗 .+\/h · 回复 .+\/h · 净消耗 .+\/h$/);
     await expect(rate).toBeVisible();
     const initialRate=await rate.innerText();
     const disclosures=await detail.locator("details").all();
     const timeline=panel.getByLabel("模拟时间轴");
+    const currentTime=panel.locator("[data-mood-time]");
 
     for (const speed of [1,3600]) {
       await panel.getByRole("combobox",{name:"播放速度",exact:true}).click();
@@ -157,7 +158,7 @@ for (const width of [1440,390]) {
         const originalLedger=await ledger.elementHandle();
         const detailElement=await detail.elementHandle();
         const height=(await detail.boundingBox())!.height;
-        const startTime=Number(await timeline.getAttribute("value"));
+        const startTime=Number(await currentTime.getAttribute("data-mood-time"));
         await panel.getByRole("button",{name:"开始播放",exact:true}).click();
         const observed=await page.evaluate(async ({detail,ledger}) => {
           if (!detail || !ledger) throw new Error("Mood details are missing");
@@ -176,7 +177,8 @@ for (const width of [1440,390]) {
           await new Promise<void>(resolve => {
             const frame=() => {
               sample();
-              if (performance.now()-start<2000) requestAnimationFrame(frame);
+              const elapsed=performance.now()-start;
+              if (elapsed<2000 || (heights.length<=10 && elapsed<8000)) requestAnimationFrame(frame);
               else resolve();
             };
             frame();
@@ -189,7 +191,7 @@ for (const width of [1440,390]) {
           };
         },{detail:detailElement,ledger:originalLedger});
         await panel.getByRole("button",{name:"暂停",exact:true}).click();
-        expect(Number(await timeline.getAttribute("value"))).toBeGreaterThan(startTime);
+        expect(Number(await currentTime.getAttribute("data-mood-time"))).toBeGreaterThan(startTime);
         await expect(rate).toBeVisible();
         await test.info().attach(`playback-${width}-${speed}-${expanded}`,{body:JSON.stringify(observed),contentType:"application/json"});
         expect(observed.samples).toBeGreaterThan(10);

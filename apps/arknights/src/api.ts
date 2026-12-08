@@ -1,3 +1,4 @@
+import type { MoodSimulateV2Response } from "@riic/arknights-domain/mood-v2-contract";
 import type {
   ApiFailure,
   ApiResponse,
@@ -28,7 +29,6 @@ import {
   type ManualEvaluateRequest,
   type ManualEvaluateResponse,
   type MoodSimulateRequest,
-  type MoodSimulateResponse,
   type ScheduleExportRequest,
   type ScheduleExportResponse,
   type ScheduleImportRequest,
@@ -247,7 +247,7 @@ export function cancelPlanTask(taskId: string): Promise<{
 export type ManualEvaluateApiRequest = ManualEvaluateRequest;
 export type ManualEvaluateApiResponse = ManualEvaluateResponse;
 export type MoodSimulateApiRequest = MoodSimulateRequest;
-export type MoodSimulateApiResponse = MoodSimulateResponse;
+export type MoodSimulateApiResponse = MoodSimulateV2Response;
 
 export function evaluateManualSchedule(
   payload: ManualEvaluateApiRequest,

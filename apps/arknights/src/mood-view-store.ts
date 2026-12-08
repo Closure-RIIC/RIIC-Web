@@ -1,17 +1,17 @@
 import { createContext, useCallback, useSyncExternalStore } from "react";
 import { normalizeOperboxEntries } from "@riic/arknights-domain/operbox-normalization";
 import type { BaseBlueprint, OperBoxEntry } from "@riic/arknights-domain/types";
+import type {
+  MoodPointRateOverrideV2,
+  MoodSimulateV2Response,
+  MoodTrackPieceV2,
+} from "@riic/arknights-domain/mood-v2-contract";
 import {
   SOLVER_HTTP_CONTRACT_VERSION,
   type MoodEventKind,
   type MoodFiammettaRuleInput,
   type MoodIdleRuleInput,
-  type MoodOperatorRateLedger,
   type MoodSimulateRequest,
-  type MoodSimulateResponse,
-  type MoodTimelineEvent,
-  type MoodTimelinePoint,
-  type MoodTimelineSegment,
 } from "@riic/contracts/solver-http";
 import {
   buildScheduleExportShiftsInput,
@@ -21,9 +21,7 @@ import {
 import { resolveFiammettaRule } from "./mood-simulation/settings.ts";
 import type {
   IdleCandidate,
-  MoodContribution,
   MoodEvent,
-  MoodPoint,
   MoodRate,
   MoodSegment,
   MoodSettings,
@@ -183,7 +181,6 @@ export function useMoodDetail(store: MoodDetailStore): MoodDetailState | null {
   return useSyncExternalStore(store.subscribe, store.getSnapshot, () => null);
 }
 
-const TIME_EPS = 1e-12;
 const ZERO_RATE: MoodRate = { consume: 0, recover: 0, net: 0, items: [] };
 
 export type AdaptedMoodEvent = Omit<MoodEvent, "kind" | "reason"> & {
@@ -195,14 +192,15 @@ export interface AdaptedMoodSimulation {
   inputVersion: string;
   revision: string;
   names: string[];
+  nameToOpId: ReadonlyMap<string, number>;
   total: number;
-  points: MoodPoint[];
-  series: never[];
-  backendPoints: MoodTimelinePoint[];
+  rateLedgers: readonly MoodRate[];
+  tracks: readonly (readonly MoodTrackPieceV2[] | null)[];
+  endMoods: readonly (number | undefined)[];
+  pointRateOverrides: readonly (readonly MoodPointRateOverrideV2[] | null)[];
+  activeOpIds: readonly number[];
   segments: MoodSegment[];
-  backendSegments: MoodTimelineSegment[];
   events: AdaptedMoodEvent[];
-  rawEvents: MoodTimelineEvent[];
   idleCandidates: IdleCandidate[];
   cycleEnds: Record<string, number>[];
   effectiveDormLocks: string[];
@@ -210,186 +208,278 @@ export interface AdaptedMoodSimulation {
   elapsedMs: number;
 }
 
-export function toMoodRate(ledger?: MoodOperatorRateLedger): MoodRate {
-  if (!ledger) return ZERO_RATE;
-  return {
-    consume: ledger.consume,
-    recover: ledger.recover,
-    net: ledger.net,
-    items: ledger.items.map((item): MoodContribution => ({
-      side: item.side,
-      label: item.label,
-      value: item.delta,
-      ...(item.owner ? { owner: item.owner } : {}),
-      ...(item.skill ? { skill: item.skill } : {}),
-      group: item.scope || item.rule_id,
-      applied: item.applied,
-    })),
-  };
-}
-
-function sameTime(left: number, right: number): boolean {
-  return Math.abs(left - right) <= TIME_EPS;
-}
-
-function moodsDiffer(
-  left: Record<string, number>,
-  right: Record<string, number>,
-  names: readonly string[],
-): boolean {
-  const keys = new Set([...names, ...Object.keys(left), ...Object.keys(right)]);
-  for (const name of keys) {
-    if (Math.abs((left[name] ?? 24) - (right[name] ?? 24)) > TIME_EPS) return true;
+export function adaptMoodSimulateResponse(response: MoodSimulateV2Response): AdaptedMoodSimulation {
+  const { operators: names, rooms } = response;
+  const tracks = Array<readonly MoodTrackPieceV2[] | null>(names.length).fill(null);
+  const endMoods = Array<number | undefined>(names.length).fill(undefined);
+  const pointRateOverrides = Array<readonly MoodPointRateOverrideV2[] | null>(names.length).fill(null);
+  for (const track of response.tracks) {
+    tracks[track.op] = track.pieces;
+    endMoods[track.op] = track.end_mood;
+    pointRateOverrides[track.op] = track.point_rate_overrides ?? null;
   }
-  return false;
-}
-
-/**
- * 将后端返回的 `MoodSimulateResponse` 转为前端纯内存可播放与可查表模型：
- * 后端 `points` 在事件时刻仅保留事件后（右极限）快照，这里结合 `events[i].moods_before`
- * 还原事件前（左极限）节点，保证连续曲线与 `t-ε / t / t+ε` 插值完全无斜坡失真。
- */
-export function adaptMoodSimulateResponse(response: MoodSimulateResponse): AdaptedMoodSimulation {
-  const backendPoints = [...response.points].sort((left, right) => left.time - right.time);
-  const rawEvents = [...response.events].sort((left, right) => (
-    left.time !== right.time ? left.time - right.time : left.seq - right.seq
-  ));
-  const backendSegments = [...response.segments].sort((left, right) => left.start - right.start);
-
-  const effectivePoints: MoodPoint[] = [];
-  for (let index = 0; index < backendPoints.length; index++) {
-    const point = backendPoints[index]!;
-    const hasDuplicateTimestamp = (index > 0 && sameTime(backendPoints[index - 1]!.time, point.time))
-      || (index + 1 < backendPoints.length && sameTime(backendPoints[index + 1]!.time, point.time));
-    if (!hasDuplicateTimestamp) {
-      const firstJumpEvent = rawEvents.find((event) => event.kind !== "skipped" && sameTime(event.time, point.time));
-      if (firstJumpEvent) {
-        const mergedBefore: Record<string, number> = Object.fromEntries(
-          response.names.map((name) => [name, firstJumpEvent.moods_before[name] ?? 24]),
-        );
-        for (const [name, value] of Object.entries(firstJumpEvent.moods_before)) {
-          if (!(name in mergedBefore)) mergedBefore[name] = value;
-        }
-        if (moodsDiffer(mergedBefore, point.moods, response.names)) {
-          effectivePoints.push({ time: point.time, moods: mergedBefore });
-        }
-      }
-    }
-    effectivePoints.push({ time: point.time, moods: { ...point.moods } });
-  }
-
+  const nameAt = (op: number) => names[op] ?? "";
+  const roomAt = (room: number) => rooms[room] ?? "";
   return {
     inputVersion: response.input_version,
     revision: response.input_version,
-    names: [...response.names],
+    names,
+    nameToOpId: new Map(names.map((name, op) => [name, op])),
     total: response.total_hours,
-    points: effectivePoints,
-    series: [],
-    backendPoints,
-    segments: backendSegments.map((segment) => ({
-      start: segment.start,
-      end: segment.end,
-      cycle: segment.cycle,
-      shift: segment.shift,
-      rooms: structuredClone(segment.rooms),
-    })),
-    backendSegments,
-    events: rawEvents.map((event) => ({
-      time: event.time,
-      kind: event.kind,
-      operator: event.operator,
-      ...(event.target ? { target: event.target } : {}),
-      ...(event.room ? { room: event.room } : {}),
-      ...(event.reason ? { reason: event.reason } : {}),
-    })),
-    rawEvents,
-    idleCandidates: response.idle_candidates.map((candidate) => ({
-      cycle: candidate.cycle,
-      shift: candidate.shift,
-      operator: candidate.operator,
-      mood: candidate.mood,
-      room: candidate.room ?? null,
-      options: candidate.options.map((option) => ({
-        room: option.room,
-        free: option.free,
-        operators: option.operators.map((op) => ({ name: op.name, mood: op.mood })),
+    rateLedgers: response.rate_ledgers.map(({ c, r, n, items }) => ({
+      consume: c, recover: r, net: n,
+      items: items.map(item => ({
+        side: item.side,
+        label: item.label,
+        value: item.delta,
+        owner: item.owner != null ? response.operators[item.owner] : undefined,
+        skill: item.skill,
+        group: item.scope || item.rule_id,
+        applied: item.applied,
       })),
     })),
-    cycleEnds: response.cycle_ends.map((entry) => ({ ...entry })),
-    effectiveDormLocks: [...(response.effective_dorm_locks ?? [])],
-    warnings: [...(response.warnings ?? [])],
+    tracks,
+    endMoods,
+    pointRateOverrides,
+    activeOpIds: names.flatMap((_, op) => (
+      tracks[op]?.length || endMoods[op] !== undefined || pointRateOverrides[op]?.length ? [op] : []
+    )),
+    segments: response.room_segments.map(segment => ({
+      ...segment,
+      rooms: Object.fromEntries(segment.rooms.map(([room, ops]) => [roomAt(room), ops.map(nameAt)])),
+    })).sort((a, b) => a.start - b.start),
+    events: response.events.map(ev => ({
+      time: ev.time,
+      kind: ev.kind,
+      operator: ev.op != null ? nameAt(ev.op) : "",
+      target: ev.target ?? undefined,
+      reason: ev.reason ?? undefined,
+      room: ev.room != null ? roomAt(ev.room) : undefined,
+    })),
+    idleCandidates: response.idle_candidates.map(({ op, room, options, cycle, shift, mood }) => ({
+      cycle, shift, mood,
+      operator: nameAt(op),
+      room: room != null ? roomAt(room) : null,
+      options: options.map(option => ({
+        room: roomAt(option.room),
+        free: option.free,
+        operators: option.ops.map(([id, value]) => ({ name: nameAt(id), mood: value })),
+      })),
+    })),
+    cycleEnds: response.cycle_ends.map(end => Object.fromEntries(end.map(([op, mood]) => [nameAt(op), mood]))),
+    effectiveDormLocks: response.effective_dorm_locks,
+    warnings: response.warnings,
     elapsedMs: response.elapsed_ms,
   };
 }
 
-export function pointAtBackend(simulation: AdaptedMoodSimulation, time: number): Record<string, number> {
-  const { points, names, total } = simulation;
-  if (!points.length) return Object.fromEntries(names.map((name) => [name, 24]));
-  const t = Math.max(0, Math.min(total, time));
+function clampTime(sim: AdaptedMoodSimulation, time: number): number {
+  return Math.max(0, Math.min(sim.total, time));
+}
+
+function findPiece<T extends readonly [number, ...number[]]>(
+  pieces: readonly T[],
+  time: number,
+  includeStart = true,
+): T | undefined {
   let lo = 0;
-  let hi = points.length;
+  let hi = pieces.length;
   while (lo < hi) {
     const mid = (lo + hi) >>> 1;
-    if (points[mid]!.time <= t) lo = mid + 1;
+    const piece = pieces[mid];
+    if (piece && (piece[0] < time || (includeStart && piece[0] === time))) lo = mid + 1;
     else hi = mid;
   }
-  const a = points[Math.max(0, lo - 1)]!;
-  const b = points[lo];
-  const full = (moods: Record<string, number>) => Object.fromEntries(names.map((name) => [name, moods[name] ?? 24]));
-  if (!b || b.time === a.time) return full(a.moods);
-  const ratio = (t - a.time) / (b.time - a.time);
-  return Object.fromEntries(names.map((name) => {
-    const from = a.moods[name] ?? 24;
-    const to = b.moods[name] ?? 24;
-    return [name, from + (to - from) * ratio];
+  return pieces[lo - 1];
+}
+
+function interpolate([t0, t1, m0, m1]: MoodTrackPieceV2, time: number): number {
+  if (time === t1) return m1;
+  return m0 + (m1 - m0) * (time - t0) / (t1 - t0);
+}
+
+function moodAtOp(sim: AdaptedMoodSimulation, op: number, time: number): number {
+  const pieces = sim.tracks[op];
+  if (!pieces) return 24;
+  const endMood = sim.endMoods[op];
+  if (time === sim.total && endMood !== undefined) return endMood;
+  const piece = findPiece(pieces, time);
+  return piece && (time < piece[1] || piece[1] === sim.total) ? interpolate(piece, time) : 24;
+}
+
+export function moodAtBackend(sim: AdaptedMoodSimulation, name: string, time: number): number {
+  const op = sim.nameToOpId.get(name);
+  return op === undefined ? 24 : moodAtOp(sim, op, clampTime(sim, time));
+}
+
+export function activeMoodFrame(sim: AdaptedMoodSimulation, time: number): Record<string, number> {
+  const t = clampTime(sim, time);
+  return Object.fromEntries(sim.activeOpIds.map(op => [sim.names[op], moodAtOp(sim, op, t)]));
+}
+
+export function pointAtBackend(sim: AdaptedMoodSimulation, time: number): Record<string, number> {
+  return { ...Object.fromEntries(sim.names.map(name => [name, 24])), ...activeMoodFrame(sim, time) };
+}
+
+export function detailAtBackend(sim: AdaptedMoodSimulation, time: number, name: string): MoodRate {
+  const op = sim.nameToOpId.get(name);
+  if (op === undefined) return ZERO_RATE;
+  const t = clampTime(sim, time);
+  const override = findPiece(sim.pointRateOverrides[op] ?? [], t);
+  if (override?.[0] === t) return sim.rateLedgers[override[1]] ?? ZERO_RATE;
+  const piece = findPiece(sim.tracks[op] ?? [], t);
+  if (piece && (t < piece[1] || (t === sim.total && piece[1] === t))) {
+    return sim.rateLedgers[piece[4]] ?? ZERO_RATE;
+  }
+  return ZERO_RATE;
+}
+
+export function segmentAtBackend(sim: AdaptedMoodSimulation, time: number): MoodSegment | null {
+  const t = clampTime(sim, time);
+  return sim.segments.find(segment => segment.start <= t && t < segment.end) ?? sim.segments.at(-1) ?? null;
+}
+
+function trackFor(sim: AdaptedMoodSimulation, name: string): readonly MoodTrackPieceV2[] {
+  return sim.tracks[sim.nameToOpId.get(name) ?? -1] ?? [];
+}
+
+export function chartSeriesFromV2(sim: AdaptedMoodSimulation, name: string): { time: number; mood: number }[] {
+  const track = trackFor(sim, name);
+  const endMood = moodAtBackend(sim, name, sim.total);
+  if (!track.length && endMood === 24) return [{ time: 0, mood: 24 }, { time: sim.total, mood: 24 }];
+  const knots: { time: number; mood: number }[] = [];
+  const append = (time: number, mood: number) => {
+    const prev = knots.at(-1);
+    if (prev?.time !== time || prev.mood !== mood) knots.push({ time, mood });
+  };
+  let end = 0;
+  if (track[0]?.[0] !== 0) append(0, 24);
+  for (const [t0, t1, m0, m1] of track) {
+    if (end < t0) {
+      append(end, 24);
+      append(t0, 24);
+    }
+    append(t0, m0);
+    append(t1, m1);
+    end = t1;
+  }
+  if (end < sim.total) {
+    append(end, 24);
+    append(sim.total, 24);
+  }
+  append(sim.total, endMood);
+
+  const limit = 300;
+  if (knots.length > limit) {
+    // Sample time groups together so retained jumps stay vertical.
+    const groups: (typeof knots)[] = [];
+    for (const knot of knots) {
+      const group = groups.at(-1);
+      if (group?.[0]?.time === knot.time) group.push(knot);
+      else groups.push([knot]);
+    }
+    const count = limit / 2;
+    return Array.from({ length: count }, (_, i) => groups[Math.round(i * (groups.length - 1) / (count - 1))] ?? []).flat();
+  }
+  if (knots.length < 2) return knots;
+  const step = Math.max(0.25, sim.total / (limit - knots.length + 1));
+  return knots.flatMap((point, i) => {
+    const next = knots[i + 1];
+    if (!next) return [point];
+    const duration = next.time - point.time;
+    const inserts = Math.max(0, Math.ceil(duration / step) - 1);
+    return [point, ...Array.from({ length: inserts }, (_, j) => {
+      const ratio = (j + 1) / (inserts + 1);
+      return { time: point.time + duration * ratio, mood: point.mood + (next.mood - point.mood) * ratio };
+    })];
+  });
+}
+
+export function moodSummaryFromV2(sim: AdaptedMoodSimulation, name: string) {
+  const red: [number, number][] = [];
+  const track = trackFor(sim, name);
+  const end = moodAtBackend(sim, name, sim.total);
+  let min = Infinity, max = -Infinity, minTime = 0, maxTime = 0;
+  const observe = (time: number, mood: number) => {
+    if (mood < min) { min = mood; minTime = time; }
+    if (mood > max) { max = mood; maxTime = time; }
+  };
+  let previousEnd = 0;
+  for (const [t0, t1, m0, m1] of track) {
+    if (previousEnd < t0) observe(previousEnd, 24);
+    observe(t0, m0);
+    observe(t1, m1);
+    if (m0 === 0 && m1 === 0 && t1 > t0) {
+      const previous = red.at(-1);
+      if (previous?.[1] === t0) previous[1] = t1;
+      else red.push([t0, t1]);
+    }
+    previousEnd = t1;
+  }
+  if (previousEnd < sim.total) observe(previousEnd, 24);
+  observe(sim.total, end);
+  return { min, max, minTime, maxTime, red, end };
+}
+
+export function shiftMoodSummariesFromV2(sim: AdaptedMoodSimulation, name: string) {
+  const track = trackFor(sim, name);
+  const groups = new Map<string, MoodSegment & { min: number; drain: number; duration: number }>();
+  let firstPiece = 0;
+  for (const segment of sim.segments) {
+    const { start, end, cycle, shift } = segment;
+    const key = `${cycle}:${shift}`;
+    const group = groups.get(key) ?? { ...segment, min: 24, drain: 0, duration: 0 };
+    group.end = Math.max(group.end, end);
+    group.duration += end - start;
+    group.min = Math.min(group.min, moodAtBackend(sim, name, start));
+    while ((track[firstPiece]?.[1] ?? Infinity) <= start) firstPiece++;
+    for (let i = firstPiece; i < track.length; i++) {
+      const piece = track[i];
+      if (!piece || piece[0] >= end) break;
+      const a = Math.max(start, piece[0]);
+      const b = Math.min(end, piece[1]);
+      if (b <= a) continue;
+      const ma = interpolate(piece, a);
+      const mb = interpolate(piece, b);
+      group.drain += ma - mb;
+      group.min = Math.min(group.min, ma, mb);
+    }
+    groups.set(key, group);
+  }
+  return Array.from(groups.values(), ({ drain, duration, ...group }) => ({
+    ...group, meanNet: duration > 0 ? drain / duration : 0,
   }));
 }
 
-export function moodAtBackend(simulation: AdaptedMoodSimulation, name: string, time: number): number {
-  const { points, total } = simulation;
-  if (!points.length) return 24;
-  const t = Math.max(0, Math.min(total, time));
-  let lo = 0;
-  let hi = points.length;
-  while (lo < hi) {
-    const mid = (lo + hi) >>> 1;
-    if (points[mid]!.time <= t) lo = mid + 1;
-    else hi = mid;
-  }
-  const before = points[lo - 1];
-  const after = points[lo];
-  if (!before) return after?.moods[name] ?? 24;
-  if (!after || after.time === before.time) return before.moods[name] ?? 24;
-  const from = before.moods[name] ?? 24;
-  const to = after.moods[name] ?? 24;
-  return from + (to - from) * (t - before.time) / (after.time - before.time);
+export function isCycleStableFromV2(sim: AdaptedMoodSimulation): boolean {
+  const current = sim.cycleEnds.at(-1);
+  const previous = sim.cycleEnds.at(-2);
+  if (!current || !previous) return false;
+  const names = new Set([...Object.keys(current), ...Object.keys(previous)]);
+  return [...names].every(name => Math.abs((current[name] ?? 24) - (previous[name] ?? 24)) < 1e-9);
 }
 
-export function segmentAtBackend(simulation: AdaptedMoodSimulation, time: number): MoodTimelineSegment | null {
-  const { backendSegments, total } = simulation;
-  if (!backendSegments.length) return null;
-  const t = Math.max(0, Math.min(total, time));
-  return backendSegments.find((segment) => segment.start <= t && segment.end > t)
-    ?? backendSegments[backendSegments.length - 1]
-    ?? null;
-}
-
-/**
- * 纯本地 0 请求速率详情查表：
- * - 在精确断点（含 `t = 0`、事件时刻、`t = total_hours`）取后端右极限 `points[i].rates`；
- * - 在任意开区间内或 `t - ε / t + ε` 偏移处取对应半开区间 `segment.rates`。
- */
-export function detailAtBackend(simulation: AdaptedMoodSimulation, time: number, name: string): MoodRate {
-  const t = Math.max(0, Math.min(simulation.total, time));
-  for (let index = simulation.backendPoints.length - 1; index >= 0; index--) {
-    const point = simulation.backendPoints[index]!;
-    if (point.time === t) {
-      return toMoodRate(point.rates[name]);
+export function findBottleneckFromV2(sim: AdaptedMoodSimulation): { time: number; operators: string[] } | null {
+  let time = Infinity;
+  for (const op of sim.activeOpIds) {
+    for (const [t0, t1, m0, m1] of sim.tracks[op] ?? []) {
+      if (t0 >= time) break;
+      if (m0 === 0) time = t0;
+      else if (m1 === 0) time = Math.min(time, t1);
     }
+    if (sim.endMoods[op] === 0) time = Math.min(time, sim.total);
   }
-  const segment = segmentAtBackend(simulation, t);
-  if (segment) return toMoodRate(segment.rates[name]);
-  return ZERO_RATE;
+  if (!Number.isFinite(time)) return null;
+  const left: string[] = [];
+  const right: string[] = [];
+  for (const op of sim.activeOpIds) {
+    const name = sim.names[op];
+    if (name === undefined) continue;
+    const piece = findPiece(sim.tracks[op] ?? [], time, false);
+    if (piece && time <= piece[1] && Math.abs(interpolate(piece, time)) <= 1e-9) left.push(name);
+    if (Math.abs(moodAtOp(sim, op, time)) <= 1e-9) right.push(name);
+  }
+  return { time, operators: left.length ? left : right };
 }
 
 export function buildMoodSimulateRequest(input: {
@@ -465,7 +555,7 @@ export function scheduleMoodSimulationRequest(params: {
   isOffline?: boolean;
   debounceMs?: number;
   buildPayload: (inputVersion: string) => MoodSimulateRequest;
-  runner: (payload: MoodSimulateRequest, options?: { signal?: AbortSignal }) => Promise<MoodSimulateResponse>;
+  runner: (payload: MoodSimulateRequest, options?: { signal?: AbortSignal }) => Promise<MoodSimulateV2Response>;
   onStart: () => void;
   onResult: (result: AdaptedMoodSimulation) => void;
   onBlocked: (reason: MoodSimulationBlockReason) => void;

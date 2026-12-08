@@ -31,32 +31,39 @@ export function moodPlaybackInput(input: MoodSimulationInput): MoodPlaybackInput
 export interface MoodPlaybackState<TResult extends MoodPlaybackResultLike = MoodPlaybackResultLike> {
   input: MoodPlaybackInput;
   result: TResult | null;
-  status: "pending" | "ready" | "error";
+  resultCalculationKey: string | null;
+  status: "idle" | "pending" | "ready" | "error";
   error: string | null;
   blockedReason: "auth" | "offline" | null;
   cursor: number;
   playing: boolean;
+  pendingAutoPlay: boolean;
   /** Resolve against the latest selected shift when the current calculation completes. */
   awaitingShift: boolean;
 }
 
 export function createMoodPlayback<TResult extends MoodPlaybackResultLike = MoodPlaybackResultLike>(
   input: MoodPlaybackInput,
+  { deferred = false }: { deferred?: boolean } = {},
 ): MoodPlaybackState<TResult> {
   return {
     input,
     result: null,
-    status: "pending",
+    resultCalculationKey: null,
+    status: deferred ? "idle" : "pending",
     error: null,
     blockedReason: null,
     cursor: 0,
     playing: false,
+    pendingAutoPlay: false,
     awaitingShift: true,
   };
 }
 
 export type MoodPlaybackAction<TResult extends MoodPlaybackResultLike = MoodPlaybackResultLike> =
-  | { type: "input"; input: MoodPlaybackInput }
+  | { type: "input"; input: MoodPlaybackInput; deferred?: boolean }
+  | { type: "start"; calculationKey: string }
+  | { type: "idle" }
   | { type: "result"; calculationKey: string; result: TResult }
   | { type: "error"; calculationKey: string; message: string }
   | { type: "blocked"; calculationKey: string; reason: "auth" | "offline" }
@@ -110,24 +117,39 @@ export function moodPlaybackReducer<TResult extends MoodPlaybackResultLike>(
         input: action.input,
         playing: false,
         awaitingShift: align,
-        ...(calculating ? { status: "pending" as const, error: null, blockedReason: null } : {}),
+        ...(calculating ? {
+          status: action.deferred ? "idle" : "pending",
+          error: null,
+          blockedReason: null,
+          pendingAutoPlay: false,
+        } : {}),
       };
       return align && next.result ? enterPlayback(next) : next;
     }
-    case "result":
+    case "start":
       if (action.calculationKey !== state.input.calculationKey) return state;
+      return { ...state, status: "pending", error: null, blockedReason: null };
+    case "idle":
+      if (state.status === "idle" && !state.playing && !state.pendingAutoPlay) return state;
+      return { ...state, status: "idle", playing: false, pendingAutoPlay: false };
+    case "result": {
+      if (action.calculationKey !== state.input.calculationKey) return state;
+      const cursor = state.awaitingShift
+        ? shiftStart(action.result, state.input.activeShift)
+        : clampTime(action.result, state.cursor);
       return {
         ...state,
         result: action.result,
+        resultCalculationKey: action.calculationKey,
         status: "ready",
         error: null,
         blockedReason: null,
-        playing: false,
+        playing: state.pendingAutoPlay,
+        pendingAutoPlay: false,
         awaitingShift: false,
-        cursor: state.awaitingShift
-          ? shiftStart(action.result, state.input.activeShift)
-          : clampTime(action.result, state.cursor),
+        cursor: state.pendingAutoPlay && cursor >= action.result.total ? 0 : cursor,
       };
+    }
     case "error":
       if (action.calculationKey !== state.input.calculationKey) return state;
       return {
@@ -136,29 +158,35 @@ export function moodPlaybackReducer<TResult extends MoodPlaybackResultLike>(
         error: action.message,
         blockedReason: null,
         playing: false,
+        pendingAutoPlay: false,
       };
     case "blocked":
       if (action.calculationKey !== state.input.calculationKey) return state;
       return {
         ...state,
-        ...(action.reason === "auth" ? { result: null } : {}),
+        ...(action.reason === "auth" ? { result: null, resultCalculationKey: null } : {}),
         status: "error",
         error: action.reason === "auth" ? "@mood:auth" : "@mood:offline",
         blockedReason: action.reason,
         playing: false,
+        pendingAutoPlay: false,
       };
     case "enter":
       return enterPlayback(state);
     case "pause":
-      return state.playing ? { ...state, playing: false } : state;
+      return state.playing || state.pendingAutoPlay ? { ...state, playing: false, pendingAutoPlay: false } : state;
     case "toggle": {
-      if (!state.result || state.blockedReason === "auth") return state;
+      if (state.blockedReason === "auth") return state;
+      if (action.fromEditor && (!state.result || state.resultCalculationKey !== state.input.calculationKey)) {
+        return { ...state, pendingAutoPlay: true, awaitingShift: true, playing: false };
+      }
+      if (!state.result) return state;
       const next = action.fromEditor ? enterPlayback(state) : state;
       return { ...next, playing: !next.playing, cursor: next.cursor >= state.result.total ? 0 : next.cursor };
     }
     case "seek":
       if (!state.result || state.blockedReason === "auth") return state;
-      return { ...state, cursor: clampTime(state.result, action.time), playing: false, awaitingShift: false };
+      return { ...state, cursor: clampTime(state.result, action.time), playing: false, pendingAutoPlay: false, awaitingShift: false };
     case "tick":
       if (
         action.calculationKey !== state.input.calculationKey
