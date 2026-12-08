@@ -492,12 +492,15 @@ export default function MoodSimulationPanel({
   useLayoutEffect(() => { currentNavigation.current=navigation; },[navigation]);
   useLayoutEffect(() => {
     if (!shouldSimulate || authPending) {
-      dispatch({type:"idle"});
+      dispatch({type:"idle",clearAuthBlock:authenticated===true});
       return;
     }
     if (!ready) return;
     const {resultCalculationKey,status}=currentNavigation.current;
-    if (authenticated!==false && resultCalculationKey===activeCalculationKey && status!=="error") return;
+    if (authenticated!==false && resultCalculationKey===activeCalculationKey && status!=="error") {
+      if (status!=="ready") dispatch({type:"reuse",calculationKey:activeCalculationKey});
+      return;
+    }
     const currentInput=inputRef.current;
     return scheduleMoodSimulationRequest({
       state:schedulerState.current,
@@ -705,11 +708,11 @@ export default function MoodSimulationPanel({
     <div hidden={mode==="poster"} className="space-y-5">
     {renderSummary?.(replayState)}
     {mode==="edit" ? renderBoard(null) : canInspectExisting && segment ? (
-      <div className="grid">
+      <div>
         {shiftLayers.map(layer => {
           const active=segment.cycle===layer.cycle && segment.shift===layer.shift;
           const layerRows=active ? rows : rowsBySegment.get(layer.firstStart) ?? [];
-          return <div key={layer.key} aria-hidden={!active} style={{gridArea:"1 / 1",visibility:active?"visible":"hidden",pointerEvents:active?"auto":"none"}}>
+          return <div key={layer.key} hidden={!active} aria-hidden={!active} style={active ? undefined : {display:"none"}}>
             {renderBoard({rows:layerRows,shift:layer.shift,cycle:layer.cycle,store:moodStore,selected,onSelect:setSelected},visibilityFor(layer.key))}
           </div>;
         })}

@@ -93,6 +93,40 @@ test("v1 rejects invalid snapshots and event enums even when the data would be d
   }), /rate ledger/);
 });
 
+test("v1 preserves interior clamp points and jumps within a single room segment", () => {
+  const raw = fixture();
+  const result = validateAndProjectMoodSimulateToV2({
+    ...raw,
+    total_hours: 48,
+    breakpoints: [0, 24, 36, 48],
+    events: [event(36, 1, "entry", 0)],
+    points: [[0, 24], [0.25, 23.75], [0.5, 23.5], [24, 0], [30, 0], [36, 24], [48, 24]]
+      .map(([time, mood]) => ({ time, moods: { Worker: mood }, rates: {} })),
+    segments: [{ ...raw.segments[0], start: 0, end: 48, rates: {} }],
+  });
+
+  assert.deepEqual(result.tracks, [{ op: 1, pieces: [[0, 24, 24, 0, 0], [24, 36, 0, 0, 0], [36, 48, 24, 24, 0]] }]);
+});
+
+test("v1 compares final mood with full mood after a gap", () => {
+  const raw = fixture();
+  const result = validateAndProjectMoodSimulateToV2({
+    ...raw,
+    events: [],
+    points: [
+      { time: 0, moods: { Idle: 24, Worker: 24 }, rates: {} },
+      { time: 1, moods: { Idle: 12, Worker: 12 }, rates: {} },
+      { time: 4, moods: { Idle: 24, Worker: 12 }, rates: {} },
+    ],
+    segments: [{ ...raw.segments[1], rates: {} }],
+  });
+
+  assert.deepEqual(result.tracks, [
+    { op: 0, pieces: [[0, 1, 24, 12, 0]] },
+    { op: 1, pieces: [[0, 1, 24, 12, 0]], end_mood: 12 },
+  ]);
+});
+
 test("v2 reprojects public fields and rejects bad references, numbers and tuple forms", () => {
   const compact = validateAndProjectMoodSimulateToV2(fixture());
   const projected = validateAndProjectMoodSimulateToV2({
@@ -131,4 +165,40 @@ test("v2 reprojects public fields and rejects bad references, numbers and tuple 
   for (const override of invalid) {
     assert.throws(() => validateAndProjectMoodSimulateToV2({ ...compact, ...override }), Error, JSON.stringify(override));
   }
+});
+
+test("v2 rejects out-of-order or overlapping intervals, duplicate track ids, and empty ledgers", () => {
+  const compact = validateAndProjectMoodSimulateToV2(fixture());
+  const track = compact.tracks[0]!;
+  const [firstRoom, secondRoom] = compact.room_segments;
+  const cases = [
+    [{ tracks: [{ ...track, pieces: [[2, 3, 0, 0, 1], [0, 2, 24, 0, 1]] }] }, /track piece order/],
+    [{ tracks: [{ ...track, pieces: [[0, 2, 24, 0, 1], [1, 3, 12, 0, 1]] }] }, /track piece order/],
+    [{ tracks: [{ ...track, point_rate_overrides: [[3, 0], [2, 0]] }] }, /rate override order/],
+    [{ tracks: [{ ...track, point_rate_overrides: [[2, 0], [2, 1]] }] }, /rate override order/],
+    [{ room_segments: [secondRoom, firstRoom] }, /room segment order/],
+    [{ room_segments: [firstRoom, { ...secondRoom, start: 2 }] }, /room segment order/],
+    [{ tracks: [track, { ...track, pieces: [] }] }, /duplicate track op/],
+    [{ tracks: [], rate_ledgers: [] }, /rate_ledgers/],
+  ] as const;
+
+  for (const [override, expected] of cases) {
+    assert.throws(() => validateAndProjectMoodSimulateToV2({ ...compact, ...override }), expected, JSON.stringify(override));
+  }
+});
+
+test("v2 normalizes nullable Rust rate item and track fields to absent fields", () => {
+  const compact = validateAndProjectMoodSimulateToV2(fixture());
+  const { op, pieces } = compact.tracks[0]!;
+  const [zeroRate, workerRate] = compact.rate_ledgers;
+  const result = validateAndProjectMoodSimulateToV2({
+    ...compact,
+    tracks: [{ op, pieces, end_mood: null, point_rate_overrides: null }],
+    rate_ledgers: [zeroRate, { ...workerRate, items: workerRate!.items.map(item => ({ ...item, owner: null, skill: null })) }],
+  });
+
+  assert.deepEqual(result.tracks, [{ op, pieces }]);
+  assert.deepEqual(result.rate_ledgers[1]?.items, [{
+    rule_id: "rule", side: "consume", label: "work", delta: 12, scope: "room", applied: true,
+  }]);
 });

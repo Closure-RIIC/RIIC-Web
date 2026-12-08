@@ -998,6 +998,43 @@ test("mood.v2 summaries include gaps, final jumps, and left-limit bottlenecks", 
   assert.equal(isCycleStableFromV2(adaptMoodSimulateResponse({ ...wire, cycle_ends: [[], []] })), true);
 });
 
+test("mood.v2 chart retains every knot of a long trajectory, including both limits at exhaustion", () => {
+  const total = 309;
+  const pieces = Array.from({ length: total }, (_, start): MoodSimulateV2Response["tracks"][number]["pieces"][number] => (
+    [start, start + 1, 24, start === 23 ? 0 : 24, 0]
+  ));
+  const sim = adaptMoodSimulateResponse({
+    ...makeMoodRes("long-track", total),
+    operators: ["夜莺"],
+    tracks: [{ op: 0, pieces }],
+  });
+  const series = chartSeriesFromV2(sim, "夜莺");
+
+  assert.equal(Math.min(...series.map(point => point.mood)), 0);
+  assert.deepEqual(series, Array.from({ length: total + 1 }, (_, time) => (
+    time === 24 ? [{ time, mood: 0 }, { time, mood: 24 }] : [{ time, mood: 24 }]
+  )).flat());
+});
+
+test("mood.v2 view sorts track pieces, rate overrides, and room segments without mutating the response", () => {
+  const wire: MoodSimulateV2Response = {
+    ...makeMoodRes("unsorted-track", 2),
+    operators: ["夜莺"],
+    rate_ledgers: [{ c: 0, r: 0, n: 0, items: [] }, { c: 2, r: 0, n: -2, items: [] }],
+    tracks: [{ op: 0, pieces: [[1, 2, 20, 18, 0], [0, 1, 24, 22, 0]], point_rate_overrides: [[2, 0], [0.5, 1]] }],
+    room_segments: [
+      { start: 1, end: 2, cycle: 0, shift: 1, rooms: [] },
+      { start: 0, end: 1, cycle: 0, shift: 0, rooms: [] },
+    ],
+  };
+  const before = structuredClone(wire);
+  const sim = adaptMoodSimulateResponse(wire);
+  assert.equal(moodAtBackend(sim, "夜莺", 0.5), 23);
+  assert.equal(detailAtBackend(sim, 0.5, "夜莺").net, -2);
+  assert.deepEqual(sim.segments.map(({ start }) => start), [0, 1]);
+  assert.deepEqual(wire, before);
+});
+
 test("legacy shift summaries aggregate segments and handle empty points", () => {
   // 4. shiftMoodSummaries aggregates multi-segment shifts and presentation guards empty points.
   const splitShiftResult: MoodSimulationResult = {
@@ -9253,6 +9290,147 @@ test("#828: App keeps canonicalResult pure under withDefaultDormAutofill/swaps, 
       if (renderer) {
         await act(async () => { renderer!.unmount(); });
       }
+    }
+  });
+});
+
+test("mood playback restores the cached A result when switching back during B", async () => {
+  const { createMoodPlayback, moodPlaybackReducer } = await import("./mood-simulation/playback.ts");
+  const inputA = { calculationKey: "A", scheduleKey: "same-schedule", activeShift: 0 };
+  const resultA = { total: 24, segments: [] };
+  const ready = moodPlaybackReducer(createMoodPlayback(inputA), { type: "result", calculationKey: "A", result: resultA });
+  const inputB = { ...inputA, calculationKey: "B" };
+  const pending = moodPlaybackReducer(ready, { type: "input", input: inputB });
+  assert.equal(pending.status, "pending");
+  const queued = moodPlaybackReducer(pending, { type: "toggle", fromEditor: true });
+  assert.equal(queued.pendingAutoPlay, true);
+  const restored = moodPlaybackReducer(queued, { type: "input", input: inputA });
+  assert.equal(restored.status, "ready");
+  assert.equal(restored.result, resultA);
+  assert.equal(restored.pendingAutoPlay, false);
+  assert.equal(moodPlaybackReducer(restored, { type: "result", calculationKey: "B", result: { total: 48, segments: [] } }), restored);
+
+  const idle = moodPlaybackReducer(restored, { type: "idle" });
+  assert.equal(idle.status, "idle");
+  assert.equal(moodPlaybackReducer(idle, { type: "reuse", calculationKey: "B" }), idle);
+  assert.equal(moodPlaybackReducer(idle, { type: "reuse", calculationKey: "A" }).status, "ready");
+});
+
+test("mood playback clears an idle editor auth block after login", async () => {
+  const { createMoodPlayback, moodPlaybackReducer } = await import("./mood-simulation/playback.ts");
+  const input = { calculationKey: "editor", scheduleKey: "editor", activeShift: 0 };
+  const state = createMoodPlayback(input, { deferred: true });
+  const blocked = moodPlaybackReducer(state, { type: "blocked", calculationKey: "editor", reason: "auth" });
+  const idle = moodPlaybackReducer(blocked, { type: "idle", clearAuthBlock: false });
+  assert.equal(idle.blockedReason, "auth");
+  assert.equal(idle.error, "@mood:auth");
+  const loggedIn = moodPlaybackReducer(idle, { type: "idle", clearAuthBlock: true });
+  assert.equal(loggedIn.status, "idle");
+  assert.equal(loggedIn.blockedReason, null);
+  assert.equal(loggedIn.error, null);
+
+  const offline = moodPlaybackReducer(state, { type: "blocked", calculationKey: "editor", reason: "offline" });
+  assert.equal(moodPlaybackReducer(offline, { type: "idle", clearAuthBlock: true }).blockedReason, "offline");
+});
+
+test("MoodSimulationPanel keeps both shift layers mounted and swaps their visibility on timeline seek", { timeout: 10_000 }, async () => {
+  const messages = await loadMessages("zh-CN");
+  const draft = reconcileManualScheduleDraft(createManualScheduleDraft([1, 1]), layout, operbox);
+
+  await withWorkbenchAppHarness(async ({ MoodSimulationPanel }) => {
+    let notifyRequest!: () => void;
+    const requested = new Promise<void>((resolve) => { notifyRequest = resolve; });
+    const simulateRunner = async ({ input_version }: { input_version: string }): Promise<MoodSimulateV2Response> => {
+      notifyRequest();
+      return {
+        ...makeMoodRes(input_version, 2),
+        room_segments: [
+          { start: 0, end: 1, cycle: 0, shift: 0, rooms: [] },
+          { start: 1, end: 2, cycle: 0, shift: 1, rooms: [] },
+        ],
+      };
+    };
+    const slider = {
+      value: "0",
+      get valueAsNumber() { return Number(this.value); },
+    };
+    let renderer!: ReturnType<typeof create>;
+    await act(async () => {
+      renderer = create(
+        React.createElement(IntlProvider, {
+          locale: "zh-CN",
+          messages,
+          timeZone: "Asia/Shanghai",
+          children: React.createElement(MoodSimulationPanel, {
+            layout,
+            operbox,
+            draft,
+            fiammettaEnabled: false,
+            onFiammettaEnabledChange: () => {},
+            onTargetChange: () => {},
+            renderBoard: (simulation: { shift: number } | null) => simulation
+              ? React.createElement("div", { "data-mood-test-shift": simulation.shift })
+              : null,
+            settingsOpen: false,
+            onSettingsOpenChange: () => {},
+            authenticated: true,
+            authPending: false,
+            persistSettings: false,
+            simulateRunner,
+          }),
+        }),
+        {
+          createNodeMock: (element) => {
+            if (element.type !== "input") return null;
+            const props = element.props as React.InputHTMLAttributes<HTMLInputElement>;
+            return props.type === "range" ? slider : null;
+          },
+        },
+      );
+    });
+
+    try {
+      const tabs = renderer.root.find((node) => node.type === "div" && node.props.value === "edit" && typeof node.props.onValueChange === "function");
+      await act(async () => { tabs.props.onValueChange("simulation"); });
+      await act(async () => { await requested; });
+
+      const boards = () => renderer.root.findAll((node) => node.props["data-mood-test-shift"] !== undefined);
+      const initialBoards = boards();
+      assert.deepEqual(initialBoards.map((board) => board.props["data-mood-test-shift"]), [0, 1]);
+      const [firstBoard, secondBoard] = initialBoards;
+      const firstLayer = firstBoard.parent;
+      const secondLayer = secondBoard.parent;
+      assert.ok(firstLayer && secondLayer);
+      assert.equal(firstLayer.parent, secondLayer.parent);
+
+      const assertVisibility = (layer: typeof firstLayer, active: boolean) => {
+        assert.equal(Boolean(layer.props.hidden), !active);
+        assert.equal(layer.props["aria-hidden"], !active);
+        if (active) assert.notEqual(layer.props.style?.display, "none");
+        else assert.equal(layer.props.style?.display, "none");
+      };
+      assertVisibility(firstLayer, true);
+      assertVisibility(secondLayer, false);
+
+      const timeline = renderer.root.find((node) => node.type === "input" && node.props.type === "range");
+      assert.equal(timeline.props.disabled, false);
+      await act(async () => {
+        for (let step = 0; step < 4; step += 1) {
+          timeline.props.onKeyDown({ key: "ArrowRight", currentTarget: slider, preventDefault: () => {} });
+        }
+      });
+      assert.equal(slider.valueAsNumber, 1);
+
+      const currentBoards = boards();
+      assert.equal(currentBoards.length, 2);
+      assert.equal(currentBoards[0], firstBoard);
+      assert.equal(currentBoards[1], secondBoard);
+      assert.equal(currentBoards[0].parent, firstLayer);
+      assert.equal(currentBoards[1].parent, secondLayer);
+      assertVisibility(firstLayer, false);
+      assertVisibility(secondLayer, true);
+    } finally {
+      await act(async () => { renderer.unmount(); });
     }
   });
 });

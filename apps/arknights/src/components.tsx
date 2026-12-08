@@ -206,10 +206,12 @@ type CompactScheduleComponent = typeof import("@/components/CompactScheduleView"
 let cachedCompactScheduleView: CompactScheduleComponent | null = null;
 let compactScheduleViewPromise: Promise<CompactScheduleComponent> | null = null;
 
-function loadCompactScheduleView(): Promise<CompactScheduleComponent> {
+function loadCompactScheduleView(
+  load: () => Promise<{ CompactScheduleView: CompactScheduleComponent }>,
+): Promise<CompactScheduleComponent> {
   if (cachedCompactScheduleView) return Promise.resolve(cachedCompactScheduleView);
   if (!compactScheduleViewPromise) {
-    compactScheduleViewPromise = import("@/components/CompactScheduleView")
+    compactScheduleViewPromise = load()
       .then((module) => {
         cachedCompactScheduleView = module.CompactScheduleView;
         return module.CompactScheduleView;
@@ -1616,14 +1618,15 @@ function ScheduleBoardImpl({
   }, [simulation, supportsCompactLayout, viewMode, prepareInactiveView]);
 
   useEffect(() => {
-    if ((viewMode !== "compact" && !(supportsCompactLayout && shouldPrepareInactiveView)) || CompactScheduleView || compactScheduleLoadFailed) return;
+    if (CompactScheduleView || compactScheduleLoadFailed) return;
+    if (viewMode !== "compact" && !(supportsCompactLayout && shouldPrepareInactiveView)) return;
     if (cachedCompactScheduleView) {
       setCompactScheduleView(() => cachedCompactScheduleView);
       return;
     }
 
     let cancelled = false;
-    void loadCompactScheduleView()
+    void loadCompactScheduleView(() => import("@/components/CompactScheduleView"))
       .then((component) => {
         if (!cancelled) setCompactScheduleView(() => component);
       })
@@ -1639,7 +1642,7 @@ function ScheduleBoardImpl({
     let compactComponent = CompactScheduleView ?? cachedCompactScheduleView;
     if (nextViewMode === "compact" && !compactComponent) {
       try {
-        compactComponent = await loadCompactScheduleView();
+        compactComponent = await loadCompactScheduleView(() => import("@/components/CompactScheduleView"));
       } catch {
         setCompactScheduleLoadFailed(true);
       }

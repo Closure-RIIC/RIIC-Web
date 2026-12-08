@@ -208,15 +208,25 @@ export interface AdaptedMoodSimulation {
   elapsedMs: number;
 }
 
+function sortByTimeIfNeeded<T extends readonly [number, ...number[]]>(entries: readonly T[]): readonly T[] {
+  const outOfOrder = entries.some((entry, index) => {
+    const previous = entries[index - 1];
+    return previous !== undefined && entry[0] < previous[0];
+  });
+  return outOfOrder ? [...entries].sort((a, b) => a[0] - b[0]) : entries;
+}
+
 export function adaptMoodSimulateResponse(response: MoodSimulateV2Response): AdaptedMoodSimulation {
   const { operators: names, rooms } = response;
   const tracks = Array<readonly MoodTrackPieceV2[] | null>(names.length).fill(null);
   const endMoods = Array<number | undefined>(names.length).fill(undefined);
   const pointRateOverrides = Array<readonly MoodPointRateOverrideV2[] | null>(names.length).fill(null);
   for (const track of response.tracks) {
-    tracks[track.op] = track.pieces;
-    endMoods[track.op] = track.end_mood;
-    pointRateOverrides[track.op] = track.point_rate_overrides ?? null;
+    tracks[track.op] = sortByTimeIfNeeded(track.pieces);
+    endMoods[track.op] = track.end_mood ?? undefined;
+    pointRateOverrides[track.op] = track.point_rate_overrides
+      ? sortByTimeIfNeeded(track.point_rate_overrides)
+      : null;
   }
   const nameAt = (op: number) => names[op] ?? "";
   const roomAt = (room: number) => rooms[room] ?? "";
@@ -370,18 +380,7 @@ export function chartSeriesFromV2(sim: AdaptedMoodSimulation, name: string): { t
   append(sim.total, endMood);
 
   const limit = 300;
-  if (knots.length > limit) {
-    // Sample time groups together so retained jumps stay vertical.
-    const groups: (typeof knots)[] = [];
-    for (const knot of knots) {
-      const group = groups.at(-1);
-      if (group?.[0]?.time === knot.time) group.push(knot);
-      else groups.push([knot]);
-    }
-    const count = limit / 2;
-    return Array.from({ length: count }, (_, i) => groups[Math.round(i * (groups.length - 1) / (count - 1))] ?? []).flat();
-  }
-  if (knots.length < 2) return knots;
+  if (knots.length >= limit || knots.length < 2) return knots;
   const step = Math.max(0.25, sim.total / (limit - knots.length + 1));
   return knots.flatMap((point, i) => {
     const next = knots[i + 1];

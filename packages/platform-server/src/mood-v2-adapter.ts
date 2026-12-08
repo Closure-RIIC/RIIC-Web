@@ -139,41 +139,56 @@ function projectV2(raw: Record<string, unknown>, expectedInputVersion?: string):
         const item = record(value, "rate item");
         return rateItem(
           item,
-          item.owner === undefined ? undefined : opId(item.owner),
-          item.skill === undefined ? undefined : string(item.skill, "rate item skill"),
+          item.owner == null ? undefined : opId(item.owner),
+          item.skill == null ? undefined : string(item.skill, "rate item skill"),
         );
       }),
     };
   });
+  if (rateLedgers.length === 0) invalid("rate_ledgers");
   const ledgerId = (value: unknown) => index(value, rateLedgers.length, "ledger index");
 
+  const seenOps = new Set<number>();
   const tracks = Array.from(list(raw.tracks, "tracks"), (value): MoodOperatorTrackV2 => {
     const track = record(value, "track");
+    const op = opId(track.op);
+    if (seenOps.has(op)) invalid("duplicate track op");
+    seenOps.add(op);
+    let previousEnd = -Infinity;
     const pieces = Array.from(list(track.pieces, "track pieces"), (value): MoodTrackPieceV2 => {
       const [t0, t1, m0, m1, ledger] = tuple(value, 5, "track piece");
       const start = number(t0, "track piece");
       const end = number(t1, "track piece");
       if (end <= start) invalid("track piece interval");
+      if (start < previousEnd) invalid("track piece order");
+      previousEnd = end;
       return [start, end, number(m0, "track piece"), number(m1, "track piece"), ledgerId(ledger)];
     });
+    let previousOverrideTime = -Infinity;
     return {
-      op: opId(track.op),
+      op,
       pieces,
-      ...(track.end_mood !== undefined ? { end_mood: number(track.end_mood, "end_mood") } : {}),
-      ...(track.point_rate_overrides !== undefined ? {
+      ...(track.end_mood != null ? { end_mood: number(track.end_mood, "end_mood") } : {}),
+      ...(track.point_rate_overrides != null ? {
         point_rate_overrides: Array.from(list(track.point_rate_overrides, "rate overrides"), (value): [number, number] => {
-          const [time, ledger] = tuple(value, 2, "rate override");
-          return [number(time, "rate override"), ledgerId(ledger)];
+          const [rawTime, ledger] = tuple(value, 2, "rate override");
+          const time = number(rawTime, "rate override");
+          if (time <= previousOverrideTime) invalid("rate override order");
+          previousOverrideTime = time;
+          return [time, ledgerId(ledger)];
         }),
       } : {}),
     };
   });
 
+  let previousRoomEnd = -Infinity;
   const roomSegments = Array.from(list(raw.room_segments, "room_segments"), (value): MoodRoomSegmentV2 => {
     const segment = record(value, "room segment");
     const start = number(segment.start, "room segment");
     const end = number(segment.end, "room segment");
     if (end <= start) invalid("room segment interval");
+    if (start < previousRoomEnd) invalid("room segment order");
+    previousRoomEnd = end;
     return {
       start,
       end,
@@ -406,6 +421,8 @@ export function compactMoodSimulateV1ToV2(raw: unknown, expectedInputVersion?: s
 
   const roomSegments: MoodRoomSegmentV2[] = [];
   const tracks: MoodOperatorTrackV2[] = [...activeOps].sort((a, b) => a - b).map((op) => ({ op, pieces: [] }));
+  const times = [...points.keys()].sort((a, b) => a - b);
+  let pointCursor = 0;
   for (const { start, end, cycle, shift, rooms, rates } of segments) {
     if (end <= start) continue;
     const previous = roomSegments.at(-1);
@@ -415,22 +432,31 @@ export function compactMoodSimulateV1ToV2(raw: unknown, expectedInputVersion?: s
       roomSegments.push({ start, end, cycle, shift, rooms });
     }
 
-    const startPoint = points.get(start)?.last;
-    const endGroup = points.get(end);
-    // When a single point represents the right limit, the first event supplies the left limit.
-    const endPoint = endGroup && (endGroup.hasLeftLimit ? endGroup.first : firstJumpByTime.get(end)?.before ?? endGroup.first);
-    for (const { op, pieces } of tracks) {
-      const name = operators[op]!;
-      appendPiece(pieces, [start, end, moodAt(startPoint, name), moodAt(endPoint, name), rates.get(op) ?? 0]);
+    const knots = [start];
+    while (pointCursor < times.length && times[pointCursor]! <= start) pointCursor++;
+    while (pointCursor < times.length && times[pointCursor]! < end) knots.push(times[pointCursor++]!);
+    knots.push(end);
+    for (let i = 1; i < knots.length; i++) {
+      const tA = knots[i - 1]!;
+      const tB = knots[i]!;
+      const startPoint = points.get(tA)?.last;
+      const endGroup = points.get(tB);
+      // When a single point represents the right limit, the first event supplies the left limit.
+      const endPoint = endGroup && (endGroup.hasLeftLimit ? endGroup.first : firstJumpByTime.get(tB)?.before ?? endGroup.first);
+      for (const { op, pieces } of tracks) {
+        const name = operators[op]!;
+        appendPiece(pieces, [tA, tB, moodAt(startPoint, name), moodAt(endPoint, name), rates.get(op) ?? 0]);
+      }
     }
   }
 
   const finalPoint = points.get(common.total_hours)?.last;
-  const times = [...points.keys()].sort((a, b) => a - b);
   const activeTracks = tracks.filter((track) => {
     const { op, pieces } = track;
     const finalMood = moodAt(finalPoint, operators[op]!);
-    if (finalPoint && Math.abs(finalMood - (pieces.at(-1)?.[3] ?? FULL_MOOD)) > 1e-12) track.end_mood = finalMood;
+    const lastPiece = pieces.at(-1);
+    const endBaseline = lastPiece && lastPiece[1] === common.total_hours ? lastPiece[3] : FULL_MOOD;
+    if (finalPoint && Math.abs(finalMood - endBaseline) > 1e-12) track.end_mood = finalMood;
 
     let cursor = 0;
     for (const time of times) {

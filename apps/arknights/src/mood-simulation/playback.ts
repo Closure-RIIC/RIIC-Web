@@ -63,7 +63,8 @@ export function createMoodPlayback<TResult extends MoodPlaybackResultLike = Mood
 export type MoodPlaybackAction<TResult extends MoodPlaybackResultLike = MoodPlaybackResultLike> =
   | { type: "input"; input: MoodPlaybackInput; deferred?: boolean }
   | { type: "start"; calculationKey: string }
-  | { type: "idle" }
+  | { type: "reuse"; calculationKey: string }
+  | { type: "idle"; clearAuthBlock?: boolean }
   | { type: "result"; calculationKey: string; result: TResult }
   | { type: "error"; calculationKey: string; message: string }
   | { type: "blocked"; calculationKey: string; reason: "auth" | "offline" }
@@ -109,6 +110,7 @@ export function moodPlaybackReducer<TResult extends MoodPlaybackResultLike>(
   switch (action.type) {
     case "input": {
       const calculating = action.input.calculationKey !== state.input.calculationKey;
+      const hasMatchingResult = state.result !== null && state.resultCalculationKey === action.input.calculationKey;
       const align = state.awaitingShift
         || action.input.scheduleKey !== state.input.scheduleKey
         || action.input.activeShift !== state.input.activeShift;
@@ -118,7 +120,7 @@ export function moodPlaybackReducer<TResult extends MoodPlaybackResultLike>(
         playing: false,
         awaitingShift: align,
         ...(calculating ? {
-          status: action.deferred ? "idle" : "pending",
+          status: hasMatchingResult ? "ready" : action.deferred ? "idle" : "pending",
           error: null,
           blockedReason: null,
           pendingAutoPlay: false,
@@ -129,9 +131,21 @@ export function moodPlaybackReducer<TResult extends MoodPlaybackResultLike>(
     case "start":
       if (action.calculationKey !== state.input.calculationKey) return state;
       return { ...state, status: "pending", error: null, blockedReason: null };
-    case "idle":
-      if (state.status === "idle" && !state.playing && !state.pendingAutoPlay) return state;
-      return { ...state, status: "idle", playing: false, pendingAutoPlay: false };
+    case "reuse":
+      if (action.calculationKey !== state.input.calculationKey
+        || action.calculationKey !== state.resultCalculationKey || !state.result) return state;
+      return { ...state, status: "ready", error: null, blockedReason: null };
+    case "idle": {
+      const clearAuthBlock = action.clearAuthBlock && state.blockedReason === "auth";
+      if (state.status === "idle" && !state.playing && !state.pendingAutoPlay && !clearAuthBlock) return state;
+      return {
+        ...state,
+        status: "idle",
+        playing: false,
+        pendingAutoPlay: false,
+        ...(clearAuthBlock ? { error: null, blockedReason: null } : {}),
+      };
+    }
     case "result": {
       if (action.calculationKey !== state.input.calculationKey) return state;
       const cursor = state.awaitingShift
