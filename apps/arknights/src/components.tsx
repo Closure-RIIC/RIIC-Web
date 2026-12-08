@@ -203,6 +203,25 @@ function useSharedScheduleViewMode(): [ScheduleViewMode | null, (mode: ScheduleV
 }
 type CompactScheduleComponent = typeof import("@/components/CompactScheduleView").CompactScheduleView;
 
+let cachedCompactScheduleView: CompactScheduleComponent | null = null;
+let compactScheduleViewPromise: Promise<CompactScheduleComponent> | null = null;
+
+function loadCompactScheduleView(): Promise<CompactScheduleComponent> {
+  if (cachedCompactScheduleView) return Promise.resolve(cachedCompactScheduleView);
+  if (!compactScheduleViewPromise) {
+    compactScheduleViewPromise = import("@/components/CompactScheduleView")
+      .then((module) => {
+        cachedCompactScheduleView = module.CompactScheduleView;
+        return module.CompactScheduleView;
+      })
+      .catch((error) => {
+        compactScheduleViewPromise = null;
+        throw error;
+      });
+  }
+  return compactScheduleViewPromise;
+}
+
 type Option<T extends string> = {
   value: T;
   label: ReactNode;
@@ -1538,9 +1557,10 @@ function ScheduleBoardImpl({
   const [hiddenGroups, setHiddenGroups] = useState<Record<string, boolean>>({});
   const [viewMode, setViewMode] = useSharedScheduleViewMode();
   const [supportsCompactLayout, setSupportsCompactLayout] = useState<boolean | null>(null);
-  const [CompactScheduleView, setCompactScheduleView] = useState<CompactScheduleComponent | null>(null);
+  const [CompactScheduleView, setCompactScheduleView] = useState<CompactScheduleComponent | null>(() => cachedCompactScheduleView);
   const [compactScheduleLoadFailed, setCompactScheduleLoadFailed] = useState(false);
   const [prepareInactiveView, setPrepareInactiveView] = useState(false);
+  const shouldPrepareInactiveView = !simulation && prepareInactiveView;
   const preferredViewMode = useRef<ScheduleViewMode | null>(null);
   const scheduleBoardRef = useRef<HTMLDivElement | null>(null);
   const shouldReduceMotion = useReducedMotion();
@@ -1585,7 +1605,7 @@ function ScheduleBoardImpl({
   }, [editableSchedule, onViewModeChange, setViewMode]);
 
   useEffect(() => {
-    if (!supportsCompactLayout || !viewMode || prepareInactiveView) return;
+    if (simulation || !supportsCompactLayout || !viewMode || prepareInactiveView) return;
     const prepare = () => startTransition(() => setPrepareInactiveView(true));
     if (window.requestIdleCallback) {
       const idle = window.requestIdleCallback(prepare, { timeout: 1500 });
@@ -1593,30 +1613,33 @@ function ScheduleBoardImpl({
     }
     const timer = window.setTimeout(prepare, 500);
     return () => window.clearTimeout(timer);
-  }, [supportsCompactLayout, viewMode, prepareInactiveView]);
+  }, [simulation, supportsCompactLayout, viewMode, prepareInactiveView]);
 
   useEffect(() => {
-    if ((viewMode !== "compact" && !(supportsCompactLayout && prepareInactiveView)) || CompactScheduleView || compactScheduleLoadFailed) return;
+    if ((viewMode !== "compact" && !(supportsCompactLayout && shouldPrepareInactiveView)) || CompactScheduleView || compactScheduleLoadFailed) return;
+    if (cachedCompactScheduleView) {
+      setCompactScheduleView(() => cachedCompactScheduleView);
+      return;
+    }
 
     let cancelled = false;
-    void import("@/components/CompactScheduleView").then(
-      (module) => {
-        if (!cancelled) setCompactScheduleView(() => module.CompactScheduleView);
-      },
-      () => {
+    void loadCompactScheduleView()
+      .then((component) => {
+        if (!cancelled) setCompactScheduleView(() => component);
+      })
+      .catch(() => {
         if (!cancelled) setCompactScheduleLoadFailed(true);
-      },
-    );
+      });
     return () => { cancelled = true; };
-  }, [CompactScheduleView, compactScheduleLoadFailed, viewMode, supportsCompactLayout, prepareInactiveView]);
+  }, [CompactScheduleView, compactScheduleLoadFailed, viewMode, supportsCompactLayout, shouldPrepareInactiveView]);
 
   async function changeViewMode(nextViewMode: ScheduleViewMode) {
     if (nextViewMode === preferredViewMode.current && nextViewMode === viewMode) return;
     preferredViewMode.current = nextViewMode;
-    let compactComponent = CompactScheduleView;
+    let compactComponent = CompactScheduleView ?? cachedCompactScheduleView;
     if (nextViewMode === "compact" && !compactComponent) {
       try {
-        compactComponent = (await import("@/components/CompactScheduleView")).CompactScheduleView;
+        compactComponent = await loadCompactScheduleView();
       } catch {
         setCompactScheduleLoadFailed(true);
       }
@@ -2120,10 +2143,10 @@ function ScheduleBoardImpl({
                 ease: MOTION_EASE_OUT,
               }}
             >
-        {viewMode && (viewMode === "list" || (supportsCompactLayout && prepareInactiveView)) ? (
+        {viewMode && (viewMode === "list" || (supportsCompactLayout && shouldPrepareInactiveView)) ? (
           <CachedScheduleView key="list" mode="list" active={viewMode === "list"}>{listContent}</CachedScheduleView>
         ) : null}
-        {supportsCompactLayout && (viewMode === "compact" || prepareInactiveView) ? (
+        {supportsCompactLayout && (viewMode === "compact" || shouldPrepareInactiveView) ? (
           <CachedScheduleView key="compact" mode="compact" active={viewMode === "compact"}>{compactContent}</CachedScheduleView>
         ) : null}
         {!viewMode ? <div className="min-h-[420px]" data-schedule-view-pending aria-hidden="true" /> : null}

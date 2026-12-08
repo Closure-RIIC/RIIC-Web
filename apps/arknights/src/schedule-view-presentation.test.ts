@@ -1,11 +1,15 @@
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
+import { createRequire } from "node:module";
 import path from "node:path";
 import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { URL, fileURLToPath, pathToFileURL } from "node:url";
+import { compileFunction } from "node:vm";
 import { build } from "esbuild";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { act, create } from "react-test-renderer";
 import { IntlProvider } from "use-intl";
 
 import { loadMessages } from "./i18n/messages.ts";
@@ -183,7 +187,7 @@ const REAL_SRC_SUBPATHS = new Set([
   "i18n/game-data",
 ]);
 
-function buildScheduleComponentsPlugin(root: string) {
+function buildScheduleComponentsPlugin(root: string, compactModuleStub?: string) {
   return {
     name: "schedule-components-test-stubs",
     setup(builder: import("esbuild").PluginBuild) {
@@ -191,6 +195,9 @@ function buildScheduleComponentsPlugin(root: string) {
       builder.onResolve({ filter: /^\.\/AnimatedText$/ }, () => ({ path: "stub:animated-text", namespace: "stub" }));
       builder.onResolve({ filter: /^@\/(.*)$/ }, (args) => {
         const sub = args.path.slice(2);
+        if (sub === "components/CompactScheduleView" && args.kind === "dynamic-import" && compactModuleStub) {
+          return { path: compactModuleStub, external: true };
+        }
         if (REAL_SRC_SUBPATHS.has(sub) || sub.startsWith("i18n/helpers/")) {
           if (sub === "components") return { path: path.join(root, "src/components.tsx") };
           if (sub === "components/CompactScheduleView") return { path: path.join(root, "src/components/CompactScheduleView.tsx") };
@@ -295,9 +302,11 @@ function buildScheduleComponentsPlugin(root: string) {
             export const Kbd = pass;
             export const KbdGroup = pass;
             export const Skeleton = pass;
-            export const SkeletonSwap = ({ children }) => createElement("div", null, children ?? null);
-            export const CachedScheduleView = ({ children }) => createElement("div", null, children ?? null);
-            export const transitionScheduleLayout = (fn) => fn();
+            export const SkeletonSwap = ({ ready, skeleton, children }) => ready
+              ? createElement("div", null, children)
+              : createElement("div", { "data-compact-skeleton-commit": true, ref: () => {} }, skeleton);
+            export const CachedScheduleView = ({ mode, children }) => createElement("div", { "data-cached-mode": mode }, children);
+            export const transitionScheduleLayout = (_board, _mode, update) => update();
             export const SetupStepper = pass;
             export const Tabs = ({ children, ...rest }) => createElement("div", { "data-tabs-value": rest.value }, children ?? null);
             export const TabsList = ({ children, ...rest }) => createElement("div", rest, children ?? null);
@@ -494,5 +503,149 @@ test("ShiftTabs hides duration on auto_rotation, LayoutEditor matches layout.roo
     assert.equal((recycleLv2Head.match(/data-operator-identity=/g) ?? []).length, 2);
   } finally {
     await rm(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("ScheduleBoard prewarms only in normal mode and mounts cached compact views on the first desktop frame", async () => {
+  const root = fileURLToPath(new URL("../", import.meta.url));
+  const compactModuleStub = "test-compact-schedule-view";
+  const { outputFiles } = await build({
+    stdin: {
+      contents: `
+        export { registerMessages } from "@riic/arknights-domain/i18n/localize";
+        export { ScheduleBoard } from "@/components";
+        export { MoodViewStore } from "@/mood-view-store";
+        export { IntlProvider } from "use-intl";
+      `,
+      resolveDir: root,
+      loader: "ts",
+    },
+    bundle: true,
+    write: false,
+    platform: "node",
+    format: "cjs",
+    // Lower import() to an async require so the test counts requests, including cache hits in Node's loader.
+    supported: { "dynamic-import": false },
+    external: ["react", "clsx", "tailwind-merge", "class-variance-authority"],
+    jsx: "automatic",
+    plugins: [buildScheduleComponentsPlugin(root, compactModuleStub)],
+  });
+  const require = createRequire(import.meta.url);
+  let compactLoadRequests = 0;
+  let compactMounts = 0;
+  let skeletonMounts = 0;
+  function CompactScheduleViewStub() {
+    React.useLayoutEffect(() => { compactMounts += 1; }, []);
+    return React.createElement("div", { "data-compact-view": true });
+  }
+  const module = {
+    exports: {} as {
+      registerMessages: typeof import("@riic/arknights-domain/i18n/localize").registerMessages;
+      ScheduleBoard: typeof import("./components.tsx").ScheduleBoard;
+      MoodViewStore: typeof import("./mood-view-store.ts").MoodViewStore;
+      IntlProvider: typeof IntlProvider;
+    },
+  };
+  compileFunction(outputFiles[0].text, ["require", "module"])((specifier: string) => {
+    if (specifier !== compactModuleStub) return require(specifier);
+    compactLoadRequests += 1;
+    return { CompactScheduleView: CompactScheduleViewStub };
+  }, module);
+  const { ScheduleBoard, MoodViewStore, registerMessages, IntlProvider: ClientIntlProvider } = module.exports;
+  const messages = await loadMessages("zh-CN", ["components", "AK_components", "Rooms", "ArknightsGameData"]);
+  registerMessages("zh-CN", messages);
+
+  const layout: BaseBlueprint = {
+    template: "243",
+    drone_cap: 200,
+    scenario: {},
+    rooms: [{ id: "control", kind: "control_center", level: 5 }],
+  };
+  const props: React.ComponentProps<typeof ScheduleBoard> = {
+    layout,
+    rows: shiftToRows(undefined, layout),
+    activeShift: 0,
+    roomProducts: new Map(),
+    viewModeControl: "select",
+    onFactoryRecipeChange: () => {},
+    onTradeOrderChange: () => {},
+  };
+  const globals = globalThis as Record<string, unknown>;
+  const previousWindow = globals.window;
+  const previousActEnvironment = globals.IS_REACT_ACT_ENVIRONMENT;
+  globals.IS_REACT_ACT_ENVIRONMENT = true;
+  globals.window = {
+    matchMedia: () => ({ matches: true, addEventListener() {}, removeEventListener() {} }),
+    setTimeout,
+    clearTimeout,
+  };
+  const boards = new Set<ReturnType<typeof create>>();
+  function mount(boardProps: typeof props) {
+    let board: ReturnType<typeof create> | undefined;
+    act(() => {
+      board = create(React.createElement(ClientIntlProvider, {
+        locale: "zh-CN",
+        messages,
+        timeZone: "Asia/Shanghai",
+        children: React.createElement(ScheduleBoard, boardProps),
+      }), {
+        createNodeMock(element) {
+          const nodeProps = element.props as Record<string, unknown>;
+          if (nodeProps["data-compact-skeleton-commit"]) skeletonMounts += 1;
+          return {};
+        },
+      });
+    });
+    assert.ok(board);
+    boards.add(board);
+    return board;
+  }
+  function mountedModes(board: ReturnType<typeof create>) {
+    return board.root.findAllByType("div")
+      .map((node) => node.props["data-cached-mode"])
+      .filter(Boolean);
+  }
+  function unmount(board: ReturnType<typeof create>) {
+    act(() => board.unmount());
+    boards.delete(board);
+  }
+
+  try {
+    const simulationProps = { ...props, simulation: new MoodViewStore(() => {}) };
+    const cold = mount(simulationProps);
+    assert.equal(cold.root.findAllByProps({ "data-compact-schedule-loading": true }).length, 1);
+    await act(async () => { await delay(625); });
+    assert.deepEqual(mountedModes(cold), ["compact"]);
+    assert.equal(cold.root.findAllByProps({ "data-compact-view": true }).length, 1);
+    assert.equal(compactLoadRequests, 1);
+    assert.ok(skeletonMounts > 0);
+    unmount(cold);
+
+    const previousSkeletonMounts = skeletonMounts;
+    const previousCompactMounts = compactMounts;
+    const warm = mount(simulationProps);
+    assert.deepEqual(mountedModes(warm), ["compact"]);
+    assert.equal(warm.root.findAllByProps({ "data-compact-view": true }).length, 1);
+    assert.equal(compactMounts, previousCompactMounts + 1);
+    assert.equal(skeletonMounts, previousSkeletonMounts);
+    assert.equal(compactLoadRequests, 1);
+
+    const selectMode = (mode: "list" | "compact") =>
+      act(async () => { warm.root.findByType("select").props.onChange({ target: { value: mode } }); });
+    await selectMode("list");
+    assert.deepEqual(mountedModes(warm), ["list"]);
+    await selectMode("compact");
+    assert.deepEqual(mountedModes(warm), ["compact"]);
+    assert.equal(compactLoadRequests, 1);
+    unmount(warm);
+
+    const normal = mount(props);
+    assert.deepEqual(mountedModes(normal), ["compact"]);
+    await act(async () => { await delay(625); });
+    assert.deepEqual(mountedModes(normal), ["list", "compact"]);
+  } finally {
+    for (const board of boards) unmount(board);
+    globals.window = previousWindow;
+    globals.IS_REACT_ACT_ENVIRONMENT = previousActEnvironment;
   }
 });
