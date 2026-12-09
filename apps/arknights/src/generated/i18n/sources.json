@@ -26,7 +26,7 @@
   "outputs": {
     "apps/arknights/src/generated/i18n/zh-CN/ArknightsGameData.json": "0d78a4c9876650641136fcf9c4852c6ffa9e428ee0b85dc69723bbc63a71a5a2",
     "apps/arknights/src/generated/i18n/zh-TW/ArknightsGameData.json": "9ded9172159ce69471a25671fdb342496872be30a899776332f43230fedb3f7c",
-    "apps/arknights/src/generated/i18n/en/ArknightsGameData.json": "7ce38c20c94fbb3f56424355425fc8d66d9b77bf7d600b5c7f66a05b8ee72b7a",
+    "apps/arknights/src/generated/i18n/en/ArknightsGameData.json": "ed9dee780b9c876c5c327c31672cd3c2ae1248afef057447a69418abc59bd448",
     "apps/arknights/src/generated/i18n/operator-aliases.json": "f9f8028aa8db4ab4612912e36cb8a69ebfc11b722fe57d73eae1cb176f7a409d"
   },
   "coverage": {
@@ -509,6 +509,7 @@
       {
         "kind": "operator",
         "id": "char_1015_aglna2",
+        "field": "name",
         "source": "予愿安洁莉娜",
         "translation": "Angelina the Wishful",
         "resolution": "manual"
@@ -516,6 +517,7 @@
       {
         "kind": "operator",
         "id": "char_393_toledo",
+        "field": "name",
         "source": "德·托莱多",
         "translation": "De Toledo",
         "resolution": "manual"
@@ -523,6 +525,7 @@
       {
         "kind": "operator",
         "id": "char_4152_morphs",
+        "field": "name",
         "source": "莫菲丝",
         "translation": "Morpheus",
         "resolution": "manual"
@@ -530,6 +533,7 @@
       {
         "kind": "operator",
         "id": "char_4169_caledo",
+        "field": "name",
         "source": "镜匠",
         "translation": "Caleido",
         "resolution": "manual"
@@ -537,6 +541,7 @@
       {
         "kind": "operator",
         "id": "char_4170_hdbell",
+        "field": "name",
         "source": "行铃",
         "translation": "Herdbells",
         "resolution": "manual"
@@ -544,6 +549,7 @@
       {
         "kind": "operator",
         "id": "char_4217_makoto",
+        "field": "name",
         "source": "结城理",
         "translation": "Makoto Yuki",
         "resolution": "manual"
@@ -551,6 +557,7 @@
       {
         "kind": "operator",
         "id": "char_4218_aigis",
+        "field": "name",
         "source": "埃癸斯",
         "translation": "Aigis",
         "resolution": "manual"
@@ -558,6 +565,7 @@
       {
         "kind": "operator",
         "id": "char_4219_yukari",
+        "field": "name",
         "source": "岳羽由加莉",
         "translation": "Yukari Takeba",
         "resolution": "manual"
@@ -565,6 +573,7 @@
       {
         "kind": "operator",
         "id": "char_4220_kormr",
+        "field": "name",
         "source": "虎狼丸",
         "translation": "Koromaru",
         "resolution": "manual"
@@ -572,6 +581,7 @@
       {
         "kind": "operator",
         "id": "char_4229_aphris",
+        "field": "name",
         "source": "谬因",
         "translation": "Aphris",
         "resolution": "manual"
@@ -579,6 +589,7 @@
       {
         "kind": "operator",
         "id": "char_4230_mcnist",
+        "field": "name",
         "source": "机械师",
         "translation": "McNist",
         "resolution": "manual"
@@ -586,6 +597,7 @@
       {
         "kind": "operator",
         "id": "char_4231_clemnt",
+        "field": "name",
         "source": "克莱门莎",
         "translation": "Clementia",
         "resolution": "manual"
@@ -593,6 +605,7 @@
       {
         "kind": "operator",
         "id": "char_4232_hbound",
+        "field": "name",
         "source": "旅骨",
         "translation": "Homebound",
         "resolution": "manual"
@@ -600,6 +613,7 @@
       {
         "kind": "operator",
         "id": "char_4234_pedro",
+        "field": "name",
         "source": "佩德洛",
         "translation": "Pedro",
         "resolution": "manual"
@@ -607,6 +621,7 @@
       {
         "kind": "operator",
         "id": "char_4235_thumpy",
+        "field": "name",
         "source": "珊比",
         "translation": "Thumpy",
         "resolution": "manual"
@@ -614,6 +629,7 @@
       {
         "kind": "operator",
         "id": "char_4236_tmslot",
+        "field": "name",
         "source": "时隙",
         "translation": "Timeslot",
         "resolution": "manual"
@@ -621,6 +637,7 @@
       {
         "kind": "operator",
         "id": "char_4237_jcinta",
+        "field": "name",
         "source": "嘉辛塔",
         "translation": "Jacinta",
         "resolution": "manual"
@@ -628,6 +645,7 @@
       {
         "kind": "operator",
         "id": "char_4240_roland",
+        "field": "name",
         "source": "罗兰",
         "translation": "Roland",
         "resolution": "manual"
@@ -635,6 +653,7 @@
       {
         "kind": "operator",
         "id": "char_4241_renatu",
+        "field": "name",
         "source": "初旬",
         "translation": "Renature",
         "resolution": "manual"
@@ -642,6 +661,7 @@
       {
         "kind": "operator",
         "id": "char_4244_tocka",
+        "field": "name",
         "source": "冻河",
         "translation": "Тоска",
         "resolution": "manual"
@@ -649,6 +669,7 @@
       {
         "kind": "operator",
         "id": "char_4245_alga",
+        "field": "name",
         "source": "奥尔佳",
         "translation": "Ольга",
         "resolution": "manual"
@@ -656,6 +677,7 @@
       {
         "kind": "operator",
         "id": "char_4246_dminon",
+        "field": "name",
         "source": "国度",
         "translation": "Территория",
         "resolution": "manual"
@@ -663,6 +685,7 @@
       {
         "kind": "operator",
         "id": "char_4247_oxi",
+        "field": "name",
         "source": "塔露拉",
         "translation": "Talulah",
         "resolution": "manual"
@@ -670,257 +693,786 @@
       {
         "kind": "skill",
         "id": "control_prod_spd_999",
+        "field": "name",
+        "source": "领袖魅力",
+        "translation": "Leadership Charisma",
         "resolution": "manual"
       },
       {
         "kind": "skill",
         "id": "dorm_hireToRecAll_002",
+        "field": "name",
+        "source": "忠实拥趸",
+        "translation": "Faithful Followers",
         "resolution": "manual"
       },
       {
         "kind": "skill",
         "id": "dorm_rec_all_015",
+        "field": "name",
+        "source": "面面俱到",
+        "translation": "Thorough Care",
         "resolution": "manual"
       },
       {
         "kind": "skill",
         "id": "dorm_rec_all_031",
+        "field": "name",
+        "source": "无微不至",
+        "translation": "Meticulous Care",
         "resolution": "manual"
       },
       {
         "kind": "skill",
         "id": "dorm_rec_all_999",
+        "field": "name",
+        "source": "毛茸茸的抚慰",
+        "translation": "Fluffy Comfort",
         "resolution": "manual"
       },
       {
         "kind": "skill",
         "id": "dorm_rec_all&unfull_100",
+        "field": "name",
+        "source": "微小的帮助",
+        "translation": "A Little Help",
+        "resolution": "manual"
+      },
+      {
+        "kind": "skill",
+        "id": "dorm_rec_all&unfull_100",
+        "field": "description",
+        "source": "进驻宿舍时，该宿舍内所有干员的心情每小时恢复<@cc.vup>+0.1</>；同时该宿舍每有<@cc.kw>1</>名心情未满的干员，则恢复效果额外<@cc.vup>+0.01</>（同种效果取最高）",
+        "translation": "When assigned to a Dormitory, restores <@cc.vup>+0.1</> Morale per hour to all Operators in that Dormitory; for every <@cc.kw>1</> Operator whose Morale is not full, restores an additional <@cc.vup>+0.01</> Morale per hour (only the strongest effect of this type applies)",
         "resolution": "manual"
       },
       {
         "kind": "skill",
         "id": "dorm_rec_oneself_002",
+        "field": "name",
+        "source": "哪里都是兔子洞",
+        "translation": "Rabbit Holes Everywhere",
         "resolution": "legacy-english"
       },
       {
         "kind": "skill",
         "id": "hire_spd_013",
+        "field": "name",
+        "source": "前任金牌接线员",
+        "translation": "Former Star Operator",
         "resolution": "legacy-english"
       },
       {
         "kind": "skill",
         "id": "hire_spd_cost_113",
+        "field": "name",
+        "source": "拉拢听众",
+        "translation": "Winning an Audience",
         "resolution": "manual"
       },
       {
         "kind": "skill",
         "id": "hire_spd_cost_122",
+        "field": "name",
+        "source": "聚众宣讲",
+        "translation": "Public Speaking",
         "resolution": "manual"
       },
       {
         "kind": "skill",
         "id": "hire_spd_cost_240",
+        "field": "name",
+        "source": "社会化训练·α",
+        "translation": "Socialization Training α",
         "resolution": "manual"
       },
       {
         "kind": "skill",
         "id": "hire_spd_cost_250",
+        "field": "name",
+        "source": "社会化训练·β",
+        "translation": "Socialization Training β",
         "resolution": "manual"
       },
       {
         "kind": "skill",
         "id": "hire_spd_cost_999",
+        "field": "name",
+        "source": "独立调查",
+        "translation": "Independent Investigation",
         "resolution": "manual"
       },
       {
         "kind": "skill",
         "id": "manu_formula_spd_011",
+        "field": "name",
+        "source": "作战指导录像",
+        "translation": "Combat Training Videos",
         "resolution": "legacy-english"
       },
       {
         "kind": "skill",
         "id": "manu_formula_spd_214",
+        "field": "name",
+        "source": "源岩解析",
+        "translation": "Originium Analysis",
         "resolution": "legacy-english"
       },
       {
         "kind": "skill",
         "id": "manu_prod_cost_min_001",
+        "field": "name",
+        "source": "“我睡过了”",
+        "translation": "I Overslept",
+        "resolution": "legacy-english"
+      },
+      {
+        "kind": "skill",
+        "id": "manu_prod_cost_min_001",
+        "field": "description",
+        "source": "进驻制造站时，若单次工作时长达到<@cc.vup>12</>小时，生产力<@cc.vup>+10%</>",
+        "translation": "When assigned to a Factory, if a single work session lasts at least <@cc.vup>12</> hours, productivity <@cc.vup>+10%</>",
         "resolution": "legacy-english"
       },
       {
         "kind": "skill",
         "id": "manu_prod_spd&bd_000",
+        "field": "name",
+        "source": "社群的意义",
+        "translation": "The Meaning of Community",
+        "resolution": "manual"
+      },
+      {
+        "kind": "skill",
+        "id": "manu_prod_spd&bd_000",
+        "field": "description",
+        "source": "进驻制造站时，生产力<@cc.vup>+20%</>，基建内（不包含副手）每有1名<$cc.tag.sees><@cc.kw>S.E.E.S.</></>干员（最多<@cc.kw>4</>名），生产力额外<@cc.vup>+5%</>",
+        "translation": "When assigned to a Factory, productivity <@cc.vup>+20%</>; each <$cc.tag.sees><@cc.kw>S.E.E.S.</></> Operator in the base (excluding Assistants, up to <@cc.kw>4</> Operators) grants an additional <@cc.vup>+5%</> productivity",
         "resolution": "manual"
       },
       {
         "kind": "skill",
         "id": "meet_spd_023",
+        "field": "name",
+        "source": "坎贝尔之名",
+        "translation": "The Campbell Name",
         "resolution": "legacy-english"
       },
       {
         "kind": "skill",
         "id": "meet_spd_notOwned_004",
+        "field": "name",
+        "source": "资深信使",
+        "translation": "Veteran Messenger",
         "resolution": "legacy-english"
       },
       {
         "kind": "skill",
         "id": "meet_spd_notOwned_005",
+        "field": "name",
+        "source": "茶会邀约",
+        "translation": "Tea Party Invitation",
         "resolution": "manual"
       },
       {
         "kind": "skill",
         "id": "meet_spd&bd_999",
+        "field": "name",
+        "source": "跨领域交流",
+        "translation": "Cross-Disciplinary Exchange",
+        "resolution": "manual"
+      },
+      {
+        "kind": "skill",
+        "id": "meet_spd&bd_999",
+        "field": "description",
+        "source": "进驻会客室时，线索搜集速度提升<@cc.vup>10%</>，当与<@cc.kw>虎狼丸</>进驻会客室一起工作时，更容易获得线索板上尚未拥有的线索",
+        "translation": "When assigned to the Reception Room, Clue search speed <@cc.vup>+10%</>. When working with <@cc.kw>Koromaru</>, increases the chance of finding Clues not yet on the Clue Board",
         "resolution": "manual"
       },
       {
         "kind": "skill",
         "id": "meet_spd&cost_110",
+        "field": "name",
+        "source": "谈判技巧",
+        "translation": "Negotiation Skills",
+        "resolution": "manual"
+      },
+      {
+        "kind": "skill",
+        "id": "meet_spd&cost_110",
+        "field": "description",
+        "source": "进驻会客室时，线索搜集速度提升<@cc.vup>20%</>，心情每小时消耗<@cc.vdown>+1</>",
+        "translation": "When assigned to the Reception Room, Clue search speed <@cc.vup>+20%</> and morale consumed per hour <@cc.vdown>+1</>",
         "resolution": "manual"
       },
       {
         "kind": "skill",
         "id": "meet_spd&cost_char_000",
+        "field": "name",
+        "source": "合作原则",
+        "translation": "Principles of Cooperation",
+        "resolution": "manual"
+      },
+      {
+        "kind": "skill",
+        "id": "meet_spd&cost_char_000",
+        "field": "description",
+        "source": "与其他干员进驻会客室一起工作时，线索搜集速度提升<@cc.vup>15%</>，心情每小时消耗<@cc.vdown>+1</>",
+        "translation": "When working with another Operator in the Reception Room, Clue search speed <@cc.vup>+15%</> and morale consumed per hour <@cc.vdown>+1</>",
         "resolution": "manual"
       },
       {
         "kind": "skill",
         "id": "meet_spd&cost_condChar_002",
+        "field": "name",
+        "source": "我自己的愿望",
+        "translation": "My Own Wish",
         "resolution": "legacy-english"
       },
       {
         "kind": "skill",
         "id": "meet_spd&exchange_999",
+        "field": "name",
+        "source": "虎狼丸的报恩",
+        "translation": "Koromaru’s Gratitude",
         "resolution": "manual"
       },
       {
         "kind": "skill",
         "id": "meet_spd&sami_200",
+        "field": "name",
+        "source": "外交禀赋",
+        "translation": "Diplomatic Aptitude",
         "resolution": "manual"
       },
       {
         "kind": "skill",
         "id": "meet_spd&sami_210",
+        "field": "name",
+        "source": "群策群力",
+        "translation": "Collective Wisdom",
+        "resolution": "manual"
+      },
+      {
+        "kind": "skill",
+        "id": "meet_spd&sami_210",
+        "field": "description",
+        "source": "进驻会客室时，线索搜集速度提升<@cc.vup>10%</>，与其他<$cc.g.ussg><@cc.kw>乌萨斯学生自治团</></>干员进驻会客室一起工作时，线索搜集速度额外提升<@cc.vup>20%</>",
+        "translation": "When assigned to the Reception Room, increases Clue search speed by <@cc.vup>10%</>; when working with other <$cc.g.ussg><@cc.kw>Ursus Student Self-Governing Group</></> Operators in the Reception Room, increases Clue search speed by an additional <@cc.vup>20%</>",
         "resolution": "manual"
       },
       {
         "kind": "skill",
         "id": "power_rec_spd_018",
+        "field": "name",
+        "source": "人造物之畏",
+        "translation": "Fear of the Artificial",
         "resolution": "manual"
       },
       {
         "kind": "skill",
         "id": "power_rec_spd_027",
+        "field": "name",
+        "source": "迟到前六分钟",
+        "translation": "Six Minutes Before Late",
         "resolution": "legacy-english"
       },
       {
         "kind": "skill",
         "id": "power_rec_spd_P2_999",
+        "field": "name",
+        "source": "机械工学",
+        "translation": "Mechanical Engineering",
+        "resolution": "manual"
+      },
+      {
+        "kind": "skill",
+        "id": "power_rec_spd_P2_999",
+        "field": "description",
+        "source": "进驻发电站时，无人机充能速度<@cc.vup>+15%</>，如果<@cc.kw>结城理</>进驻在制造站，则无人机充能速度额外<@cc.vup>+5%</>",
+        "translation": "When assigned to a Power Plant, Drone recovery speed <@cc.vup>+15%</>; if <@cc.kw>Makoto Yuki</> is assigned to a Factory, Drone recovery speed increases by an additional <@cc.vup>+5%</>",
         "resolution": "manual"
       },
       {
         "kind": "skill",
         "id": "recycle_spd&cost_000",
+        "field": "name",
+        "source": "拾荒者",
+        "translation": "Scavenger",
+        "resolution": "manual"
+      },
+      {
+        "kind": "skill",
+        "id": "recycle_spd&cost_000",
+        "field": "description",
+        "source": "进驻回收站时，材料转化效率<@cc.vup>+20%</>",
+        "translation": "When assigned to the Recycling Station, material conversion efficiency <@cc.vup>+20%</>",
         "resolution": "manual"
       },
       {
         "kind": "skill",
         "id": "recycle_spd&cost_001",
+        "field": "name",
+        "source": "梅里塔精拣",
+        "translation": "Melitta Sorting",
+        "resolution": "manual"
+      },
+      {
+        "kind": "skill",
+        "id": "recycle_spd&cost_001",
+        "field": "description",
+        "source": "进驻回收站时，材料转化效率<@cc.vup>+20%</>",
+        "translation": "When assigned to the Recycling Station, increases material conversion efficiency by <@cc.vup>+20%</>",
         "resolution": "manual"
       },
       {
         "kind": "skill",
         "id": "recycle_spd&cost_010",
+        "field": "name",
+        "source": "捡海人",
+        "translation": "Beachcomber",
+        "resolution": "manual"
+      },
+      {
+        "kind": "skill",
+        "id": "recycle_spd&cost_010",
+        "field": "description",
+        "source": "进驻回收站时，材料转化效率<@cc.vup>+30%</>",
+        "translation": "When assigned to the Recycling Station, material conversion efficiency <@cc.vup>+30%</>",
         "resolution": "manual"
       },
       {
         "kind": "skill",
         "id": "recycle_spd&cost_011",
+        "field": "name",
+        "source": "花椰菜甄选",
+        "translation": "Cauliflower Selection",
+        "resolution": "manual"
+      },
+      {
+        "kind": "skill",
+        "id": "recycle_spd&cost_011",
+        "field": "description",
+        "source": "进驻回收站时，材料转化效率<@cc.vup>+30%</>",
+        "translation": "When assigned to the Recycling Station, increases material conversion efficiency by <@cc.vup>+30%</>",
         "resolution": "manual"
       },
       {
         "kind": "skill",
         "id": "recycle_spd&cost_100",
+        "field": "name",
+        "source": "无差别回收",
+        "translation": "Indiscriminate Recycling",
+        "resolution": "manual"
+      },
+      {
+        "kind": "skill",
+        "id": "recycle_spd&cost_100",
+        "field": "description",
+        "source": "进驻回收站时，材料转化效率<@cc.vup>+20%</>，心情每小时消耗<@cc.vup>-0.1</>",
+        "translation": "When assigned to the Recycling Station, material conversion efficiency <@cc.vup>+20%</> and Morale consumed per hour <@cc.vup>-0.1</>",
         "resolution": "manual"
       },
       {
         "kind": "skill",
         "id": "recycle_spd&cost_110",
+        "field": "name",
+        "source": "无差别转化",
+        "translation": "Indiscriminate Conversion",
+        "resolution": "manual"
+      },
+      {
+        "kind": "skill",
+        "id": "recycle_spd&cost_110",
+        "field": "description",
+        "source": "进驻回收站时，材料转化效率<@cc.vup>+30%</>，心情每小时消耗<@cc.vup>-0.1</>",
+        "translation": "When assigned to the Recycling Station, material conversion efficiency <@cc.vup>+30%</> and Morale consumed per hour <@cc.vup>-0.1</>",
         "resolution": "manual"
       },
       {
         "kind": "skill",
         "id": "trade_ord_spd&limit&bd_001",
+        "field": "name",
+        "source": "去吧！卡尔顿",
+        "translation": "Go! Carlton",
         "resolution": "manual"
       },
       {
         "kind": "skill",
         "id": "trade_ord_spd&limit&bd_002",
+        "field": "name",
+        "source": "去吧！卡尔顿们",
+        "translation": "Go! Carltons",
+        "resolution": "manual"
+      },
+      {
+        "kind": "skill",
+        "id": "trade_ord_spd&limit&bd_002",
+        "field": "description",
+        "source": "进驻贸易站时，订单获取效率<@cc.vup>+25%</>，同时每有1层<$cc.bd_a1_a2><@cc.rem>梦境</></>，则订单获取效率额外<@cc.vup>+3%</>",
+        "translation": "When assigned to a Trading Post, order acquisition efficiency <@cc.vup>+25%</>; for every stack of <$cc.bd_a1_a2><@cc.rem>Dream</></>, order acquisition efficiency increases by an additional <@cc.vup>+3%</>",
         "resolution": "manual"
       },
       {
         "kind": "skill",
         "id": "trade_ord_spd&share_100",
+        "field": "name",
+        "source": "“无用的人脉”",
+        "translation": "“Useless Connections”",
         "resolution": "manual"
       },
       {
         "kind": "skill",
         "id": "trade_ord_spd&share_110",
+        "field": "name",
+        "source": "“真有用？”",
+        "translation": "“Actually Useful?”",
         "resolution": "manual"
       },
       {
         "kind": "skill",
         "id": "trade_ord_wt&cost_004",
+        "field": "name",
+        "source": "千金的眼光",
+        "translation": "An Heiress's Eye",
         "resolution": "legacy-english"
       },
       {
         "kind": "skill",
         "id": "train_spd_branches_000",
+        "field": "name",
+        "source": "火旁新事",
+        "translation": "New Stories by the Fire",
+        "resolution": "manual"
+      },
+      {
+        "kind": "skill",
+        "id": "train_spd_branches_000",
+        "field": "description",
+        "source": "进驻训练室协助位时，如果训练位干员分支为<@cc.kw>本源近卫</>或<@cc.kw>本源术师</>，则专精技能训练速度额外<@cc.vup>+45%</>",
+        "translation": "When assigned to the Training Room as the Trainer, if the trainee is a <@cc.kw>Primal Guard</> or <@cc.kw>Primal Caster</>, increases Specialization training speed by an additional <@cc.vup>+45%</>",
         "resolution": "manual"
       },
       {
         "kind": "skill",
         "id": "train_spd_doubleProf_302",
+        "field": "name",
+        "source": "剑与昔时",
+        "translation": "Sword and Bygone Days",
+        "resolution": "manual"
+      },
+      {
+        "kind": "skill",
+        "id": "train_spd_doubleProf_302",
+        "field": "description",
+        "source": "进驻训练室协助位时，<@cc.kw>近卫</>与<@cc.kw>术师</>干员的专精技能训练速度<@cc.vup>+30%</>",
+        "translation": "When assigned to the Training Room as the Trainer, increases the Specialization training speed of <@cc.kw>Guard</> and <@cc.kw>Caster</> Operators by <@cc.vup>+30%</>",
         "resolution": "manual"
       },
       {
         "kind": "skill",
         "id": "train_spd_doubleProf3_999",
+        "field": "name",
+        "source": "合理兼职",
+        "translation": "Practical Multitasking",
+        "resolution": "manual"
+      },
+      {
+        "kind": "skill",
+        "id": "train_spd_doubleProf3_999",
+        "field": "description",
+        "source": "进驻训练室协助位时，<@cc.kw>狙击</>与<@cc.kw>医疗</>干员的专精技能训练速度<@cc.vup>+45%</>",
+        "translation": "When assigned as a Trainer in the Training Room, <@cc.kw>Sniper</> and <@cc.kw>Medic</> Operators’ Mastery training speed <@cc.vup>+45%</>",
         "resolution": "manual"
       },
       {
         "kind": "skill",
         "id": "train_spd&profession3_190",
+        "field": "name",
+        "source": "辅助专精·α",
+        "translation": "Supporter Specialization α",
         "resolution": "legacy-english"
       },
       {
         "kind": "skill",
         "id": "train_spd&profession3_191",
+        "field": "name",
+        "source": "实战技巧：游击手",
+        "translation": "Fieldcraft: Guerrilla",
+        "resolution": "legacy-english"
+      },
+      {
+        "kind": "skill",
+        "id": "train_spd&profession3_191",
+        "field": "description",
+        "source": "进驻训练室协助位时，<@cc.kw>辅助</>干员的专精技能训练速度<@cc.vup>+30%</>，如果训练位干员分支为<@cc.kw>游击手</>，则训练速度额外<@cc.vup>+45%</>",
+        "translation": "When assigned as the Trainer in the Training Room, Specialization training speed of <@cc.kw>Supporter</> Operators <@cc.vup>+30%</>. If the trainee's branch is <@cc.kw>Guerrilla</>, training speed is further increased by <@cc.vup>+45%</>",
         "resolution": "legacy-english"
       },
       {
         "kind": "skill",
         "id": "workshop_formula_device_080",
+        "field": "name",
+        "source": "指尖的光",
+        "translation": "Light at Your Fingertips",
+        "resolution": "manual"
+      },
+      {
+        "kind": "skill",
+        "id": "workshop_formula_device_080",
+        "field": "description",
+        "source": "进驻加工站加工<@cc.kw>手性屈光体</>或<@cc.kw>重相位对映体</>时，副产品的产出概率提升<@cc.vup>90%</>",
+        "translation": "When assigned to the Workshop to process <@cc.kw>Chiral Refractors</> or <@cc.kw>Heavy Phase Enantiomorphs</>, increases byproduct production rate by <@cc.vup>90%</>",
         "resolution": "manual"
       },
       {
         "kind": "skill",
         "id": "workshop_formula_drop_050",
+        "field": "name",
+        "source": "浸剂回收",
+        "translation": "Reagent Recovery",
+        "resolution": "manual"
+      },
+      {
+        "kind": "skill",
+        "id": "workshop_formula_drop_050",
+        "field": "description",
+        "source": "进驻加工站加工<@cc.kw>精英材料</>产出<@cc.kw>T3</>品质的副产品时，副产品必定为<@cc.kw>酮凝集组</>",
+        "translation": "When assigned to a Workshop to process <@cc.kw>Elite Materials</>, any <@cc.kw>T3</> byproduct produced is guaranteed to be <@cc.kw>Aketon</>",
         "resolution": "manual"
       },
       {
         "kind": "skill",
         "id": "workshop_formula_probability_1111",
+        "field": "name",
+        "source": "制镜基本功·α",
+        "translation": "Mirrorcraft Fundamentals α",
         "resolution": "manual"
       },
       {
         "kind": "skill",
         "id": "workshop_formula_probability_1121",
+        "field": "name",
+        "source": "制镜基本功·β",
+        "translation": "Mirrorcraft Fundamentals β",
         "resolution": "manual"
       },
       {
         "kind": "skill",
         "id": "workshop_formula_probability_301",
+        "field": "name",
+        "source": "被忽视的天赋",
+        "translation": "Overlooked Talent",
         "resolution": "legacy-english"
+      },
+      {
+        "kind": "room",
+        "id": "recycle",
+        "field": "name",
+        "source": "回收站",
+        "translation": "Recycling Station",
+        "resolution": "legacy-english"
+      },
+      {
+        "kind": "item",
+        "id": "2001",
+        "field": "name",
+        "source": "基础作战记录",
+        "translation": "Drill Battle Record",
+        "resolution": "manual"
+      },
+      {
+        "kind": "item",
+        "id": "2002",
+        "field": "name",
+        "source": "初级作战记录",
+        "translation": "Frontline Battle Record",
+        "resolution": "manual"
+      },
+      {
+        "kind": "item",
+        "id": "2003",
+        "field": "name",
+        "source": "中级作战记录",
+        "translation": "Tactical Battle Record",
+        "resolution": "manual"
+      },
+      {
+        "kind": "item",
+        "id": "2004",
+        "field": "name",
+        "source": "高级作战记录",
+        "translation": "Strategic Battle Record",
+        "resolution": "manual"
+      },
+      {
+        "kind": "item",
+        "id": "3003",
+        "field": "name",
+        "source": "赤金",
+        "translation": "Pure Gold",
+        "resolution": "manual"
+      },
+      {
+        "kind": "item",
+        "id": "3105",
+        "field": "name",
+        "source": "龙骨",
+        "translation": "Keel",
+        "resolution": "manual"
+      },
+      {
+        "kind": "item",
+        "id": "3112",
+        "field": "name",
+        "source": "碳",
+        "translation": "Carbon",
+        "resolution": "manual"
+      },
+      {
+        "kind": "item",
+        "id": "3113",
+        "field": "name",
+        "source": "碳素",
+        "translation": "Carbon Brick",
+        "resolution": "manual"
+      },
+      {
+        "kind": "item",
+        "id": "3114",
+        "field": "name",
+        "source": "碳素组",
+        "translation": "Carbon Pack",
+        "resolution": "manual"
+      },
+      {
+        "kind": "item",
+        "id": "3131",
+        "field": "name",
+        "source": "基础加固建材",
+        "translation": "Light Building Material",
+        "resolution": "manual"
+      },
+      {
+        "kind": "item",
+        "id": "3132",
+        "field": "name",
+        "source": "进阶加固建材",
+        "translation": "Concrete Building Material",
+        "resolution": "manual"
+      },
+      {
+        "kind": "item",
+        "id": "3133",
+        "field": "name",
+        "source": "高级加固建材",
+        "translation": "Reinforced Building Material",
+        "resolution": "manual"
+      },
+      {
+        "kind": "item",
+        "id": "3141",
+        "field": "name",
+        "source": "源石碎片",
+        "translation": "Originium Shard",
+        "resolution": "manual"
+      },
+      {
+        "kind": "item",
+        "id": "3401",
+        "field": "name",
+        "source": "家具零件",
+        "translation": "Furniture Part",
+        "resolution": "manual"
+      },
+      {
+        "kind": "item",
+        "id": "4001",
+        "field": "name",
+        "source": "龙门币",
+        "translation": "LMD",
+        "resolution": "manual"
+      },
+      {
+        "kind": "item",
+        "id": "4002",
+        "field": "name",
+        "source": "至纯源石",
+        "translation": "Originite Prime",
+        "resolution": "manual"
+      },
+      {
+        "kind": "item",
+        "id": "4003",
+        "field": "name",
+        "source": "合成玉",
+        "translation": "Orundum",
+        "resolution": "manual"
+      },
+      {
+        "kind": "item",
+        "id": "4004",
+        "field": "name",
+        "source": "高级凭证",
+        "translation": "Distinction Certificate",
+        "resolution": "manual"
+      },
+      {
+        "kind": "item",
+        "id": "4005",
+        "field": "name",
+        "source": "资质凭证",
+        "translation": "Commendation Certificate",
+        "resolution": "manual"
+      },
+      {
+        "kind": "item",
+        "id": "5001",
+        "field": "name",
+        "source": "声望",
+        "translation": "Reputation",
+        "resolution": "manual"
+      },
+      {
+        "kind": "item",
+        "id": "6001",
+        "field": "name",
+        "source": "演习券",
+        "translation": "Drill Plan",
+        "resolution": "manual"
+      },
+      {
+        "kind": "item",
+        "id": "7001",
+        "field": "name",
+        "source": "招聘许可",
+        "translation": "Recruitment Permit",
+        "resolution": "manual"
+      },
+      {
+        "kind": "item",
+        "id": "7002",
+        "field": "name",
+        "source": "加急许可",
+        "translation": "Expedited Plan",
+        "resolution": "manual"
+      },
+      {
+        "kind": "item",
+        "id": "7003",
+        "field": "name",
+        "source": "寻访凭证",
+        "translation": "Headhunting Permit",
+        "resolution": "manual"
+      },
+      {
+        "kind": "item",
+        "id": "7004",
+        "field": "name",
+        "source": "十连寻访凭证",
+        "translation": "Ten-roll Headhunting Permit",
+        "resolution": "manual"
       }
     ]
   }

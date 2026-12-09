@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { Buffer } from "node:buffer";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdtemp, mkdir, readFile, rm, stat, unlink, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -23,6 +23,8 @@ import {
   supplementalSkillTags,
 } from "./arkntools-assets-lib.mjs";
 import { detectManagedChanges, hasManagedContentChange } from "./arkntools-sync-changes.mjs";
+
+import { GITHUB_TOOLBOX, GITLAB_TOOLBOX } from "./arkntools-upstream.mjs";
 
 const SOURCE_SHA = "0123456789abcdef0123456789abcdef01234567";
 const PORTRAITS_SHA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -107,6 +109,54 @@ test("missing primary portraits use pinned toolbox assets, while corrupt primary
   await assert.rejects(checkGeneratedAssets(options.outputRoot), /备用头像来源包含未知干员/);
   await writeFile(primary, "corrupt PNG");
   await assert.rejects(generateAssets(options), /PNG|image format/);
+});
+
+test("records the selected toolbox for generated data and fallback portraits", async (t) => {
+  const root = await makeTemp(t);
+  const source = path.join(root, "source");
+  await createSource(source);
+  await unlink(path.join(source, "portraits/avatar/char_001_alpha.png"));
+  await mkdir(path.join(source, "assets/img/avatar"), { recursive: true });
+  await png(path.join(source, "assets/img/avatar/001_alpha.png"), 180, 180, { r: 30, g: 50, b: 70, alpha: 1 });
+  const outputRoot = path.join(root, "output");
+  const options = { sourceRoot: source, sourceSha: SOURCE_SHA, sourceRepository: GITHUB_TOOLBOX, portraitsRoot: path.join(source, "portraits"), portraitsSha: PORTRAITS_SHA, outputRoot };
+  const { manifest } = await generateAssets(options);
+  assert.equal(manifest.source.repository, GITHUB_TOOLBOX);
+  assert.equal(manifest.portraitsFallback.repository, GITHUB_TOOLBOX);
+  await checkGeneratedAssets(outputRoot);
+  const manifestPath = path.join(outputRoot, "packages/arknights-domain/src/generated/arkntools/source.json");
+  manifest.portraitsFallback.repository = ARKNTOOLS_REPOSITORY;
+  await writeFile(manifestPath, JSON.stringify(manifest));
+  await assert.rejects(checkGeneratedAssets(outputRoot), /备用头像来源清单无效/);
+  await assert.rejects(generateAssets({ ...options, sourceRepository: "https://example.test/repo" }), /来源仓库无效/);
+});
+
+test("CLI verifies the checkout revision and origin before writing", async (t) => {
+  const root = await makeTemp(t);
+  const source = path.join(root, "source");
+  const output = path.join(root, "output");
+  await createSource(source);
+  await mkdir(output);
+  const git = (...args) => execFileSync("git", args, { cwd: source, encoding: "utf8", stdio: "pipe" }).trim();
+  git("init", "--quiet");
+  git("add", ".");
+  git("-c", "user.name=Resource test", "-c", "user.email=resource@example.test", "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "fixture");
+  const sha = git("rev-parse", "HEAD");
+  git("remote", "add", "origin", GITHUB_TOOLBOX);
+  const cli = path.join(import.meta.dirname, "sync-arkntools-assets.mjs");
+  const run = (revision, repository = GITHUB_TOOLBOX) => spawnSync(process.execPath, [cli, "--source", source, "--source-sha", revision, "--source-repository", repository, "--portraits-source", path.join(source, "portraits"), "--portraits-source-sha", PORTRAITS_SHA], { cwd: output, encoding: "utf8" });
+  for (const [revision, repository, message] of [["b".repeat(40), GITHUB_TOOLBOX, /HEAD 与来源 commit/], [sha, ARKNTOOLS_REPOSITORY, /origin 与来源仓库/], [sha, "https://example.test/repo", /来源仓库无效/]]) {
+    const result = run(revision, repository);
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, message);
+    await assert.rejects(readFile(path.join(output, "packages/arknights-domain/src/generated/arkntools/source.json")), { code: "ENOENT" });
+  }
+  for (const [origin, repository] of [[GITHUB_TOOLBOX, GITHUB_TOOLBOX], [GITLAB_TOOLBOX + ".git", GITLAB_TOOLBOX]]) {
+    git("remote", "set-url", "origin", origin);
+    const result = run(sha, repository);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal((await checkGeneratedAssets(output)).source.repository, repository);
+  }
 });
 
 async function makeTemp(t) {
@@ -585,4 +635,39 @@ test("publication detects staged, untracked and deleted managed files without mo
   assert.equal((await detectManagedChanges(root)).changed, true);
   await unlink(sourceFile);
   assert.ok((await detectManagedChanges(root)).contentFiles.includes("packages/arknights-domain/src/generated/arkntools/source.json"));
+});
+
+test("recruitment publication ignores only source revisions and detects pool and tag changes", async (t) => {
+  const file = "apps/arknights/src/generated/recruitment-data.json";
+  const snapshot = { source: { repository: ARKNTOOLS_REPOSITORY, commit: SOURCE_SHA }, server: "cn", tags: [{ id: 5, zh: "辅助干员", en: "Supporter" }], operators: [{ id: "char_001_alpha", tags: [5] }] };
+  const next = globalThis.structuredClone(snapshot);
+  next.source.commit = PORTRAITS_SHA;
+  const changed = (value) => hasManagedContentChange(file, JSON.stringify(snapshot), JSON.stringify(value));
+  assert.equal(changed(next), false);
+  for (const mutate of [
+    (data) => { data.operators.push({ id: "char_002_beta", tags: [5] }); },
+    (data) => { data.operators[0].tags = [5, 9]; },
+    (data) => { data.tags[0].en = "New translation"; },
+    (data) => { data.server = "us"; },
+    (data) => { data.source.repository = "https://example.test/changed-source"; },
+  ]) {
+    const value = globalThis.structuredClone(next);
+    mutate(value);
+    assert.equal(changed(value), true);
+  }
+
+  const root = await makeTemp(t);
+  await mkdir(path.dirname(path.join(root, file)), { recursive: true });
+  await writeFile(path.join(root, file), JSON.stringify(snapshot));
+  const git = (...args) => execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: "pipe" });
+  git("init", "--quiet");
+  git("add", ".");
+  git("-c", "user.name=Resource test", "-c", "user.email=resource@example.test", "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "baseline");
+  await writeFile(path.join(root, file), JSON.stringify(next));
+  assert.deepEqual((await detectManagedChanges(root)).provenanceOnlyFiles, [file]);
+  assert.equal((await detectManagedChanges(root)).changed, false);
+  next.operators.push({ id: "char_002_beta", tags: [5] });
+  await writeFile(path.join(root, file), JSON.stringify(next));
+  assert.deepEqual((await detectManagedChanges(root)).contentFiles, [file]);
+  assert.equal((await detectManagedChanges(root)).changed, true);
 });

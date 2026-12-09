@@ -7,6 +7,7 @@ import path from "node:path";
 
 import sharp from "sharp";
 import { pinyin } from "pinyin-pro";
+import { GITHUB_TOOLBOX, GITLAB_TOOLBOX } from "./arkntools-upstream.mjs";
 
 export function generateOperatorPinyin(operators) {
   return Object.fromEntries(operators.map(({ name }) => [name, [
@@ -15,7 +16,7 @@ export function generateOperatorPinyin(operators) {
   ]]));
 }
 
-export const ARKNTOOLS_REPOSITORY = "https://gitlab.com/arkntools/arknights-toolbox-data";
+export const ARKNTOOLS_REPOSITORY = GITLAB_TOOLBOX;
 export const ARKNIGHTS_GAME_RESOURCE_REPOSITORY = "https://github.com/yuanyan3060/ArknightsGameResource";
 export const GENERATED_VERSION = 2;
 
@@ -296,7 +297,8 @@ async function writePortraitWebp(source, target, label) {
   return portraitContentVersion(output);
 }
 
-async function loadSource(sourceRoot, sourceSha, portraitsRoot, portraitsSha) {
+async function loadSource(sourceRoot, sourceSha, portraitsRoot, portraitsSha, sourceRepository) {
+  assert([GITHUB_TOOLBOX, GITLAB_TOOLBOX].includes(sourceRepository), "工具箱来源仓库无效。");
   assert(typeof portraitsRoot === "string" && portraitsRoot, "必须提供头像来源目录。");
   assert(typeof portraitsSha === "string" && portraitsSha, "必须提供头像来源 commit。");
   const resolvedSource = path.resolve(sourceRoot);
@@ -470,7 +472,7 @@ async function loadSource(sourceRoot, sourceSha, portraitsRoot, portraitsSha) {
     version: GENERATED_VERSION,
     portraitVersioning: "sha256",
     source: {
-      repository: ARKNTOOLS_REPOSITORY,
+      repository: sourceRepository,
       commit: normalizedSourceSha,
     },
     portraitsSource: {
@@ -478,7 +480,7 @@ async function loadSource(sourceRoot, sourceSha, portraitsRoot, portraitsSha) {
       commit: normalizedPortraitsSha,
     },
     ...(fallbackPortraitIds.length ? { portraitsFallback: {
-      repository: ARKNTOOLS_REPOSITORY,
+      repository: sourceRepository,
       commit: normalizedSourceSha,
       directory: "assets/img/avatar",
       operators: fallbackPortraitIds,
@@ -571,7 +573,7 @@ export async function checkGeneratedAssets(root) {
   // Existing checked-in catalogs keep working until the next resource sync.
   assert(manifest.portraitVersioning === undefined || manifest.portraitVersioning === "sha256", "已生成头像缓存版本策略无效。");
   normalizeCommit(manifest.source?.commit);
-  assert(manifest.source?.repository === ARKNTOOLS_REPOSITORY, "已生成来源仓库无效。");
+  assert([GITHUB_TOOLBOX, GITLAB_TOOLBOX].includes(manifest.source?.repository), "已生成来源仓库无效。");
   assert(isObject(manifest.portraitsSource), "已生成头像来源清单无效。");
   normalizeCommit(manifest.portraitsSource?.commit);
   assert(manifest.portraitsSource?.repository === ARKNIGHTS_GAME_RESOURCE_REPOSITORY, "已生成头像来源仓库无效。");
@@ -585,7 +587,7 @@ export async function checkGeneratedAssets(root) {
   const portraitVersion = portraitAssetVersion(manifest.portraitsSource.commit);
   const fallback = manifest.portraitsFallback;
   if (fallback !== undefined) {
-    assert(isObject(fallback) && fallback.repository === ARKNTOOLS_REPOSITORY
+    assert(isObject(fallback) && fallback.repository === manifest.source.repository
       && fallback.commit === manifest.source.commit && fallback.directory === "assets/img/avatar"
       && Array.isArray(fallback.operators) && fallback.operators.length > 0
       && new Set(fallback.operators).size === fallback.operators.length, "已生成备用头像来源清单无效。");
@@ -779,9 +781,9 @@ async function installStage(root, stageRoot) {
   }
 }
 
-export async function generateAssets({ sourceRoot, sourceSha, portraitsRoot, portraitsSha, outputRoot, allowRemovals = false }) {
+export async function generateAssets({ sourceRoot, sourceSha, sourceRepository = ARKNTOOLS_REPOSITORY, portraitsRoot, portraitsSha, outputRoot, allowRemovals = false }) {
   const root = path.resolve(outputRoot);
-  const generated = await loadSource(sourceRoot, sourceSha, portraitsRoot, portraitsSha);
+  const generated = await loadSource(sourceRoot, sourceSha, portraitsRoot, portraitsSha, sourceRepository);
   const currentManifest = await existingManifest(root);
   if (currentManifest && generated.manifest.counts.operators < currentManifest.counts?.operators && !allowRemovals) {
     throw new Error(`上游干员数量从 ${currentManifest.counts.operators} 降至 ${generated.manifest.counts.operators}；请人工确认后使用 --allow-removals。`);

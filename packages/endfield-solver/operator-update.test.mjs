@@ -4,7 +4,7 @@ import test from "node:test";
 import { URL } from "node:url";
 import { DEFAULT_OPTIONS, manualTemplate, parseWorkspace, prepare } from "./model.mjs";
 import { evaluateManual, solve } from "./index.mjs";
-import { dataSource, loadEndfieldTables } from "../../scripts/endfield-upstream.mjs";
+import { endfieldTables, githubEndfieldSource, loadEndfieldTables } from "../../scripts/endfield-upstream.mjs";
 
 const EXPECTED_SOLVER_TABLES = [
   "CharacterTable",
@@ -124,32 +124,37 @@ test("Kay boosts weapon EXP without applying that efficiency to operator EXP", (
   }
 });
 
-test("ship-data operatorUpdates provenance matches pinned rmxlinux/EndfieldData snapshot and checksums", async () => {
+test("solver and display provenance validate their independently pinned Endfield snapshots", async () => {
   const ship = JSON.parse(await readFile(new URL("./data/ship-data.json", import.meta.url), "utf8"));
   const sources = JSON.parse(await readFile(new URL("../endfield-data/sources.json", import.meta.url), "utf8"));
   const updates = ship.meta?.operatorUpdates;
-  assert.equal(updates.repository, "https://github.com/rmxlinux/EndfieldData");
-  assert.equal(updates.revision, "19d202bca3ba1dad4dd7b161393557fc3d8cb44d");
-  assert.equal(updates.repository, dataSource.repository);
-  assert.equal(updates.revision, dataSource.revision);
-  assert.equal(updates.tableCfgUrl, dataSource.tableCfgUrl);
-  assert.equal(sources.data.repository, updates.repository);
-  assert.equal(sources.data.revision, updates.revision);
+  const display = sources.data;
+  for (const [label, pin, tables] of [["solver", updates, EXPECTED_SOLVER_TABLES], ["display", display, endfieldTables]]) {
+    assert.ok(pin, `${label}: source pin is required`);
+    assert.equal(pin.repository, "https://github.com/rmxlinux/EndfieldData", `${label}: repository`);
+    assert.match(pin.revision, /^[a-f0-9]{40}$/, `${label}: full commit SHA`);
+    assert.equal(pin.tableCfgUrl, githubEndfieldSource(pin.revision).tableCfgUrl, `${label}: TableCfg URL`);
+    const expectedTables = [...tables].sort();
+    assert.deepEqual([...pin.tables].sort(), expectedTables, `${label}: exact pinned table set`);
+    assert.deepEqual(Object.keys(pin.inputs ?? {}).sort(), expectedTables, `${label}: input checksums cover every pinned table`);
+    for (const table of tables) {
+      assert.match(pin.inputs[table], /^[a-f0-9]{64}$/, `${label} ${table}: valid SHA-256`);
+    }
+  }
   assert.deepEqual(updates.operatorIds, ["chr_0037_minghe", "chr_0040_sweetpie"]);
-  assert.deepEqual([...updates.tables].sort(), [...EXPECTED_SOLVER_TABLES].sort(), "solver tables set must match exact 5 pinned tables");
-  assert.deepEqual(Object.keys(updates.inputs ?? {}).sort(), [...EXPECTED_SOLVER_TABLES].sort(), "solver input checksums must cover exact 5 tables");
-  for (const table of EXPECTED_SOLVER_TABLES) {
-    assert.match(updates.inputs[table], /^[a-f0-9]{64}$/, `${table}: valid sha256`);
-    assert.equal(updates.inputs[table], sources.data.inputs[table], `${table}: checksum matches endfield-data/sources.json`);
+  if (display.revision === updates.revision) {
+    for (const table of EXPECTED_SOLVER_TABLES) {
+      assert.equal(updates.inputs[table], display.inputs[table], `${table}: checksum matches the display pin at the same revision`);
+    }
   }
   // Fail-closed checksum gate: pinned revision missing any requested table checksum must throw immediately.
   const partialInputs = { CharacterTable: updates.inputs.CharacterTable };
   await assert.rejects(
-    loadEndfieldTables(EXPECTED_SOLVER_TABLES, { offline: true, source: dataSource, expectedInputs: partialInputs }),
+    loadEndfieldTables(EXPECTED_SOLVER_TABLES, { offline: true, pin: updates, expectedInputs: partialInputs }),
     /missing a valid SHA-256 checksum/,
   );
   await assert.rejects(
-    loadEndfieldTables(["UnexpectedExtraTable"], { offline: true, source: dataSource }),
+    loadEndfieldTables(["UnexpectedExtraTable"], { offline: true, pin: updates }),
     /missing a valid SHA-256 checksum/,
   );
 });

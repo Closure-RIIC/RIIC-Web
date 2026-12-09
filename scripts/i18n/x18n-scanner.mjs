@@ -316,6 +316,7 @@ export function scanHelpers(file, root) {
     if (namespace === "Recruitment" && normalized.endsWith("/RecruitmentCalculator.tsx") && argumentText === "operator.ownership") keys.push(...typeStrings(sourceTree("apps/arknights/src/recruitment.ts"), "RecruitmentOwnership"));
     if (namespace === "SkillTags" && normalized.endsWith("/SkillTagBar.tsx") && argumentText === "tag as keyof typeof messages") keys.push(...propertyValues(declaration(sourceTree("apps/arknights/src/building-rooms.ts"), "ROOM_SKILL_TAGS"), ["control", "power", "manu", "trade", "dorm", "hire", "meet", "train", "workshop", "recycle"]));
     if (namespace === "PosterLabels" && normalized.endsWith("/schedule-poster-model.ts") && argumentText === "recipe") keys.push("gold", "battle_record", "originium", "all");
+    if (namespace === "PosterLabels" && normalized.endsWith("/schedule-poster-model.ts") && argumentText === "room.kind") keys.push("recycling");
     if (namespace === "RotationLabels" && normalized.endsWith("/rotation-settings.ts")) {
       keys.push(...propertyValues(ast, ["profile"]));
       const legacy = initializers.get("LEGACY_ROTATION_OPTIONS");

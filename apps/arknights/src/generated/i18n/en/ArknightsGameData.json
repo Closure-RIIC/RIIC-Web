@@ -1037,7 +1037,7 @@
     },
     "dorm_rec_oneself_002": {
       "name": "Rabbit Holes Everywhere",
-      "description": "When assigned to a Dormitory, self morale recovery per hour <@cc.vup>+0.7</>"
+      "description": "When this Operator is assigned to a Dormitory, self Morale recovered <@cc.vup>+0.7</> per hour"
     },
     "dorm_rec_oneself_010": {
       "name": "Craze",
@@ -1197,7 +1197,7 @@
     },
     "hire_spd_013": {
       "name": "Former Star Operator",
-      "description": "When assigned to the HR Office, HR contact speed <@cc.vup>+45%</>"
+      "description": "When this Operator is assigned to the HR Office, HR contacting speed <@cc.vup>+45%</>"
     },
     "hire_spd_020": {
       "name": "Psychology",
@@ -1413,7 +1413,7 @@
     },
     "manu_formula_spd_011": {
       "name": "Combat Training Videos",
-      "description": "When assigned to a Factory, productivity of <@cc.kw>Battle Record</> formulas <@cc.vup>+30%</>"
+      "description": "When this Operator is assigned to a Factory, <@cc.kw>Battle Record</> formula related productivity <@cc.vup>+30%</>"
     },
     "manu_formula_spd_020": {
       "name": "Boxing Guidance Video",
@@ -1473,7 +1473,7 @@
     },
     "manu_formula_spd_214": {
       "name": "Originium Analysis",
-      "description": "When assigned to a Factory, productivity of <@cc.kw>Originium</> formulas <@cc.vup>+35%</>"
+      "description": "When this Operator is assigned to a Factory, <@cc.kw>Originium</> formula related productivity <@cc.vup>+35%</>"
     },
     "manu_formula_spd_P_000": {
       "name": "Through Thick and Thin",
@@ -1873,7 +1873,7 @@
     },
     "meet_spd_023": {
       "name": "The Campbell Name",
-      "description": "When assigned to the Reception Room, Clue search speed <@cc.vup>+20%</>"
+      "description": "When this Operator is assigned to the Reception Room, Clue search speed increases by <@cc.vup>20%</>"
     },
     "meet_spd_030": {
       "name": "Divination",
@@ -1941,7 +1941,7 @@
     },
     "meet_spd_notOwned_004": {
       "name": "Veteran Messenger",
-      "description": "When assigned to the Reception Room, increases the likelihood of obtaining Clues not yet present on the Clue Board"
+      "description": "When this Operator is assigned to the Reception Room, increases the likelihood of obtaining clues that are not on the Clue Board."
     },
     "meet_spd_notOwned_005": {
       "name": "Tea Party Invitation",
@@ -2017,7 +2017,7 @@
     },
     "meet_spd&cost_condChar_002": {
       "name": "My Own Wish",
-      "description": "When assigned to the Reception Room, if this Operator is the only one working there, Clue search speed <@cc.vup>+50%</> and morale consumed per hour <@cc.vdown>+2</>"
+      "description": "When this Operator is assigned to the Reception Room, if no other Operators are working in the Reception Room, increases Clue search speed by <@cc.vup>50%</>, and Morale consumed per hour <@cc.vdown>+2</>"
     },
     "meet_spd&cost_condChar_011": {
       "name": "'Professional Ethics' β",
@@ -2257,7 +2257,7 @@
     },
     "power_rec_spd_027": {
       "name": "Six Minutes Before Late",
-      "description": "When assigned to a Power Plant, Drone recovery rate <@cc.vup>+20%</>"
+      "description": "When this Operator is assigned to a Power Plant, increases the drone recovery rate by <@cc.vup>+20%</>"
     },
     "power_rec_spd_1022": {
       "name": "Heat Charge γ",
@@ -2705,7 +2705,7 @@
     },
     "trade_ord_wt&cost_004": {
       "name": "An Heiress's Eye",
-      "description": "When assigned to a Trading Post, <@cc.kw>slightly increases</> the chance of obtaining <@cc.kw>high-quality Pure Gold orders</> at the current Trading Post (chance scales with work duration), while morale consumed per hour <@cc.vup>-0.25</>"
+      "description": "When this Operator is assigned to a Trading Post, the chance of getting <@cc.kw>higher-yield Precious Metal orders</> is <@cc.kw>increased slightly</> (rate is influenced by length of work time), and Morale consumed per hour is reduced by <@cc.vup>-0.25</>"
     },
     "trade_ord_wt&cost_010": {
       "name": "Tailoring β",
@@ -3153,7 +3153,7 @@
     },
     "train_spd&profession3_190": {
       "name": "Supporter Specialization α",
-      "description": "When assigned as the Trainer in the Training Room, Specialization training speed of <@cc.kw>Supporter</> Operators <@cc.vup>+30%</>"
+      "description": "When this Operator is assigned to be the Trainer in the Training Room, <@cc.kw>Supporter</> Operators' Specialization training speed <@cc.vup>+30%</>"
     },
     "train_spd&profession3_191": {
       "name": "Fieldcraft: Guerrilla",
@@ -3513,7 +3513,7 @@
     },
     "workshop_formula_probability_301": {
       "name": "Overlooked Talent",
-      "description": "When assigned to the Workshop to process <@cc.kw>Chips</>, byproduct production rate <@cc.vup>+70%</>"
+      "description": "When this Operator is assigned to the Workshop to process <@cc.kw>Chips</>, the production rate of byproduct increases by <@cc.vup>70%</>"
     },
     "workshop_formula_probability_310": {
       "name": "Well-Trained",

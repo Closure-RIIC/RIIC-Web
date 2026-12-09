@@ -1989,7 +1989,7 @@ test("asset synchronization isolates untrusted generation from repository write 
   const generate = workflow.slice(workflow.indexOf("  generate:"), workflow.indexOf("  publish:"));
   const publish = workflow.slice(workflow.indexOf("  publish:"));
 
-  assert.match(workflow, /schedule:\n {4}# 00:00 UTC = 08:00 Asia\/Shanghai \(UTC\+8\)\.\n {4}- cron: "0 0 \* \* \*"/);
+  assert.match(workflow, /schedule:\n {4}# 02:00 UTC = 10:00 Asia\/Shanghai \(UTC\+8\)\.\n {4}- cron: "0 2 \* \* \*"/);
   assert.match(workflow, /^permissions:\n {2}contents: read$/m);
   assert.match(generate, /persist-credentials: false/);
   assert.doesNotMatch(generate, /contents: write|pull-requests: write|actions: write|GH_TOKEN:/);
@@ -2011,12 +2011,13 @@ test("asset synchronization isolates untrusted generation from repository write 
 
 test("resource publication waits for native gates and parity starts only after a trusted merge", async () => {
   const workflow = await readRepoFile(".github/workflows/sync-arkntools-assets.yml");
-  const pending = workflow.slice(workflow.indexOf("  pending:"), workflow.indexOf("  generate:"));
+  const pending = workflow.slice(workflow.indexOf("  prepare:"), workflow.indexOf("  generate:"));
   const parity = workflow.slice(workflow.indexOf("  develop_parity:"));
   assert.match(workflow, /pull_request:\n {4}branches: \[main\]\n {4}types: \[closed\]/);
-  assert.match(pending, /ready=false[\s\S]+Their commits are unchanged/);
+  assert.match(pending, /if \[\[ -n "\$pending" \]\]; then[\s\S]+Their commits are unchanged/);
   assert.doesNotMatch(pending, /secrets\.|create-github-app-token|gh pr (?:merge|close)/);
-  assert.match(workflow, /generate:\n {4}needs: pending\n {4}if: needs\.pending\.outputs\.ready == 'true'/);
+  assert.match(workflow, /generate:\n {4}needs: prepare\n {4}if: needs\.prepare\.outputs\.mode == .publish. \|\| needs\.prepare\.outputs\.mode == .preview./);
+  assert.match(pending, /workflow_dispatch:refs\/heads\/develop\)[\s\S]+mode=preview/);
   assert.equal((workflow.match(/if \[\[ "\$PR_AUTOMATION_ENABLED" == '1' \]\]; then\n {12}gh pr merge[^\n]+--auto --merge --match-head-commit "\$EXPECTED_HEAD_SHA"/g) ?? []).length, 2);
   assert.match(parity, /github\.event\.pull_request\.merged == true/);
   assert.match(parity, /github\.event\.pull_request\.head\.repo\.full_name == github\.repository/);
@@ -2071,7 +2072,9 @@ test("mastery, training costs, gacha UP data and the full fixture follow every m
   assert.match(workflow, /apps\/arknights\/src\/generated\/training-planner-data\.json/);
   assert.match(workflow, /\/assets\/img\/avatar/);
   assert.match(workflow, /\/item\/AP_BASE\.png/);
-  assert.equal((workflow.match(/test "\$pull_request_base_sha" = "\$remote_base_sha"/g) ?? []).length, 2);
+  assert.equal((workflow.match(/test "\$pull_request_base_sha" = "\$remote_base_sha"/g) ?? []).length, 1);
+  assert.match(workflow, /cat "\$publication\/base-sha"\)" != "\$GITHUB_SHA"/);
+  assert.match(workflow, /"\$pull_request_base_sha" != "\$GITHUB_SHA" \|\| "\$remote_base_sha" != "\$GITHUB_SHA"/);
   const guards = workflow.match(/apps\/arknights\/public\/images\/operator-portraits\/\*\|[^\n]+;;/g) ?? [];
   assert.equal(guards.length, 5);
   const translations = [
@@ -2081,20 +2084,21 @@ test("mastery, training costs, gacha UP data and the full fixture follow every m
     "apps/arknights/src/generated/i18n/operator-aliases.json",
     "apps/arknights/src/generated/i18n/sources.json",
   ];
+  const managedFiles = [...translations, "apps/arknights/src/generated/recruitment-data.json"];
   for (const guard of guards) {
-    for (const file of translations) assert.ok(guard.includes(`${file}|`));
+    for (const file of managedFiles) assert.ok(guard.includes(`${file}|`));
   }
   const staged = workflow.match(/git add --[^\n]+/)?.[0] ?? "";
   const restored = workflow.match(/git restore --source(?:[^\n]*\\\n)*[^\n]*/)?.[0] ?? "";
-  for (const file of translations) {
+  for (const file of managedFiles) {
     assert.ok(staged.includes(file));
     assert.ok(restored.includes(file));
   }
-  for (const guard of guards) assert.match(guard, /\|apps\/arknights\/src\/generated\/mastery-data\.json\|apps\/arknights\/src\/generated\/training-planner-data\.json\|packages\/arknights-domain\/src\/generated\/gacha-up\.json\|fixtures\/operbox_full_e2\.json\) ;;/);
+  for (const guard of guards) assert.match(guard, /\|apps\/arknights\/src\/generated\/mastery-data\.json\|apps\/arknights\/src\/generated\/training-planner-data\.json\|apps\/arknights\/src\/generated\/recruitment-data\.json\|packages\/arknights-domain\/src\/generated\/gacha-up\.json\|fixtures\/operbox_full_e2\.json\) ;;/);
   const regularFileChecks = workflow.match(/git ls-files -s --[^\n]+/g) ?? [];
   assert.equal(regularFileChecks.length, 3);
   for (const check of regularFileChecks) {
-    for (const file of translations) assert.ok(check.includes(file));
+    for (const file of managedFiles) assert.ok(check.includes(file));
     assert.ok(check.includes("apps/arknights/src/generated/mastery-data.json"));
     assert.ok(check.includes("apps/arknights/src/generated/training-planner-data.json"));
     assert.ok(check.includes("packages/arknights-domain/src/generated/gacha-up.json"));
@@ -2105,7 +2109,10 @@ test("mastery, training costs, gacha UP data and the full fixture follow every m
   assert.doesNotMatch(generateStep, /npm run check|npm run build|npm test/);
   assert.ok(generateStep.indexOf("npm run assets:gacha-up") > generateStep.indexOf("npm run assets:sync:arkntools"));
   assert.ok(generateStep.indexOf("node scripts/sync-arknights-i18n-data.mjs") > generateStep.indexOf("npm run assets:gacha-up"));
-  assert.match(workflow, /id: changes\n\s+run: node scripts\/arkntools-sync-changes\.mjs/);
+  assert.match(workflow, /id: changes[\s\S]+node scripts\/arkntools-sync-changes\.mjs/);
+  assert.match(generateStep, /npm run assets:recruitment -- "\$\{recruitment_arguments\[@\]\}" --check/);
+  assert.match(generateStep, /node scripts\/sync-arknights-i18n-data\.mjs --source \.tmp\/arkntools-data/);
+  assert.match(workflow, /--before-recruitment "\$RUNNER_TEMP\/recruitment-before\.json"/);
   assert.match(workflow, /git add --[^\n]*packages\/arknights-domain\/src\/generated\/gacha-up\.json/);
   assert.match(workflow, /packages\/arknights-domain\/src\/generated\/gacha-up\.json \\\n\s+fixtures\/operbox_full_e2\.json/);
   assert.match(workflow, /git show HEAD:packages\/arknights-domain\/src\/generated\/gacha-up\.json/);

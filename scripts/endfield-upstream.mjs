@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { Buffer } from "node:buffer";
@@ -6,13 +7,7 @@ import path from "node:path";
 import { parseLosslessJson } from "./i18n/lossless-json.mjs";
 
 // Select a reviewed snapshot explicitly. Never mix versions after a failed request.
-export const dataSources = {
-  github: {
-    repository: "https://github.com/rmxlinux/EndfieldData",
-    revision: "19d202bca3ba1dad4dd7b161393557fc3d8cb44d",
-    tableCfgUrl: "https://raw.githubusercontent.com/rmxlinux/EndfieldData/19d202bca3ba1dad4dd7b161393557fc3d8cb44d/TableCfg",
-    cacheKey: "19d202bca3ba1dad4dd7b161393557fc3d8cb44d",
-  },
+const dataSources = {
   akedata: {
     repository: "https://github.com/nagiyume/akedatabase",
     revision: "1.7.2@12153128-4",
@@ -21,29 +16,36 @@ export const dataSources = {
     cacheKey: "akedata/1.7.2-12153128-4",
   },
 };
-export const dataSource = dataSources.github;
+export const endfieldRepository = "rmxlinux/EndfieldData";
+export const endfieldTables = ["CharacterTable", "CharGrowthTable", "WeaponBasicTable", "ItemTable", "SpaceshipCharSkillTable", "SpaceshipSkillTable", "I18nTextTable_CN", "I18nTextTable_EN", "I18nTextTable_TC"];
+const githubRepository = `https://github.com/${endfieldRepository}`;
 const root = fileURLToPath(new URL("../", import.meta.url));
 
-async function readPinnedInputs(source) {
-  const displaySources = JSON.parse(await readFile(path.join(root, "packages/endfield-data/sources.json"), "utf8"));
-  if (displaySources.data?.repository === source.repository && displaySources.data?.revision === source.revision) {
-    return displaySources.data.inputs ?? {};
-  }
-  const shipData = JSON.parse(await readFile(path.join(root, "packages/endfield-solver/data/ship-data.json"), "utf8"));
-  const solverProvenance = shipData.meta?.operatorUpdates;
-  if (solverProvenance?.repository === source.repository && solverProvenance?.revision === source.revision) {
-    return solverProvenance.inputs ?? {};
-  }
-  return null;
+export function githubEndfieldSource(revision) {
+  assert.match(revision, /^[0-9a-f]{40}$/, "Endfield source must be an immutable Git commit");
+  return { repository: githubRepository, revision, cacheKey: revision,
+    tableCfgUrl: `https://raw.githubusercontent.com/${endfieldRepository}/${revision}/TableCfg` };
 }
 
-export async function loadEndfieldTables(names, { offline = false, source = dataSource, expectedInputs } = {}) {
-  const expected = expectedInputs === undefined ? await readPinnedInputs(source) : expectedInputs;
+export function pinnedEndfieldSource(pin) {
+  if (pin?.repository === githubRepository) return githubEndfieldSource(pin.revision);
+  assert.equal(pin?.repository, dataSources.akedata.repository, "Unknown Endfield data source");
+  assert.equal(pin.revision, dataSources.akedata.revision, "Unreviewed AKEData snapshot");
+  return dataSources.akedata;
+}
+
+// Legacy export for callers that explicitly select the original snapshot.
+export const dataSource = githubEndfieldSource("19d202bca3ba1dad4dd7b161393557fc3d8cb44d");
+
+export async function loadEndfieldTables(names, { offline = false, source, pin, expectedInputs } = {}) {
+  const previous = pin ?? JSON.parse(await readFile(path.join(root, "packages/endfield-data/sources.json"), "utf8")).data;
+  source ??= pinnedEndfieldSource(previous);
+  const sameRevision = previous.repository === source.repository && previous.revision === source.revision;
+  const expected = expectedInputs ?? (sameRevision ? previous.inputs ?? {} : null);
   if (expected !== null) {
     for (const name of names) {
-      const expectedHash = expected[name];
-      if (typeof expectedHash !== "string" || !/^[a-f0-9]{64}$/.test(expectedHash)) {
-        throw new Error(`Pinned ${source.revision}/${name} is missing a valid SHA-256 checksum; review a new snapshot before syncing.`);
+      if (typeof expected[name] !== "string" || !/^[a-f0-9]{64}$/.test(expected[name])) {
+        throw new Error("Pinned " + source.revision + "/" + name + " is missing a valid SHA-256 checksum; review a new snapshot before syncing.");
       }
     }
   }

@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { URL, pathToFileURL, fileURLToPath } from "node:url";
 import process from "node:process";
 import console from "node:console";
-import { dataSource, loadEndfieldTables } from "./endfield-upstream.mjs";
+import { githubEndfieldSource, loadEndfieldTables } from "./endfield-upstream.mjs";
 import { writeGenerated } from "./i18n/write-generated.mjs";
 
 // Only reviewed operator additions are regenerated; facility formulas retain their own snapshot.
@@ -68,15 +68,12 @@ export function solverOperator(id, tables, ship) {
 async function main() {
   const file = new URL("../packages/endfield-solver/data/ship-data.json", import.meta.url);
   const ship = JSON.parse(await readFile(file, "utf8"));
-  const previousProvenance = ship.meta?.operatorUpdates;
-  const expectedInputs = previousProvenance?.repository === dataSource.repository
-    && previousProvenance?.revision === dataSource.revision
-    ? (previousProvenance.inputs ?? {})
-    : undefined;
+  const pin = ship.meta?.operatorUpdates;
+  if (!pin) throw new Error("Missing pinned Endfield solver operator source.");
+  const revision = process.env.ENDFIELD_DATA_REVISION;
   const { tableData, provenance } = await loadEndfieldTables(tableNames, {
     offline: process.argv.includes("--offline") || process.argv.includes("--check"),
-    source: dataSource,
-    expectedInputs,
+    pin, source: revision ? githubEndfieldSource(revision) : undefined,
   });
   for (const id of operatorIds) {
     const operator = solverOperator(id, tableData, ship);
