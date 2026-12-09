@@ -166,7 +166,6 @@ export function PlanResultSummary({
   const manual = mode === "manual";
   const autoRotation = schedule?.auto_metadata;
   const maaExecutionComplete = schedule?.execution_complete ?? true;
-  const rotationWarnings = (schedule?.warnings ?? []).map((warning) => warning.message);
   const openDetails = (section: DetailSection) => {
     setDetailSection(section);
     setDrawerOpen(true);
@@ -302,21 +301,6 @@ export function PlanResultSummary({
                 ? intl("components_PlanResultSummary.maaExecutionComplete")
                 : intl("components_PlanResultSummary.maaExecutionPartial")}
             </span>
-          </div>
-        ) : null}
-
-        {rotationWarnings.length > 0 ? (
-          <div
-            className="border-t border-amber-700/20 bg-amber-50/90 px-4 py-2.5 text-xs text-amber-950"
-            role="status"
-            data-rotation-warnings
-          >
-            <p className="font-semibold">{intl("components_PlanResultSummary.rotationWarningsTitle")}</p>
-            <ul className="mt-1 list-disc space-y-0.5 pl-4">
-              {rotationWarnings.map((warning, warningIndex) => (
-                <li key={`${warningIndex}-${warning}`}>{warning}</li>
-              ))}
-            </ul>
           </div>
         ) : null}
       </motion.section>

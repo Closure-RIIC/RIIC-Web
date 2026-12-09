@@ -68,7 +68,7 @@ function buildUiPlugin(root) {
   };
 }
 
-test("RotationSettings, PlanTelemetry, and PlanResultSummary enforce auto vs main_backup_24_24 isolation and surface warnings", async () => {
+test("RotationSettings, PlanTelemetry, and PlanResultSummary enforce auto vs main_backup_24_24 isolation and hide protocol warnings", async () => {
   const messages = await loadMessages("zh-CN", [
     "components",
     "components_RotationSettings",
@@ -213,7 +213,7 @@ test("RotationSettings, PlanTelemetry, and PlanResultSummary enforce auto vs mai
     assert.match(telemetryHtml, /自动轮换/);
     assert.doesNotMatch(telemetryHtml, /主备轮换/);
 
-    // 3. PlanResultSummary renders schedule.warnings verbatim and displays auto_rotation completeness
+    // 3. PlanResultSummary displays auto_rotation completeness while hiding schedule.warnings (PR #807)
     const summaryHtml = render(React.createElement(PlanResultSummary, {
       layout,
       schedule,
@@ -227,9 +227,35 @@ test("RotationSettings, PlanTelemetry, and PlanResultSummary enforce auto vs mai
     assert.match(summaryHtml, /16h \/ 8h/);
     assert.match(summaryHtml, /循环未闭合/);
     assert.match(summaryHtml, /MAA 排班不完整/);
-    assert.match(summaryHtml, /data-rotation-warnings="true"/);
-    assert.match(summaryHtml, /未满足两班完全闭环，已输出最优单轮排班。/);
-    assert.match(summaryHtml, /训练室干员已忽略自动化补位。/);
+    assert.doesNotMatch(summaryHtml, /data-rotation-warnings/);
+    assert.doesNotMatch(summaryHtml, /未满足两班完全闭环，已输出最优单轮排班。/);
+    assert.doesNotMatch(summaryHtml, /训练室干员已忽略自动化补位。/);
+    assert.equal(schedule.warnings.length, 2);
+
+    // 4. PlanResultSummary also hides protocol warnings for timed schedules (autofill / invariant diagnostics)
+    const timedSchedule = {
+      ...schedule,
+      profile_key: "main_backup_24_24",
+      rotation_mode: "timed",
+      execution_complete: true,
+      auto_metadata: undefined,
+      warnings: [
+        { code: "DORM_AUTOFILL", message: "shift 1 宿舍普通休息候选 30 人超过可用空床 18，普通休息启用 MAA autofill: 合成测试干员" },
+        { code: "ROTATION_FINAL_INVARIANT", message: "rotation_final_invariant: rotation_cycle_mood failed: 合成测试干员" },
+      ],
+    };
+    const timedSummaryHtml = render(React.createElement(PlanResultSummary, {
+      layout,
+      schedule: timedSchedule,
+      activeShift: 0,
+      comparison: null,
+      durationMs: 120,
+    }));
+    assert.doesNotMatch(timedSummaryHtml, /data-auto-rotation-status/);
+    assert.doesNotMatch(timedSummaryHtml, /data-rotation-warnings/);
+    assert.doesNotMatch(timedSummaryHtml, /MAA autofill/);
+    assert.doesNotMatch(timedSummaryHtml, /rotation_final_invariant/);
+    assert.equal(timedSchedule.warnings.length, 2);
   } finally {
     await rm(tempDir, { recursive: true, force: true });
   }
