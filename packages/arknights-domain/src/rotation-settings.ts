@@ -13,14 +13,21 @@ export type RotationOption = {
 export const DEFAULT_ROTATION_PROFILE: RotationProfile = "abc_12_6_6";
 
 export const ROTATION_OPTIONS: RotationOption[] = [
-  { profile: "abc_12_6_6", label: "一天三换", durations: [12, 6, 6] },
+  { profile: "abc_12_6_6", label: "一天三换三班倒", durations: [12, 6, 6] },
   { profile: "main_backup_12_12", label: "主备轮换", durations: [12, 12] },
-  { profile: "abc_12_12_12", label: "一天两换", durations: [12, 12, 12] },
-  { profile: "main_backup_24_24", label: "主备 24/24", durations: [24, 24] },
+  { profile: "abc_12_12_12", label: "一天两换三班倒", durations: [12, 12, 12] },
+  { profile: "main_backup_24_24", label: "主备两班轮换", durations: [24, 24] },
   { profile: "single_24", label: "单班 24h", durations: [24] },
   { profile: "fiammetta_8_8_4_4", label: "菲亚梅塔轮换", durations: [8, 8, 4, 4] },
   { profile: "abyssal_7_5_7_5", label: "深海猎人轮换", durations: [7, 5, 7, 5] },
 ];
+
+/** 计算页面的选项顺序；其余预设仍保留用于读取历史排班和复现请求。 */
+export const SELECTABLE_ROTATION_OPTIONS: RotationOption[] = [
+  "abc_12_12_12",
+  "abc_12_6_6",
+  "main_backup_24_24",
+].map((profile) => ROTATION_OPTIONS.find((option) => option.profile === profile)!);
 
 /** 旧会话里可能还保存着这些 profile，仍然要能读出来并正常展示。 */
 export const LEGACY_ROTATION_PROFILES: RotationProfile[] = [
@@ -44,7 +51,7 @@ export const GENERIC_ROTATION_PROFILES: RotationProfile[] = [
 
 const AUTO_ROTATION_OPTION: RotationOption = {
   profile: "auto",
-  label: "自动轮换",
+  label: "一键自动轮换",
   durations: [24, 24],
 };
 

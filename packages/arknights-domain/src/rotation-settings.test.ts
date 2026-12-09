@@ -8,6 +8,7 @@ import { registerMessages } from "./i18n/localize.ts";
 import {
   DEFAULT_ROTATION_PROFILE,
   ROTATION_OPTIONS,
+  SELECTABLE_ROTATION_OPTIONS,
   decodeRotationKey,
   decodeSubmittableRotationKey,
   encodeRotationKey,
@@ -29,7 +30,12 @@ registerMessages("zh-CN", {
   rotation_settings: JSON.parse(readFileSync(path.join(domainRoot, "messages/zh-CN/rotation_settings.json"), "utf8")),
 });
 
-test("exposes the selectable rotation profiles accepted by solver http contract", () => {
+test("exposes only the intended selectable presets while keeping all solver contract profiles readable", () => {
+  assert.deepEqual(SELECTABLE_ROTATION_OPTIONS.map(({ profile }) => profile), [
+    "abc_12_12_12",
+    "abc_12_6_6",
+    "main_backup_24_24",
+  ]);
   assert.deepEqual(ROTATION_OPTIONS.map(({ profile }) => profile), [
     "abc_12_6_6",
     "main_backup_12_12",
@@ -45,7 +51,8 @@ test("exposes the selectable rotation profiles accepted by solver http contract"
   assert.equal(isRotationProfile("single_24"), true);
   assert.equal(isRotationProfile("generic_single"), true);
   assert.equal(isRotationProfile("auto"), true);
-  // 四班专用 profile 仍在选择器里，且旧会话可继续读取。
+  // 已隐藏的预设不再出现在前端选择器中，但旧会话与复现包仍可继续读取。
+  assert.equal(isRotationProfile("main_backup_12_12"), true);
   assert.equal(isRotationProfile("fiammetta_8_8_4_4"), true);
   assert.equal(isRotationProfile("abyssal_7_5_7_5"), true);
   assert.equal(isRotationProfile("auto_rotation"), false);
@@ -62,6 +69,10 @@ test("keeps the worker-defined durations for every supported profile", () => {
   assert.deepEqual(rotationDurations("auto"), [24, 24]);
   assert.equal(rotationShiftCount("auto"), 2);
   assert.equal(rotationShiftCount("main_backup_24_24"), 2);
+  assert.equal(rotationDescription("abc_12_12_12", "zh-CN"), "一天两换三班倒 · 12/12/12 小时");
+  assert.equal(rotationDescription("abc_12_6_6", "zh-CN"), "一天三换三班倒 · 12/6/6 小时");
+  assert.equal(rotationDescription("main_backup_24_24", "zh-CN"), "主备两班轮换 · 24/24 小时");
+  assert.equal(rotationDescription("auto", "zh-CN"), "一键自动轮换 · 24/24 小时");
   assert.notEqual(rotationDescription("auto", "zh-CN"), rotationDescription("main_backup_24_24", "zh-CN"));
 });
 
