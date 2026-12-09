@@ -13,6 +13,23 @@ test("legacy exports and versioned packages round trip without changing settings
   assert.deepEqual(parsed.operbox, box);
 });
 
+test("reproduction packages preserve historical rotation profiles", () => {
+  for (const rotation of ["generic_single", "generic_main_backup", "generic_abc", "fiammetta_witch_12_12"]) {
+    assert.equal(parseReproductionPackage({ ...original, rotation }).rotation, rotation);
+  }
+});
+
+test("reproduction packages reject shifts that round to zero minutes", () => {
+  assert.throws(
+    () => parseReproductionPackage({ ...original, rotation: { topology: "auto", shift_hours: [0.001, 24] } }),
+    /轮换/,
+  );
+  assert.throws(
+    () => parseReproductionPackage({ ...original, rotation: { topology: "main_backup", shift_hours: [0.001, 23.999] } }),
+    /轮换/,
+  );
+});
+
 test("box-only inputs need explicit settings and full packages ignore box defaults", () => {
   assert.throws(() => parseReproductionPackage(box), /请先选择布局/);
   const full = parseReproductionPackage(original);

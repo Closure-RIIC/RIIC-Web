@@ -254,6 +254,21 @@ test("feedback validation separates issue kinds and requires a complete private 
   };
   assert.doesNotThrow(() => validateFeedbackRequest(valid));
   assert.doesNotThrow(() => validateFeedbackRequest({
+    ...valid,
+    reproduction: { ...reproduction, rotation: "generic_main_backup" },
+  }));
+  assert.doesNotThrow(() => validateFeedbackRequest({
+    ...valid,
+    reproduction: { ...reproduction, rotation: { topology: "main_backup", shift_hours: [16, 8] } },
+  }));
+  assert.throws(
+    () => validateFeedbackRequest({
+      ...valid,
+      reproduction: { ...reproduction, rotation: { topology: "main_backup", shift_hours: [0.001, 23.999] } },
+    }),
+    (error: unknown) => error instanceof PublicApiError && error.code === "AIC-FEEDBACK-4001" && error.status === 422,
+  );
+  assert.doesNotThrow(() => validateFeedbackRequest({
     kind: "performance_issue",
     diagnosticId: "diag",
     note: "运行耗时明显偏长",

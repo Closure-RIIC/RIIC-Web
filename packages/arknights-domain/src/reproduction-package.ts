@@ -1,6 +1,6 @@
 import { assertOperbox } from "./operbox.ts";
 import { validateLayoutJson } from "./layout-validation.ts";
-import { isRotationTiming } from "./rotation-settings.ts";
+import { isRotationProfile, isSubmittableRotationTiming } from "./rotation-settings.ts";
 import type { BaseBlueprint, OperBoxEntry, RotationTiming } from "./types.ts";
 
 export const REPRODUCTION_FILE_LIMIT = 2 * 1024 * 1024;
@@ -28,7 +28,9 @@ export function parseReproductionPackage(value: unknown, boxSettings?: Reproduct
   const operbox = assertOperbox(raw.operbox);
   const errors = validateLayoutJson(raw.layout);
   if (errors.length) throw new Error(`布局无效：${errors.join("；")}`);
-  if (!isRotationTiming(raw.rotation)) throw new Error("缺少有效的轮换参数。");
+  if (!(isRotationProfile(raw.rotation) || isSubmittableRotationTiming(raw.rotation))) {
+    throw new Error("缺少有效的轮换参数。");
+  }
   if (typeof raw.fiammetta_enable !== "boolean") throw new Error("缺少有效的菲亚梅塔设置。");
   if (raw.diagnosticId !== undefined && (typeof raw.diagnosticId !== "string" || raw.diagnosticId.length > 100)) throw new Error("诊断编号无效。");
   const supported = new Set(["format", "version", "operbox", "layout", "rotation", "fiammetta_enable", "diagnosticId"]);
