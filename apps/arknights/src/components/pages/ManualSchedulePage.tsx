@@ -1484,6 +1484,7 @@ export function ManualSchedulePage({
     const imported = maaImportPreview.draft;
     setLegacyDraftPendingAction(false);
     setHasLocalDraft(true);
+    setEvaluatedKey("");
     onImportedLayoutChange(maaImportPreview.layout);
     setDraft(imported);
     setRestored(true);
