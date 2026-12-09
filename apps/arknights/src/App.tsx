@@ -2249,9 +2249,9 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
         ...(scheduleResult.schedule.profile_key ? { profile_key: scheduleResult.schedule.profile_key } : {}),
         preserve_fresh_candidates: true,
         ...(scheduleResult.schedule.schedule_mode ? { schedule_mode: scheduleResult.schedule.schedule_mode } : {}),
-        ...(scheduleResult.schedule.start_time !== undefined && scheduleResult.schedule.start_time !== null
-          ? { start_time: scheduleResult.schedule.start_time }
-          : {}),
+        start_time: typeof scheduleResult.schedule.start_time === "string" && scheduleResult.schedule.start_time.trim().length > 0
+          ? scheduleResult.schedule.start_time.trim()
+          : DEFAULT_MANUAL_SHIFT_START_TIME,
         fiammetta_enabled: scheduleResult.schedule.shifts.some((shift) => Boolean(shift.events?.fiammetta_applied || shift.events?.fiammetta_target)),
         ...(scheduleResult.schedule.dorm_locks?.length ? { dorm_locks: scheduleResult.schedule.dorm_locks } : {}),
         options: {

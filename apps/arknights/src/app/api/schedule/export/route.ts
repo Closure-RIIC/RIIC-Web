@@ -24,9 +24,37 @@ import {
 } from "@riic/platform-server/api-contract";
 import { exportScheduleWithBackend } from "@riic/platform-server/infra";
 import { toPublicScheduleExportData } from "@riic/platform-server/public-plan";
+import { DEFAULT_MANUAL_SHIFT_START_TIME } from "../../../../manual-schedule-config.ts";
+
+const START_TIME_HHMM_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function normalizeStartTimeForSolver(value: unknown): string {
+  if (value === undefined || value === null) return DEFAULT_MANUAL_SHIFT_START_TIME;
+  if (typeof value !== "string") {
+    throw new PublicApiError("AIC-REQ-1001", {
+      fieldErrors: [{
+        path: "start_time",
+        code: "invalid_start_time",
+        message: "start_time 必须是字符串或 null。",
+      }],
+    });
+  }
+  const trimmed = value.trim();
+  if (trimmed.length === 0) return DEFAULT_MANUAL_SHIFT_START_TIME;
+  if (!START_TIME_HHMM_RE.test(trimmed)) {
+    throw new PublicApiError("AIC-REQ-1001", {
+      fieldErrors: [{
+        path: "start_time",
+        code: "invalid_start_time",
+        message: "start_time 必须是 HH:MM 格式（00:00–23:59）。",
+      }],
+    });
+  }
+  return trimmed;
 }
 
 function validateShifts(shifts: unknown): ContractScheduleExportShiftInput[] {
@@ -257,15 +285,7 @@ export async function POST(request: Request) {
         }],
       });
     }
-    if (body.start_time !== undefined && body.start_time !== null && typeof body.start_time !== "string") {
-      throw new PublicApiError("AIC-REQ-1001", {
-        fieldErrors: [{
-          path: "start_time",
-          code: "invalid_start_time",
-          message: "start_time 必须是字符串或 null。",
-        }],
-      });
-    }
+    const normalizedStartTime = normalizeStartTimeForSolver(body.start_time);
 
     const requestPayload: ScheduleExportRequest = {
       contract_version: SOLVER_HTTP_CONTRACT_VERSION,
@@ -285,7 +305,7 @@ export async function POST(request: Request) {
       ...(body.rotation_mode !== undefined ? { rotation_mode: body.rotation_mode as ContractRotationMode } : {}),
       ...(body.schedule_mode !== undefined ? { schedule_mode: body.schedule_mode as ManualScheduleMode | null } : {}),
       ...(body.source_kind !== undefined ? { source_kind: body.source_kind as ScheduleExportSourceKind } : {}),
-      ...(body.start_time !== undefined ? { start_time: body.start_time as string | null } : {}),
+      start_time: normalizedStartTime,
     };
 
     const rawResponse = await exportScheduleWithBackend(requestPayload, { signal: request.signal });
