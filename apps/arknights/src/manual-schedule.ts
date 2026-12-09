@@ -1208,12 +1208,6 @@ export function inspectManualScheduleStorage(storage: Pick<Storage, "getItem">):
       }
       rooms[roomId] = normalizedAssignment;
     }
-    for (const legacyId of LEGACY_RECYCLE_ROOM_IDS) {
-      const legacyRecycle = rooms[legacyId];
-      if (!legacyRecycle) continue;
-      rooms[RECYCLING_ROOM_ID] ??= legacyRecycle;
-      delete rooms[legacyId];
-    }
     if (Array.isArray(rawShift.maaTraining) && !rooms.training_room) {
       const legacyTraining = rawShift.maaTraining[0] as { operatorsA?: unknown; operatorsB?: unknown } | undefined;
       const trainee = Array.isArray(legacyTraining?.operatorsA) && typeof legacyTraining.operatorsA[0] === "string"
@@ -1356,6 +1350,9 @@ export function reconcileManualScheduleDraft(
   ]) : null;
   const normalizedDurations = normalizeManualShiftDurations(draft.shifts.map((shift) => shift.durationHours));
   const dormSlotLocks = reconcileDormSlotLocks(draft.dormSlotLocks, draft.shifts, layout, owned);
+  const recycleAliases = LEGACY_RECYCLE_ROOM_IDS.filter(
+    (id) => !layout.rooms.some((room) => room.id === id),
+  );
   const reconciled: ManualScheduleDraft = {
     version: MANUAL_SCHEDULE_STORAGE_VERSION,
     scheduleMode: draft.scheduleMode === "period" ? "period" : "sequential",
@@ -1385,7 +1382,7 @@ export function reconcileManualScheduleDraft(
         rooms: Object.fromEntries(manualEditableRooms(layout).flatMap((room): Array<[string, ManualRoomAssignment]> => {
           const assignment = shift.rooms[room.id] ?? (
             room.kind === "recycle" && room.id === RECYCLING_ROOM_ID
-              ? LEGACY_RECYCLE_ROOM_IDS.map((id) => shift.rooms[id]).find(Boolean)
+              ? recycleAliases.map((id) => shift.rooms[id]).find(Boolean)
               : undefined
           );
           const capacity = manualRoomCapacity(room);

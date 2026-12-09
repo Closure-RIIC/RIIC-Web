@@ -597,7 +597,8 @@ for (const legacyId of ["recycling_station", "recycling"]) {
       setItem: () => assert.fail("reading an old draft must not write to storage"),
     });
     assert.ok(stored);
-    for (const migrated of [stored, reconcileManualScheduleDraft(draft, current), reconcileManualScheduleDraft(stored, current)]) {
+    assert.deepEqual(stored.shifts.map((shift) => shift.rooms), draft.shifts.map((shift) => shift.rooms));
+    for (const migrated of [reconcileManualScheduleDraft(draft, current), reconcileManualScheduleDraft(stored, current)]) {
       assert.deepEqual(migrated.shifts[0]!.rooms.recycle, legacy);
       assert.deepEqual(migrated.shifts[1]!.rooms.recycle, canonical);
       assert.ok(migrated.shifts.every(shift => !Object.hasOwn(shift.rooms, legacyId)));
@@ -605,6 +606,40 @@ for (const legacyId of ["recycling_station", "recycling"]) {
     assert.deepEqual(draft.shifts[0]!.rooms[legacyId], legacy);
   });
 }
+
+test("draft restore preserves the factory named recycling and the canonical recycle room independently", () => {
+  const product = { factory: { recipe: "gold" } } as const;
+  const current: BaseBlueprint = {
+    ...layout,
+    rooms: [
+      ...layout.rooms,
+      { id: "recycling", kind: "factory", level: 3, product },
+      { id: "recycle", kind: "recycle", level: 2 },
+    ],
+  };
+  const draft = createManualScheduleDraft([12, 12]);
+  const factory = { operators: ["红云", null, null], product };
+  const recycle = { operators: [null, "稀音"] };
+  draft.shifts[0]!.rooms.recycling = factory;
+  draft.shifts[0]!.rooms.recycle = recycle;
+  draft.shifts[1]!.rooms.recycling = factory;
+
+  const entries = new Map<string, string>();
+  const storage = {
+    getItem: (key: string) => entries.get(key) ?? null,
+    setItem: (key: string, value: string) => { entries.set(key, value); },
+  };
+  persistManualScheduleDraft(storage, draft);
+  const stored = loadManualScheduleDraft(storage);
+  assert.ok(stored);
+  assert.deepEqual(stored.shifts.map((shift) => shift.rooms), draft.shifts.map((shift) => shift.rooms));
+
+  const reconciled = reconcileManualScheduleDraft(stored, current);
+  assert.deepEqual(reconciled.shifts[0]!.rooms.recycling, factory);
+  assert.deepEqual(reconciled.shifts[0]!.rooms.recycle, recycle);
+  assert.deepEqual(reconciled.shifts[1]!.rooms.recycling, factory);
+  assert.deepEqual(reconciled.shifts[1]!.rooms.recycle, { operators: [null, null], implicitDefault: true });
+});
 
 test("inspectManualScheduleStorage distinguishes empty, valid/migrated v3/maaImport, and legacy_incompatible payloads without mutating storage", () => {
   assert.deepEqual(inspectManualScheduleStorage({ getItem: () => null }), { kind: "empty" });
