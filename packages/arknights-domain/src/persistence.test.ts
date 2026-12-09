@@ -347,17 +347,25 @@ test("v2 through v5 restore missing and legacy recycling rooms without losing pl
   const storageKeys = [SESSION_KEY_V2, SESSION_KEY_V3, SESSION_KEY_V4, SESSION_KEY_V5];
   const now = Date.parse("2026-07-28T00:00:00.000Z");
   for (const [index, key] of storageKeys.entries()) {
-    for (const legacy of [false, true]) {
+    for (const legacyId of [undefined, "recycling_station", "recycling"]) {
       const storage = new MemoryStorage();
-      const legacyRoom = { id: "recycling_station", kind: "recycle", level: 2 } as const;
+      const legacyRoom = legacyId ? { id: legacyId, kind: "recycle", level: 2 } as const : null;
       const storedLayout = {
         ...layoutWithRecipe,
-        rooms: [...layoutWithRecipe.rooms, ...(legacy ? [legacyRoom] : [])],
+        rooms: [...layoutWithRecipe.rooms, ...(legacyRoom ? [legacyRoom] : [])],
       };
       const result = makeV2Result(2, "generic_main_backup", [16, 8]);
-      if (legacy) {
+      if (legacyRoom) {
         for (const shift of result.schedule.shifts) {
-          shift.rooms.push({ room_id: legacyRoom.id, facility: "recycle", level: 2, slots: [] });
+          shift.rooms.push({
+            room_id: legacyRoom.id,
+            facility: "recycle",
+            level: legacyRoom.level,
+            slots: [{ operator: "稀音", skill_index: 1 }, { is_autofill: true }],
+            autofill: true,
+            autofill_slots: [1],
+            candidates: ["红云"],
+          });
         }
       }
       const settings = {
@@ -378,7 +386,7 @@ test("v2 through v5 restore missing and legacy recycling rooms without losing pl
 
       const restored = loadPersistedSession(storage, now);
       assert.ok(restored);
-      const expectedRoom = { ...recycleRoom, level: legacy ? 2 : 3 };
+      const expectedRoom = { ...recycleRoom, level: legacyRoom?.level ?? 3 };
       const expectedLayout = { ...layoutWithRecipe, rooms: [...layoutWithRecipe.rooms, expectedRoom] };
       assert.deepEqual(restored.layout, expectedLayout);
       assert.deepEqual(restored.localLayoutBackup, { ...expectedLayout, template: "252" });

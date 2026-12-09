@@ -26,8 +26,8 @@ import {
   MIN_MANUAL_SHIFT_COUNT,
 } from "./manual-schedule-config.ts";
 import { normalizeProductForLevel } from "@riic/arknights-domain/factory-recipes";
+import { LEGACY_RECYCLE_ROOM_IDS } from "@riic/arknights-domain/blueprint";
 import {
-  LEGACY_RECYCLE_ROOM_ID,
   RECYCLING_ROOM_ID,
   manualEditableRooms,
   withRecyclingRoom,
@@ -1208,10 +1208,11 @@ export function inspectManualScheduleStorage(storage: Pick<Storage, "getItem">):
       }
       rooms[roomId] = normalizedAssignment;
     }
-    const legacyRecycle = rooms[LEGACY_RECYCLE_ROOM_ID];
-    if (legacyRecycle) {
+    for (const legacyId of LEGACY_RECYCLE_ROOM_IDS) {
+      const legacyRecycle = rooms[legacyId];
+      if (!legacyRecycle) continue;
       rooms[RECYCLING_ROOM_ID] ??= legacyRecycle;
-      delete rooms[LEGACY_RECYCLE_ROOM_ID];
+      delete rooms[legacyId];
     }
     if (Array.isArray(rawShift.maaTraining) && !rooms.training_room) {
       const legacyTraining = rawShift.maaTraining[0] as { operatorsA?: unknown; operatorsB?: unknown } | undefined;
@@ -1384,7 +1385,7 @@ export function reconcileManualScheduleDraft(
         rooms: Object.fromEntries(manualEditableRooms(layout).flatMap((room): Array<[string, ManualRoomAssignment]> => {
           const assignment = shift.rooms[room.id] ?? (
             room.kind === "recycle" && room.id === RECYCLING_ROOM_ID
-              ? shift.rooms[LEGACY_RECYCLE_ROOM_ID]
+              ? LEGACY_RECYCLE_ROOM_IDS.map((id) => shift.rooms[id]).find(Boolean)
               : undefined
           );
           const capacity = manualRoomCapacity(room);

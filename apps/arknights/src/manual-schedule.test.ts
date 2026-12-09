@@ -9,6 +9,7 @@ import {
 import type { ContractScheduleModel } from "@riic/contracts/solver-http";
 import { buildMoodSimulateRequest } from "./mood-view-store.ts";
 import { defaultMoodSettings } from "./mood-simulation/types.ts";
+import { normalizeRecycleRoomInLayout } from "@riic/arknights-domain/blueprint";
 
 import {
   assignManualOperator,
@@ -570,29 +571,40 @@ test("custom recycle rooms expose real roomId, level, and slots in editor rows a
   }
 });
 
-test("stored and in-memory drafts migrate recycling_station while preserving canonical assignments", () => {
-  const current: BaseBlueprint = {
-    ...layout,
-    rooms: [...layout.rooms, { id: "recycle", kind: "recycle", level: 2 }],
-  };
-  const draft = createManualScheduleDraft([12, 12]);
-  const legacy = { operators: [null, "稀音"], autofill: true, autofillSlots: [0], candidates: ["红云"] };
-  const canonical = { operators: ["克洛丝", null], autofill: false };
-  draft.shifts[0]!.rooms.recycling_station = legacy;
-  draft.shifts[1]!.rooms.recycling_station = legacy;
-  draft.shifts[1]!.rooms.recycle = canonical;
-  const stored = loadManualScheduleDraft({
-    getItem: () => JSON.stringify(draft),
-    setItem: () => assert.fail("reading an old draft must not write to storage"),
+for (const legacyId of ["recycling_station", "recycling"]) {
+  test(`stored and in-memory drafts migrate ${legacyId} while preserving canonical assignments`, () => {
+    const current = normalizeRecycleRoomInLayout({
+      ...layout,
+      rooms: [...layout.rooms, { id: legacyId, kind: "recycle", level: 2 }],
+    });
+    const draft = createManualScheduleDraft([12, 12]);
+    const legacy = {
+      operators: [null, "稀音"],
+      skillIndexes: [null, 1],
+      autofill: true,
+      autofillSlots: [0],
+      candidates: ["红云"],
+      skip: false,
+      useGroups: true,
+      maaGroupName: "回收站",
+    };
+    const canonical = { operators: ["克洛丝", null], autofill: false };
+    draft.shifts[0]!.rooms[legacyId] = legacy;
+    draft.shifts[1]!.rooms[legacyId] = legacy;
+    draft.shifts[1]!.rooms.recycle = canonical;
+    const stored = loadManualScheduleDraft({
+      getItem: () => JSON.stringify(draft),
+      setItem: () => assert.fail("reading an old draft must not write to storage"),
+    });
+    assert.ok(stored);
+    for (const migrated of [stored, reconcileManualScheduleDraft(draft, current), reconcileManualScheduleDraft(stored, current)]) {
+      assert.deepEqual(migrated.shifts[0]!.rooms.recycle, legacy);
+      assert.deepEqual(migrated.shifts[1]!.rooms.recycle, canonical);
+      assert.ok(migrated.shifts.every(shift => !Object.hasOwn(shift.rooms, legacyId)));
+    }
+    assert.deepEqual(draft.shifts[0]!.rooms[legacyId], legacy);
   });
-  assert.ok(stored);
-  for (const migrated of [stored, reconcileManualScheduleDraft(draft, current)]) {
-    assert.deepEqual(migrated.shifts[0]!.rooms.recycle, legacy);
-    assert.deepEqual(migrated.shifts[1]!.rooms.recycle, canonical);
-    assert.ok(migrated.shifts.every(shift => !Object.hasOwn(shift.rooms, "recycling_station")));
-  }
-  assert.deepEqual(draft.shifts[0]!.rooms.recycling_station, legacy);
-});
+}
 
 test("inspectManualScheduleStorage distinguishes empty, valid/migrated v3/maaImport, and legacy_incompatible payloads without mutating storage", () => {
   assert.deepEqual(inspectManualScheduleStorage({ getItem: () => null }), { kind: "empty" });

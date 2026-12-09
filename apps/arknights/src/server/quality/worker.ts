@@ -4,7 +4,7 @@ import { SOLVER_HTTP_CONTRACT_VERSION, type ContractSolveRotationInput, type Sol
 import { getDatabase, getDatabasePool } from "@riic/platform-server/db";
 import { qualityBatch, qualityCase, qualityAttempt } from "@riic/platform-server/db/schema";
 import { assertCompleteSolverOutput } from "@riic/platform-server/solver-output-contract";
-import { parseReproductionPackage } from "@riic/arknights-domain/reproduction-package";
+import { parseReproductionPackage, type ReproductionPackage } from "@riic/arknights-domain/reproduction-package";
 import { isSubmittableRotationTiming } from "@riic/arknights-domain/rotation-settings";
 import { QUALITY_TIMEOUT_MS } from "@riic/arknights-domain/quality";
 import { extractSummaryFromSchedule, extractShiftRoomOperators, describeSummaryDelta } from "./core/summary.ts";
@@ -28,8 +28,39 @@ export function compareVersions(results: VersionResult[]) {
 let stopping = false;
 export function stopQualityWorker() { stopping = true; }
 
+export function prepareQualitySolve(input: ReproductionPackage) {
+  const solveRotation: ContractSolveRotationInput = isSubmittableRotationTiming(input.rotation)
+    ? input.rotation
+    : input.rotation === "generic_single"
+      ? "single_24"
+      : input.rotation === "generic_main_backup" || input.rotation === "fiammetta_witch_12_12"
+        ? { topology: "main_backup", shift_hours: [12, 12] }
+        : input.rotation === "generic_abc"
+          ? "abc_12_6_6"
+          : "auto";
+  const solveRequest = {
+    contract_version: SOLVER_HTTP_CONTRACT_VERSION,
+    labels: { layout: input.layout.template ?? "Quality", operbox: "Quality reproduction" },
+    layout: input.layout as unknown as SolveRequest["layout"],
+    operbox: input.operbox,
+    options: {
+      rotation: solveRotation,
+      fiammetta_enable: input.fiammetta_enable,
+      top: 1,
+    },
+  } satisfies SolveRequest;
+  return {
+    solveRequest,
+    validateResponse(response: unknown) {
+      assertCompleteSolverOutput(response, solveRotation);
+      return response;
+    },
+  };
+}
+
 async function execute(batchId: string, caseId: string, attemptId: string, bundleIds: string[]) {
   const input = parseReproductionPackage(await readArtifact("batches", batchId, caseId, "input.json"));
+  const { solveRequest, validateResponse } = prepareQualitySolve(input);
   const results: VersionResult[] = [];
   const caseDeadline = performance.now() + QUALITY_TIMEOUT_MS;
   for (const bundleId of bundleIds) {
@@ -42,26 +73,6 @@ async function execute(batchId: string, caseId: string, attemptId: string, bundl
     const handle = await startBundleClient(bundleId, manifest.embeddedData, manifest.executableSha256);
     const started = performance.now();
     try {
-      const solveRotation: ContractSolveRotationInput = isSubmittableRotationTiming(input.rotation)
-        ? input.rotation
-        : input.rotation === "generic_single"
-          ? "single_24"
-          : input.rotation === "generic_main_backup" || input.rotation === "fiammetta_witch_12_12"
-            ? { topology: "main_backup", shift_hours: [12, 12] }
-            : input.rotation === "generic_abc"
-              ? "abc_12_6_6"
-              : "auto";
-      const solveRequest: SolveRequest = {
-        contract_version: SOLVER_HTTP_CONTRACT_VERSION,
-        labels: { layout: input.layout.template ?? "Quality", operbox: "Quality reproduction" },
-        layout: input.layout as unknown as SolveRequest["layout"],
-        operbox: input.operbox,
-        options: {
-          rotation: solveRotation,
-          fiammetta_enable: input.fiammetta_enable,
-          top: 1,
-        },
-      };
       const { response: solveResponse, elapsedMs } = await boundedExecution(
         () => handle.client.solve(solveRequest, { timeoutMs: Math.max(1_000, caseDeadline - performance.now()) }),
         () => stopBundleClient(handle),
@@ -72,10 +83,10 @@ async function execute(batchId: string, caseId: string, attemptId: string, bundl
       let schedule: Record<string, string[]>[] = [];
       let validationError: string | undefined;
       try {
-        assertCompleteSolverOutput(solveResponse, input.rotation);
+        const { schedule: solvedSchedule } = validateResponse(solveResponse);
         valid = true;
-        summary = extractSummaryFromSchedule(solveResponse.schedule);
-        schedule = solveResponse.schedule.shifts.map((shift) => extractShiftRoomOperators(shift));
+        summary = extractSummaryFromSchedule(solvedSchedule);
+        schedule = solvedSchedule.shifts.map((shift) => extractShiftRoomOperators(shift));
       } catch (error) {
         validationError = error instanceof Error ? error.message : "Solver output invalid";
       }

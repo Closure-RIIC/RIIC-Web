@@ -11,7 +11,7 @@ import type {
   RotationProfile,
 } from "./types";
 import {
-  LEGACY_RECYCLE_ROOM_ID,
+  LEGACY_RECYCLE_ROOM_IDS,
   RECYCLE_ROOM_ID,
   hasSupportedLayoutRoomCount,
   normalizeRecycleRoomInLayout,
@@ -253,7 +253,7 @@ export function normalizePersistedPlanData(
       const sanitizedRoom = sanitizedShift.rooms[roomIdx];
       const rawRoom = rawRooms[roomIdx];
       if (!sanitizedRoom || !rawRoom || typeof rawRoom !== "object") continue;
-      if (sanitizedRoom.facility === "recycle" && sanitizedRoom.room_id === LEGACY_RECYCLE_ROOM_ID) {
+      if (sanitizedRoom.facility === "recycle" && LEGACY_RECYCLE_ROOM_IDS.includes(sanitizedRoom.room_id)) {
         sanitizedRoom.room_id = RECYCLE_ROOM_ID;
       }
       const rawCandidates = (rawRoom as { candidates?: unknown }).candidates;
