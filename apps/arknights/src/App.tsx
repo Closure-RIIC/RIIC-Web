@@ -147,10 +147,10 @@ import {
 import type { RoomRow } from "./schedule";
 import {
   ALLOWED_CYCLE_HOURS,
-  AUTO_ROTATION_PREFIX,
   DEFAULT_CUSTOM_ROTATION,
   customRotationFromKey,
   decodeRotationKey,
+  decodeSubmittableRotationKey,
   encodeRotationKey,
   isCustomRotationKey,
   toRotationTiming,
@@ -174,6 +174,7 @@ import {
   PublicPlanData,
   PresetDef,
   RotationProfile,
+  RotationTiming,
   RoomProduct,
   SavedPlanData,
   ShiftComparison,
@@ -806,9 +807,13 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
       workspaceMutationEpochRef.current += 1;
       setCliReady(true);
       setActiveShift(0);
-      if (rawResult.schedule.rotation_mode === "auto_rotation" && rawResult.schedule.auto_metadata?.timing?.shift_hours?.length === 2) {
-        const hours = rawResult.schedule.auto_metadata.timing.shift_hours;
-        setRotationKey(encodeRotationKey({ topology: "auto", shift_hours: [hours[0]!, hours[1]!] }));
+      const autoHours = rawResult.schedule.rotation_mode === "auto_rotation"
+        ? rawResult.schedule.auto_metadata?.timing?.shift_hours
+        : undefined;
+      if (autoHours?.length === 2) {
+        setRotationKey((current) => current === "auto" || (autoHours[0] === 24 && autoHours[1] === 24)
+          ? "auto"
+          : encodeRotationKey({ topology: "auto", shift_hours: autoHours }));
       }
       commitCanonicalResult(rawResult);
       setLoading(false);
@@ -898,7 +903,7 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
   const publishManualAgentPageContext = useCallback((context: AgentPageContext | null) => {
     publishAgentPageContext("manual", context);
   }, [publishAgentPageContext]);
-  /** 菲亚、遥测、反馈只认 named profile；自定义时退回默认 profile。 */
+  /** 菲亚和遥测使用 named profile，自定义时退回默认 profile。 */
   const activeRotationProfile: RotationProfile = isRotationProfile(rotationKey) ? rotationKey : DEFAULT_ROTATION_PROFILE;
   /** 从 key 解析出的自定义时长；named profile 时为默认值（不参与请求）。 */
   const customRotation: CustomRotation = customRotationFromKey(rotationKey) ?? DEFAULT_CUSTOM_ROTATION;
@@ -2597,16 +2602,13 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
 
     const environment = intl("App.environmentDetails", { duration: Math.round(canonicalResult.durationMs), shift: activeShift + 1, rotation: rotationKey, layout: preset.label });
     const note = `${issueDraftNote.trim()}\n\n[${intl("App.environment")}] ${environment}`;
-    const reproductionRotation: RotationProfile = canonicalResult.schedule.rotation_mode === "auto_rotation"
-      || rotationKey === "auto"
-      || rotationKey.startsWith(AUTO_ROTATION_PREFIX)
-      ? "auto"
+    const autoHours = canonicalResult.schedule.rotation_mode === "auto_rotation"
+      ? canonicalResult.schedule.auto_metadata?.timing?.shift_hours
+      : undefined;
+    const reproductionRotation: RotationTiming = autoHours?.length === 2
+      ? { topology: "auto", shift_hours: autoHours }
       : isCustomRotationKey(rotationKey)
-        ? (customRotation.topology === "single"
-          ? "generic_single"
-          : customRotation.topology === "main_backup"
-            ? "generic_main_backup"
-            : "generic_abc")
+        ? decodeSubmittableRotationKey(rotationKey) ?? toRotationTiming(customRotation)
         : activeRotationProfile;
     const reproduction = {
       layout: structuredClone(layout),
@@ -3830,12 +3832,16 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
           setLayoutDirty(JSON.stringify(restoredLayout) !== JSON.stringify(buildBlueprint(restoredPreset)));
           setLayoutSource("local");
           setLocalLayoutBackup(null);
-          const autoTiming = saved.result?.schedule.rotation_mode === "auto_rotation"
-            ? saved.result.schedule.auto_metadata?.timing
+          const autoHours = saved.result?.schedule.rotation_mode === "auto_rotation"
+            ? saved.result.schedule.auto_metadata?.timing?.shift_hours
             : undefined;
-          setRotationKey(autoTiming?.shift_hours?.length === 2
-            ? encodeRotationKey({ topology: "auto", shift_hours: [autoTiming.shift_hours[0]!, autoTiming.shift_hours[1]!] })
-            : context.rotationProfile);
+          if (autoHours?.length === 2) {
+            setRotationKey(autoHours[0] === 24 && autoHours[1] === 24
+              ? "auto"
+              : encodeRotationKey({ topology: "auto", shift_hours: autoHours }));
+          } else {
+            setRotationKey(context.rotationProfile);
+          }
           setFiammettaEnabled(context.fiammettaEnabled);
           workspaceMutationEpochRef.current += 1;
           commitCanonicalResult(saved.result);

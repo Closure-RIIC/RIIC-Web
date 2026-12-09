@@ -1173,7 +1173,7 @@ export type FeedbackKind = "room_issue" | "performance_issue";
 export interface FeedbackReproductionSnapshot {
   layout: BaseBlueprint;
   operbox: OperBoxEntry[];
-  rotation: RotationProfile;
+  rotation: RotationTiming;
   fiammettaEnabled: boolean;
   sourceType: Exclude<BoxSource, "sample">;
 }
@@ -1434,7 +1434,7 @@ export type AdminReproductionData = AdminReproductionDataBase & ({
   unavailableReason: null;
   layout: BaseBlueprint;
   operbox: OperBoxEntry[];
-  rotation: RotationProfile;
+  rotation: RotationTiming;
   rotationCount: number;
   fiammettaEnabled: boolean;
 } | {
@@ -1442,7 +1442,7 @@ export type AdminReproductionData = AdminReproductionDataBase & ({
   unavailableReason: AdminReproductionUnavailableReason;
   layout: BaseBlueprint | null;
   operbox: OperBoxEntry[] | null;
-  rotation: RotationProfile | null;
+  rotation: RotationTiming | null;
   rotationCount: number | null;
   fiammettaEnabled: boolean | null;
 });

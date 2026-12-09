@@ -101,13 +101,17 @@ export function useAccountCloudWorkspace(value: AccountCloudWorkspaceInput | nul
     setLayoutDirty(state.layoutDirty);
     setLayoutSource(state.layoutSource);
     setLocalLayoutBackup(state.localLayoutBackup ? normalizeRecycleRoomInLayout(state.localLayoutBackup) : null);
-    const autoTiming = cloud.result?.schedule.rotation_mode === "auto_rotation"
-      ? cloud.result.schedule.auto_metadata?.timing
+    const autoHours = cloud.result?.schedule.rotation_mode === "auto_rotation"
+      ? cloud.result.schedule.auto_metadata?.timing?.shift_hours
       : undefined;
     if (setRotationSelection) {
-      setRotationSelection(autoTiming?.shift_hours?.length === 2
-        ? encodeRotationKey({ topology: "auto", shift_hours: [autoTiming.shift_hours[0]!, autoTiming.shift_hours[1]!] })
-        : state.rotationProfile);
+      if (autoHours?.length === 2) {
+        setRotationSelection(autoHours[0] === 24 && autoHours[1] === 24
+          ? "auto"
+          : encodeRotationKey({ topology: "auto", shift_hours: autoHours }));
+      } else {
+        setRotationSelection(state.rotationProfile);
+      }
     } else {
       setRotationProfile(normalizeRotationProfile(state.rotationProfile));
     }

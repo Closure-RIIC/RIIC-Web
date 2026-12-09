@@ -129,9 +129,26 @@ export function rotationDescription(profile: RotationProfile, en: AppLocale = "z
   return `${rotationLabelText(profile, en)} · ${durations.join("/")} ${hours}`;
 }
 
+export function rotationTimingDescription(timing: RotationTiming, locale: AppLocale = "zh-CN"): string {
+  if (typeof timing === "string") return rotationDescription(timing, locale);
+  const profiles = {
+    auto: "auto",
+    single: "single_24",
+    main_backup: "main_backup_24_24",
+    abc: "abc_12_6_6",
+  } as const;
+  const label = rotationLabelText(profiles[timing.topology], locale);
+  const hours = localize_rotation_settings.text(locale, "hours");
+  return `${label} · ${timing.shift_hours.join("/")} ${hours}`;
+}
+
 /** 班次数：generic_* 由名字决定，其余看固定时长。 */
 export function rotationShiftCount(profile: RotationProfile): number {
   return genericShiftCount(profile) ?? rotationDurations(profile).length;
+}
+
+export function rotationShiftCountForTiming(timing: RotationTiming): number {
+  return typeof timing === "string" ? rotationShiftCount(timing) : timing.shift_hours.length;
 }
 
 /* ------------------------------------------------------------------ *

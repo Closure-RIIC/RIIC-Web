@@ -97,6 +97,30 @@ test("admin reproduction DTO requires every solver input and limits itself to th
   assert.equal(JSON.stringify(result).includes("must-not-leak"), false);
 });
 
+test("admin reproduction preserves exact custom and automatic timing", () => {
+  const inputs = [
+    { stored: "auto_24_12", expected: { topology: "auto", shift_hours: [24, 12] } },
+    { stored: { topology: "auto", shift_hours: [16, 8] }, expected: { topology: "auto", shift_hours: [16, 8] } },
+    { stored: { topology: "single", shift_hours: [36], private: "must-not-leak" }, expected: { topology: "single", shift_hours: [36] } },
+    { stored: { topology: "abc", shift_hours: [18, 12, 6] }, expected: { topology: "abc", shift_hours: [18, 12, 6] } },
+  ];
+  for (const { stored, expected } of inputs) {
+    const result = toAdminReproductionData({
+      diagnosticId: "diagnostic-timing",
+      layout: { template: "243", drone_cap: 200, scenario: {}, rooms: [
+        { id: "control", kind: "control_center", level: 5 },
+        { id: "power", kind: "power_plant", level: 3 },
+      ] },
+      operbox: [{ id: "char_002_amiya", name: "阿米娅", own: true, level: 80, elite: 2, potential: 6, rarity: 5 }],
+      context: { rotation: stored, fiammettaEnabled: true },
+      result: null,
+    });
+    assert.equal(result.available, true);
+    assert.deepEqual(result.rotation, expected);
+    assert.equal(result.rotationCount, expected.shift_hours.length);
+  }
+});
+
 test("admin reproduction DTO redacts absolute server paths from diagnostic text", () => {
   const result = toAdminReproductionData({
     diagnosticId: "diagnostic-3",

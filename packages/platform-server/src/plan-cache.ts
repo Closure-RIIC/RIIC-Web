@@ -159,12 +159,13 @@ export function createPlanCacheKey(input: PlanCacheKeyInput): string | null {
   const sha = input.solver.solver_executable_sha256;
   const protocol = input.solver.protocol_version;
   const schema = input.solver.plan_schema_version;
+  const cacheRotation = input.rotation === "auto_24_24" ? "auto" : input.rotation;
   return stablePlanCacheHmac(planCacheHmacKey(), {
     layout: input.layout,
     operbox: normalizeSolverOperbox(input.operbox),
     sourceType: input.sourceType,
     sourceName: input.sourceName,
-    rotation: input.rotation,
+    rotation: cacheRotation,
     fiammettaEnable: input.fiammettaEnable,
     supportCombinationsEnable: input.supportCombinationsEnable === true,
     dataFingerprint,

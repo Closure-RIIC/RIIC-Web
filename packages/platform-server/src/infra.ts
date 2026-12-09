@@ -1071,7 +1071,7 @@ export async function getHealth(): Promise<HealthApiResponse> {
     if (configured !== true) {
       const errorMessage = typeof configured === "string"
         ? configured
-        : "未配置 SOLVER_BACKEND_URL（求解器 HTTP 后端地址）。";
+        : "未配置 INFRA_SOLVER_URL（求解器 HTTP 后端地址）。";
       return {
         ok: true,
         apiReady: true,
@@ -2030,7 +2030,7 @@ export async function runPlan(
     })();
     if (!backendConfigured) {
       throw new PublicApiError("AIC-PLAN-3001", {
-        message: "求解器 HTTP 后端未配置，请设置 SOLVER_BACKEND_URL。",
+        message: "求解器 HTTP 后端未配置，请设置 INFRA_SOLVER_URL。",
       });
     }
 

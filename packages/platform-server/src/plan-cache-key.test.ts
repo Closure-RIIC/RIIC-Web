@@ -145,26 +145,27 @@ test("doesSolverMatchCacheLease and createPlanCacheKey reject partial or inconsi
     assert.equal(doesSolverMatchCacheLease({ expectedSolver: { ...partialLease.expectedSolver, dataFingerprint: "" } }, validSolver), false);
     assert.equal(doesSolverMatchCacheLease({ expectedSolver: { ...partialLease.expectedSolver, dataFingerprint: "fp-1" } }, validSolver), true);
 
-    assert.equal(createPlanCacheKey({
+    const cacheInput = {
       layout,
       operbox,
-      sourceType: "maa",
+      sourceType: "maa" as const,
       sourceName: "box.json",
       rotation: "abc_12_6_6",
       fiammettaEnable: false,
       solver: validSolver,
+    };
+    assert.equal(createPlanCacheKey({
+      ...cacheInput,
       dataFingerprint: "fp-mismatch",
     }), null);
     assert.ok(createPlanCacheKey({
-      layout,
-      operbox,
-      sourceType: "maa",
-      sourceName: "box.json",
-      rotation: "abc_12_6_6",
-      fiammettaEnable: false,
-      solver: validSolver,
+      ...cacheInput,
       dataFingerprint: "fp-1",
     }));
+    const autoKey = createPlanCacheKey({ ...cacheInput, rotation: "auto" });
+    assert.ok(autoKey);
+    assert.equal(createPlanCacheKey({ ...cacheInput, rotation: "auto_24_24" }), autoKey);
+    assert.notEqual(createPlanCacheKey({ ...cacheInput, rotation: "auto_16_8" }), autoKey);
   } finally {
     if (prevEnabled === undefined) delete process.env.PLAN_CACHE_ENABLED;
     else process.env.PLAN_CACHE_ENABLED = prevEnabled;
