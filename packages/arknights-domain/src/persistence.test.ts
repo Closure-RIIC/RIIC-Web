@@ -425,6 +425,16 @@ test("recycling room normalization respects custom and occupied IDs, clamps leve
   assert.deepEqual(normalizeRecycleRoomInLayout(normalized), normalized);
 });
 
+test("layout normalization recognizes recycling as a legacy room ID", () => {
+  const legacyLayout: BaseBlueprint = {
+    ...layout,
+    rooms: [...layout.rooms, { id: "recycling", kind: "recycle", level: 2 }],
+  };
+  const normalized = normalizeRecycleRoomInLayout(legacyLayout);
+  assert.deepEqual(normalized.rooms, [...layout.rooms, { ...recycleRoom, level: 2 }]);
+  assert.deepEqual(normalizeRecycleRoomInLayout(normalized), normalized);
+});
+
 test("a full legacy layout still reloads after its canonical recycling room is written back", () => {
   const storage = new MemoryStorage();
   const fullLayout = {

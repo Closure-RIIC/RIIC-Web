@@ -222,6 +222,33 @@ test("single-dorm (<6 beds) and heterogeneous-capacity layouts stay strictly wit
   );
 });
 
+test("poster dorm cards project cross-shift locks and only map editable empty beds", () => {
+  const layout: BaseBlueprint = {
+    ...layout252,
+    rooms: [
+      ...layout252.rooms.filter(room => room.kind !== "dormitory"),
+      { id: "dorm_1", kind: "dormitory", level: 3, dorm_beds: 3 },
+    ],
+  };
+  const draft = createManualScheduleDraft([8, 8, 8]);
+  draft.shifts[1]!.rooms.dorm_1 = { operators: ["森蚺", null, null] };
+  draft.shifts[2]!.rooms.dorm_1 = { operators: [null, null, "森蚺"] };
+  draft.dormSlotLocks = [
+    { roomId: "dorm_1", slotIndex: 0, fromShift: 1, operator: "森蚺" },
+    { roomId: "dorm_1", slotIndex: 1, fromShift: 1, operator: null },
+  ];
+  assert.equal(posterDormSlotTargets(layout, draft, 0).length, 3);
+  const targets = posterDormSlotTargets(layout, draft, 2, "森蚺");
+  assert.deepEqual(targets.map(({ slotIndex, operator }) => [slotIndex, operator]), [[0, "森蚺"], [2, null]]);
+  const access = { draft, layout, shiftIndex: 2, legacyHanger: "森蚺" };
+  assert.equal(assignPosterDormOperator({ ...access, posterSlot: 0, operator: "塑心" }).draft, draft);
+  assert.equal(assignPosterDormOperator({ ...access, posterSlot: 0, operator: null }).draft, draft);
+  assert.equal(assignPosterDormOperator({ ...access, posterSlot: 2, operator: "塑心" }).draft, draft);
+  const assigned = assignPosterDormOperator({ ...access, posterSlot: 1, operator: "塑心" });
+  assert.deepEqual(posterDormOperators(layout, assigned.draft, 2), ["森蚺", "塑心", null]);
+  assert.equal(assigned.draft.shifts[2]!.rooms.dorm_1?.operators[1], null);
+});
+
 test("legacyHanger blocks same-shift conflicts and migrates cleanly when non-conflicting", () => {
   // 1. Conflicting legacyHanger (already assigned in trade_1) must not appear or write duplicate operators.
   const conflictingDraft = createManualScheduleDraft([24]);

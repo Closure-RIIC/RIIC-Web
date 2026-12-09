@@ -1616,6 +1616,15 @@ export function swapManualOperators(
     || firstSlotIndex >= manualRoomCapacity(room)
     || secondSlotIndex >= manualRoomCapacity(room)
   ) return draft;
+  if (room.kind === "dormitory") {
+    const slotLocks = dormSlotLocksAt(draft, shiftIndex);
+    const locked = [firstSlotIndex, secondSlotIndex].some((slotIndex) => {
+      const operator = assignment.operators[slotIndex];
+      return slotLocks.some(lock => lock.roomId === roomId && lock.slotIndex === slotIndex)
+        || Boolean(operator && isDormOperatorLocked(draft, shiftIndex, operator));
+    });
+    if (locked) return draft;
+  }
   const next = structuredClone(draft);
   const nextAssignment = next.shifts[shiftIndex]!.rooms[roomId]!;
   delete nextAssignment.implicitDefault;

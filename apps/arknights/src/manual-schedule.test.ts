@@ -102,6 +102,25 @@ test("manual sorting swaps one room in one shift without mutating the source dra
   assert.equal(swapManualOperators(draft, layout, 0, "trade_1", 0, 3), draft);
 });
 
+test("dorm sorting respects occupied bed, empty bed and operator locks", () => {
+  const draft = createManualScheduleDraft([12, 12]);
+  draft.shifts[0]!.rooms.dorm_1 = { operators: ["但书", null, "巫恋"] };
+  draft.shifts[1]!.rooms.dorm_1 = { operators: ["但书", null, "巫恋"] };
+  draft.dormSlotLocks = [
+    { roomId: "dorm_1", slotIndex: 0, fromShift: 1, operator: "但书" },
+    { roomId: "dorm_1", slotIndex: 1, fromShift: 1, operator: null },
+  ];
+  draft.dormLocks = ["1:巫恋"];
+  const unlocked = swapManualOperators(draft, layout, 0, "dorm_1", 0, 2);
+  assert.deepEqual(unlocked.shifts[0]!.rooms.dorm_1?.operators, ["巫恋", null, "但书"]);
+  for (const [first, second] of [[0, 3], [3, 1], [2, 3]] as const) {
+    assert.equal(swapManualOperators(draft, layout, 1, "dorm_1", first, second), draft);
+  }
+  assert.equal(assignManualOperator({
+    draft, layout, shiftIndex: 1, roomId: "dorm_1", slotIndex: 1, operator: "菲亚梅塔",
+  }).draft, draft);
+});
+
 test("manual draft defaults to independent 12/6/6 shifts and preserves filled shifts when resized", () => {
   const initial = createManualScheduleDraft();
   assert.deepEqual(initial.shifts.map((shift) => shift.durationHours), [12, 6, 6]);

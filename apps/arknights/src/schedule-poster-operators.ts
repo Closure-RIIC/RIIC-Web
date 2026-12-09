@@ -21,10 +21,13 @@ export function posterScheduledOperatorNames(doc: SchedulePosterDocument): strin
   return [...names];
 }
 
-export function posterOperators(doc: SchedulePosterDocument): OperBoxEntry[] {
+export function posterOperators(
+  doc: SchedulePosterDocument,
+  fallbackOperators: readonly OperBoxEntry[] = [],
+): OperBoxEntry[] {
   const seen = new Set<string>();
   const result: OperBoxEntry[] = [];
-  for (const entry of doc.operators) {
+  for (const entry of [...doc.operators, ...fallbackOperators]) {
     if (seen.has(entry.name)) continue;
     seen.add(entry.name);
     result.push(structuredClone(entry));

@@ -12,6 +12,7 @@ export type TradeOrder = TradeProduct["trade"]["order"];
 
 export const RECYCLE_ROOM_ID = "recycle" as const;
 export const LEGACY_RECYCLE_ROOM_ID = "recycling_station" as const;
+export const LEGACY_RECYCLE_ROOM_IDS: readonly string[] = [LEGACY_RECYCLE_ROOM_ID, "recycling"];
 
 export function defaultRecycleRoom(level = 3): BlueprintRoom {
   const normalizedLevel = Number.isFinite(level) ? Math.max(1, Math.min(3, Math.trunc(level))) : 3;
@@ -25,7 +26,7 @@ export function normalizeRecycleRoomInLayout(layout: BaseBlueprint, defaultLevel
     if (room.kind !== "recycle") return structuredClone(room);
     hasRecycleRoom = true;
     const normalized = defaultRecycleRoom(room.level);
-    if (room.id === LEGACY_RECYCLE_ROOM_ID && !canonicalIdOccupied) {
+    if (LEGACY_RECYCLE_ROOM_IDS.includes(room.id) && !canonicalIdOccupied) {
       canonicalIdOccupied = true;
     } else {
       normalized.id = room.id;

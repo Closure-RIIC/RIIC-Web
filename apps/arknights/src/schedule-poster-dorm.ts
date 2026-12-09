@@ -1,8 +1,10 @@
 import type { BaseBlueprint } from "@riic/arknights-domain/types";
 import {
   assignManualOperator,
+  dormSlotLocksAt,
   findManualOperatorConflict,
   manualRoomCapacity,
+  scheduledShiftWithDormLocks,
   type ManualOperatorConflict,
   type ManualRoomAssignment,
   type ManualScheduleDraft,
@@ -58,11 +60,12 @@ export function posterDormSlotTargets(
   shiftIndex: number,
   legacyHanger: string | null = null,
 ): PosterDormSlotTarget[] {
-  const shift = draft.shifts[shiftIndex];
+  const shift = scheduledShiftWithDormLocks(draft, shiftIndex);
   const positions = dormPositions(layout);
   const slotCount = Math.min(POSTER_DORM_SLOTS, positions.length);
   if (!shift || slotCount === 0) return [];
 
+  const slotLocks = dormSlotLocksAt(draft, shiftIndex);
   const occupied: Array<PosterDormPosition & { operator: string }> = [];
   const empty: PosterDormPosition[] = [];
   for (const position of positions) {
@@ -70,7 +73,7 @@ export function posterDormSlotTargets(
     const name = typeof raw === "string" && raw.trim().length > 0 ? raw : null;
     if (name) {
       occupied.push({ ...position, operator: name });
-    } else {
+    } else if (!slotLocks.some(lock => !lock.operator && lock.roomId === position.roomId && lock.slotIndex === position.slotIndex)) {
       empty.push(position);
     }
   }
@@ -214,6 +217,9 @@ export function assignPosterDormOperator<TDraft extends ManualScheduleDraft>(opt
     return { draft, conflict: null };
   }
   const target = targets[posterSlot]!;
+  if (dormSlotLocksAt(draft, shiftIndex).some(lock => lock.roomId === target.roomId && lock.slotIndex === target.slotIndex)) {
+    return { draft, conflict: null };
+  }
   const shift = draft.shifts[shiftIndex];
   if (!shift) return { draft, conflict: null };
 
@@ -231,6 +237,7 @@ export function assignPosterDormOperator<TDraft extends ManualScheduleDraft>(opt
         slotIndex: target.slotIndex,
         operator: null,
       });
+      if (cleared.draft === draft) return { draft, conflict: null };
       workingDraft = cleared.draft as TDraft;
       const updatedRoom = workingDraft.shifts[shiftIndex]?.rooms[target.roomId];
       if (updatedRoom) {

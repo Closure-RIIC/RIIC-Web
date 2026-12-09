@@ -32,6 +32,7 @@ import type { SchedulePosterDocument } from "@/schedule-poster-document";
 import { POSTER_HANDOFF_KEY, POSTER_WORKING_COPY_KEY } from "@/schedule-poster-storage";
 import { DEFAULT_MANUAL_SHIFT_START_TIME } from "@/manual-schedule-config";
 import { useWorkbench } from "@/workbench-context";
+import { normalizeRecycleRoomInLayout } from "@riic/arknights-domain/blueprint";
 import type { BaseBlueprint, OperBoxEntry } from "@riic/arknights-domain/types";
 
 function ManualScheduleLoading() {
@@ -501,7 +502,7 @@ export function ManualScheduleRoute() {
             fiammettaEnabled: activePosterFiammettaEnabled,
             onInheritPersonalBox: manual.personalOperbox?.length ? inheritPersonalBox : undefined,
             onImportedLayoutChange: (nextLayout) => {
-              const cloned = structuredClone(nextLayout);
+              const cloned = normalizeRecycleRoomInLayout(structuredClone(nextLayout));
               invalidatePosterEval();
               setPosterLayout(cloned);
               manual.onPosterWorkingLayoutChange?.(cloned);

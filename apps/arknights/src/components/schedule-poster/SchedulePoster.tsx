@@ -128,6 +128,7 @@ export function SchedulePoster(props: Props) {
     return <section key={room.id} className={`poster-facility poster-${variant}`} data-poster-room={room.id} data-poster-room-kind={room.kind} style={{ "--facility-color": visual.accent } as CSSProperties}>
       <button
         className="poster-facility-title"
+        disabled={variant === "dorm" && !firstDormTarget}
         onClick={() => onSelect(firstDormTarget
           ? {
               roomId: firstDormTarget.roomId,
@@ -250,7 +251,10 @@ export function SchedulePoster(props: Props) {
           <p><span className="poster-cycle">{rawText.rich(rawLocale, "rotationCycle", { part1: richValue((posterDuration(cycleHours))) })}</span><span className="poster-author">{rawText.rich(rawLocale, "author", { part1: richValue((doc.meta.author || rawText.text(rawLocale, "notProvided"))) })}</span></p>
         </div>
         <div className="poster-output" data-production-ready={Boolean(values)} data-product-count={productionStats.length}>
-          <div className="poster-output-values" style={{ "--poster-output-count": Math.max(1, productionStats.length) } as CSSProperties}>{productionStats.map(stat => <div key={stat.label}><img src={stat.icon} alt="" /><span>{stat.label}<strong>{stat.formattedValue ?? number(stat.value)}</strong><small>{stat.details.map(detail => <span key={detail}>{detail}</span>)}</small></span></div>)}</div>
+          <div className="poster-output-values" style={{ "--poster-output-count": Math.max(1, productionStats.length) } as CSSProperties}>
+            {values ? productionStats.map(stat => <div key={stat.label}><img src={stat.icon} alt="" /><span>{stat.label}<strong>{stat.formattedValue ?? number(stat.value)}</strong><small>{stat.details.map(detail => <span key={detail}>{detail}</span>)}</small></span></div>)
+              : <div><strong>—</strong></div>}
+          </div>
         </div>
         <div className="poster-share">{share ? <><QRCodeSVG value={share.url} size={104} level="M" marginSize={2} /><span>{share.code}</span></> : <div className="poster-qr-placeholder">{rawText.rich(rawLocale, "generateAScheduleCodeToDisplayItsQrCode", { part1: richValue((<br />)) })}</div>}</div>
         {doc.presentation.showInstructions ? <div className="poster-instructions"><b>{rawText.text(rawLocale, "notes")}</b><div style={{ fontSize: instructions.fontSize, lineHeight: `${instructions.lineHeight}px` }}>{instructions.text}</div></div> : null}

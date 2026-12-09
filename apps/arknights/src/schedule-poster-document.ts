@@ -10,7 +10,7 @@ import {
   type ManualScheduleDraft,
 } from "./manual-schedule.ts";
 import { manualEditableRooms } from "./recycling-room.ts";
-import { LEGACY_RECYCLE_ROOM_ID, normalizeRecycleRoomInLayout } from "@riic/arknights-domain/blueprint";
+import { LEGACY_RECYCLE_ROOM_IDS, normalizeRecycleRoomInLayout } from "@riic/arknights-domain/blueprint";
 import { validateLayoutJson } from "@riic/arknights-domain/layout-validation";
 import type { BaseBlueprint, OperBoxEntry } from "@riic/arknights-domain/types";
 
@@ -163,24 +163,40 @@ export function parsePosterDocument(value: unknown): SchedulePosterDocument {
   const recycleRoom = normalizedLayout.rooms.find(room => room.kind === "recycle");
   const normalizedDraft = { ...rawDoc.draft };
   const normalizedPresentation = { ...rawDoc.presentation };
-  if (recycleRoom && recycleRoom.id !== LEGACY_RECYCLE_ROOM_ID) {
+  const recycleAliases = LEGACY_RECYCLE_ROOM_IDS.filter(id => !normalizedLayout.rooms.some(room => room.id === id));
+  if (recycleRoom) {
     const recycleId = recycleRoom.id;
+    const normalizeRoomId = (id: string) => recycleAliases.includes(id) ? recycleId : id;
     normalizedDraft.shifts = rawDoc.draft.shifts.map((shift, index) => {
-      const legacyAssignment = shift.rooms[LEGACY_RECYCLE_ROOM_ID];
-      if (!legacyAssignment) return shift;
-      if (Object.hasOwn(shift.rooms, recycleId)) {
-        errors.push(`第 ${index + 1} 班同时包含 ${LEGACY_RECYCLE_ROOM_ID} 与 ${recycleId} 回收站配置。`);
+      const [legacy, otherLegacy] = Object.entries(shift.rooms).filter(([id]) => recycleAliases.includes(id));
+      if (!legacy) return shift;
+      const [alias, assignment] = legacy;
+      const conflictingId = Object.hasOwn(shift.rooms, recycleId) ? recycleId : otherLegacy?.[0];
+      if (conflictingId !== undefined) {
+        errors.push(`第 ${index + 1} 班同时包含 ${alias} 与 ${conflictingId} 回收站配置。`);
         return shift;
       }
-      const rooms = { ...shift.rooms, [recycleId]: legacyAssignment };
-      delete rooms[LEGACY_RECYCLE_ROOM_ID];
+      const rooms = { ...shift.rooms, [recycleId]: assignment };
+      delete rooms[alias];
       return { ...shift, rooms };
     });
-    normalizedPresentation.hiddenFacilities = [...new Set(
-      rawDoc.presentation.hiddenFacilities.map(id => id === LEGACY_RECYCLE_ROOM_ID ? recycleId : id),
-    )];
-  } else if (!recycleRoom && rawDoc.presentation.hiddenFacilities.includes(LEGACY_RECYCLE_ROOM_ID)) {
-    throw new SchedulePosterClientError(`未知设施 ${LEGACY_RECYCLE_ROOM_ID}`, 400);
+    normalizedPresentation.hiddenFacilities = [...new Set(rawDoc.presentation.hiddenFacilities.map(normalizeRoomId))];
+    const importContext = normalizedDraft.importContext;
+    const baselines = importContext?.shift_room_baselines;
+    if (importContext && Array.isArray(baselines)) {
+      normalizedDraft.importContext = {
+        ...importContext,
+        shift_room_baselines: baselines.map((rooms: unknown) => Array.isArray(rooms)
+          ? rooms.map((room: unknown) => {
+              if (!room || typeof room !== "object" || !("room_id" in room) || typeof room.room_id !== "string") return room;
+              return { ...room, room_id: normalizeRoomId(room.room_id) };
+            })
+          : rooms),
+      };
+    }
+  } else {
+    const unknownAlias = rawDoc.presentation.hiddenFacilities.find(id => recycleAliases.includes(id));
+    if (unknownAlias !== undefined) throw new SchedulePosterClientError(`未知设施 ${unknownAlias}`, 400);
   }
   const doc = { ...rawDoc, layout: normalizedLayout, draft: normalizedDraft, presentation: normalizedPresentation };
   if (doc.draft.maaImport) {

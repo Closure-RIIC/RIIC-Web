@@ -435,16 +435,10 @@ export function ManualSchedulePage({
   );
   const posterDocument = useMemo(() => {
     if (!posterSettings) return null;
-    const names = new Set(draft.shifts.flatMap(shift => Object.values(shift.rooms).flatMap(room => room.operators).concat(shift.fiammettaTarget)).filter((name): name is string => Boolean(name)));
-    if (draft.fiammettaEnabled) names.add("菲亚梅塔");
-    const hangerNames = new Set(posterSettings.presentation.dormHangerOperators.filter((name): name is string => Boolean(name)));
-    for (const name of hangerNames) names.add(name);
-    const operators = [...names].flatMap(name => {
-      const operator = operbox.find(entry => entry.name === name && entry.own)
-        ?? posterSettings.operators.find(entry => entry.name === name && entry.own)
-        ?? defaultPosterOperator(name);
-      return operator ? [{ ...operator, own: true }] : [];
-    });
+    const operators = posterOperators(
+      { ...posterSettings, draft, operators: sourceOperbox ?? [] },
+      initialPosterDocument ? posterSettings.operators : [],
+    );
     return {
       ...posterSettings,
       layout,
@@ -452,7 +446,7 @@ export function ManualSchedulePage({
       operators,
       meta: /^\d{3} [一二两三四1234]班轮换$/.test(posterSettings.meta.title) ? { ...posterSettings.meta, title: `${layout.template} ${draft.shifts.length}班轮换` } : posterSettings.meta,
     };
-  }, [layout, draft, operbox, posterSettings]);
+  }, [layout, draft, sourceOperbox, posterSettings, initialPosterDocument]);
   useEffect(() => {
     if (!initialPosterDocument || !posterDocument) return;
     onPosterWorkingDocumentChange?.(posterDocument);
@@ -804,7 +798,7 @@ export function ManualSchedulePage({
     if (parsed.shiftIndex === null) {
       return `${intl("components_pages_ManualSchedulePage.dormLockAllShifts")} · ${operatorLabel}`;
     }
-    if (parsed.cycle !== null) {
+    if (parsed.cycle !== null && (effectiveCycles > 1 || parsed.cycle !== 0)) {
       return `${intl("components_pages_ManualSchedulePage.dormLockPosition", {
         cycle: parsed.cycle + 1,
         shift: parsed.shiftIndex + 1,
@@ -813,7 +807,7 @@ export function ManualSchedulePage({
     return `${intl("components_pages_ManualSchedulePage.dormLockShiftOnly", {
       shift: parsed.shiftIndex + 1,
     })} · ${operatorLabel}`;
-  }, [gameCatalog, intl, locale]);
+  }, [effectiveCycles, gameCatalog, intl, locale]);
   const readableDraftDormLocks = useMemo(() => {
     const items = (draft.dormLocks ?? []).map(formatReadableDormLock);
     for (const slotLock of draft.dormSlotLocks ?? []) {
@@ -1331,6 +1325,8 @@ export function ManualSchedulePage({
     updatePoster({ ...next, draft: nextDraft, operators });
   }
   function selectPosterSlot(target: PosterTarget) {
+    const slotIndex = target.slot ?? 0;
+    if (dormSlotLocksAt(draft, target.shift).some(lock => lock.roomId === target.roomId && lock.slotIndex === slotIndex)) return;
     setPickerQuery(""); setPickerRoomFilter(null); setPickerSkillTag(null); setPickerRarity(null); setPickerPage(1);
     if (target.presentationOnly === "dorm-hanger") {
       setPicker({ kind: "poster-hanger", shift: target.shift });
@@ -1340,7 +1336,7 @@ export function ManualSchedulePage({
     setPicker({
       kind: "slot",
       roomId: target.roomId,
-      slotIndex: target.slot ?? 0,
+      slotIndex,
       ...(target.posterDormSlot !== undefined ? { posterDormSlot: target.posterDormSlot } : {}),
     });
   }
@@ -1867,7 +1863,7 @@ export function ManualSchedulePage({
           posterContent={posterVisited ? posterSettings && posterDocument
             ? <Suspense fallback={<Skeleton className="h-64 w-full" />}><PosterWorkbench document={posterDocument}
               onChange={updatePoster} onImport={importPoster} onSelect={selectPosterSlot}
-              result={result} pending={evaluationPending || calculationAuthPending} onCalculate={calculateSchedule} /></Suspense>
+              result={resultOutdated ? null : result} pending={evaluationPending || calculationAuthPending} onCalculate={calculateSchedule} /></Suspense>
             : posterLoadError ? <div role="alert" className="space-y-2"><p>{posterLoadError}</p><Button onClick={() => { void ensurePosterReady(); }}>{uiText.text(en, "retry")}</Button></div>
               : <Skeleton className="h-64 w-full" /> : null}
           settingsOpen={moodSettingsOpen} onSettingsOpenChange={setMoodSettingsOpen}

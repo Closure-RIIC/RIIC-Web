@@ -69,20 +69,26 @@ test("poster work files normalize legacy recycle assignments and hidden faciliti
   for (const recycle of [
     undefined,
     { id: "recycling_station", kind: "recycle", level: 2 },
+    { id: "recycling", kind: "recycle", level: 2 },
     { id: "custom_recycle", kind: "recycle", level: 2 },
   ] as const) {
     const doc = createPosterDocument(recycle ? { ...legacyLayout, rooms: [...legacyLayout.rooms, recycle] } : legacyLayout);
     const recycleId = recycle?.id === "custom_recycle" ? recycle.id : "recycle";
+    const alias = recycle?.id === "recycling" ? "recycling" : "recycling_station";
     const assignment = { operators: [null, "克洛丝"], candidates: ["香草"], skip: true, autofill: true, autofillSlots: [0] };
-    doc.draft.shifts[0]!.rooms.recycling_station = assignment;
-    doc.presentation.hiddenFacilities = ["trade_1", "recycling_station", "control", recycleId];
+    doc.draft.shifts[0]!.rooms[alias] = assignment;
+    doc.presentation.hiddenFacilities = ["trade_1", alias, "control", recycleId];
+    const baseline = { room_id: alias, operators: [null, "克洛丝"], autofill: true, autofill_slots: [0] };
+    const tradeBaseline = { room_id: "trade_1", operators: ["阿米娅"] };
+    doc.draft.importContext = { shift_room_baselines: [[baseline, tradeBaseline]] };
 
     const decoded = readPosterFile(JSON.stringify(doc));
     assert.deepEqual(decoded.layout.rooms.find(room => room.kind === "recycle"), {
       id: recycleId, kind: "recycle", level: recycle?.level ?? 3,
     });
     assert.deepEqual(decoded.draft.shifts[0]!.rooms[recycleId], assignment);
-    assert.equal(decoded.draft.shifts[0]!.rooms.recycling_station, undefined);
+    assert.equal(decoded.draft.shifts[0]!.rooms[alias], undefined);
+    assert.deepEqual(decoded.draft.importContext?.shift_room_baselines, [[{ ...baseline, room_id: recycleId }, tradeBaseline]]);
     assert.deepEqual(decoded.presentation.hiddenFacilities, ["trade_1", recycleId, "control"]);
     assert.deepEqual(readPosterFile(serializePosterDocument(decoded)), decoded);
   }
@@ -126,6 +132,18 @@ test("downloaded schedule files retain the full operator pool, unowned entries a
   assert.deepEqual(posterDraftForManual(downloaded).dormLocks, ["0:阿米娅"]);
   assert.deepEqual(posterOperators(downloaded), training);
   assert.deepEqual(posterScheduledOperatorNames(downloaded), ["阿米娅", "巫恋"]);
+
+  const [amiya, vodfox, ceylon, silverAsh] = training;
+  assert.ok(amiya && vodfox && ceylon && silverAsh);
+  const exusiai = defaultPosterOperator("能天使");
+  assert.ok(exusiai);
+  const currentBox = [{ ...amiya, level: 60, own: false }, vodfox, exusiai];
+  const workingDocument = { ...downloaded, operators: currentBox };
+  workingDocument.operators = posterOperators(workingDocument, downloaded.operators);
+  const savedWorkingCopy = JSON.stringify({ code: "123456789abc", document: workingDocument });
+  const restoredDocument = readPosterFile(JSON.stringify(JSON.parse(savedWorkingCopy).document));
+  assert.deepEqual(restoredDocument.operators, [...currentBox, ceylon, silverAsh]);
+  assert.deepEqual(posterOperators(restoredDocument), restoredDocument.operators);
 });
 
 test("personal box inheritance updates operator training while preserving schedule and dormLocks", () => {
