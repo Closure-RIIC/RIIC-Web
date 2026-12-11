@@ -177,7 +177,12 @@ export function isManualResultOutdated(
   evaluatedOrCurrentKey: string | null | undefined,
   maybeCurrentEvaluationKey?: string,
 ): boolean {
-  if (!result || !result.evaluationKey) return true;
+  if (!result) {
+    return maybeCurrentEvaluationKey !== undefined
+      ? Boolean(evaluatedOrCurrentKey) && evaluatedOrCurrentKey !== maybeCurrentEvaluationKey
+      : false;
+  }
+  if (!result.evaluationKey) return true;
   if (maybeCurrentEvaluationKey !== undefined) {
     if (result.evaluationKey !== maybeCurrentEvaluationKey) return true;
     return Boolean(evaluatedOrCurrentKey) && evaluatedOrCurrentKey !== maybeCurrentEvaluationKey;

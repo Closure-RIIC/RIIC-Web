@@ -5,6 +5,8 @@ import test from "node:test";
 import {
   buildManualEvaluateRequest,
   buildManualExportRequest,
+  isManualResultOutdated,
+  type ManualPlanResult,
 } from "./manual-plan-result.ts";
 import type { ContractScheduleModel } from "@riic/contracts/solver-http";
 import { buildMoodSimulateRequest } from "./mood-view-store.ts";
@@ -1034,4 +1036,39 @@ test("R24 #4: empty personal Box schedule import keeps imported operators in ext
   const reconciled = reconcileManualScheduleDraft(draft, importedLayout, [], Boolean(draft.importContext));
   assert.deepEqual(reconciled.shifts[0]?.rooms.trade_1?.operators, ["巫恋", null, null]);
   assert.equal(reconciled.shifts[0]?.fiammettaTarget, "能天使");
+});
+
+test("isManualResultOutdated does not flag uncalculated drafts as outdated while still catching stale or invalidated evaluations", () => {
+  const keyA = "eval-key-a";
+  const keyB = "eval-key-b";
+  const resultA = { evaluationKey: keyA } as ManualPlanResult;
+
+  // Never evaluated (e.g. fresh personal draft or newly opened schedule copy): must not report outdated.
+  assert.equal(isManualResultOutdated(null, "", keyA), false);
+  assert.equal(isManualResultOutdated(undefined, "", keyA), false);
+  assert.equal(isManualResultOutdated(null, keyA), false);
+
+  // Evaluated once, then context change cleared supplied result (e.g. poster shift count changed): stays outdated.
+  assert.equal(isManualResultOutdated(null, keyA, keyB), true);
+  assert.equal(isManualResultOutdated(null, keyA, keyA), false);
+
+  // Non-null results still require matching evaluationKey and local evaluatedKey.
+  assert.equal(isManualResultOutdated({ evaluationKey: undefined } as ManualPlanResult, "", keyA), true);
+  assert.equal(isManualResultOutdated(resultA, "", keyA), false);
+  assert.equal(isManualResultOutdated(resultA, keyA, keyA), false);
+  assert.equal(isManualResultOutdated(resultA, keyA, keyB), true);
+  assert.equal(isManualResultOutdated(resultA, keyB, keyA), true);
+  assert.equal(isManualResultOutdated(resultA, keyA), false);
+  assert.equal(isManualResultOutdated(resultA, keyB), true);
+
+  // Exporting without a result still treats candidates as non-fresh even when resultOutdated is false.
+  const draft = reconcileManualScheduleDraft(createManualScheduleDraft([12, 12]), layout, box);
+  const exportReq = buildManualExportRequest({
+    result: null,
+    resultOutdated: isManualResultOutdated(null, "", keyA),
+    draft,
+    layout,
+    targetFormat: "maa",
+  });
+  assert.equal(exportReq.preserve_fresh_candidates, false);
 });

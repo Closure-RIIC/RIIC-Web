@@ -50,6 +50,7 @@ import {
   reconcileManualScheduleDraft,
   setManualRoomSkillEfficiency,
   toggleDormOperatorLock,
+  type ManualScheduleDraft,
 } from "./manual-schedule.ts";
 import { MOOD_STORAGE_KEY } from "./manual-schedule-config.ts";
 import { POSTER_HANDOFF_KEY, POSTER_STORAGE_KEY } from "./schedule-poster-storage.ts";
@@ -9832,6 +9833,148 @@ test("mood playback reducer, MoodSimulationPanel, Fiammetta picker scope, multi-
       (globalThis as Record<string, unknown>).localStorage = origLocalStorage;
       if (pageRenderer) {
         await act(async () => { pageRenderer.unmount(); });
+      }
+    }
+  });
+});
+
+test("ManualSchedulePage hides outdated notice before first evaluation and shows it after an evaluated schedule changes", async () => {
+  const messagesEn = await loadMessages("en");
+  await withWorkbenchAppHarness(async ({ ManualSchedulePage }) => {
+    const posterBox: OperBoxEntry[] = [
+      { id: "char_wulian", name: "巫恋", own: true, elite: 2, level: 80, potential: 1, rarity: 5 },
+      { id: "char_nightingale", name: "夜莺", own: true, elite: 2, level: 80, potential: 1, rarity: 6 },
+    ];
+    let posterDraft = reconcileManualScheduleDraft(createManualScheduleDraft([12, 12], "08:00", "period"), layout, posterBox);
+    posterDraft = assignManualOperator({ draft: posterDraft, layout, shiftIndex: 0, roomId: "trade_1", slotIndex: 0, operator: "巫恋" }).draft;
+    const posterDoc = createPosterDocument(layout, posterDraft, posterBox);
+
+    const lsMap = new Map<string, string>();
+    const ssMap = new Map<string, string>();
+    const origWindow = (globalThis as Record<string, unknown>).window;
+    const origLocalStorage = (globalThis as Record<string, unknown>).localStorage;
+    const localStorageStub = {
+      getItem: (k: string) => lsMap.get(k) ?? null,
+      setItem: (k: string, v: string) => { lsMap.set(k, String(v)); },
+      removeItem: (k: string) => { lsMap.delete(k); },
+    };
+    const sessionStorageStub = {
+      getItem: (k: string) => ssMap.get(k) ?? null,
+      setItem: (k: string, v: string) => { ssMap.set(k, String(v)); },
+      removeItem: (k: string) => { ssMap.delete(k); },
+    };
+    (globalThis as Record<string, unknown>).localStorage = localStorageStub;
+    (globalThis as Record<string, unknown>).window = {
+      ...(typeof origWindow === "object" && origWindow ? origWindow : {}),
+      location: { search: "?tab=poster" },
+      localStorage: localStorageStub,
+      sessionStorage: sessionStorageStub,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      setTimeout,
+      clearTimeout,
+    };
+
+    let currentResult: ManualPlanResult | null = null;
+    let currentDurations = [12, 12];
+    const renderPage = () => React.createElement(
+      IntlProvider,
+      {
+        locale: "en",
+        messages: messagesEn,
+        timeZone: "Asia/Shanghai",
+        children: React.createElement(ManualSchedulePage, {
+          persistDraft: false,
+          initialPosterDocument: posterDoc,
+          layout,
+          operbox: posterBox,
+          authenticated: true,
+          authPending: false,
+          sourceName: "Schedule copy",
+          shiftDurations: currentDurations,
+          shiftStartTime: "08:00",
+          scheduleMode: "period",
+          fiammettaEnabled: false,
+          initialDraft: posterDraft,
+          restorationReady: true,
+          onInitialDraftConsumed: () => {},
+          result: currentResult,
+          evaluationPending: false,
+          onEvaluate: async (input: {
+            draft: ManualScheduleDraft;
+            layout?: BaseBlueprint;
+            operbox?: OperBoxEntry[];
+            evaluationKey?: string;
+          }) => {
+            const evaluated = await assembleNativeManualPlanResult({
+              draft: input.draft,
+              layout: input.layout ?? layout,
+              operbox: input.operbox ?? posterBox,
+              evaluationKey: input.evaluationKey,
+              evaluator: async () => makeBackendResponse("schedule"),
+            });
+            currentResult = evaluated;
+            return evaluated;
+          },
+          onPaperEvaluate: async () => undefined,
+          onRestoreEvaluation: () => {},
+          onOpenCalculator: () => {},
+          onShiftDurationsChange: () => {},
+          onShiftStartTimeChange: () => {},
+          onScheduleModeChange: () => {},
+          onImportedLayoutChange: () => {},
+          onFiammettaEnabledChange: () => {},
+          onOpenSetup: () => {},
+          strictMaaOperatorOrder: true,
+          allowReplacementOperatorSort: false,
+          showMower: false,
+        }),
+      },
+    );
+
+    let renderer!: ReturnType<typeof create>;
+    try {
+      await act(async () => {
+        renderer = create(renderPage());
+        await new Promise((r) => setTimeout(r, 40));
+      });
+
+      // 1. Fresh uncalculated poster copy (result === null) must NOT show "Result is out of date".
+      assert.equal(
+        renderer.root.findAll((n) => n.props["data-manual-result-outdated"] !== undefined).length,
+        0,
+      );
+
+      // 2. After calculating, result matches current inputs and outdated notice remains hidden.
+      const calcLabel = (messagesEn.components_pages_ManualSchedulePage as Record<string, string>).calculateBasedOnSchedule!;
+      const calcBtn = renderer.root.findAllByType("button").find((b) => b.children.some((c) => String(c).includes(calcLabel)))!;
+      await act(async () => {
+        await calcBtn.props.onClick();
+        renderer.update(renderPage());
+        await new Promise((r) => setTimeout(r, 40));
+      });
+      assert.ok(currentResult);
+      assert.equal(
+        renderer.root.findAll((n) => n.props["data-manual-result-outdated"] !== undefined).length,
+        0,
+      );
+
+      // 3. Changing shift count clears poster result (null) after an evaluation: outdated notice MUST appear.
+      currentResult = null;
+      currentDurations = [8, 8, 8];
+      await act(async () => {
+        renderer.update(renderPage());
+        await new Promise((r) => setTimeout(r, 40));
+      });
+      assert.equal(
+        renderer.root.findAll((n) => n.props["data-manual-result-outdated"] !== undefined).length,
+        1,
+      );
+    } finally {
+      (globalThis as Record<string, unknown>).window = origWindow;
+      (globalThis as Record<string, unknown>).localStorage = origLocalStorage;
+      if (renderer) {
+        await act(async () => { renderer.unmount(); });
       }
     }
   });
