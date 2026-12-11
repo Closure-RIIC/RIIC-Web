@@ -3103,62 +3103,62 @@ export const references = [
   {
     "key": "AK_components_agent_AgentChat.abyssal",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:133"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:136"
   },
   {
     "key": "AK_components_agent_AgentChat.addAttachment",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:691"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:695"
   },
   {
     "key": "AK_components_agent_AgentChat.addCreditsToGetStarted",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:712"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:716"
   },
   {
     "key": "AK_components_agent_AgentChat.askAboutTheCurrentShiftRoomAssignmentsOr",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:724"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:728"
   },
   {
     "key": "AK_components_agent_AgentChat.askAboutYourBaseOperatorsOrNextUpgrade",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:671"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:675"
   },
   {
     "key": "AK_components_agent_AgentChat.askDirectlyAboutYourAccountOperatorsOrBase",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:730"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:734"
   },
   {
     "key": "AK_components_agent_AgentChat.askYourAssistant",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:671"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:675"
   },
   {
     "key": "AK_components_agent_AgentChat.assistantIsNotAvailableYet",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:709"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:713"
   },
   {
     "key": "AK_components_agent_AgentChat.assistantMode",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:607"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:611"
   },
   {
     "key": "AK_components_agent_AgentChat.attachFiles",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:690"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:694"
   },
   {
     "key": "AK_components_agent_AgentChat.attack",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:133"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:136"
   },
   {
     "key": "AK_components_agent_AgentChat.auto",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:630"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:634"
   },
   {
     "key": "AK_components_agent_AgentChat.avatarProcessError",
@@ -3173,257 +3173,257 @@ export const references = [
   {
     "key": "AK_components_agent_AgentChat.backToLatest",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:659"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:663"
   },
   {
     "key": "AK_components_agent_AgentChat.chatHistoryCouldNotBeSavedInThis",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:653"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:657"
   },
   {
     "key": "AK_components_agent_AgentChat.closeAssistant",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:621"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:625"
   },
   {
     "key": "AK_components_agent_AgentChat.closure",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:372"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:376"
   },
   {
     "key": "AK_components_agent_AgentChat.closureAssistant",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:626"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:630"
   },
   {
     "key": "AK_components_agent_AgentChat.connectingToClosure",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:708"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:712"
   },
   {
     "key": "AK_components_agent_AgentChat.conversation",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:707"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:711"
   },
   {
     "key": "AK_components_agent_AgentChat.couldNotConnectToTheAssistant",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:710"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:714"
   },
   {
     "key": "AK_components_agent_AgentChat.currentPage",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:718"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:722"
   },
   {
     "key": "AK_components_agent_AgentChat.deep",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:376"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:380"
   },
   {
     "key": "AK_components_agent_AgentChat.defaultValue",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:132"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:135"
   },
   {
     "key": "AK_components_agent_AgentChat.defence",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:133"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:136"
   },
   {
     "key": "AK_components_agent_AgentChat.doctor",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:738"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:742"
   },
   {
     "key": "AK_components_agent_AgentChat.enterToSendShiftEnterForANew",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:695"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:699"
   },
   {
     "key": "AK_components_agent_AgentChat.fast",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:376"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:380"
   },
   {
     "key": "AK_components_agent_AgentChat.fireworks",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:133"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:136"
   },
   {
     "key": "AK_components_agent_AgentChat.generatedSchedule",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:772"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:776"
   },
   {
     "key": "AK_components_agent_AgentChat.includeCurrentPageContext",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:648"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:652"
   },
   {
     "key": "AK_components_agent_AgentChat.knights",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:133"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:136"
   },
   {
     "key": "AK_components_agent_AgentChat.liveConversation",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:727"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:731"
   },
   {
     "key": "AK_components_agent_AgentChat.manualValue",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:132"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:135"
   },
   {
     "key": "AK_components_agent_AgentChat.message",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:670"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:674"
   },
   {
     "key": "AK_components_agent_AgentChat.newConversation",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:620"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:624"
   },
   {
     "key": "AK_components_agent_AgentChat.pageContext",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:646"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:650"
   },
   {
     "key": "AK_components_agent_AgentChat.pageGuide",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:717"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:721"
   },
   {
     "key": "AK_components_agent_AgentChat.pageSharingIsOffOnlyYourMessageWill",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:723"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:727"
   },
   {
     "key": "AK_components_agent_AgentChat.pageSummaryIsShared",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:721"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:725"
   },
   {
     "key": "AK_components_agent_AgentChat.persona",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:692"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:696"
   },
   {
     "key": "AK_components_agent_AgentChat.pleaseRefreshThePageAndTryAgain",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:710"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:714"
   },
   {
     "key": "AK_components_agent_AgentChat.reply",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:759"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:763"
   },
   {
     "key": "AK_components_agent_AgentChat.sami",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:133"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:136"
   },
   {
     "key": "AK_components_agent_AgentChat.sendMessage",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:664"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:668"
   },
   {
     "key": "AK_components_agent_AgentChat.shareWithAssistant",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:649"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:653"
   },
   {
     "key": "AK_components_agent_AgentChat.signIn",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:711"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:715"
   },
   {
     "key": "AK_components_agent_AgentChat.signInToMeetClosure",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:711"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:715"
   },
   {
     "key": "AK_components_agent_AgentChat.siracusa",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:133"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:136"
   },
   {
     "key": "AK_components_agent_AgentChat.stopGenerating",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:665"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:669"
   },
   {
     "key": "AK_components_agent_AgentChat.theModelConnectionNeedsToBeConfiguredPlease",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:709"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:713"
   },
   {
     "key": "AK_components_agent_AgentChat.thePageSummaryIsUnavailableYouCanStill",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:723"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:727"
   },
   {
     "key": "AK_components_agent_AgentChat.thinking",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:765"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:769"
   },
   {
     "key": "AK_components_agent_AgentChat.thinking2",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:765"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:769"
   },
   {
     "key": "AK_components_agent_AgentChat.thisPersonaIsUnavailableChooseAnotherPersonaTo",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:654"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:658"
   },
   {
     "key": "AK_components_agent_AgentChat.thisSavedReplyContainsInvalidFormattingPleaseAsk",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:759"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:763"
   },
   {
     "key": "AK_components_agent_AgentChat.tryAgain",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:785"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:789"
   },
   {
     "key": "AK_components_agent_AgentChat.upTo4Attachments8MbEach",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:695"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:699"
   },
   {
     "key": "AK_components_agent_AgentChat.useYourWebsiteAccountToAccessTheAssistant",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:711"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:715"
   },
   {
     "key": "AK_components_agent_AgentChat.viewPaymentPlans",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:712"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:716"
   },
   {
     "key": "AK_components_agent_AgentChat.whatWouldYouLikeToKnow",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:728"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:732"
   },
   {
     "key": "AK_components_agent_AgentChat.workingOnYourRequest",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:782"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:786"
   },
   {
     "key": "AK_components_agent_AgentChat.youNeedAtLeast1CreditToUse",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:712"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:716"
   },
   {
     "key": "AK_components_agent_AgentChat.yourAccountBaseAndTrainingInOneConversation",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:627"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:631"
   },
   {
     "key": "AK_components_agent_AgentComposerMenu.addAttachment",
@@ -4553,7 +4553,7 @@ export const references = [
   {
     "key": "AK_components_pages_ManualSchedulePage.retry",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1871"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1868"
   },
   {
     "key": "AK_components_pages_MowerSchedulePage.activityRoom",
@@ -6673,442 +6673,447 @@ export const references = [
   {
     "key": "AK_Raw_App.cloudComputingProvidedBy",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:4095"
+    "source": "apps/arknights/src/App.tsx:4102"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.6Elite2Operators",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:275"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:279"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.attachment",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:309"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:313"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.attachmentLimit",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:521"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:525"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.attachmentReadFailed",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:533"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:537"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.attachmentUnsupported",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:526"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:530"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.avatarNotSaved",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:585"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:589"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.avatarReadFailed",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:592"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:596"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.calculatedUsingTheAllElite2SampleRosterThis",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:198"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:202"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.craftingCost",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:238"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:242"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.craftingSuggestions",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:235"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:239"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.currentELvTargetELv",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:227"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:231"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.elite2RosterReady",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:160"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:163"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.emptyPersona",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:563"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:567"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.expAvailableMissingAboutStrategicBattleRecords",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:229"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:233"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.fastPlan",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:203"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:207"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.file",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:308"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:312"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.goldOrder",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:162"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:165"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.handoffFailed",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:174"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:178"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.image",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:308"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:312"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.imageAttachment",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:307"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:311"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.importPersonaCard",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:811"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:815"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.layout",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:158"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:161"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.lmdAvailableMissing",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:228"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:232"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.localPersonaStorage",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:819"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:823"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.masteryControlCenterSwapAllowanceMin",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:195"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:199"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.minimum",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:252"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:256"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.missingMaterials",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:230"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:234"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.noCombinationsMatchTheCurrentTagsAndFilters",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:248"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:252"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.notCurrentlyOwned",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:226"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:230"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.notOwned",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:255"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:259"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.openCalculator",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:177"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:181"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.operators",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:159"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:162"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.operatorsElite2",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:274"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:278"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.originiumOrder",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:162"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:165"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.persona",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:697"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:701"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.personaNotSaved",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:567"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:571"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.personaPreview",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:805"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:809"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.personaReadFailed",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:577"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:581"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.personaRemovalNotSaved",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:808"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:812"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.personaSelectionNotSaved",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:402"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:406"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.personaTooLarge",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:546"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:550"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.recruitmentMinRoster",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:246"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:250"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.remainingMaterials",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:233"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:237"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.removeAttachment",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:309"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:313"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.removeLocalPersonaCard",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:808"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:812"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.roster",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:194"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:198"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.rosterOperatorsElite2",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:267"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:271"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.sampleRosterYourOwnershipStatusIsUnknown",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:247"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:251"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.saving",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:801"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:805"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.selectedPersonaPreview",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:805"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:809"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.selectPersona",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:806"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:810"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.simplePlan",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:203"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:207"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.sklandDisconnected",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:267"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:271"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.sklandSnapshot",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:197"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:201"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.swaps",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:203"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:207"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.thisQueryHasNotFinishedPleaseTryAgainLater",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:298"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:302"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.thisRequestWasStoppedYouCanAskAgain",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:298"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:302"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.tool_analyze_daily_production",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:109"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:112"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.tool_analyze_stock_and_training",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:109"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:112"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.tool_calculate_mastery",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:109"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:112"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.tool_calculate_recruitment",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:109"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:112"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.tool_calculate_training",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:109"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:112"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.tool_diagnose_account",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:109"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:112"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.tool_diagnose_account_health",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:109"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:112"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.tool_kb_read",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:109"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:112"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.tool_kb_route",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:109"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:112"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.tool_load_agent_skill",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:109"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:112"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.tool_preview_solve_defaults",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:109"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:112"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.tool_query_skills",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:109"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:112"
+  },
+  {
+    "key": "AK_Raw_components_agent_AgentChat.tool_read_schedule",
+    "prefix": false,
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:112"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.tool_resolve_operator",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:109"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:112"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.tool_solve_schedule",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:109"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:112"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.toolComplete",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:297"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:301"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.toolError",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:297"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:301"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.toolFailed",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:298"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:302"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.toolRunning",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:297"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:301"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.toolStopped",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:297"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:301"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.tradingOrders",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:162"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:165"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.unknownLevel",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:273"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:277"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.unknownSource",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:267"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:271"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.unknownTime",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:197"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:201"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.unnamedFile",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:308"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:312"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.uploadAvatar",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:801"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:805"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.uploadPersonaAvatar",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:817"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:821"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.uploadPersonaCard",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:813"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:817"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.uploadPersonaFile",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:818"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:822"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.viewTheFullScheduleInChatSwitchBetweenShifts",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:183"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:187"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.yourInventoryCoversThisTarget",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:233"
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:237"
   },
   {
     "key": "AK_Raw_components_agent_PlanArtifactView.control",
@@ -8338,27 +8343,27 @@ export const references = [
   {
     "key": "AK_Raw_components_pages_ManualSchedulePage.calculationFailed",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1844"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1841"
   },
   {
     "key": "AK_Raw_components_pages_ManualSchedulePage.chooseADormitoryDecorationOperator",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1906"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1903"
   },
   {
     "key": "AK_Raw_components_pages_ManualSchedulePage.clearDecorationSlot",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1968"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1965"
   },
   {
     "key": "AK_Raw_components_pages_ManualSchedulePage.exampleTrainingLevelsFromThisScheduleNotPersonalOwnership",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1823"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1820"
   },
   {
     "key": "AK_Raw_components_pages_ManualSchedulePage.usedOnlyInTheSchedulePosterThisOperatorIs",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1907"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1904"
   },
   {
     "key": "AK_Raw_components_pages_SklandStatus.allProfessions",
@@ -9193,12 +9198,12 @@ export const references = [
   {
     "key": "AK_Raw_components_schedule_poster_SchedulePoster.author",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/SchedulePoster.tsx:250"
+    "source": "apps/arknights/src/components/schedule-poster/SchedulePoster.tsx:251"
   },
   {
     "key": "AK_Raw_components_schedule_poster_SchedulePoster.closureInfrastructureTerminal",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/SchedulePoster.tsx:249"
+    "source": "apps/arknights/src/components/schedule-poster/SchedulePoster.tsx:250"
   },
   {
     "key": "AK_Raw_components_schedule_poster_SchedulePoster.dayNumber",
@@ -9213,17 +9218,17 @@ export const references = [
   {
     "key": "AK_Raw_components_schedule_poster_SchedulePoster.drones",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/SchedulePoster.tsx:268"
+    "source": "apps/arknights/src/components/schedule-poster/SchedulePoster.tsx:272"
   },
   {
     "key": "AK_Raw_components_schedule_poster_SchedulePoster.emptySlot",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/SchedulePoster.tsx:194"
+    "source": "apps/arknights/src/components/schedule-poster/SchedulePoster.tsx:195"
   },
   {
     "key": "AK_Raw_components_schedule_poster_SchedulePoster.equivalent",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/SchedulePoster.tsx:225"
+    "source": "apps/arknights/src/components/schedule-poster/SchedulePoster.tsx:226"
   },
   {
     "key": "AK_Raw_components_schedule_poster_SchedulePoster.experience",
@@ -9233,7 +9238,7 @@ export const references = [
   {
     "key": "AK_Raw_components_schedule_poster_SchedulePoster.explainEfficiency",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/SchedulePoster.tsx:181"
+    "source": "apps/arknights/src/components/schedule-poster/SchedulePoster.tsx:182"
   },
   {
     "key": "AK_Raw_components_schedule_poster_SchedulePoster.externalGold",
@@ -9243,22 +9248,22 @@ export const references = [
   {
     "key": "AK_Raw_components_schedule_poster_SchedulePoster.fiammetta",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/SchedulePoster.tsx:269"
+    "source": "apps/arknights/src/components/schedule-poster/SchedulePoster.tsx:273"
   },
   {
     "key": "AK_Raw_components_schedule_poster_SchedulePoster.finalEfficiency",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/SchedulePoster.tsx:177"
+    "source": "apps/arknights/src/components/schedule-poster/SchedulePoster.tsx:178"
   },
   {
     "key": "AK_Raw_components_schedule_poster_SchedulePoster.generateAScheduleCodeToDisplayItsQrCode",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/SchedulePoster.tsx:255"
+    "source": "apps/arknights/src/components/schedule-poster/SchedulePoster.tsx:259"
   },
   {
     "key": "AK_Raw_components_schedule_poster_SchedulePoster.goldEquivalent",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/SchedulePoster.tsx:179"
+    "source": "apps/arknights/src/components/schedule-poster/SchedulePoster.tsx:180"
   },
   {
     "key": "AK_Raw_components_schedule_poster_SchedulePoster.goldSources",
@@ -9278,7 +9283,7 @@ export const references = [
   {
     "key": "AK_Raw_components_schedule_poster_SchedulePoster.level",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/SchedulePoster.tsx:142"
+    "source": "apps/arknights/src/components/schedule-poster/SchedulePoster.tsx:143"
   },
   {
     "key": "AK_Raw_components_schedule_poster_SchedulePoster.lmdOrders",
@@ -9288,7 +9293,7 @@ export const references = [
   {
     "key": "AK_Raw_components_schedule_poster_SchedulePoster.mastery",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/SchedulePoster.tsx:196"
+    "source": "apps/arknights/src/components/schedule-poster/SchedulePoster.tsx:197"
   },
   {
     "key": "AK_Raw_components_schedule_poster_SchedulePoster.nextDay",
@@ -9303,17 +9308,17 @@ export const references = [
   {
     "key": "AK_Raw_components_schedule_poster_SchedulePoster.notEnabled",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/SchedulePoster.tsx:269"
+    "source": "apps/arknights/src/components/schedule-poster/SchedulePoster.tsx:273"
   },
   {
     "key": "AK_Raw_components_schedule_poster_SchedulePoster.notes",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/SchedulePoster.tsx:256"
+    "source": "apps/arknights/src/components/schedule-poster/SchedulePoster.tsx:260"
   },
   {
     "key": "AK_Raw_components_schedule_poster_SchedulePoster.notProvided",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/SchedulePoster.tsx:250"
+    "source": "apps/arknights/src/components/schedule-poster/SchedulePoster.tsx:251"
   },
   {
     "key": "AK_Raw_components_schedule_poster_SchedulePoster.originiumBottleneck",
@@ -9328,17 +9333,17 @@ export const references = [
   {
     "key": "AK_Raw_components_schedule_poster_SchedulePoster.pureGold",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/SchedulePoster.tsx:228"
+    "source": "apps/arknights/src/components/schedule-poster/SchedulePoster.tsx:229"
   },
   {
     "key": "AK_Raw_components_schedule_poster_SchedulePoster.regularOrders",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/SchedulePoster.tsx:175"
+    "source": "apps/arknights/src/components/schedule-poster/SchedulePoster.tsx:176"
   },
   {
     "key": "AK_Raw_components_schedule_poster_SchedulePoster.rotationCycle",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/SchedulePoster.tsx:250"
+    "source": "apps/arknights/src/components/schedule-poster/SchedulePoster.tsx:251"
   },
   {
     "key": "AK_Raw_components_schedule_poster_SchedulePoster.shardProduction",
@@ -9353,92 +9358,92 @@ export const references = [
   {
     "key": "AK_Raw_components_schedule_poster_SchedulePoster.shift",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/SchedulePoster.tsx:214"
+    "source": "apps/arknights/src/components/schedule-poster/SchedulePoster.tsx:215"
   },
   {
     "key": "AK_Raw_components_schedule_poster_SchedulePoster.siteLogo",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/SchedulePoster.tsx:249"
+    "source": "apps/arknights/src/components/schedule-poster/SchedulePoster.tsx:250"
   },
   {
     "key": "AK_Raw_components_schedule_poster_SchedulePoster.skill",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/SchedulePoster.tsx:223"
+    "source": "apps/arknights/src/components/schedule-poster/SchedulePoster.tsx:224"
   },
   {
     "key": "AK_Raw_components_schedule_poster_SchedulePoster.specialOrderDaily",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/SchedulePoster.tsx:173"
+    "source": "apps/arknights/src/components/schedule-poster/SchedulePoster.tsx:174"
   },
   {
     "key": "AK_Raw_components_schedule_poster_SchedulePoster.specialOrders",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/SchedulePoster.tsx:174"
+    "source": "apps/arknights/src/components/schedule-poster/SchedulePoster.tsx:175"
   },
   {
     "key": "AK_Raw_components_schedule_poster_SchedulePoster.totalEfficiency",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/SchedulePoster.tsx:176"
+    "source": "apps/arknights/src/components/schedule-poster/SchedulePoster.tsx:177"
   },
   {
     "key": "AK_Raw_components_schedule_poster_SchedulePoster.tradeEquivalent",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/SchedulePoster.tsx:178"
+    "source": "apps/arknights/src/components/schedule-poster/SchedulePoster.tsx:179"
   },
   {
     "key": "AK_Raw_components_schedule_poster_SchedulePoster.trading",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/SchedulePoster.tsx:227"
+    "source": "apps/arknights/src/components/schedule-poster/SchedulePoster.tsx:228"
   },
   {
     "key": "AK_Raw_components_schedule_poster_SchedulePoster.trainer",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/SchedulePoster.tsx:196"
+    "source": "apps/arknights/src/components/schedule-poster/SchedulePoster.tsx:197"
   },
   {
     "key": "AK_Raw_components_schedule_poster_SchedulePoster.unspecified",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/SchedulePoster.tsx:268"
+    "source": "apps/arknights/src/components/schedule-poster/SchedulePoster.tsx:272"
   },
   {
     "key": "AK_Raw_components_schedule_poster_SchedulePoster.untitled",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/SchedulePoster.tsx:249"
+    "source": "apps/arknights/src/components/schedule-poster/SchedulePoster.tsx:250"
   },
   {
     "key": "AK_Raw_components_schedule_poster_SchedulePoster.waiting",
     "prefix": false,
-    "source": "apps/arknights/src/components/schedule-poster/SchedulePoster.tsx:155"
+    "source": "apps/arknights/src/components/schedule-poster/SchedulePoster.tsx:156"
   },
   {
     "key": "AK_Raw_components_workbench_ManualScheduleRoute.backToPersonalDraft",
     "prefix": false,
-    "source": "apps/arknights/src/components/workbench/ManualScheduleRoute.tsx:487"
+    "source": "apps/arknights/src/components/workbench/ManualScheduleRoute.tsx:488"
   },
   {
     "key": "AK_Raw_components_workbench_ManualScheduleRoute.copiedTraining",
     "prefix": false,
-    "source": "apps/arknights/src/components/workbench/ManualScheduleRoute.tsx:495"
+    "source": "apps/arknights/src/components/workbench/ManualScheduleRoute.tsx:496"
   },
   {
     "key": "AK_Raw_components_workbench_ManualScheduleRoute.inheritPersonalBox",
     "prefix": false,
-    "source": "apps/arknights/src/components/workbench/ManualScheduleRoute.tsx:482"
+    "source": "apps/arknights/src/components/workbench/ManualScheduleRoute.tsx:483"
   },
   {
     "key": "AK_Raw_components_workbench_ManualScheduleRoute.invalidCode",
     "prefix": false,
-    "source": "apps/arknights/src/components/workbench/ManualScheduleRoute.tsx:481"
+    "source": "apps/arknights/src/components/workbench/ManualScheduleRoute.tsx:482"
   },
   {
     "key": "AK_Raw_components_workbench_ManualScheduleRoute.loadFailed",
     "prefix": false,
-    "source": "apps/arknights/src/components/workbench/ManualScheduleRoute.tsx:481"
+    "source": "apps/arknights/src/components/workbench/ManualScheduleRoute.tsx:482"
   },
   {
     "key": "AK_Raw_components_workbench_ManualScheduleRoute.scheduleCopyUsesTheScheduleSTrainingLevelsWhich",
     "prefix": false,
-    "source": "apps/arknights/src/components/workbench/ManualScheduleRoute.tsx:482"
+    "source": "apps/arknights/src/components/workbench/ManualScheduleRoute.tsx:483"
   },
   {
     "key": "AK_Raw_routes___root.backToHome",
@@ -10978,297 +10983,297 @@ export const references = [
   {
     "key": "App.about",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:4070"
+    "source": "apps/arknights/src/App.tsx:4077"
   },
   {
     "key": "App.additional1",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:1646"
+    "source": "apps/arknights/src/App.tsx:1651"
   },
   {
     "key": "App.additional2",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:1740"
+    "source": "apps/arknights/src/App.tsx:1745"
   },
   {
     "key": "App.additional3",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:2219"
+    "source": "apps/arknights/src/App.tsx:2224"
   },
   {
     "key": "App.additional4",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:2916"
+    "source": "apps/arknights/src/App.tsx:2919"
   },
   {
     "key": "App.agentArtifactAppliedText",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:4005"
+    "source": "apps/arknights/src/App.tsx:4012"
   },
   {
     "key": "App.agentArtifactBannerText",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:3983"
+    "source": "apps/arknights/src/App.tsx:3990"
   },
   {
     "key": "App.agentArtifactErrorText",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:4018"
+    "source": "apps/arknights/src/App.tsx:4025"
   },
   {
     "key": "App.agentArtifactIgnore",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:3998"
+    "source": "apps/arknights/src/App.tsx:4005"
   },
   {
     "key": "App.agentArtifactLoading",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:3991"
+    "source": "apps/arknights/src/App.tsx:3998"
   },
   {
     "key": "App.agentArtifactOpen",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:3991"
+    "source": "apps/arknights/src/App.tsx:3998"
   },
   {
     "key": "App.changedTo",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:2732"
+    "source": "apps/arknights/src/App.tsx:2734"
   },
   {
     "key": "App.cloudLegacyResultRecalculationRequired",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:3844"
+    "source": "apps/arknights/src/App.tsx:3851"
   },
   {
     "key": "App.couldNotDeleteSklandDataTryAgainLater",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:3478"
+    "source": "apps/arknights/src/App.tsx:3481"
   },
   {
     "key": "App.couldNotLoadTheStatusCenterTryAgainLater",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:1606"
+    "source": "apps/arknights/src/App.tsx:1611"
   },
   {
     "key": "App.couldNotReadSampleDataTryAgainLater",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:2220"
+    "source": "apps/arknights/src/App.tsx:2225"
   },
   {
     "key": "App.couldNotRestoreTheSklandSessionRefreshAndTry",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:1561"
+    "source": "apps/arknights/src/App.tsx:1566"
   },
   {
     "key": "App.couldNotSaveFeedbackTryAgainLater",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:2654"
+    "source": "apps/arknights/src/App.tsx:2656"
   },
   {
     "key": "App.couldNotSignOutOfSklandTryAgainLater",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:2034"
+    "source": "apps/arknights/src/App.tsx:2039"
   },
   {
     "key": "App.couldNotSwitchCharacter",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:1902"
+    "source": "apps/arknights/src/App.tsx:1907"
   },
   {
     "key": "App.couldNotSwitchCharacterTryAgainLater",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:1918"
+    "source": "apps/arknights/src/App.tsx:1923"
   },
   {
     "key": "App.currentFacility",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:4192"
+    "source": "apps/arknights/src/App.tsx:4199"
   },
   {
     "key": "App.environment",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:2599"
+    "source": "apps/arknights/src/App.tsx:2604"
   },
   {
     "key": "App.environmentDetails",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:2598"
+    "source": "apps/arknights/src/App.tsx:2603"
   },
   {
     "key": "App.generateAScheduleBeforeSubmittingAnIssue",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:2590"
+    "source": "apps/arknights/src/App.tsx:2595"
   },
   {
     "key": "App.importOperatorDataFirst",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:2149"
+    "source": "apps/arknights/src/App.tsx:2154"
   },
   {
     "key": "App.invalidLayoutFileCheckRoomNamesTypesAndFacility",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:2895"
+    "source": "apps/arknights/src/App.tsx:2898"
   },
   {
     "key": "App.layout",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:2782"
+    "source": "apps/arknights/src/App.tsx:2784"
   },
   {
     "key": "App.legacyResultRecalculationRequired",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:794"
+    "source": "apps/arknights/src/App.tsx:795"
   },
   {
     "key": "App.maaExportOffline",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:2233"
+    "source": "apps/arknights/src/App.tsx:2238"
   },
   {
     "key": "App.manuallySelectedBox",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:1752"
+    "source": "apps/arknights/src/App.tsx:1757"
   },
   {
     "key": "App.newSetting",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:4194"
+    "source": "apps/arknights/src/App.tsx:4201"
   },
   {
     "key": "App.pastedArknightsOperboxExportJson",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:1734"
+    "source": "apps/arknights/src/App.tsx:1739"
   },
   {
     "key": "App.planTaskAlreadyRunning",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:796"
+    "source": "apps/arknights/src/App.tsx:797"
   },
   {
     "key": "App.planTaskCancelled",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:797"
+    "source": "apps/arknights/src/App.tsx:798"
   },
   {
     "key": "App.planTaskCancelPending",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:798"
+    "source": "apps/arknights/src/App.tsx:799"
   },
   {
     "key": "App.planTaskNoResult",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:795"
+    "source": "apps/arknights/src/App.tsx:796"
   },
   {
     "key": "App.powerShortfallSummary",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:2091"
+    "source": "apps/arknights/src/App.tsx:2096"
   },
   {
     "key": "App.privacy",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:4068"
+    "source": "apps/arknights/src/App.tsx:4075"
   },
   {
     "key": "App.progressionAdjustedBox",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:2176"
+    "source": "apps/arknights/src/App.tsx:2181"
   },
   {
     "key": "App.progressionAdjustmentBoxJson",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:2162"
+    "source": "apps/arknights/src/App.tsx:2167"
   },
   {
     "key": "App.progressionAdjustmentFailedPleaseTryAgainLater",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:2187"
+    "source": "apps/arknights/src/App.tsx:2192"
   },
   {
     "key": "App.rotationCycleInvalidSummary",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:2083"
+    "source": "apps/arknights/src/App.tsx:2088"
   },
   {
     "key": "App.savedOperatorData",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:1190"
+    "source": "apps/arknights/src/App.tsx:1195"
   },
   {
     "key": "App.selectAtLeastOneOperatorForTheSimulation",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:2150"
+    "source": "apps/arknights/src/App.tsx:2155"
   },
   {
     "key": "App.settingsChanged",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:2732"
+    "source": "apps/arknights/src/App.tsx:2734"
   },
   {
     "key": "App.sFacilityLevelMustBeBetween1And",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:323"
+    "source": "apps/arknights/src/App.tsx:324"
   },
   {
     "key": "App.sponsoredBy",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:4085"
+    "source": "apps/arknights/src/App.tsx:4092"
   },
   {
     "key": "App.sponsoredByRainyunOpensInANewTab",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:4081"
+    "source": "apps/arknights/src/App.tsx:4088"
   },
   {
     "key": "App.terms",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:4067"
+    "source": "apps/arknights/src/App.tsx:4074"
   },
   {
     "key": "App.theBrowserCouldNotClearLocalDataCheckSite",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:3531"
+    "source": "apps/arknights/src/App.tsx:3534"
   },
   {
     "key": "App.theBrowserCouldNotReadLocalDataButSchedules",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:1231"
+    "source": "apps/arknights/src/App.tsx:1236"
   },
   {
     "key": "App.theBrowserCouldNotRetainImportedDataSeparatelyThe",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:3449"
+    "source": "apps/arknights/src/App.tsx:3452"
   },
   {
     "key": "App.theBrowserCouldNotSaveLocalDataButSchedules",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:1311"
+    "source": "apps/arknights/src/App.tsx:1316"
   },
   {
     "key": "App.theLayoutMustIncludeAControlCenter",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:316"
+    "source": "apps/arknights/src/App.tsx:317"
   },
   {
     "key": "App.theScheduleRequestFailedTryAgainLater",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:2130"
+    "source": "apps/arknights/src/App.tsx:2135"
   },
   {
     "key": "App.theSchedulingServiceIsTemporarilyUnavailableTryAgainLater",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:1361"
+    "source": "apps/arknights/src/App.tsx:1366"
   },
   {
     "key": "App.thisSolveTookNoticeablyLongerThanExpected",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:2582"
+    "source": "apps/arknights/src/App.tsx:2587"
   },
   {
     "key": "App.wishes",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:4071"
+    "source": "apps/arknights/src/App.tsx:4078"
   },
   {
     "key": "ChangelogPage.description",
@@ -11323,12 +11328,12 @@ export const references = [
   {
     "key": "Common.copiedTraining",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:3723"
+    "source": "apps/arknights/src/App.tsx:3726"
   },
   {
     "key": "Common.factoryRecipe",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:4193"
+    "source": "apps/arknights/src/App.tsx:4200"
   },
   {
     "key": "Common.language",
@@ -11348,7 +11353,7 @@ export const references = [
   {
     "key": "Common.personalBoxRequired",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:2594"
+    "source": "apps/arknights/src/App.tsx:2599"
   },
   {
     "key": "Common.requestFailed",
@@ -11373,7 +11378,7 @@ export const references = [
   {
     "key": "Common.tradeStrategy",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:4193"
+    "source": "apps/arknights/src/App.tsx:4200"
   },
   {
     "key": "Common.unknownOperator",
@@ -11938,7 +11943,7 @@ export const references = [
   {
     "key": "components_CompactScheduleView.battleRecord",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:2725"
+    "source": "apps/arknights/src/App.tsx:2727"
   },
   {
     "key": "components_CompactScheduleView.clear",
@@ -11973,7 +11978,7 @@ export const references = [
   {
     "key": "components_CompactScheduleView.lmdOrder",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:2727"
+    "source": "apps/arknights/src/App.tsx:2729"
   },
   {
     "key": "components_CompactScheduleView.noLayoutRoomsToDisplay",
@@ -11983,22 +11988,22 @@ export const references = [
   {
     "key": "components_CompactScheduleView.originiumOrder",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:2727"
+    "source": "apps/arknights/src/App.tsx:2729"
   },
   {
     "key": "components_CompactScheduleView.originiumShard",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:2725"
+    "source": "apps/arknights/src/App.tsx:2727"
   },
   {
     "key": "components_CompactScheduleView.pureGold",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:2725"
+    "source": "apps/arknights/src/App.tsx:2727"
   },
   {
     "key": "components_CompactScheduleView.recipe",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:2725"
+    "source": "apps/arknights/src/App.tsx:2727"
   },
   {
     "key": "components_CompactScheduleView.reportScheduleIssue",
@@ -12723,17 +12728,17 @@ export const references = [
   {
     "key": "components_pages_ManualSchedulePage.allCycles",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1582"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1579"
   },
   {
     "key": "components_pages_ManualSchedulePage.applyDormBatch",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:2111"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:2108"
   },
   {
     "key": "components_pages_ManualSchedulePage.assign",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1906"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1903"
   },
   {
     "key": "components_pages_ManualSchedulePage.assignmentsLabel",
@@ -12743,32 +12748,32 @@ export const references = [
   {
     "key": "components_pages_ManualSchedulePage.authPendingForManualCalculation",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1363"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1359"
   },
   {
     "key": "components_pages_ManualSchedulePage.backToCalculation",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1760"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1757"
   },
   {
     "key": "components_pages_ManualSchedulePage.basedOn",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1811"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1808"
   },
   {
     "key": "components_pages_ManualSchedulePage.buildAManualSchedule",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1521"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1518"
   },
   {
     "key": "components_pages_ManualSchedulePage.calculateBasedOnEfficiency",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1765"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1762"
   },
   {
     "key": "components_pages_ManualSchedulePage.calculateBasedOnSchedule",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1764"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1761"
   },
   {
     "key": "components_pages_ManualSchedulePage.cancel",
@@ -12778,132 +12783,132 @@ export const references = [
   {
     "key": "components_pages_ManualSchedulePage.changesRemainAvailableForThisVisitButCouldNot",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:626"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:620"
   },
   {
     "key": "components_pages_ManualSchedulePage.chooseAnOperatorBoxBaseLayoutShiftCountAnd",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1522"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1519"
   },
   {
     "key": "components_pages_ManualSchedulePage.clearCurrentShift",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1898"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1895"
   },
   {
     "key": "components_pages_ManualSchedulePage.clearEveryFacilityInShift",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1668"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1665"
   },
   {
     "key": "components_pages_ManualSchedulePage.clearEveryFacilityQuestion",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1891"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1888"
   },
   {
     "key": "components_pages_ManualSchedulePage.clearShiftDescription",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1893"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1890"
   },
   {
     "key": "components_pages_ManualSchedulePage.clearSlot",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1949"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1946"
   },
   {
     "key": "components_pages_ManualSchedulePage.configureBoxLayout",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1525"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1522"
   },
   {
     "key": "components_pages_ManualSchedulePage.confirmClearLegacyDraft",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1802"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1799"
   },
   {
     "key": "components_pages_ManualSchedulePage.currentOperatorBox",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1810"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1807"
   },
   {
     "key": "components_pages_ManualSchedulePage.cycleOption",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1585"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1582"
   },
   {
     "key": "components_pages_ManualSchedulePage.dormBatchDescription",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:2027"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:2024"
   },
   {
     "key": "components_pages_ManualSchedulePage.dormBatchEdit",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1661"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1658"
   },
   {
     "key": "components_pages_ManualSchedulePage.dormBatchEditTitle",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:2025"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:2022"
   },
   {
     "key": "components_pages_ManualSchedulePage.dormBatchSelected",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:2044"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:2041"
   },
   {
     "key": "components_pages_ManualSchedulePage.dormLockAllShifts",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:805"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:799"
   },
   {
     "key": "components_pages_ManualSchedulePage.dormLockCycleSelect",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1573"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1570"
   },
   {
     "key": "components_pages_ManualSchedulePage.dormLockFromShift",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:826"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:820"
   },
   {
     "key": "components_pages_ManualSchedulePage.dormLockPosition",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:808"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:802"
   },
   {
     "key": "components_pages_ManualSchedulePage.dormLockShiftOnly",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:813"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:807"
   },
   {
     "key": "components_pages_ManualSchedulePage.dormLocksHint",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1568"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1565"
   },
   {
     "key": "components_pages_ManualSchedulePage.dormLocksLabel",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1569"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1566"
   },
   {
     "key": "components_pages_ManualSchedulePage.dormSlotLockedEmpty",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:826"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:820"
   },
   {
     "key": "components_pages_ManualSchedulePage.durationParenthetical",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1684"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1681"
   },
   {
     "key": "components_pages_ManualSchedulePage.effectiveDormLocks",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1617"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1614"
   },
   {
     "key": "components_pages_ManualSchedulePage.eliteShort",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1628"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1625"
   },
   {
     "key": "components_pages_ManualSchedulePage.expandedFromPlans",
@@ -12913,27 +12918,27 @@ export const references = [
   {
     "key": "components_pages_ManualSchedulePage.exportCycle",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:2126"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:2123"
   },
   {
     "key": "components_pages_ManualSchedulePage.exportMaa",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1785"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1782"
   },
   {
     "key": "components_pages_ManualSchedulePage.exportMower",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1786"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1783"
   },
   {
     "key": "components_pages_ManualSchedulePage.facility",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1906"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1903"
   },
   {
     "key": "components_pages_ManualSchedulePage.fiammettaMoraleTarget",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1906"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1903"
   },
   {
     "key": "components_pages_ManualSchedulePage.fileLabel",
@@ -12968,127 +12973,127 @@ export const references = [
   {
     "key": "components_pages_ManualSchedulePage.importScheduleFile",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1503"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1500"
   },
   {
     "key": "components_pages_ManualSchedulePage.invalidMaaSchedule",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1480"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1476"
   },
   {
     "key": "components_pages_ManualSchedulePage.invalidMowerOrMaaSchedule",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1479"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1475"
   },
   {
     "key": "components_pages_ManualSchedulePage.isAlreadyAssignedToMoveThemToAndLeave",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:2151"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:2148"
   },
   {
     "key": "components_pages_ManualSchedulePage.legacyIncompatibleDraftNotice",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1800"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1797"
   },
   {
     "key": "components_pages_ManualSchedulePage.lockDormOperator",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1946"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1943"
   },
   {
     "key": "components_pages_ManualSchedulePage.maaExportFailed",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1225"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1219"
   },
   {
     "key": "components_pages_ManualSchedulePage.maaLossyNotesTitle",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1651"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1648"
   },
   {
     "key": "components_pages_ManualSchedulePage.manualDraft",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1809"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1806"
   },
   {
     "key": "components_pages_ManualSchedulePage.moveOperator",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:2152"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:2149"
   },
   {
     "key": "components_pages_ManualSchedulePage.moveThisOperator",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:2151"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:2148"
   },
   {
     "key": "components_pages_ManualSchedulePage.mowerExportDetails",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:2122"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:2119"
   },
   {
     "key": "components_pages_ManualSchedulePage.mowerExportFailed",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1267"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1261"
   },
   {
     "key": "components_pages_ManualSchedulePage.mowerExportQuestion",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:2121"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:2118"
   },
   {
     "key": "components_pages_ManualSchedulePage.multiCycleMaaExportNotice",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1216"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1210"
   },
   {
     "key": "components_pages_ManualSchedulePage.noMatchingOperators",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:2009"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:2006"
   },
   {
     "key": "components_pages_ManualSchedulePage.noSkillTagsAvailable",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1955"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1952"
   },
   {
     "key": "components_pages_ManualSchedulePage.offlineExportFailed",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1197"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1191"
   },
   {
     "key": "components_pages_ManualSchedulePage.offlineImportFailed",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1463"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1459"
   },
   {
     "key": "components_pages_ManualSchedulePage.offlineRequiredForManualCalculation",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1373"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1369"
   },
   {
     "key": "components_pages_ManualSchedulePage.onlyOwnedOperatorsInTheCurrentBoxAreShown",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1907"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1904"
   },
   {
     "key": "components_pages_ManualSchedulePage.operatorCount",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1985"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1982"
   },
   {
     "key": "components_pages_ManualSchedulePage.originalPlan",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1538"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1535"
   },
   {
     "key": "components_pages_ManualSchedulePage.owned",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1810"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1807"
   },
   {
     "key": "components_pages_ManualSchedulePage.progressionAdjustedPlan",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1537"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1534"
   },
   {
     "key": "components_pages_ManualSchedulePage.replaceDraft",
@@ -13098,77 +13103,77 @@ export const references = [
   {
     "key": "components_pages_ManualSchedulePage.restPreviousShift",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1665"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1662"
   },
   {
     "key": "components_pages_ManualSchedulePage.restRequired",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:2059"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:2056"
   },
   {
     "key": "components_pages_ManualSchedulePage.restRequiredDescription",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:2052"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:2049"
   },
   {
     "key": "components_pages_ManualSchedulePage.resultOutdated",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1817"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1814"
   },
   {
     "key": "components_pages_ManualSchedulePage.room",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1906"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1903"
   },
   {
     "key": "components_pages_ManualSchedulePage.scheduleFileTooLarge",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1429"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1425"
   },
   {
     "key": "components_pages_ManualSchedulePage.searchAvailableOperators",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:2037"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:2034"
   },
   {
     "key": "components_pages_ManualSchedulePage.searchOperatorSkillOrEffect",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1917"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1914"
   },
   {
     "key": "components_pages_ManualSchedulePage.searchOperatorsOrRooms",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1774"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1771"
   },
   {
     "key": "components_pages_ManualSchedulePage.searchSelectableOperatorsAndSkills",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1916"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1913"
   },
   {
     "key": "components_pages_ManualSchedulePage.searchThisManualSchedule",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1774"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1771"
   },
   {
     "key": "components_pages_ManualSchedulePage.selectAll",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:2062"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:2059"
   },
   {
     "key": "components_pages_ManualSchedulePage.selected",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:2092"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:2089"
   },
   {
     "key": "components_pages_ManualSchedulePage.shift",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1682"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1679"
   },
   {
     "key": "components_pages_ManualSchedulePage.shiftRange",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1686"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1683"
   },
   {
     "key": "components_pages_ManualSchedulePage.shiftsLabel",
@@ -13178,27 +13183,27 @@ export const references = [
   {
     "key": "components_pages_ManualSchedulePage.signInAction",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1847"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1844"
   },
   {
     "key": "components_pages_ManualSchedulePage.signInRequiredForManualCalculation",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1368"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1364"
   },
   {
     "key": "components_pages_ManualSchedulePage.theManualDraftCouldNotBeRestored",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:592"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:586"
   },
   {
     "key": "components_pages_ManualSchedulePage.thisOperator",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:2151"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:2148"
   },
   {
     "key": "components_pages_ManualSchedulePage.thisTargetIsStoredOnlyForTheActiveShift",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1907"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1904"
   },
   {
     "key": "components_pages_ManualSchedulePage.unassigned",
@@ -13208,7 +13213,7 @@ export const references = [
   {
     "key": "components_pages_ManualSchedulePage.unlockDormOperator",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1945"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1942"
   },
   {
     "key": "components_pages_ManualSchedulePage.unmappedAssignments",
@@ -13218,7 +13223,7 @@ export const references = [
   {
     "key": "components_pages_ManualSchedulePage.unsupportedSpecialTrade",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1632"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1629"
   },
   {
     "key": "components_pages_MasteryPlanner.50Reduction",
@@ -13978,12 +13983,12 @@ export const references = [
   {
     "key": "components_pages_SklandStatus.sklandLinkSReachedTheSevenDayLimitAnd",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:1012"
+    "source": "apps/arknights/src/App.tsx:1017"
   },
   {
     "key": "components_pages_SklandStatus.sklandStatus",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:1011"
+    "source": "apps/arknights/src/App.tsx:1016"
   },
   {
     "key": "components_pages_SklandStatus.slot",
@@ -14348,7 +14353,7 @@ export const references = [
   {
     "key": "components_pages_TrainingAdvice.syncFailed",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:1029"
+    "source": "apps/arknights/src/App.tsx:1034"
   },
   {
     "key": "components_pages_TrainingAdvice.syncing",
@@ -14468,7 +14473,7 @@ export const references = [
   {
     "key": "components_PlanResultSummary.deviceRecipeName",
     "prefix": false,
-    "source": "apps/arknights/src/originium-lmd-cost.ts:38"
+    "source": "apps/arknights/src/originium-lmd-cost.ts:43"
   },
   {
     "key": "components_PlanResultSummary.estimatedDailyProduction",
@@ -14563,7 +14568,7 @@ export const references = [
   {
     "key": "components_PlanResultSummary.netIncome",
     "prefix": false,
-    "source": "apps/arknights/src/originium-lmd-cost.ts:35"
+    "source": "apps/arknights/src/originium-lmd-cost.ts:40"
   },
   {
     "key": "components_PlanResultSummary.noChanges",
@@ -14593,7 +14598,7 @@ export const references = [
   {
     "key": "components_PlanResultSummary.orirockRecipeName",
     "prefix": false,
-    "source": "apps/arknights/src/originium-lmd-cost.ts:38"
+    "source": "apps/arknights/src/originium-lmd-cost.ts:43"
   },
   {
     "key": "components_PlanResultSummary.orundumBottleneckBalanced",
@@ -14703,12 +14708,12 @@ export const references = [
   {
     "key": "components_PlanResultSummary.shardCostAssumption",
     "prefix": false,
-    "source": "apps/arknights/src/originium-lmd-cost.ts:37"
+    "source": "apps/arknights/src/originium-lmd-cost.ts:42"
   },
   {
     "key": "components_PlanResultSummary.shardManufacturingCost",
     "prefix": false,
-    "source": "apps/arknights/src/originium-lmd-cost.ts:34"
+    "source": "apps/arknights/src/originium-lmd-cost.ts:39"
   },
   {
     "key": "components_PlanResultSummary.shardRecipe",
@@ -14888,7 +14893,7 @@ export const references = [
   {
     "key": "components_RotationSettings.rotation",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:2684"
+    "source": "apps/arknights/src/App.tsx:2686"
   },
   {
     "key": "components_RotationSettings.shiftCount",
@@ -15408,7 +15413,7 @@ export const references = [
   {
     "key": "components_ui_live_activity.autoQueueResultReady",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:3583"
+    "source": "apps/arknights/src/App.tsx:3586"
   },
   {
     "key": "components_ui_live_activity.callingTheSchedulingServicePleaseWait",
@@ -17163,7 +17168,7 @@ export const references = [
   {
     "key": "FileUpload.scheduleDescription",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1504"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1501"
   },
   {
     "key": "FileUpload.singleFile",
@@ -18851,6 +18856,11 @@ export const references = [
     "source": "apps/arknights/src/schedule-poster-model.ts:19"
   },
   {
+    "key": "PosterLabels.recycling",
+    "prefix": false,
+    "source": "apps/arknights/src/schedule-poster-model.ts:19"
+  },
+  {
     "key": "PosterLabels.trade_post",
     "prefix": false,
     "source": "apps/arknights/src/schedule-poster-model.ts:19"
@@ -19003,7 +19013,7 @@ export const references = [
   {
     "key": "QualityWorkbench.addedOrChanged",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/quality/draft-editor.tsx:55"
+    "source": "apps/arknights/src/app/admin/quality/draft-editor.tsx:59"
   },
   {
     "key": "QualityWorkbench.afterChoosingFilesPreviewThemInTheWorkbench",
@@ -19033,7 +19043,7 @@ export const references = [
   {
     "key": "QualityWorkbench.backToSourceFeedback",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/quality/draft-editor.tsx:59"
+    "source": "apps/arknights/src/app/admin/quality/draft-editor.tsx:63"
   },
   {
     "key": "QualityWorkbench.batchNameOptional",
@@ -19073,17 +19083,17 @@ export const references = [
   {
     "key": "QualityWorkbench.changedFromOriginal",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/quality/draft-editor.tsx:29"
+    "source": "apps/arknights/src/app/admin/quality/draft-editor.tsx:32"
   },
   {
     "key": "QualityWorkbench.changesApplyOnlyToTeamTestsYourPersonal",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/quality/draft-editor.tsx:28"
+    "source": "apps/arknights/src/app/admin/quality/draft-editor.tsx:31"
   },
   {
     "key": "QualityWorkbench.changesFromTheOriginalInput",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/quality/draft-editor.tsx:51"
+    "source": "apps/arknights/src/app/admin/quality/draft-editor.tsx:55"
   },
   {
     "key": "QualityWorkbench.checkingService",
@@ -19138,7 +19148,7 @@ export const references = [
   {
     "key": "QualityWorkbench.current",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/quality/draft-editor.tsx:57"
+    "source": "apps/arknights/src/app/admin/quality/draft-editor.tsx:61"
   },
   {
     "key": "QualityWorkbench.dailyManufacturingRevenue",
@@ -19158,7 +19168,7 @@ export const references = [
   {
     "key": "QualityWorkbench.discardUnsavedChanges",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/quality/draft-editor.tsx:58"
+    "source": "apps/arknights/src/app/admin/quality/draft-editor.tsx:62"
   },
   {
     "key": "QualityWorkbench.dormitory",
@@ -19183,7 +19193,7 @@ export const references = [
   {
     "key": "QualityWorkbench.editReproductionDraft",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/quality/draft-editor.tsx:28"
+    "source": "apps/arknights/src/app/admin/quality/draft-editor.tsx:31"
   },
   {
     "key": "QualityWorkbench.eGTradingPostFeedbackCheck",
@@ -19193,7 +19203,7 @@ export const references = [
   {
     "key": "QualityWorkbench.enableFiammettaMoraleRecovery",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/quality/draft-editor.tsx:48"
+    "source": "apps/arknights/src/app/admin/quality/draft-editor.tsx:52"
   },
   {
     "key": "QualityWorkbench.entriesNeedAttentionFixAndPreviewAgainOr",
@@ -19223,7 +19233,7 @@ export const references = [
   {
     "key": "QualityWorkbench.exportReproduction",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/quality/draft-editor.tsx:58"
+    "source": "apps/arknights/src/app/admin/quality/draft-editor.tsx:62"
   },
   {
     "key": "QualityWorkbench.factory",
@@ -19243,12 +19253,12 @@ export const references = [
   {
     "key": "QualityWorkbench.fiammettaDisabled",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/quality/draft-editor.tsx:54"
+    "source": "apps/arknights/src/app/admin/quality/draft-editor.tsx:58"
   },
   {
     "key": "QualityWorkbench.fiammettaEnabled",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/quality/draft-editor.tsx:54"
+    "source": "apps/arknights/src/app/admin/quality/draft-editor.tsx:58"
   },
   {
     "key": "QualityWorkbench.filesSelected",
@@ -19298,22 +19308,22 @@ export const references = [
   {
     "key": "QualityWorkbench.layoutOrRoomSettingsChanged",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/quality/draft-editor.tsx:52"
+    "source": "apps/arknights/src/app/admin/quality/draft-editor.tsx:56"
   },
   {
     "key": "QualityWorkbench.layoutPreset",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/quality/draft-editor.tsx:32"
+    "source": "apps/arknights/src/app/admin/quality/draft-editor.tsx:35"
   },
   {
     "key": "QualityWorkbench.level",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/quality/draft-editor.tsx:35"
+    "source": "apps/arknights/src/app/admin/quality/draft-editor.tsx:38"
   },
   {
     "key": "QualityWorkbench.lmdOrders",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/quality/draft-editor.tsx:37"
+    "source": "apps/arknights/src/app/admin/quality/draft-editor.tsx:40"
   },
   {
     "key": "QualityWorkbench.loadingTeamDraftsAndTestHistory",
@@ -19338,7 +19348,7 @@ export const references = [
   {
     "key": "QualityWorkbench.matchesOriginal",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/quality/draft-editor.tsx:29"
+    "source": "apps/arknights/src/app/admin/quality/draft-editor.tsx:32"
   },
   {
     "key": "QualityWorkbench.noAttemptsYet",
@@ -19393,17 +19403,17 @@ export const references = [
   {
     "key": "QualityWorkbench.operatorsAndLevelsOperators",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/quality/draft-editor.tsx:49"
+    "source": "apps/arknights/src/app/admin/quality/draft-editor.tsx:53"
   },
   {
     "key": "QualityWorkbench.orderType",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/quality/draft-editor.tsx:37"
+    "source": "apps/arknights/src/app/admin/quality/draft-editor.tsx:40"
   },
   {
     "key": "QualityWorkbench.original",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/quality/draft-editor.tsx:57"
+    "source": "apps/arknights/src/app/admin/quality/draft-editor.tsx:61"
   },
   {
     "key": "QualityWorkbench.originiumShards",
@@ -19413,7 +19423,7 @@ export const references = [
   {
     "key": "QualityWorkbench.orundumOrders",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/quality/draft-editor.tsx:37"
+    "source": "apps/arknights/src/app/admin/quality/draft-editor.tsx:40"
   },
   {
     "key": "QualityWorkbench.powerDelta",
@@ -19438,7 +19448,7 @@ export const references = [
   {
     "key": "QualityWorkbench.product",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/quality/draft-editor.tsx:36"
+    "source": "apps/arknights/src/app/admin/quality/draft-editor.tsx:39"
   },
   {
     "key": "QualityWorkbench.productionSyncFailed",
@@ -19473,7 +19483,7 @@ export const references = [
   {
     "key": "QualityWorkbench.removed",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/quality/draft-editor.tsx:56"
+    "source": "apps/arknights/src/app/admin/quality/draft-editor.tsx:60"
   },
   {
     "key": "QualityWorkbench.reproductionDraft",
@@ -19488,7 +19498,7 @@ export const references = [
   {
     "key": "QualityWorkbench.restoreOriginalInput",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/quality/draft-editor.tsx:58"
+    "source": "apps/arknights/src/app/admin/quality/draft-editor.tsx:62"
   },
   {
     "key": "QualityWorkbench.retryFailedCases",
@@ -19513,7 +19523,7 @@ export const references = [
   {
     "key": "QualityWorkbench.roomLevelsAndProductionRooms",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/quality/draft-editor.tsx:33"
+    "source": "apps/arknights/src/app/admin/quality/draft-editor.tsx:36"
   },
   {
     "key": "QualityWorkbench.rotation",
@@ -19533,7 +19543,7 @@ export const references = [
   {
     "key": "QualityWorkbench.saveAndSelectDraft",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/quality/draft-editor.tsx:58"
+    "source": "apps/arknights/src/app/admin/quality/draft-editor.tsx:62"
   },
   {
     "key": "QualityWorkbench.savedDraftsRunInTheBackgroundEvenAfter",
@@ -19543,7 +19553,7 @@ export const references = [
   {
     "key": "QualityWorkbench.savedRevision",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/quality/draft-editor.tsx:29"
+    "source": "apps/arknights/src/app/admin/quality/draft-editor.tsx:32"
   },
   {
     "key": "QualityWorkbench.saveOrDiscardTheCurrentDraftSChanges",
@@ -19708,7 +19718,7 @@ export const references = [
   {
     "key": "QualityWorkbench.unsavedChanges",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/quality/draft-editor.tsx:29"
+    "source": "apps/arknights/src/app/admin/quality/draft-editor.tsx:32"
   },
   {
     "key": "QualityWorkbench.uploadReproductionPackagesBoxJsonFilesOrZip",
@@ -19733,7 +19743,7 @@ export const references = [
   {
     "key": "QualityWorkbench.viewFullInputComparison",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/quality/draft-editor.tsx:57"
+    "source": "apps/arknights/src/app/admin/quality/draft-editor.tsx:61"
   },
   {
     "key": "QualityWorkbench.viewProgress",
@@ -20988,17 +20998,17 @@ export const references = [
   {
     "key": "SkillFilters.rarity",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1972"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1969"
   },
   {
     "key": "SkillFilters.room",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1929"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1926"
   },
   {
     "key": "SkillFilters.tag",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1952"
+    "source": "apps/arknights/src/components/pages/ManualSchedulePage.tsx:1949"
   },
   {
     "key": "SkillTags.仓库容量",
