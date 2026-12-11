@@ -16,7 +16,7 @@ export function generateOperatorPinyin(operators) {
   ]]));
 }
 
-export const ARKNTOOLS_REPOSITORY = GITLAB_TOOLBOX;
+export const ARKNTOOLS_REPOSITORY = GITHUB_TOOLBOX;
 export const ARKNIGHTS_GAME_RESOURCE_REPOSITORY = "https://github.com/yuanyan3060/ArknightsGameResource";
 export const GENERATED_VERSION = 2;
 

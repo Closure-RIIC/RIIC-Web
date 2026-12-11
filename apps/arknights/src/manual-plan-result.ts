@@ -265,7 +265,7 @@ export function buildManualEvaluateRequest(input: {
 
 function normalizeWarningCode(code: string): ManualPlanWarning["code"] {
   if (code === "UNSUPPORTED_SPECIAL_TRADE" || code === "unsupported-special-trade") return "unsupported-special-trade";
-  if (code === "UNKNOWN_OPERATOR" || code === "unknown-operator") return "unknown-operator";
+  if (code === "UNKNOWN_OPERATOR" || code === "unknown-operator" || code === "unknown-operator-instance") return "unknown-operator";
   if (code === "AMBIGUOUS_RECIPE" || code === "ambiguous-recipe") return "ambiguous-recipe";
   if (code === "UNSUPPORTED_RULE" || code === "unsupported-rule") return "unsupported-rule";
   return code;

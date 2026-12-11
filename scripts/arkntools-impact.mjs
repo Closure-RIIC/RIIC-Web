@@ -78,7 +78,7 @@ function skillOperators(operators) {
 }
 
 function skillBindingChanges(oldOperators, newOperators, operatorName, skillName) {
-  const bindings = [], masteryBindings = [];
+  const bindings = [], masteryBindings = [], controlBindings = [];
   for (const id of [...new Set([...oldOperators.keys(), ...newOperators.keys()])].sort()) {
     const oldRefs = refsById(oldOperators.get(id));
     const newRefs = refsById(newOperators.get(id));
@@ -98,10 +98,13 @@ function skillBindingChanges(oldOperators, newOperators, operatorName, skillName
         const line = `${operatorName(id)} / ${skillName(skillId, Boolean(after))}：${fields.join("；")}`;
         bindings.push(line);
         if (skillId.startsWith("train_")) masteryBindings.push(line);
+        // The Agent's mastery environment checks these specific control-center skill IDs.
+        if (/^control_train_spd_01[012]$/.test(skillId)
+          && (!before || !after || before.elite !== after.elite || before.level !== after.level)) controlBindings.push(line);
       }
     }
   }
-  return { bindings, masteryBindings };
+  return { bindings, masteryBindings, controlBindings };
 }
 
 export function renderCatalogImpact({ beforeOperators, operators, beforeSkills, skills, changedImages }) {
@@ -123,7 +126,7 @@ export function renderCatalogImpact({ beforeOperators, operators, beforeSkills, 
     if (before && (before.portrait !== after.portrait || imageChanged(after.portrait, changedImages))) portraits.push(operatorName(id));
   }
 
-  const { bindings, masteryBindings } = skillBindingChanges(oldOperators, newOperators, operatorName, skillName);
+  const { bindings, masteryBindings, controlBindings } = skillBindingChanges(oldOperators, newOperators, operatorName, skillName);
   const oldOwners = skillOperators(oldOperators);
   const newOwners = skillOperators(newOperators);
   function skillEntry(id, current) {
@@ -167,9 +170,10 @@ export function renderCatalogImpact({ beforeOperators, operators, beforeSkills, 
       ...changeLines("新增技能定义", skillChanges.added.map((id) => skillEntry(id, true))),
       ...changeLines("同 ID 技能定义变更", changedDefinitions),
       ...changeLines("删除技能定义", skillChanges.removed.map((id) => skillEntry(id, false))),
-    ], "技能查询、排班技能卡片及手动排班的房间人选筛选会消费对应数据。"),
+    ], "技能查询、Agent 技能查询、排班技能卡片及手动排班的房间人选筛选会消费对应数据；这不代表排班求解或心情模拟已支持这些技能。"),
     ...section("专精计时｜计算输入与规则复核", [
       ...changeLines("训练技能绑定、顺序与解锁输入", masteryBindings),
+      ...changeLines("Agent 专精中枢加成的绑定或解锁输入", controlBindings),
       ...changeLines("需核对独立数值规则的训练技能", masteryDefinitions),
     ], "教官技能的可用性按训练技能绑定、顺序和解锁判断；描述与图标不会直接生成数值规则。"),
   ];

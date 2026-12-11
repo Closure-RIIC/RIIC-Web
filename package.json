@@ -78,7 +78,7 @@
     "test:mastery": "node --test --experimental-strip-types apps/arknights/src/mastery.test.ts",
     "test:gacha": "node --test --experimental-strip-types --experimental-test-module-mocks packages/arknights-domain/src/gacha-history.test.ts apps/arknights/src/gacha-analytics.test.ts apps/arknights/src/server/gacha-archive-validation.test.ts apps/arknights/src/server/gacha-archive-api.test.ts apps/arknights/src/server/gacha-skland-api.test.ts apps/arknights/src/server/gacha-skland-authorization.test.ts packages/platform-server/src/skland/recent-oauth.test.ts scripts/lib/gacha-title-color.test.mjs",
     "assets:recruitment": "node scripts/generate-recruitment-data.mjs",
-    "test:recruitment": "node scripts/generate-recruitment-data.mjs --check && node --test --experimental-strip-types apps/arknights/src/recruitment.test.ts",
+    "test:recruitment": "node scripts/generate-recruitment-data.mjs --check && node --test --experimental-strip-types scripts/generate-recruitment-data.test.mjs apps/arknights/src/recruitment.test.ts",
     "lint": "eslint .",
     "test:skland-training": "node --test --experimental-strip-types apps/arknights/src/skland-training-sync.test.ts",
     "check": "npm run check:public-repository && npm run check:frozen-legacy && npm run assets:check && npm run check:i18n && npm run lint && npm test && npm run test:api-contract && npm run test:feedback-workbench && npm run test:shift-comparison",

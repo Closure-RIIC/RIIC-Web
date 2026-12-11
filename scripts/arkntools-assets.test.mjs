@@ -24,7 +24,7 @@ import {
 } from "./arkntools-assets-lib.mjs";
 import { detectManagedChanges, hasManagedContentChange } from "./arkntools-sync-changes.mjs";
 
-import { GITHUB_TOOLBOX, GITLAB_TOOLBOX } from "./arkntools-upstream.mjs";
+import { GITLAB_TOOLBOX } from "./arkntools-upstream.mjs";
 
 const SOURCE_SHA = "0123456789abcdef0123456789abcdef01234567";
 const PORTRAITS_SHA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -119,10 +119,10 @@ test("records the selected toolbox for generated data and fallback portraits", a
   await mkdir(path.join(source, "assets/img/avatar"), { recursive: true });
   await png(path.join(source, "assets/img/avatar/001_alpha.png"), 180, 180, { r: 30, g: 50, b: 70, alpha: 1 });
   const outputRoot = path.join(root, "output");
-  const options = { sourceRoot: source, sourceSha: SOURCE_SHA, sourceRepository: GITHUB_TOOLBOX, portraitsRoot: path.join(source, "portraits"), portraitsSha: PORTRAITS_SHA, outputRoot };
+  const options = { sourceRoot: source, sourceSha: SOURCE_SHA, sourceRepository: GITLAB_TOOLBOX, portraitsRoot: path.join(source, "portraits"), portraitsSha: PORTRAITS_SHA, outputRoot };
   const { manifest } = await generateAssets(options);
-  assert.equal(manifest.source.repository, GITHUB_TOOLBOX);
-  assert.equal(manifest.portraitsFallback.repository, GITHUB_TOOLBOX);
+  assert.equal(manifest.source.repository, GITLAB_TOOLBOX);
+  assert.equal(manifest.portraitsFallback.repository, GITLAB_TOOLBOX);
   await checkGeneratedAssets(outputRoot);
   const manifestPath = path.join(outputRoot, "packages/arknights-domain/src/generated/arkntools/source.json");
   manifest.portraitsFallback.repository = ARKNTOOLS_REPOSITORY;
@@ -142,20 +142,20 @@ test("CLI verifies the checkout revision and origin before writing", async (t) =
   git("add", ".");
   git("-c", "user.name=Resource test", "-c", "user.email=resource@example.test", "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "fixture");
   const sha = git("rev-parse", "HEAD");
-  git("remote", "add", "origin", GITHUB_TOOLBOX);
+  git("remote", "add", "origin", GITLAB_TOOLBOX);
   const cli = path.join(import.meta.dirname, "sync-arkntools-assets.mjs");
-  const run = (revision, repository = GITHUB_TOOLBOX) => spawnSync(process.execPath, [cli, "--source", source, "--source-sha", revision, "--source-repository", repository, "--portraits-source", path.join(source, "portraits"), "--portraits-source-sha", PORTRAITS_SHA], { cwd: output, encoding: "utf8" });
-  for (const [revision, repository, message] of [["b".repeat(40), GITHUB_TOOLBOX, /HEAD 与来源 commit/], [sha, ARKNTOOLS_REPOSITORY, /origin 与来源仓库/], [sha, "https://example.test/repo", /来源仓库无效/]]) {
+  const run = (revision, repository = GITLAB_TOOLBOX) => spawnSync(process.execPath, [cli, "--source", source, "--source-sha", revision, "--source-repository", repository, "--portraits-source", path.join(source, "portraits"), "--portraits-source-sha", PORTRAITS_SHA], { cwd: output, encoding: "utf8" });
+  for (const [revision, repository, message] of [["b".repeat(40), GITLAB_TOOLBOX, /HEAD 与来源 commit/], [sha, ARKNTOOLS_REPOSITORY, /origin 与来源仓库/], [sha, "https://example.test/repo", /来源仓库无效/]]) {
     const result = run(revision, repository);
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, message);
     await assert.rejects(readFile(path.join(output, "packages/arknights-domain/src/generated/arkntools/source.json")), { code: "ENOENT" });
   }
-  for (const [origin, repository] of [[GITHUB_TOOLBOX, GITHUB_TOOLBOX], [GITLAB_TOOLBOX + ".git", GITLAB_TOOLBOX]]) {
+  for (const origin of [GITLAB_TOOLBOX, `${GITLAB_TOOLBOX}.git`]) {
     git("remote", "set-url", "origin", origin);
-    const result = run(sha, repository);
+    const result = run(sha);
     assert.equal(result.status, 0, result.stderr);
-    assert.equal((await checkGeneratedAssets(output)).source.repository, repository);
+    assert.equal((await checkGeneratedAssets(output)).source.repository, GITLAB_TOOLBOX);
   }
 });
 
