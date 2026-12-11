@@ -15,6 +15,7 @@ import { evaluateManualSchedule } from "./api.ts";
 import {
   buildScheduleExportShiftsInput,
   canonicalJsonStringify,
+  DEFAULT_MANUAL_SHIFT_START_TIME,
   expandDormLocksForCycles,
   inferCycleCountFromDormLocks,
   scheduleModelToExportShifts,
@@ -126,6 +127,11 @@ function normalizeExportCycle(value: unknown): number | undefined {
     : undefined;
 }
 
+function normalizeContractStartTime(value: string | null | undefined): string {
+  const trimmed = typeof value === "string" ? value.trim() : "";
+  return trimmed.length > 0 ? trimmed : DEFAULT_MANUAL_SHIFT_START_TIME;
+}
+
 export function buildManualEvaluationKey(input: {
   draft: ManualScheduleDraft;
   layout: BaseBlueprint;
@@ -211,7 +217,7 @@ export function buildManualExportRequest(input: {
     layout: structuredClone(input.layout) as unknown as ScheduleExportRequest["layout"],
     shifts,
     schedule_mode: input.draft.scheduleMode,
-    start_time: input.draft.startTime,
+    start_time: normalizeContractStartTime(input.draft.startTime),
     fiammetta_enabled: input.draft.fiammettaEnabled,
     preserve_fresh_candidates: isFreshResult,
     ...(typeof input.activeShift === "number" ? { active_shift: input.activeShift } : {}),
@@ -253,7 +259,7 @@ export function buildManualEvaluateRequest(input: {
     operbox,
     shifts,
     schedule_mode: input.draft.scheduleMode,
-    start_time: input.draft.startTime,
+    start_time: normalizeContractStartTime(input.draft.startTime),
     fiammetta_enabled: input.draft.fiammettaEnabled,
     ...(dormLocks.length ? { dorm_locks: dormLocks } : {}),
     ...(input.draft.externalOperatorNames.length
