@@ -70,6 +70,7 @@ import {
 import { parseTrainingAdviceReport } from "@riic/arknights-domain/training-advice-contract";
 import { isDebugToolsEnabled, PublicApiError } from "./api-contract.ts";
 import { diagnosticText } from "./diagnostic-text.ts";
+import { applyDroneAllocationsToSchedule, droneProductionForSchedule, equivalentGoldForSchedule } from "./drone-production.ts";
 import { validateAndProjectMoodSimulateToV2 } from "./mood-v2-adapter.ts";
 
 const PATH_SEPARATOR = /[/\\]+/g;
@@ -960,9 +961,24 @@ export function toPublicPlanData(
     throw new PublicApiError("AIC-PLAN-3004");
   }
 
-  const schedule = projectContractScheduleModel(result.scheduleJson);
+  let schedule = projectContractScheduleModel(result.scheduleJson);
   if (schedule.shifts.some((shift) => shift.rooms.length === 0)) {
     throw new PublicApiError("AIC-PLAN-3004");
+  }
+
+  if (input.layout) {
+    if (schedule.daily.production.equivalent_gold === undefined || schedule.daily.production.equivalent_gold === null) {
+      schedule.daily.production.equivalent_gold = equivalentGoldForSchedule(schedule);
+    }
+    const droneProduction = droneProductionForSchedule({
+      layout: input.layout,
+      schedule,
+    });
+    schedule = applyDroneAllocationsToSchedule({
+      layout: input.layout,
+      schedule,
+    });
+    schedule.daily.drone_production = droneProduction;
   }
 
   const data: PublicPlanData = {
