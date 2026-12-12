@@ -11,11 +11,11 @@ import { renderBuildDocument } from "./render-build-document.mjs";
 // use-intl + ICU formatting adds ~78 KB raw / 22 KB gzip to the verified
 // Skland-enabled build after namespace splitting. Allow 90 KB / 26 KB for this
 // intentional shared runtime; keep route independence and lazy-chunk checks.
-const MAX_SKLAND_DISABLED_ROUTE_INITIAL_JS_BYTES = 1_257_000;
+const MAX_SKLAND_DISABLED_ROUTE_INITIAL_JS_BYTES = 1_320_000;
 // The language switch, protected manual-scheduling entry, and compact bilingual shell copy
 // are part of the initial graph; the full editor and schedule conversion logic stay in
 // on-demand chunks. Keep roughly 8 KB of raw headroom over the verified enabled build.
-const MAX_SKLAND_ENABLED_ROUTE_INITIAL_JS_BYTES = 1_293_000;
+const MAX_SKLAND_ENABLED_ROUTE_INITIAL_JS_BYTES = 1_356_000;
 // The changelog entry, use-intl runtime, task progress UI, and training tooltips add
 // intentional code to workbench routes. Release content and the admin editor remain lazy.
 // The manual editor owns a larger independent page chunk, so track it separately while

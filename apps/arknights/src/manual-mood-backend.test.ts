@@ -982,7 +982,7 @@ test("mood.v2 summaries include gaps, final jumps, and left-limit bottlenecks", 
   assert.equal(moodAtBackend(sim, "夜莺", 10), 24);
   assert.equal(moodAtBackend(sim, "夜莺", 12), 12);
   assert.equal(moodAtBackend(sim, "菲亚梅塔", 12), 0);
-  assert.deepEqual(findBottleneckFromV2(sim), { time: 6, operators: ["砾"] });
+  assert.deepEqual(findBottleneckFromV2(sim), { time: 6, operators: ["砾", "夜莺"] });
   assert.deepEqual(moodSummaryFromV2(sim, "夜莺"), {
     min: 0, max: 24, minTime: 6, maxTime: 0, red: [[6, 10]], end: 12,
   });

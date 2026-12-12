@@ -434,10 +434,11 @@ test("workspace GET, saved-plans reads, and revision restore strip legacy backen
     password: passwordHash,
   });
   try {
-    const loginRes = await getAuth().handler(new globalThis.Request("http://127.0.0.1:5174/api/auth/sign-in/email", {
+    const authUrl = new URL(process.env.BETTER_AUTH_URL);
+    const loginRes = await getAuth().handler(new globalThis.Request(`${authUrl.origin}/api/auth/sign-in/email`, {
       method: "POST",
       headers: {
-        origin: "http://127.0.0.1:5174",
+        origin: authUrl.origin,
         "content-type": "application/json",
         "x-real-ip": "203.0.113.71",
       },
@@ -537,10 +538,10 @@ test("workspace GET, saved-plans reads, and revision restore strip legacy backen
       syncedAt: now,
     });
 
-    const getRes = await workspaceRoute.GET(new globalThis.Request("http://127.0.0.1:5174/api/workspace", {
+    const getRes = await workspaceRoute.GET(new globalThis.Request(`${authUrl.origin}/api/workspace`, {
       method: "GET",
       headers: {
-        host: "127.0.0.1:5174",
+        host: authUrl.host,
         cookie: sessionCookie,
       },
     }));
