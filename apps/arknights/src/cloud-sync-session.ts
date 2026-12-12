@@ -1,11 +1,12 @@
-import { cloudSyncPreferenceKey, cloudWorkspaceFingerprint, readCloudSyncMetadata, writeCloudSyncMetadata, type CloudSyncMetadata, type CloudSyncStatus as SyncPhase } from "./cloud-sync.ts";
+import { cloudSyncMetadataKey, cloudSyncPreferenceKey, cloudWorkspaceFingerprint, readCloudSyncMetadata, writeCloudSyncMetadata, type CloudSyncMetadata, type CloudSyncStatus as SyncPhase } from "./cloud-sync.ts";
 import type { AccountDataConsentData, CloudWorkspaceData, CloudWorkspacePutRequest } from "@riic/arknights-domain/types";
 
 export type CloudUpload = Exclude<CloudWorkspacePutRequest, { restoreRevisionId: string }>;
+export type ConflictResolutionOutcome = "resolved" | "ignored" | "failed";
 export type CloudSyncStatus = {
   consentOpen: boolean;
   saving: boolean;
-  error: "consent" | "policy" | "invalid" | "retry" | "session" | "paused" | "conflict" | null;
+  error: "consent" | "policy" | "invalid" | "retry" | "session" | "paused" | "conflict" | "remote-empty" | null;
   errorCode: string | null;
   sync: SyncPhase;
 };
@@ -19,7 +20,7 @@ type Dependencies = {
   acceptConsent: (signal: AbortSignal) => Promise<unknown>;
   getWorkspace: (signal: AbortSignal) => Promise<CloudWorkspaceData>;
   putWorkspace: (data: CloudUpload, signal: AbortSignal) => Promise<CloudWorkspaceData>;
-  apply: (data: CloudWorkspaceData) => void;
+  apply: (data: CloudWorkspaceData) => CloudUpload | void;
   changed: (data: CloudWorkspaceData | null) => void;
   status: (status: CloudSyncStatus) => void;
 };
@@ -109,8 +110,12 @@ export class CloudSyncSession {
     } catch { return this.localOnly; }
   }
 
+  getStatus(): CloudSyncStatus {
+    return { ...this.state };
+  }
+
   retry() {
-    if (this.disposed || this.localOnly || this.busy || this.state.error === "session" || this.state.error === "conflict") return;
+    if (this.disposed || this.localOnly || this.busy || this.state.error === "session" || this.state.error === "conflict" || this.state.error === "remote-empty") return;
     if (this.state.error === "consent") {
       this.state.consentOpen = true;
       this.publish();
@@ -161,27 +166,37 @@ export class CloudSyncSession {
     if (!this.disposed && !this.controller.signal.aborted) this.dependencies.status({ ...this.state });
   }
 
-  async resolveConflict(choice: "local" | "remote") {
-    if (this.busy || this.controller.signal.aborted || this.state.error !== "conflict") return;
+  async resolveConflict(choice: "local" | "remote"): Promise<ConflictResolutionOutcome> {
+    const canResolve = this.state.error === "conflict"
+      || (this.state.error === "remote-empty" && choice === "local");
+    if (this.busy || this.controller.signal.aborted || !canResolve) return "ignored";
     clearTimeout(this.timer);
     this.busy = true;
     this.state.saving = true;
     this.publish();
     const signal = this.controller.signal;
+    let attemptedFingerprint: string | null = null;
     try {
       const remote = await this.dependencies.getWorkspace(signal);
-      if (signal.aborted) return;
+      if (signal.aborted) return "ignored";
       if (choice === "local") {
         const workspace = this.dependencies.local().workspace;
+        attemptedFingerprint = cloudWorkspaceFingerprint(workspace);
         const uploaded = await this.dependencies.putWorkspace({ ...workspace, baseRevision: remote.revision }, signal);
-        if (signal.aborted) return;
-        this.store(uploaded, cloudWorkspaceFingerprint(workspace));
+        if (signal.aborted) return "ignored";
+        this.store(uploaded, attemptedFingerprint);
       } else {
-        if (!remote.exists || !remote.state) throw { code: "AIC-DATA-8005" };
-        this.dependencies.apply(remote);
-        this.store(remote, cloudWorkspaceFingerprint({ state: remote.state, operbox: remote.operbox, result: remote.result }));
+        if (!remote.exists || !remote.state) {
+          this.enterRemoteEmpty(remote);
+          return "failed";
+        }
+        const applied = this.dependencies.apply(remote);
+        this.store(
+          remote,
+          cloudWorkspaceFingerprint(applied ?? { state: remote.state, operbox: remote.operbox, result: remote.result }),
+        );
       }
-      if (signal.aborted) return;
+      if (signal.aborted) return "ignored";
       this.initialized = true;
       this.paused = false;
       this.forceUpload = false;
@@ -190,8 +205,11 @@ export class CloudSyncSession {
       this.blockedFingerprint = null;
       this.state.error = null;
       this.state.errorCode = null;
+      return "resolved";
     } catch (cause) {
-      if (!signal.aborted) this.failed(cause, null);
+      if (signal.aborted) return "ignored";
+      this.failed(cause, attemptedFingerprint, false, true);
+      return "failed";
     } finally {
       if (!signal.aborted) {
         this.busy = false;
@@ -202,10 +220,27 @@ export class CloudSyncSession {
     }
   }
 
+  private enterRemoteEmpty(remote: CloudWorkspaceData) {
+    this.metadata = null;
+    try { this.dependencies.storage.setItem(cloudSyncMetadataKey(this.dependencies.userId), "null"); } catch { /* Ignore storage failures when resetting stale baseline. */ }
+    this.fingerprint = null;
+    this.initialized = false;
+    this.paused = true;
+    this.failures = 0;
+    this.retryAt = 0;
+    this.blockedFingerprint = null;
+    this.state.error = "remote-empty";
+    this.state.errorCode = null;
+    this.dependencies.changed(remote);
+  }
+
   private schedule(debounceMs: number) {
     if (this.disposed || this.localOnly || this.controller.signal.aborted || this.busy || this.paused || this.state.consentOpen) return;
     const current = cloudWorkspaceFingerprint(this.dependencies.local().workspace);
-    if (current === this.blockedFingerprint || (this.initialized && !this.refreshRequested && current === this.fingerprint)) return;
+    if (current === this.blockedFingerprint || (this.initialized && !this.refreshRequested && current === this.fingerprint)) {
+      clearTimeout(this.timer);
+      return;
+    }
     clearTimeout(this.timer);
     const delay = Math.max(debounceMs, this.retryAt - Date.now());
     // Avoid overflowing a long Retry-After into an immediate browser timer.
@@ -215,7 +250,12 @@ export class CloudSyncSession {
     }, Math.min(delay, 2_147_483_647));
   }
 
-  private failed(cause: unknown, attemptedFingerprint: string | null, consentSubmission = false) {
+  private failed(
+    cause: unknown,
+    attemptedFingerprint: string | null,
+    consentSubmission = false,
+    duringConflictResolution = false,
+  ) {
     const failure = cause && typeof cause === "object" ? cause as { code?: string; retryable?: boolean; retryAfterSeconds?: number } : {};
     this.state.errorCode = typeof failure.code === "string" && /^AIC-[A-Z]+-\d{4}$/.test(failure.code) ? failure.code : null;
     if (failure.code === "AIC-DATA-8005") {
@@ -235,14 +275,14 @@ export class CloudSyncSession {
     } else if (failure.code === "AIC-DATA-8003" || failure.code === "AIC-BOX-1101") {
       this.state.error = "invalid";
       this.blockedFingerprint = attemptedFingerprint;
-      if (attemptedFingerprint === null) this.paused = true;
+      this.paused = attemptedFingerprint === null;
     } else if (failure.code === "AIC-RATE-6001" || failure.retryable === true || cause instanceof TypeError) {
       this.failures += 1;
       const retryAfter = Number(failure.retryAfterSeconds);
       const delay = Number.isFinite(retryAfter) && retryAfter >= 0
         ? retryAfter * 1000 : failure.code === "AIC-RATE-6001" ? 60_000 : 5_000;
       this.retryAt = Date.now() + Math.max(delay, Math.min(60_000, 5_000 * 2 ** (this.failures - 1)));
-      this.paused = this.failures >= 5;
+      this.paused = duringConflictResolution || this.failures >= 5;
       this.state.error = this.paused ? "paused" : "retry";
     } else {
       this.paused = true;
@@ -293,14 +333,23 @@ export class CloudSyncSession {
         if (remoteFingerprint === localFingerprint) {
           this.store(remote, localFingerprint);
         } else if (localChanged) {
-          if (remote.revision !== (metadata?.revision ?? 0)) throw { code: "AIC-DATA-8005" };
+          if (remote.revision !== (metadata?.revision ?? 0)) {
+            if (!remote.exists || !remote.state) {
+              this.enterRemoteEmpty(remote);
+              return;
+            }
+            throw { code: "AIC-DATA-8005" };
+          }
           const uploaded = await this.dependencies.putWorkspace({ ...workspace, baseRevision: metadata?.revision ?? 0 }, signal);
           if (signal.aborted) return;
           this.store(uploaded, localFingerprint);
-        } else if (remote.exists && (!metadata || remote.revision > metadata.revision)) {
+        } else if (remote.exists && remote.state && (!metadata || remote.revision > metadata.revision)) {
           if (signal.aborted) return;
-          this.dependencies.apply(remote);
-          this.store(remote, cloudWorkspaceFingerprint({ state: remote.state!, operbox: remote.operbox, result: remote.result }));
+          const applied = this.dependencies.apply(remote);
+          this.store(
+            remote,
+            cloudWorkspaceFingerprint(applied ?? { state: remote.state, operbox: remote.operbox, result: remote.result }),
+          );
         } else {
           this.store(remote, localFingerprint);
         }

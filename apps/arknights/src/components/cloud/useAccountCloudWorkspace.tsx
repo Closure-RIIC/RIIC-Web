@@ -4,6 +4,7 @@ import { useCallback, useMemo, useState, type Dispatch, type SetStateAction } fr
 
 import { normalizeRecycleRoomInLayout, PRESETS } from "@riic/arknights-domain/blueprint";
 import type { CloudSyncStatus } from "@/cloud-sync";
+import type { CloudUpload } from "@/cloud-sync-session";
 import { normalizeOperboxEntries } from "@riic/arknights-domain/operbox-normalization";
 import { encodeRotationKey, normalizeRotationProfile } from "@riic/arknights-domain/rotation-settings";
 import type {
@@ -90,38 +91,61 @@ export function useAccountCloudWorkspace(value: AccountCloudWorkspaceInput | nul
     result: input.boxSource === "maa" ? input.result : null,
   }), [input.activeShift, input.boxSource, input.fiammettaEnabled, input.fileName, input.layout, input.layoutDirty, input.layoutSource, input.localLayoutBackup, input.operbox, input.preset.label, input.result, input.rotationProfile, input.rotationSelection]);
 
-  const applyWorkspace = useCallback((cloud: CloudWorkspaceData) => {
+  const applyWorkspace = useCallback((cloud: CloudWorkspaceData): CloudUpload | void => {
     if (!cloud.exists || !cloud.state) return;
     const state = cloud.state;
-    setPreset(PRESETS.find((item) => item.label === state.presetLabel) ?? PRESETS[0]);
-    setLayout(normalizeRecycleRoomInLayout(state.layout));
-    setOperbox(cloud.operbox ? normalizeOperboxEntries(cloud.operbox) : null);
+    const nextPreset = PRESETS.find((item) => item.label === state.presetLabel) ?? PRESETS[0];
+    const nextLayout = normalizeRecycleRoomInLayout(state.layout);
+    const nextOperbox = cloud.operbox ? normalizeOperboxEntries(cloud.operbox) : null;
+    const nextLocalLayoutBackup = state.localLayoutBackup ? normalizeRecycleRoomInLayout(state.localLayoutBackup) : null;
+    const autoHours = cloud.result?.schedule.rotation_mode === "auto_rotation"
+      ? cloud.result.schedule.auto_metadata?.timing?.shift_hours
+      : undefined;
+    const nextRotationProfile: RotationProfile = setRotationSelection
+      ? (autoHours?.length === 2
+        ? (autoHours[0] === 24 && autoHours[1] === 24
+          ? "auto"
+          : encodeRotationKey({ topology: "auto", shift_hours: autoHours }))
+        : state.rotationProfile) as RotationProfile
+      : normalizeRotationProfile(state.rotationProfile);
+    const nextActiveShift = cloud.result ? state.activeShift : 0;
+
+    setPreset(nextPreset);
+    setLayout(nextLayout);
+    setOperbox(nextOperbox);
     setFileName(state.sourceName);
     setBoxSource(state.boxSource);
     setLayoutDirty(state.layoutDirty);
     setLayoutSource(state.layoutSource);
-    setLocalLayoutBackup(state.localLayoutBackup ? normalizeRecycleRoomInLayout(state.localLayoutBackup) : null);
-    const autoHours = cloud.result?.schedule.rotation_mode === "auto_rotation"
-      ? cloud.result.schedule.auto_metadata?.timing?.shift_hours
-      : undefined;
+    setLocalLayoutBackup(nextLocalLayoutBackup);
     if (setRotationSelection) {
-      if (autoHours?.length === 2) {
-        setRotationSelection(autoHours[0] === 24 && autoHours[1] === 24
-          ? "auto"
-          : encodeRotationKey({ topology: "auto", shift_hours: autoHours }));
-      } else {
-        setRotationSelection(state.rotationProfile);
-      }
+      setRotationSelection(nextRotationProfile);
     } else {
-      setRotationProfile(normalizeRotationProfile(state.rotationProfile));
+      setRotationProfile(nextRotationProfile);
     }
     setFiammettaEnabled(state.fiammettaEnabled);
     setResult(cloud.result);
     if (cloud.resultStatus === "legacy_recalculation_required" && !cloud.result) {
       onLegacyResultRejected?.();
     }
-    setActiveShift(cloud.result ? state.activeShift : 0);
+    setActiveShift(nextActiveShift);
     setCloudWorkspaceData(cloud);
+    return {
+      state: {
+        presetLabel: nextPreset.label,
+        layout: nextLayout,
+        sourceName: state.sourceName,
+        boxSource: state.boxSource,
+        layoutDirty: state.layoutDirty,
+        layoutSource: state.layoutSource,
+        localLayoutBackup: nextLocalLayoutBackup,
+        rotationProfile: nextRotationProfile,
+        fiammettaEnabled: state.fiammettaEnabled,
+        activeShift: nextActiveShift,
+      },
+      operbox: state.boxSource === "maa" ? nextOperbox : null,
+      result: state.boxSource === "maa" ? cloud.result : null,
+    };
   }, [
     onLegacyResultRejected,
     setActiveShift,
