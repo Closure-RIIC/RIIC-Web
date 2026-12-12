@@ -16,6 +16,7 @@ import {
 import {
   buildScheduleExportShiftsInput,
   expandDormLocksForCycles,
+  toContractDormSlotLocks,
   type ManualScheduleDraft,
 } from "./manual-schedule.ts";
 import { resolveFiammettaRule } from "./mood-simulation/settings.ts";
@@ -345,8 +346,15 @@ export function detailAtBackend(sim: AdaptedMoodSimulation, time: number, name: 
 }
 
 export function segmentAtBackend(sim: AdaptedMoodSimulation, time: number): MoodSegment | null {
+  if (!sim.segments.length) return null;
   const t = clampTime(sim, time);
-  return sim.segments.find(segment => segment.start <= t && t < segment.end) ?? sim.segments.at(-1) ?? null;
+  const direct = sim.segments.find(segment => segment.start <= t && t < segment.end);
+  if (direct) return direct;
+  const last = sim.segments.at(-1);
+  if (last && t === sim.total && Math.abs(last.end - sim.total) <= 1e-9) {
+    return last;
+  }
+  return null;
 }
 
 function trackFor(sim: AdaptedMoodSimulation, name: string): readonly MoodTrackPieceV2[] {
@@ -463,22 +471,27 @@ export function findBottleneckFromV2(sim: AdaptedMoodSimulation): { time: number
   for (const op of sim.activeOpIds) {
     for (const [t0, t1, m0, m1] of sim.tracks[op] ?? []) {
       if (t0 >= time) break;
-      if (m0 === 0) time = t0;
-      else if (m1 === 0) time = Math.min(time, t1);
+      if (Math.abs(m0) <= 1e-9) time = t0;
+      else if (Math.abs(m1) <= 1e-9) time = Math.min(time, t1);
     }
-    if (sim.endMoods[op] === 0) time = Math.min(time, sim.total);
+    const endMood = sim.endMoods[op];
+    if (endMood !== undefined && Math.abs(endMood) <= 1e-9) time = Math.min(time, sim.total);
   }
   if (!Number.isFinite(time)) return null;
-  const left: string[] = [];
-  const right: string[] = [];
+  const operators: string[] = [];
+  const seen = new Set<string>();
   for (const op of sim.activeOpIds) {
     const name = sim.names[op];
-    if (name === undefined) continue;
+    if (name === undefined || seen.has(name)) continue;
     const piece = findPiece(sim.tracks[op] ?? [], time, false);
-    if (piece && time <= piece[1] && Math.abs(interpolate(piece, time)) <= 1e-9) left.push(name);
-    if (Math.abs(moodAtOp(sim, op, time)) <= 1e-9) right.push(name);
+    const zeroLeft = Boolean(piece && time <= piece[1] && Math.abs(interpolate(piece, time)) <= 1e-9);
+    const zeroRight = Math.abs(moodAtOp(sim, op, time)) <= 1e-9;
+    if (zeroLeft || zeroRight) {
+      seen.add(name);
+      operators.push(name);
+    }
   }
-  return { time, operators: left.length ? left : right };
+  return { time, operators };
 }
 
 export function buildMoodSimulateRequest(input: {
@@ -516,6 +529,10 @@ export function buildMoodSimulateRequest(input: {
     input.draft.shifts.length,
     input.settings.cycles,
   );
+  const dormSlotLocks = toContractDormSlotLocks(
+    input.draft.dormSlotLocks,
+    input.draft.shifts.length,
+  );
 
   return {
     contract_version: SOLVER_HTTP_CONTRACT_VERSION,
@@ -524,11 +541,13 @@ export function buildMoodSimulateRequest(input: {
     operbox: normalizeOperboxEntries([...input.operbox]),
     shifts,
     cycles: input.settings.cycles,
+    schedule_mode: input.draft.scheduleMode,
     fiammetta_enabled: input.fiammettaEnabled,
     idle_enabled: input.settings.idleEnabled,
     fiammetta_rules: fiammettaRules,
     idle_rules: idleRules,
     ...(dormLocks.length ? { dorm_locks: dormLocks } : {}),
+    ...(dormSlotLocks.length ? { dorm_slot_locks: dormSlotLocks } : {}),
   };
 }
 

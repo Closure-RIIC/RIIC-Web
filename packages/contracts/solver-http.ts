@@ -575,6 +575,13 @@ export interface DomainMetric {
   severity: GapSeverity;
 }
 
+export type DormSlotLockInput = {
+  from_shift: number;
+  operator?: string | null;
+  room_id: string;
+  slot_index: number;
+};
+
 export type Efficiency = number;
 
 export interface EfficiencyFact {
@@ -659,6 +666,7 @@ export type ManualEvaluateRequest = {
   contract_version: number;
   cycles?: number | null;
   dorm_locks?: string[];
+  dorm_slot_locks?: DormSlotLockInput[];
   external_operator_names?: string[];
   fiammetta_enabled?: boolean;
   layout: ContractBaseBlueprint;
@@ -708,7 +716,7 @@ export type MoodFiammettaMode = "specified" | "previous" | "auto";
 export type MoodFiammettaRuleInput = {
   enabled: boolean;
   mode: MoodFiammettaMode;
-  wait: boolean;
+  wait?: boolean;
 };
 
 export interface MoodIdleCandidate {
@@ -717,6 +725,15 @@ export interface MoodIdleCandidate {
   operator: string;
   options: MoodIdleDormOption[];
   room?: string | null;
+  shift: number;
+}
+
+export interface MoodIdleCandidateV2 {
+  cycle: number;
+  mood: number;
+  op: number;
+  options: MoodIdleDormOptionV2[];
+  room?: number | null;
   shift: number;
 }
 
@@ -729,6 +746,12 @@ export interface MoodIdleDormOption {
   free: boolean;
   operators: MoodIdleDormOperator[];
   room: string;
+}
+
+export interface MoodIdleDormOptionV2 {
+  free: boolean;
+  ops: [number, number][];
+  room: number;
 }
 
 export type MoodIdleRuleInput = {
@@ -744,6 +767,13 @@ export interface MoodOperatorRateLedger {
   recover: number;
 }
 
+export interface MoodOperatorTrackV2 {
+  end_mood?: number;
+  op: number;
+  pieces: [number, number, number, number, number][];
+  point_rate_overrides?: [number, number][];
+}
+
 export interface MoodRateItem {
   applied: boolean;
   delta: number;
@@ -753,6 +783,24 @@ export interface MoodRateItem {
   scope: string;
   side: MoodRateSide;
   skill?: string | null;
+}
+
+export interface MoodRateItemV2 {
+  applied: boolean;
+  delta: number;
+  label: string;
+  owner?: number;
+  rule_id: string;
+  scope: string;
+  side: MoodRateSide;
+  skill?: string;
+}
+
+export interface MoodRateLedgerV2 {
+  c: number;
+  items: MoodRateItemV2[];
+  n: number;
+  r: number;
 }
 
 export type MoodRateSide = "consume" | "recover";
@@ -769,10 +817,19 @@ export interface MoodRatesSnapshotResponse {
   warnings: string[];
 }
 
+export interface MoodRoomSegmentV2 {
+  cycle: number;
+  end: number;
+  rooms: [number, number[]][];
+  shift: number;
+  start: number;
+}
+
 export type MoodSimulateRequest = {
   contract_version: number;
   cycles?: number;
   dorm_locks?: string[];
+  dorm_slot_locks?: DormSlotLockInput[];
   fiammetta_enabled?: boolean;
   fiammetta_rules?: Record<string, MoodFiammettaRuleInput>;
   idle_enabled?: boolean;
@@ -780,6 +837,7 @@ export type MoodSimulateRequest = {
   input_version?: string | null;
   layout: ContractBaseBlueprint;
   operbox: ContractOperBoxEntry[];
+  schedule_mode?: ManualScheduleMode | null;
   shifts: ContractScheduleExportShiftInput[];
 };
 
@@ -798,6 +856,23 @@ export interface MoodSimulateResponse {
   warnings: string[];
 }
 
+export interface MoodSimulateV2Response {
+  cycle_ends: [number, number][][];
+  effective_dorm_locks: string[];
+  elapsed_ms: number;
+  events: MoodTimelineEventV2[];
+  idle_candidates: MoodIdleCandidateV2[];
+  input_version: string;
+  operators: string[];
+  rate_ledgers: MoodRateLedgerV2[];
+  room_segments: MoodRoomSegmentV2[];
+  rooms: string[];
+  schema_version: 2;
+  total_hours: number;
+  tracks: MoodOperatorTrackV2[];
+  warnings: string[];
+}
+
 export interface MoodTimelineEvent {
   cycle: number;
   kind: MoodEventKind;
@@ -808,6 +883,18 @@ export interface MoodTimelineEvent {
   room?: string | null;
   rooms_after: Record<string, string[]>;
   rooms_before: Record<string, string[]>;
+  seq: number;
+  shift: number;
+  target?: string | null;
+  time: number;
+}
+
+export interface MoodTimelineEventV2 {
+  cycle: number;
+  kind: MoodEventKind;
+  op: number | null;
+  reason?: string | null;
+  room?: number | null;
   seq: number;
   shift: number;
   target?: string | null;
@@ -922,6 +1009,7 @@ export type ScheduleExportRequest = {
   contract_version: number;
   cycles?: number | null;
   dorm_locks?: string[];
+  dorm_slot_locks?: DormSlotLockInput[];
   execution_complete?: boolean | null;
   export_cycle?: number | null;
   fiammetta_enabled?: boolean;
@@ -1001,6 +1089,7 @@ export interface HttpV1ContractBundle {
   mood_rates_snapshot_response: MoodRatesSnapshotResponse;
   mood_simulate_request: MoodSimulateRequest;
   mood_simulate_response: MoodSimulateResponse;
+  mood_simulate_v2_response: MoodSimulateV2Response;
   schedule_export_request: ScheduleExportRequest;
   schedule_export_response: ScheduleExportResponse;
   schedule_import_request: ScheduleImportRequest;

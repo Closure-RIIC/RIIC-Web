@@ -19,6 +19,7 @@ import {
   expandDormLocksForCycles,
   inferCycleCountFromDormLocks,
   scheduleModelToExportShifts,
+  toContractDormSlotLocks,
   type ManualScheduleDraft,
 } from "./manual-schedule.ts";
 import type { ManualEvaluationWarning } from "./manual-schedule-evaluator.ts";
@@ -150,6 +151,10 @@ export function buildManualEvaluationKey(input: {
     input.draft.shifts.length,
     effectiveCycles,
   );
+  const dormSlotLocks = toContractDormSlotLocks(
+    input.draft.dormSlotLocks,
+    input.draft.shifts.length,
+  );
   return canonicalJsonStringify({
     mode: input.mode,
     layout: input.layout,
@@ -160,6 +165,7 @@ export function buildManualEvaluationKey(input: {
       startTime: input.draft.startTime,
       fiammettaEnabled: input.draft.fiammettaEnabled,
       dormLocks,
+      dormSlotLocks,
       externalOperatorNames: [...input.draft.externalOperatorNames],
       shifts: input.draft.shifts.map((shift) => ({
         durationHours: shift.durationHours,
@@ -215,6 +221,10 @@ export function buildManualExportRequest(input: {
     input.draft.shifts.length,
     effectiveCycles,
   );
+  const dormSlotLocks = toContractDormSlotLocks(
+    input.draft.dormSlotLocks,
+    input.draft.shifts.length,
+  );
   return {
     contract_version: SOLVER_HTTP_CONTRACT_VERSION,
     target_format: input.targetFormat,
@@ -227,6 +237,7 @@ export function buildManualExportRequest(input: {
     preserve_fresh_candidates: isFreshResult,
     ...(typeof input.activeShift === "number" ? { active_shift: input.activeShift } : {}),
     ...(dormLocks.length ? { dorm_locks: dormLocks } : {}),
+    ...(dormSlotLocks.length ? { dorm_slot_locks: dormSlotLocks } : {}),
     ...(input.draft.importContext ? { import_context: structuredClone(input.draft.importContext) } : {}),
     ...(explicitCycles !== null || effectiveCycles > 1
       ? { cycles: effectiveCycles }
@@ -256,6 +267,10 @@ export function buildManualEvaluateRequest(input: {
     input.draft.shifts.length,
     effectiveCycles,
   );
+  const dormSlotLocks = toContractDormSlotLocks(
+    input.draft.dormSlotLocks,
+    input.draft.shifts.length,
+  );
 
   return {
     contract_version: SOLVER_HTTP_CONTRACT_VERSION,
@@ -267,6 +282,7 @@ export function buildManualEvaluateRequest(input: {
     start_time: normalizeContractStartTime(input.draft.startTime),
     fiammetta_enabled: input.draft.fiammettaEnabled,
     ...(dormLocks.length ? { dorm_locks: dormLocks } : {}),
+    ...(dormSlotLocks.length ? { dorm_slot_locks: dormSlotLocks } : {}),
     ...(input.draft.externalOperatorNames.length
       ? { external_operator_names: [...input.draft.externalOperatorNames] }
       : {}),

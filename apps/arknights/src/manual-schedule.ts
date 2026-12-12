@@ -41,6 +41,7 @@ import {
   readManualDormLocks,
   scheduledShiftWithDormLocks,
   slotLocksToDormLockStrings,
+  toContractDormSlotLocks,
   type ManualDormLock,
 } from "./manual-dorm-locks.ts";
 
@@ -51,6 +52,7 @@ export {
   readManualDormLocks,
   scheduledShiftWithDormLocks,
   slotLocksToDormLockStrings,
+  toContractDormSlotLocks,
   type ManualDormLock,
 };
 
@@ -135,7 +137,7 @@ export interface ManualScheduleDraft {
   fiammettaEnabled: boolean;
   /** 宿舍锁定干员（0-based，例如 `"0:夜莺"` 或 `"0:1:阿米娅"`；缺失或为空表示无锁定）。 */
   dormLocks?: string[];
-  /** 前端逐床位宿舍锁（含空床位锁）；不随请求发送给后端契约，只用于本地编辑与回放展示。 */
+  /** 逐床位宿舍锁（含空床位锁 `operator: null`），透传至后端 `dorm_slot_locks` 契约并参与本地评估键与回放展示。 */
   dormSlotLocks?: ManualDormLock[];
   shifts: ManualShift[];
   source?: ManualScheduleSource;

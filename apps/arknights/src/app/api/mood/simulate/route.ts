@@ -4,6 +4,7 @@ import type { BaseBlueprint, OperBoxEntry } from "@riic/arknights-domain/types";
 import {
   SOLVER_HTTP_CONTRACT_VERSION,
   type ContractScheduleExportShiftInput,
+  type DormSlotLockInput,
   type MoodSimulateRequest,
 } from "@riic/contracts/solver-http";
 import {
@@ -84,6 +85,79 @@ function validateShifts(shifts: unknown): ContractScheduleExportShiftInput[] {
   return normalized;
 }
 
+function validateDormSlotLocks(value: unknown, shiftCount: number): DormSlotLockInput[] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || value.length > 256) {
+    throw new PublicApiError("AIC-REQ-1001", {
+      fieldErrors: [{
+        path: "dorm_slot_locks",
+        code: "invalid_dorm_slot_locks",
+        message: "dorm_slot_locks 必须是长度不超过 256 的数组。",
+      }],
+    });
+  }
+  const normalized: DormSlotLockInput[] = [];
+  for (let index = 0; index < value.length; index += 1) {
+    const entry = value[index];
+    if (!isPlainRecord(entry)) {
+      throw new PublicApiError("AIC-REQ-1001", {
+        fieldErrors: [{
+          path: `dorm_slot_locks.${index}`,
+          code: "invalid_dorm_slot_lock",
+          message: "槽位锁项必须是对象。",
+        }],
+      });
+    }
+    if (typeof entry.room_id !== "string" || entry.room_id.trim().length === 0) {
+      throw new PublicApiError("AIC-REQ-1001", {
+        fieldErrors: [{
+          path: `dorm_slot_locks.${index}.room_id`,
+          code: "invalid_dorm_slot_lock_room",
+          message: "room_id 必须是非空字符串。",
+        }],
+      });
+    }
+    if (typeof entry.slot_index !== "number" || !Number.isInteger(entry.slot_index) || entry.slot_index < 0) {
+      throw new PublicApiError("AIC-REQ-1001", {
+        fieldErrors: [{
+          path: `dorm_slot_locks.${index}.slot_index`,
+          code: "invalid_dorm_slot_lock_slot",
+          message: "slot_index 必须是非负整数。",
+        }],
+      });
+    }
+    if (typeof entry.from_shift !== "number" || !Number.isInteger(entry.from_shift) || entry.from_shift < 0 || entry.from_shift >= shiftCount) {
+      throw new PublicApiError("AIC-REQ-1001", {
+        fieldErrors: [{
+          path: `dorm_slot_locks.${index}.from_shift`,
+          code: "invalid_dorm_slot_lock_shift",
+          message: "from_shift 必须在有效班次索引范围内。",
+        }],
+      });
+    }
+    let operator: string | null = null;
+    if (entry.operator !== undefined && entry.operator !== null) {
+      if (typeof entry.operator !== "string" || entry.operator.trim().length === 0) {
+        throw new PublicApiError("AIC-REQ-1001", {
+          fieldErrors: [{
+            path: `dorm_slot_locks.${index}.operator`,
+            code: "invalid_dorm_slot_lock_operator",
+            message: "operator 必须是非空字符串或 null（空床锁）。",
+          }],
+        });
+      }
+      operator = entry.operator.trim();
+    }
+    normalized.push({
+      room_id: entry.room_id.trim(),
+      slot_index: entry.slot_index,
+      from_shift: entry.from_shift,
+      operator,
+    });
+  }
+  return normalized;
+}
+
 export async function POST(request: Request) {
   const requestId = createRequestId();
   const startedAt = performance.now();
@@ -101,6 +175,7 @@ export async function POST(request: Request) {
       contract_version?: unknown;
       cycles?: unknown;
       dorm_locks?: unknown;
+      dorm_slot_locks?: unknown;
       fiammetta_enabled?: unknown;
       fiammetta_rules?: unknown;
       idle_enabled?: unknown;
@@ -108,6 +183,7 @@ export async function POST(request: Request) {
       input_version?: unknown;
       layout?: BaseBlueprint;
       operbox?: OperBoxEntry[];
+      schedule_mode?: unknown;
       shifts?: unknown;
     } | null;
     if (!body) {
@@ -202,6 +278,16 @@ export async function POST(request: Request) {
         }],
       });
     }
+    const dormSlotLocks = validateDormSlotLocks(body.dorm_slot_locks, shifts.length);
+    if (body.schedule_mode !== undefined && body.schedule_mode !== null && body.schedule_mode !== "sequential" && body.schedule_mode !== "period") {
+      throw new PublicApiError("AIC-REQ-1001", {
+        fieldErrors: [{
+          path: "schedule_mode",
+          code: "invalid_schedule_mode",
+          message: "schedule_mode 必须是 \"sequential\" 或 \"period\"。",
+        }],
+      });
+    }
     if (body.fiammetta_rules !== undefined && !isPlainRecord(body.fiammetta_rules)) {
       throw new PublicApiError("AIC-REQ-1001", {
         fieldErrors: [{
@@ -229,10 +315,12 @@ export async function POST(request: Request) {
       shifts,
       ...(typeof body.cycles === "number" ? { cycles: body.cycles } : {}),
       ...(Array.isArray(body.dorm_locks) ? { dorm_locks: body.dorm_locks } : {}),
+      ...(dormSlotLocks?.length ? { dorm_slot_locks: dormSlotLocks } : {}),
       ...(typeof body.fiammetta_enabled === "boolean" ? { fiammetta_enabled: body.fiammetta_enabled } : {}),
       ...(isPlainRecord(body.fiammetta_rules) ? { fiammetta_rules: body.fiammetta_rules as MoodSimulateRequest["fiammetta_rules"] } : {}),
       ...(typeof body.idle_enabled === "boolean" ? { idle_enabled: body.idle_enabled } : {}),
       ...(isPlainRecord(body.idle_rules) ? { idle_rules: body.idle_rules as MoodSimulateRequest["idle_rules"] } : {}),
+      ...(body.schedule_mode !== undefined ? { schedule_mode: body.schedule_mode as MoodSimulateRequest["schedule_mode"] } : {}),
     };
 
     const userId = session.user.id;

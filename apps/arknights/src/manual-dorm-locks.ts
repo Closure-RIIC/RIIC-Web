@@ -1,3 +1,4 @@
+import type { DormSlotLockInput, ManualScheduleMode } from "@riic/contracts/solver-http";
 import type { ManualScheduleDraft, ManualShift } from "./manual-schedule.ts";
 
 export interface ManualDormLock {
@@ -46,11 +47,35 @@ export function readManualDormLocks(value: unknown, shiftCount: number): ManualD
 }
 
 export function dormSlotLocksAt(
-  draft: Pick<ManualScheduleDraft, "dormSlotLocks">,
+  draft: Pick<ManualScheduleDraft, "dormSlotLocks"> & { scheduleMode?: ManualScheduleMode },
   shiftIndex: number,
   cycle = 0,
 ): ManualDormLock[] {
-  return draft.dormSlotLocks?.filter((lock) => cycle > 0 || lock.fromShift <= shiftIndex) ?? [];
+  return draft.dormSlotLocks?.filter((lock) => (
+    draft.scheduleMode === "sequential"
+      ? cycle === 0 && lock.fromShift <= shiftIndex
+      : cycle > 0 || lock.fromShift <= shiftIndex
+  )) ?? [];
+}
+
+export function toContractDormSlotLocks(
+  slotLocks: readonly ManualDormLock[] | undefined,
+  shiftCount: number,
+): DormSlotLockInput[] {
+  if (!slotLocks?.length || shiftCount <= 0) return [];
+  return readManualDormLocks(slotLocks, shiftCount)
+    .map((lock): DormSlotLockInput => ({
+      room_id: lock.roomId,
+      slot_index: lock.slotIndex,
+      from_shift: lock.fromShift,
+      operator: lock.operator,
+    }))
+    .sort((a, b) =>
+      a.room_id.localeCompare(b.room_id)
+      || a.slot_index - b.slot_index
+      || a.from_shift - b.from_shift
+      || (a.operator ?? "").localeCompare(b.operator ?? ""),
+    );
 }
 
 export const dormLocksAt = dormSlotLocksAt;

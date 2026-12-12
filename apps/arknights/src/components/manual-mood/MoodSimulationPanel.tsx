@@ -557,7 +557,9 @@ export default function MoodSimulationPanel({
       if (!s) {map.set(item.start,[]);continue;}
       const roomEntries: Record<string, { operators: Array<string | null>; autofill: boolean }> = {};
       const lockedIndicesByRoom = new Map<string, number[]>();
-      for (const [id, operators] of Object.entries(item.rooms)) {
+      const roomIds = new Set([...Object.keys(item.rooms), ...shiftSlotLocks.map(lock => lock.roomId)]);
+      for (const id of roomIds) {
+        const operators = item.rooms[id] ?? [];
         const dormRoom = dormRooms.get(id);
         if (!dormRoom) {
           roomEntries[id] = { operators, autofill: false };
@@ -595,8 +597,13 @@ export default function MoodSimulationPanel({
         }
         for (const op of remaining) {
           const emptyIdx = slots.findIndex((entry, idx) => entry === null && !reservedEmptySlots.has(idx));
-          if (emptyIdx >= 0) slots[emptyIdx] = op;
-          else slots.push(op);
+          if (emptyIdx >= 0) {
+            slots[emptyIdx] = op;
+          } else {
+            const fallbackIdx = slots.findIndex(entry => entry === null);
+            if (fallbackIdx >= 0) slots[fallbackIdx] = op;
+            else slots.push(op);
+          }
         }
         for (let idx = 0; idx < slots.length; idx++) {
           const op = slots[idx];
@@ -609,7 +616,7 @@ export default function MoodSimulationPanel({
           lockedIndicesByRoom.set(id, [...lockedIndices].sort((a, b) => a - b));
         }
       }
-      const snapshot={...draft,shifts:[{...s,rooms:roomEntries}]};
+      const snapshot={...draft,dormLocks:undefined,dormSlotLocks:undefined,shifts:[{...s,rooms:roomEntries}]};
       const built=addOperatorPresentations(buildManualEditorRows({layout,draft:snapshot,activeShift:0})).map(row => {
         const lockedSlotIndices = lockedIndicesByRoom.get(row.roomId);
         return lockedSlotIndices?.length ? {...row, lockedSlotIndices} : row;

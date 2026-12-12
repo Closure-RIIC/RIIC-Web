@@ -4,12 +4,14 @@ import {
   SOLVER_SCHEDULE_MODEL,
   type ApiErrorResponse,
   type CapabilitiesResponse,
+  type DormSlotLockInput,
   type HealthResponse,
   type JobStatusResponse,
   type JobSubmitRequest,
   type JobSubmitResponse,
   type ManualEvaluateRequest,
   type ManualEvaluateResponse,
+  type ManualScheduleMode,
   type MoodSimulateRequest,
   type MoodSimulateResponse,
   type ScheduleExportRequest,
@@ -21,6 +23,82 @@ import {
 } from "@riic/contracts/solver-http";
 import type { MoodSimulateV2Response } from "@riic/arknights-domain/mood-v2-contract";
 import { resolveSolverBackendUrl } from "./runtime-data.ts";
+
+export const SOLVER_FEATURE_MOOD_V2 = "mood_v2" as const;
+export const SOLVER_FEATURE_DORM_SLOT_LOCKS_V1 = "dorm_slot_locks_v1" as const;
+
+export function prepareDormSlotLocksForSolver<
+  T extends {
+    dorm_slot_locks?: DormSlotLockInput[];
+    dorm_locks?: string[];
+    cycles?: number | null;
+    schedule_mode?: ManualScheduleMode | null;
+  },
+>(
+  request: T,
+  features: ReadonlySet<string>,
+  options: { stripScheduleModeWhenUnsupported?: boolean } = {},
+): T {
+  if (features.has(SOLVER_FEATURE_DORM_SLOT_LOCKS_V1)) {
+    return request;
+  }
+
+  const slotLocks = request.dorm_slot_locks;
+  const effectiveCycles = typeof request.cycles === "number" && Number.isInteger(request.cycles) && request.cycles > 1
+    ? request.cycles
+    : 1;
+
+  if (Array.isArray(slotLocks) && slotLocks.length > 0) {
+    const legacyOperators = new Set<string>();
+    for (const raw of request.dorm_locks ?? []) {
+      const parts = raw.split(":");
+      const operator = (parts.length >= 3 ? parts.slice(2).join(":") : parts.length === 2 ? parts[1] : parts[0])?.trim();
+      if (operator) legacyOperators.add(operator);
+    }
+
+    for (const lock of slotLocks) {
+      if (lock.operator == null) {
+        throw new SolverHttpError({
+          message: "当前求解器版本不支持空床位锁（缺少 dorm_slot_locks_v1 能力），请升级求解器后重试。",
+          status: 422,
+          code: "UNSUPPORTED_SOLVER_CAPABILITY",
+          retryable: false,
+        });
+      }
+      if (effectiveCycles > 1 && lock.from_shift > 0) {
+        throw new SolverHttpError({
+          message: "当前求解器版本不支持跨周期起效班次槽位锁（缺少 dorm_slot_locks_v1 能力），请升级求解器后重试。",
+          status: 422,
+          code: "UNSUPPORTED_SOLVER_CAPABILITY",
+          retryable: false,
+        });
+      }
+      if (effectiveCycles > 1 && request.schedule_mode === "sequential") {
+        throw new SolverHttpError({
+          message: "当前求解器版本不支持顺序模式下的多周期槽位锁（缺少 dorm_slot_locks_v1 能力），请升级求解器后重试。",
+          status: 422,
+          code: "UNSUPPORTED_SOLVER_CAPABILITY",
+          retryable: false,
+        });
+      }
+      if (!legacyOperators.has(lock.operator.trim())) {
+        throw new SolverHttpError({
+          message: "当前求解器版本不支持独立的宿舍槽位锁（缺少 dorm_slot_locks_v1 能力），请升级求解器后重试。",
+          status: 422,
+          code: "UNSUPPORTED_SOLVER_CAPABILITY",
+          retryable: false,
+        });
+      }
+    }
+  }
+
+  const next = { ...request };
+  delete next.dorm_slot_locks;
+  if (options.stripScheduleModeWhenUnsupported) {
+    delete next.schedule_mode;
+  }
+  return next;
+}
 
 export class SolverHttpError extends Error {
   readonly status: number;
@@ -883,9 +961,10 @@ export class SolverHttpClient {
 
   async simulateMood(
     request: MoodSimulateRequest,
-    options?: { timeoutMs?: number; signal?: AbortSignal },
+    options?: { timeoutMs?: number; signal?: AbortSignal; preferV2?: boolean },
   ): Promise<MoodSimulateResponse | MoodSimulateV2Response> {
-    const data = await this.requestJson<MoodSimulateResponse | MoodSimulateV2Response>("POST", "/v1/mood/simulate", {
+    const endpoint = options?.preferV2 ? "/v1/mood/simulate-v2" : "/v1/mood/simulate";
+    const data = await this.requestJson<MoodSimulateResponse | MoodSimulateV2Response>("POST", endpoint, {
       body: {
         ...request,
         contract_version: request.contract_version ?? SOLVER_HTTP_CONTRACT_VERSION,
@@ -896,13 +975,20 @@ export class SolverHttpClient {
     });
     if (!isObjectRecord(data)) {
       throw new SolverHttpError({
-        message: "Solver backend /v1/mood/simulate response must be a JSON object.",
+        message: `Solver backend ${endpoint} response must be a JSON object.`,
         status: 502,
         code: "INVALID_RESPONSE",
         retryable: true,
       });
     }
     return data;
+  }
+
+  async simulateMoodV2(
+    request: MoodSimulateRequest,
+    options?: { timeoutMs?: number; signal?: AbortSignal },
+  ): Promise<MoodSimulateV2Response> {
+    return await this.simulateMood(request, { ...options, preferV2: true }) as MoodSimulateV2Response;
   }
 
   async importSchedule(

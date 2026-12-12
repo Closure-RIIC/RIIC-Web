@@ -78,7 +78,14 @@ import {
   solverObservationFromPlanRecord,
 } from "./solver-output-contract.ts";
 import { HTTP_CACHE_PLAN_SCHEMA_VERSION, HTTP_CACHE_PROTOCOL_VERSION } from "./plan-cache.ts";
-import { createSolverHttpClient, parseClientJobKey, SolverHttpError, type SolverResponseIdentity } from "./solver-http-client.ts";
+import {
+  createSolverHttpClient,
+  parseClientJobKey,
+  prepareDormSlotLocksForSolver,
+  SOLVER_FEATURE_MOOD_V2,
+  SolverHttpError,
+  type SolverResponseIdentity,
+} from "./solver-http-client.ts";
 
 type JsonRecord = Record<string, unknown>;
 
@@ -118,6 +125,50 @@ const PLAN_ARTIFACT_MISSING_RUN_GRACE_MS = 10 * 60_000;
 const legacySklandPurgeMarker = path.join(storageRoot, ".skland-legacy-purge-v1.json");
 let cachedPlanCacheSolverIdentity: { scopeKey: string; value: PlanCacheSolverIdentity | null; expiresAt: number } | null = null;
 let planCacheSolverIdentityTask: { scopeKey: string; promise: Promise<PlanCacheSolverIdentity | null> } | null = null;
+let cachedSolverFeatures: { scopeKey: string; features: ReadonlySet<string>; expiresAt: number } | null = null;
+let solverFeaturesTask: { scopeKey: string; promise: Promise<ReadonlySet<string>> } | null = null;
+
+function rememberSolverFeatures(scopeKey: string, features: readonly string[] | undefined): ReadonlySet<string> {
+  const normalized = new Set(Array.isArray(features) ? features.filter((item): item is string => typeof item === "string") : []);
+  cachedSolverFeatures = {
+    scopeKey,
+    features: normalized,
+    expiresAt: Date.now() + PLAN_CACHE_HTTP_SYNC_IDENTITY_TTL_MS,
+  };
+  return normalized;
+}
+
+async function resolveSolverCapabilitiesFeatures(
+  httpClient: ReturnType<typeof createSolverHttpClient>,
+  signal?: AbortSignal,
+): Promise<ReadonlySet<string>> {
+  const scopeKey = identityScopeKey();
+  if (cachedSolverFeatures && cachedSolverFeatures.scopeKey === scopeKey && cachedSolverFeatures.expiresAt > Date.now()) {
+    return cachedSolverFeatures.features;
+  }
+  if (solverFeaturesTask?.scopeKey === scopeKey && !signal) {
+    return solverFeaturesTask.promise;
+  }
+  const task = (async () => {
+    try {
+      const capabilities = await httpClient.capabilities({ timeoutMs: 5_000, signal });
+      return rememberSolverFeatures(scopeKey, capabilities.features);
+    } catch (error) {
+      if (signal?.aborted || (error instanceof SolverHttpError && error.code === "ABORTED")) {
+        throw error;
+      }
+      return new Set<string>();
+    }
+  })();
+  if (!signal) {
+    solverFeaturesTask = { scopeKey, promise: task };
+  }
+  try {
+    return await task;
+  } finally {
+    if (solverFeaturesTask?.promise === task) solverFeaturesTask = null;
+  }
+}
 
 type PlanArtifactFinalizerState = {
   queue: Array<{
@@ -1038,6 +1089,14 @@ function mapSolverHttpErrorToPublicApiError(error: unknown): PublicApiError {
     if (error.status === 429) {
       return new PublicApiError("AIC-PLAN-3002", { cause: error });
     }
+    if (error.code === "UNSUPPORTED_SOLVER_CAPABILITY") {
+      return new PublicApiError("AIC-REQ-1001", {
+        status: error.status || 422,
+        message: error.message,
+        retryable: false,
+        cause: error,
+      });
+    }
     if (error.status === 400 || error.status === 422) {
       return new PublicApiError("AIC-REQ-1001", { cause: error });
     }
@@ -1123,6 +1182,7 @@ export async function getHealth(): Promise<HealthApiResponse> {
         httpClient.healthz(),
         httpClient.capabilities(),
       ]);
+      rememberSolverFeatures(identityScopeKey(), capabilities.features);
       const elapsedMs = Math.max(0, Math.round(performance.now() - startedAt));
       const { observation, solverHealth } = httpCapabilitySummary(capabilities, elapsedMs);
       const readiness = inspectHttpSolverReadiness(capabilities, process.env.INFRA_CLI_EXPECTED_SHA256);
@@ -1198,6 +1258,7 @@ export async function getPlanCacheSolverIdentity(): Promise<PlanCacheSolverIdent
     let value: PlanCacheSolverIdentity | null = null;
     try {
       const capabilities = await createSolverHttpClient({ defaultTimeoutMs: 5_000 }).capabilities();
+      rememberSolverFeatures(scopeKey, capabilities.features);
       const readiness = inspectHttpSolverReadiness(capabilities, process.env.INFRA_CLI_EXPECTED_SHA256);
       const summary = httpCapabilitySummary(capabilities);
       if (
@@ -2057,6 +2118,7 @@ export async function runPlan(
       const httpClient = createSolverHttpClient({ defaultTimeoutMs: timeoutMs });
       if (!options.verifiedSolver) {
         const capabilities = await httpClient.capabilities({ signal: options.signal });
+        rememberSolverFeatures(identityScopeKey(), capabilities.features);
         const readiness = inspectHttpSolverReadiness(capabilities, process.env.INFRA_CLI_EXPECTED_SHA256);
         if (!readiness.ready) {
           throw new PublicApiError("AIC-PLAN-3001", {
@@ -2326,7 +2388,7 @@ export async function evaluateManualScheduleWithBackend(
       throw new PublicApiError("AIC-PLAN-3001", { message: "手动排班计算后端服务未配置，请稍后重试。" });
     }
     const httpClient = createSolverHttpClient({ defaultTimeoutMs: 30_000 });
-    const sanitizedRequest: ManualEvaluateRequest = {
+    const baseRequest: ManualEvaluateRequest = {
       ...request,
       contract_version: SOLVER_HTTP_CONTRACT_VERSION,
       layout: toContractBlueprint(request.layout as unknown as BaseBlueprint),
@@ -2334,6 +2396,13 @@ export async function evaluateManualScheduleWithBackend(
         ? request.operbox.map((entry) => projectSolverOperboxEntry(entry as OperBoxEntry))
         : [],
     };
+    const sanitizedRequest = baseRequest.dorm_slot_locks?.length
+      ? prepareDormSlotLocksForSolver(
+          baseRequest,
+          await resolveSolverCapabilitiesFeatures(httpClient, options.signal),
+          { stripScheduleModeWhenUnsupported: false },
+        )
+      : baseRequest;
     const response = await httpClient.evaluateManual(sanitizedRequest, { timeoutMs: 30_000, signal: options.signal });
     try {
       assertValidManualEvaluateResponse(response, request.mode);
@@ -2361,7 +2430,8 @@ export async function simulateMoodWithBackend(
       throw new PublicApiError("AIC-PLAN-3001", { message: "心情模拟后端服务未配置，请稍后重试。" });
     }
     const httpClient = createSolverHttpClient({ defaultTimeoutMs: 30_000 });
-    const sanitizedRequest: MoodSimulateRequest = {
+    const features = await resolveSolverCapabilitiesFeatures(httpClient, options.signal);
+    const baseRequest: MoodSimulateRequest = {
       ...request,
       contract_version: SOLVER_HTTP_CONTRACT_VERSION,
       layout: toContractBlueprint(request.layout as unknown as BaseBlueprint),
@@ -2369,7 +2439,14 @@ export async function simulateMoodWithBackend(
         ? request.operbox.map((entry) => projectSolverOperboxEntry(entry as OperBoxEntry))
         : [],
     };
-    const response = await httpClient.simulateMood(sanitizedRequest, { timeoutMs: 30_000, signal: options.signal });
+    const sanitizedRequest = prepareDormSlotLocksForSolver(baseRequest, features, {
+      stripScheduleModeWhenUnsupported: true,
+    });
+    const response = await httpClient.simulateMood(sanitizedRequest, {
+      timeoutMs: 30_000,
+      signal: options.signal,
+      preferV2: features.has(SOLVER_FEATURE_MOOD_V2),
+    });
     if (options.signal?.aborted) {
       throw new SolverHttpError({
         message: "Solver backend request was aborted.",
@@ -2438,11 +2515,18 @@ export async function exportScheduleWithBackend(
       throw new PublicApiError("AIC-PLAN-3001", { message: "排班导出后端服务未配置，请稍后重试。" });
     }
     const httpClient = createSolverHttpClient({ defaultTimeoutMs: 30_000 });
-    const sanitizedRequest: ScheduleExportRequest = {
+    const baseRequest: ScheduleExportRequest = {
       ...request,
       contract_version: SOLVER_HTTP_CONTRACT_VERSION,
       layout: toContractBlueprint(request.layout as unknown as BaseBlueprint),
     };
+    const sanitizedRequest = baseRequest.dorm_slot_locks?.length
+      ? prepareDormSlotLocksForSolver(
+          baseRequest,
+          await resolveSolverCapabilitiesFeatures(httpClient, options.signal),
+          { stripScheduleModeWhenUnsupported: false },
+        )
+      : baseRequest;
     const response = await httpClient.exportSchedule(sanitizedRequest, { timeoutMs: 30_000, signal: options.signal });
     try {
       assertValidScheduleExportResponse(response, request.target_format);
