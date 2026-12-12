@@ -435,18 +435,18 @@ export function ManualSchedulePage({
   );
   const posterDocument = useMemo(() => {
     if (!posterSettings) return null;
-    const operators = posterOperators(
-      { ...posterSettings, draft, operators: sourceOperbox ?? [] },
-      initialPosterDocument ? posterSettings.operators : [],
-    );
-    return {
-      ...posterSettings,
-      layout,
-      draft,
-      operators,
-      meta: /^\d{3} [一二两三四1234]班轮换$/.test(posterSettings.meta.title) ? { ...posterSettings.meta, title: `${layout.template} ${draft.shifts.length}班轮换` } : posterSettings.meta,
-    };
-  }, [layout, draft, sourceOperbox, posterSettings, initialPosterDocument]);
+    const dormHangers = new Set(posterSettings.presentation.dormHangerOperators);
+    const merged = operbox.map((entry) => {
+      if (!dormHangers.has(entry.name) || entry.own) return entry;
+      const op = posterSettings.operators.find(candidate => candidate.name === entry.name && candidate.own) ?? defaultPosterOperator(entry.name);
+      return op ? { ...op, own: true } : entry;
+    });
+    const operators = posterOperators({ ...posterSettings, draft, operators: merged }, initialPosterDocument ? posterSettings.operators : []);
+    const meta = /^\d{3} [一二两三四1234]班轮换$/.test(posterSettings.meta.title)
+      ? { ...posterSettings.meta, title: `${layout.template} ${draft.shifts.length}班轮换` }
+      : posterSettings.meta;
+    return { ...posterSettings, layout, draft, operators, meta };
+  }, [layout, draft, operbox, posterSettings, initialPosterDocument]);
   useEffect(() => {
     if (!initialPosterDocument || !posterDocument) return;
     onPosterWorkingDocumentChange?.(posterDocument);
