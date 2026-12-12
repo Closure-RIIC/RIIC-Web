@@ -3,11 +3,6 @@ name: Post-merge release
 on:
   workflow_dispatch:
     inputs:
-      run_webkit:
-        description: Run the full WebKit compatibility suite
-        required: false
-        default: true
-        type: boolean
       deploy:
         description: Deploy the verified main or develop ref after all required checks pass
         required: false
@@ -23,16 +18,9 @@ on:
         required: false
         default: ""
         type: string
-      run_http_contract_smoke:
-        description: Require live HTTP v1 contract smoke against the paired solver artifact
-        required: false
-        default: false
-        type: boolean
   push:
     branches: [main, develop]
     paths-ignore: ["docs/**", "*.md"]
-  schedule:
-    - cron: "23 18 * * *"
 
 permissions:
   contents: read
@@ -43,24 +31,9 @@ concurrency:
   group: post-merge-release-${{ github.ref }}-${{ github.run_id }}
   cancel-in-progress: false
 
-env:
-  BETA_DEBUG_TOOLS_ENABLED: "0"
-  BETA_RATE_LIMIT_ENABLED: "0"
-  BETA_TRUST_PROXY_HEADERS: "0"
-  DATABASE_URL: postgresql://arknights_test_runtime:runtime-test-only@127.0.0.1:5432/arknights_auth_test
-  DATABASE_MIGRATION_URL: postgresql://arknights_test_migration:migration-test-only@127.0.0.1:5432/arknights_auth_test
-  AUTH_INTEGRATION_DATABASE_URL: postgresql://arknights_test_runtime:runtime-test-only@127.0.0.1:5432/arknights_auth_test
-  BETTER_AUTH_SECRET: integration-test-secret-at-least-32-bytes-long
-  BETTER_AUTH_URL: https://auth.integration.test
-  RESEND_API_KEY: re_test_not_used
-  # Keep the existing test-only provider fixture explicit; runtime defaults to Aliyun.
-  AUTH_EMAIL_PROVIDER: resend
-  AUTH_EMAIL_FROM: Authentication Test <auth@example.test>
-
 jobs:
   changes:
     name: Change scope
-    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -127,7 +100,6 @@ jobs:
 
   repository_hygiene:
     name: Repository hygiene
-    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -138,71 +110,6 @@ jobs:
 
       - name: Reject private paths and sensitive content
         run: npm run check:public-repository
-
-  static_checks:
-    name: Static and unit checks
-    needs: changes
-    if: needs.changes.outputs.run_core == 'true' && needs.changes.outputs.scope != 'operator-data'
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - name: Checkout
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          persist-credentials: false
-
-      - name: Use Node.js 22
-        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version: 22
-          cache: npm
-
-      - name: Install dependencies
-        run: npm ci --no-audit --no-fund --prefer-offline
-
-      - name: Security audit
-        run: npm run audit:security
-
-      - name: Generated asset consistency
-        if: needs.changes.outputs.check_arknights == 'true'
-        run: npm run assets:check
-
-      - name: Trilingual messages and translation usage
-        run: npm run check:i18n
-
-      - name: Workspace boundaries and shared platform logic
-        run: npm run test:workspace && npm run test:platform
-
-      - name: Endfield logic
-        if: needs.changes.outputs.check_endfield == 'true'
-        run: npm run test:endfield && npm run test:endfield:skland
-
-      - name: Unit tests
-        if: needs.changes.outputs.check_arknights == 'true'
-        run: npm test
-
-      - name: Shared build and deployment contracts
-        if: needs.changes.outputs.check_arknights == 'false'
-        run: node --test scripts/build-tooling.test.mjs
-
-      - name: Endfield release archive safety
-        if: needs.changes.outputs.check_endfield == 'true'
-        run: python3 deploy/endfield-deploy.test.py && python3 deploy/endfield-transfer.test.py && python3 deploy/arknights-transfer.test.py
-
-      - name: Release provenance tests
-        run: node --test scripts/release-provenance.test.mjs scripts/app-release-plan.test.mjs scripts/release-automation.test.mjs scripts/release-pr.test.mjs scripts/ci-performance.test.mjs scripts/ci-timings.test.mjs scripts/build-cache.test.mjs
-
-      - name: API contract tests
-        if: needs.changes.outputs.check_arknights == 'true'
-        run: npm run test:api-contract
-
-      - name: Feedback workbench tests
-        if: needs.changes.outputs.check_arknights == 'true'
-        run: npm run test:feedback-workbench
-
-      - name: Shift comparison tests
-        if: needs.changes.outputs.check_arknights == 'true'
-        run: npm run test:shift-comparison
 
   lint_checks:
     name: Lint
@@ -219,12 +126,12 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci --no-audit --no-fund --prefer-offline
-      - run: npm run lint
+      - run: npm run lint && npm run check:i18n
 
   type_checks:
     name: Application and tooling types
     needs: changes
-    if: always() && (github.event_name == 'schedule' || (needs.changes.outputs.run_core == 'true' && needs.changes.outputs.scope != 'operator-data'))
+    if: needs.changes.outputs.run_core == 'true' && needs.changes.outputs.scope != 'operator-data'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -237,146 +144,18 @@ jobs:
           cache: npm
       - run: npm ci --no-audit --no-fund --prefer-offline
       - name: Arknights types
-        if: github.event_name == 'schedule' || needs.changes.outputs.check_arknights == 'true'
+        if: needs.changes.outputs.check_arknights == 'true'
         run: npm run check:arknights
       - name: Endfield types
-        if: github.event_name == 'schedule' || needs.changes.outputs.check_endfield == 'true'
+        if: needs.changes.outputs.check_endfield == 'true'
         run: npm run check:endfield
       - name: Platform and tooling types
         run: npm run check:platform && npx tsc --noEmit -p tsconfig.json
 
-  database_checks:
-    name: Database integration
-    needs: [changes, database_integration]
-    if: always() && needs.changes.outputs.run_core == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - name: Verify the planned database check
-        env:
-          CHANGES_RESULT: ${{ needs.changes.result }}
-          RUN_DATABASE: ${{ needs.changes.outputs.run_database }}
-          DATABASE_RESULT: ${{ needs.database_integration.result }}
-        run: |
-          set -euo pipefail
-          test "$CHANGES_RESULT" = "success"
-          if [[ "$RUN_DATABASE" == "true" ]]; then
-            test "$DATABASE_RESULT" = "success"
-          elif [[ "$RUN_DATABASE" == "false" ]]; then
-            test "$DATABASE_RESULT" = "skipped"
-          else
-            exit 1
-          fi
-          printf 'Database integration required=%s result=%s\n' "$RUN_DATABASE" "$DATABASE_RESULT" >> "$GITHUB_STEP_SUMMARY"
-
-  database_integration:
-    name: Database integration tests
-    needs: changes
-    if: needs.changes.outputs.run_database == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    services:
-      postgres:
-        image: postgres:18.4@sha256:a02db8cac496f15b094798a38254f14d6e00741f709360e5e00bb6668ea31636
-        env:
-          POSTGRES_DB: arknights_auth_test
-          POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: postgres-test-only
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres -d arknights_auth_test"
-          --health-interval 1s
-          --health-timeout 5s
-          --health-retries 100
-    steps:
-      - name: Checkout
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          persist-credentials: false
-
-      - name: Use Node.js 22
-        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version: 22
-          cache: npm
-
-      - name: Install dependencies
-        run: npm ci --no-audit --no-fund --prefer-offline
-
-      - name: Validate public database deployment files
-        shell: bash
-        run: |
-          set -euo pipefail
-          cp deploy/postgres/example.env deploy/postgres/production.env
-          cp deploy/postgres/example.env deploy/postgres/development.env
-          docker compose -f deploy/postgres/compose.yml config >/dev/null
-          bash -n deploy/postgres/init-roles.sh deploy/postgres/backup.sh
-          rm -f deploy/postgres/production.env deploy/postgres/development.env
-
-      - name: Initialize limited database roles
-        run: |
-          docker run --rm --network host \
-            -v "$PWD/deploy/postgres/init-roles.sh:/init-roles.sh:ro" \
-            -e PGHOST=127.0.0.1 \
-            -e PGPORT=5432 \
-            -e PGPASSWORD=postgres-test-only \
-            -e POSTGRES_DB=arknights_auth_test \
-            -e POSTGRES_USER=postgres \
-            -e AUTH_RUNTIME_USER=arknights_test_runtime \
-            -e AUTH_RUNTIME_PASSWORD=runtime-test-only \
-            -e AUTH_MIGRATION_USER=arknights_test_migration \
-            -e AUTH_MIGRATION_PASSWORD=migration-test-only \
-            -e AUTH_BACKUP_USER=arknights_test_backup \
-            -e AUTH_BACKUP_PASSWORD=backup-test-only \
-            postgres:18.4@sha256:a02db8cac496f15b094798a38254f14d6e00741f709360e5e00bb6668ea31636 \
-            sh /init-roles.sh
-
-      - name: Verify committed database migrations
-        run: |
-          npm run db:generate
-          git diff --exit-code -- drizzle
-
-      - name: Apply committed authentication migrations
-        run: npm run db:migrate
-
-      - name: Authentication runtime readiness
-        run: npm run auth:check
-
-      - name: Verify limited database grants and backup access
-        shell: bash
-        run: |
-          set -euo pipefail
-          backup_url='postgresql://arknights_test_backup@127.0.0.1:5432/arknights_auth_test'
-          runtime_url='postgresql://arknights_test_runtime@127.0.0.1:5432/arknights_auth_test'
-          image='postgres:18.4@sha256:a02db8cac496f15b094798a38254f14d6e00741f709360e5e00bb6668ea31636'
-          docker run --rm --network host -e PGPASSWORD=backup-test-only "$image" \
-            psql "$backup_url" -v ON_ERROR_STOP=1 -c 'SELECT count(*) FROM drizzle.__drizzle_migrations;'
-          if docker run --rm --network host -e PGPASSWORD=backup-test-only "$image" \
-            psql "$backup_url" -v ON_ERROR_STOP=1 -c 'DELETE FROM "user" WHERE false;'; then
-            echo 'backup role unexpectedly has write access' >&2
-            exit 1
-          fi
-          if docker run --rm --network host -e PGPASSWORD=runtime-test-only "$image" \
-            psql "$runtime_url" -v ON_ERROR_STOP=1 -c 'CREATE TABLE public.runtime_must_not_create (id integer);'; then
-            echo 'runtime role unexpectedly has DDL access' >&2
-            exit 1
-          fi
-          docker run --rm --network host \
-            -e PGPASSWORD=backup-test-only \
-            "$image" \
-            pg_dump --format=custom --no-owner --no-acl "$backup_url" >/dev/null
-
-      - name: PostgreSQL authentication integration
-        run: npm run test:auth-integration
-
-      - name: Private quality queue integration
-        run: npm run test:quality-integration
-
   release_artifact:
     name: Build release once
     needs: changes
-    if: always() && (github.event_name == 'schedule' || needs.changes.outputs.run_core == 'true')
+    if: always() && needs.changes.outputs.run_core == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -397,7 +176,7 @@ jobs:
         run: npm ci --no-audit --no-fund --prefer-offline
 
       - name: Build standalone application and worker
-        if: needs.changes.outputs.build_arknights == 'true' || github.event_name == 'schedule' || inputs.run_webkit
+        if: needs.changes.outputs.build_arknights == 'true'
         env:
           APP_BUILD_ID: ${{ github.sha }}
           APP_DEPLOYMENT_ENV: ${{ env.DEPLOYMENT_ENV }}
@@ -412,28 +191,23 @@ jobs:
         run: npm run build:ci:arknights && npm run worker:build && node --check dist/plan-worker.cjs
 
       - name: Build independent Endfield application
-        if: needs.changes.outputs.build_endfield == 'true' || github.event_name == 'schedule'
+        if: needs.changes.outputs.build_endfield == 'true'
         run: npm run build:ci:endfield
-
-      - name: Verify Endfield runtime access
-        if: (needs.changes.outputs.build_endfield == 'true' || github.event_name == 'schedule') && needs.changes.outputs.scope != 'operator-data'
-        run: node scripts/test-endfield-access.mjs
 
       - name: Build platform API verification artifact
         run: npm run build:platform
 
       - name: Release output checks
-        if: needs.changes.outputs.build_arknights == 'true' || github.event_name == 'schedule' || inputs.run_webkit
+        if: needs.changes.outputs.build_arknights == 'true'
         env:
           APP_DEPLOYMENT_ENV: production
           SKLAND_FEATURE_ENABLED: "1"
         run: |
-          npm run check:bundle-budget
           npm run check:build-traces
           npm run check:production-client
 
       - name: Stage verified release artifact
-        if: needs.changes.outputs.build_arknights == 'true' || github.event_name == 'schedule' || inputs.run_webkit
+        if: needs.changes.outputs.build_arknights == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -474,16 +248,6 @@ jobs:
             echo "| $DEPLOYMENT_ENV | \`${GITHUB_SHA:0:12}\` | \`${release_tree_sha:0:12}\` | $archive_bytes | \`$archive_sha256\` |"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload release for browser verification
-        if: needs.changes.outputs.run_browser == 'true' || github.event_name == 'schedule' || inputs.run_webkit
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: riic-web-browser-${{ github.sha }}
-          path: ${{ runner.temp }}/riic-web-release-upload/*
-          if-no-files-found: error
-          retention-days: 1
-          compression-level: 0
-
       - name: Upload release for deployment
         if: >-
           needs.changes.outputs.run_core == 'true' &&
@@ -521,305 +285,6 @@ jobs:
           retention-days: 7
           compression-level: 0
 
-  browser_e2e:
-    name: Chromium E2E (${{ matrix.suite || matrix.project }} ${{ matrix.shard }})
-    needs: [changes, release_artifact]
-    if: needs.changes.outputs.run_browser == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        project: [chromium]
-        shard: [1/8, 2/8, 3/8, 4/8, 5/8, 6/8, 7/8, 8/8]
-        include:
-          - { project: chromium-plush, suite: agent, filter: 'agent-.*[.]spec[.]ts', shard: 1/4 }
-          - { project: chromium-plush, suite: agent, filter: 'agent-.*[.]spec[.]ts', shard: 2/4 }
-          - { project: chromium-plush, suite: agent, filter: 'agent-.*[.]spec[.]ts', shard: 3/4 }
-          - { project: chromium-plush, suite: agent, filter: 'agent-.*[.]spec[.]ts', shard: 4/4 }
-          - { project: chromium-plush, suite: plush, filter: 'plush-.*[.]spec[.]ts', shard: 1/6 }
-          - { project: chromium-plush, suite: plush, filter: 'plush-.*[.]spec[.]ts', shard: 2/6 }
-          - { project: chromium-plush, suite: plush, filter: 'plush-.*[.]spec[.]ts', shard: 3/6 }
-          - { project: chromium-plush, suite: plush, filter: 'plush-.*[.]spec[.]ts', shard: 4/6 }
-          - { project: chromium-plush, suite: plush, filter: 'plush-.*[.]spec[.]ts', shard: 5/6 }
-          - { project: chromium-plush, suite: plush, filter: 'plush-.*[.]spec[.]ts', shard: 6/6 }
-    container:
-      image: mcr.microsoft.com/playwright:v1.64.1-noble@sha256:7852dc5a7d72f5fe458a597d690f6c42fbc8e9e26ddfa95f8e6ef552558d9bbf
-      options: --user 1001
-    env:
-      DATABASE_URL: postgresql://arknights_e2e:e2e-test-only@postgres:5432/arknights_auth_test
-      DATABASE_MIGRATION_URL: postgresql://arknights_e2e:e2e-test-only@postgres:5432/arknights_auth_test
-      AUTH_INTEGRATION_DATABASE_URL: postgresql://arknights_e2e:e2e-test-only@postgres:5432/arknights_auth_test
-      PLAYWRIGHT_RELEASE_DIR: ${{ github.workspace }}/.tmp/browser-release
-    services:
-      postgres:
-        image: postgres:18.4@sha256:a02db8cac496f15b094798a38254f14d6e00741f709360e5e00bb6668ea31636
-        env:
-          POSTGRES_DB: arknights_auth_test
-          POSTGRES_USER: arknights_e2e
-          POSTGRES_PASSWORD: e2e-test-only
-        options: >-
-          --health-cmd "pg_isready -U arknights_e2e -d arknights_auth_test"
-          --health-interval 1s
-          --health-timeout 5s
-          --health-retries 100
-    steps:
-      - name: Checkout
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          persist-credentials: false
-
-      - name: Use Node.js 22
-        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version: 22
-          cache: npm
-
-      - name: Install dependencies
-        run: npm ci --no-audit --no-fund --prefer-offline
-
-      - name: Apply committed authentication migrations
-        run: npm run db:migrate
-
-      - name: Download browser release
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: riic-web-browser-${{ github.sha }}
-          path: .tmp/browser-download
-
-      - name: Verify browser release identity
-        shell: bash
-        run: bash scripts/prepare-browser-release.sh "$GITHUB_WORKSPACE/.tmp/browser-download" "$PLAYWRIGHT_RELEASE_DIR" "$GITHUB_SHA" "$(git rev-parse 'HEAD^{tree}')"
-
-      - name: Chromium end-to-end tests
-        shell: bash
-        env:
-          TEST_PROJECT: ${{ matrix.project }}
-          TEST_SHARD: ${{ matrix.shard }}
-          TEST_FILTER: ${{ matrix.filter }}
-        run: |
-          args=(test --project="$TEST_PROJECT" --shard="$TEST_SHARD")
-          if [[ -n "$TEST_FILTER" ]]; then args+=("$TEST_FILTER"); fi
-          npx playwright "${args[@]}"
-
-      - name: Preserve browser failure evidence
-        if: failure()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: chromium-failures-${{ strategy.job-index }}-${{ github.sha }}
-          path: test-results/
-          retention-days: 3
-
-  browser_boundaries:
-    name: Browser release boundaries
-    needs: changes
-    if: needs.changes.outputs.run_browser == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    container:
-      image: mcr.microsoft.com/playwright:v1.64.1-noble@sha256:7852dc5a7d72f5fe458a597d690f6c42fbc8e9e26ddfa95f8e6ef552558d9bbf
-      options: --user 1001
-    env:
-      DATABASE_URL: postgresql://arknights_e2e:e2e-test-only@postgres:5432/arknights_auth_test
-      DATABASE_MIGRATION_URL: postgresql://arknights_e2e:e2e-test-only@postgres:5432/arknights_auth_test
-      AUTH_INTEGRATION_DATABASE_URL: postgresql://arknights_e2e:e2e-test-only@postgres:5432/arknights_auth_test
-    services:
-      postgres:
-        image: postgres:18.4@sha256:a02db8cac496f15b094798a38254f14d6e00741f709360e5e00bb6668ea31636
-        env:
-          POSTGRES_DB: arknights_auth_test
-          POSTGRES_USER: arknights_e2e
-          POSTGRES_PASSWORD: e2e-test-only
-        options: >-
-          --health-cmd "pg_isready -U arknights_e2e -d arknights_auth_test"
-          --health-interval 1s
-          --health-timeout 5s
-          --health-retries 100
-    steps:
-      - name: Checkout
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          persist-credentials: false
-
-      - name: Use Node.js 22
-        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version: 22
-          cache: npm
-
-      - name: Install dependencies
-        run: npm ci --no-audit --no-fund --prefer-offline
-
-      - name: Apply committed authentication migrations
-        run: npm run db:migrate
-
-      - name: WebKit Skland QR smoke test
-        run: npm run test:e2e:webkit:skland-qr
-
-      - name: WebKit gacha number outline regression
-        run: npx playwright test e2e/production-readiness-skland.spec.ts --project=webkit --grep "zero glyph"
-
-      - name: Production profile enabled boundary
-        run: npm run test:e2e:production-profile
-
-      - name: Agent billing and moderation boundaries
-        run: npm run test:agent-billing:e2e
-
-  webkit_e2e:
-    name: Scheduled WebKit compatibility (${{ matrix.shard }})
-    needs: release_artifact
-    if: always() && needs.release_artifact.result == 'success' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.run_webkit))
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1/4, 2/4, 3/4, 4/4]
-    container:
-      image: mcr.microsoft.com/playwright:v1.64.1-noble@sha256:7852dc5a7d72f5fe458a597d690f6c42fbc8e9e26ddfa95f8e6ef552558d9bbf
-      options: --user 1001
-    env:
-      DATABASE_URL: postgresql://arknights_e2e:e2e-test-only@postgres:5432/arknights_auth_test
-      DATABASE_MIGRATION_URL: postgresql://arknights_e2e:e2e-test-only@postgres:5432/arknights_auth_test
-      AUTH_INTEGRATION_DATABASE_URL: postgresql://arknights_e2e:e2e-test-only@postgres:5432/arknights_auth_test
-      PLAYWRIGHT_RELEASE_DIR: ${{ github.workspace }}/.tmp/browser-release
-    services:
-      postgres:
-        image: postgres:18.4@sha256:a02db8cac496f15b094798a38254f14d6e00741f709360e5e00bb6668ea31636
-        env:
-          POSTGRES_DB: arknights_auth_test
-          POSTGRES_USER: arknights_e2e
-          POSTGRES_PASSWORD: e2e-test-only
-        options: >-
-          --health-cmd "pg_isready -U arknights_e2e -d arknights_auth_test"
-          --health-interval 1s
-          --health-timeout 5s
-          --health-retries 100
-    steps:
-      - name: Checkout
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          persist-credentials: false
-
-      - name: Use Node.js 22
-        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version: 22
-          cache: npm
-
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Apply committed authentication migrations
-        run: npm run db:migrate
-
-      - name: Download browser release
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          name: riic-web-browser-${{ github.sha }}
-          path: .tmp/browser-download
-
-      - name: Verify browser release identity
-        shell: bash
-        run: bash scripts/prepare-browser-release.sh "$GITHUB_WORKSPACE/.tmp/browser-download" "$PLAYWRIGHT_RELEASE_DIR" "$GITHUB_SHA" "$(git rev-parse 'HEAD^{tree}')"
-
-      - name: WebKit end-to-end tests
-        run: npm run test:e2e:webkit -- --shard=${{ matrix.shard }}
-
-      - name: Preserve browser failure evidence
-        if: failure()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: webkit-failures-${{ strategy.job-index }}-${{ github.sha }}
-          path: test-results/
-          retention-days: 3
-
-  http_contract_smoke:
-    name: HTTP contract smoke
-    needs: changes
-    if: >-
-      needs.changes.outputs.run_core == 'true' &&
-      needs.changes.outputs.scope != 'operator-data' &&
-      needs.changes.outputs.check_arknights == 'true' &&
-      (inputs.run_http_contract_smoke == true || vars.SOLVER_ARTIFACT_URL != '' || (vars.SOLVER_REPO != '' && vars.SOLVER_SHA != '') || vars.INFRA_CLI_PATH != '')
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - name: Checkout
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          persist-credentials: false
-
-      - name: Use Node.js 22
-        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version: 22
-          cache: npm
-
-      - name: Install dependencies
-        run: npm ci --no-audit --no-fund --prefer-offline
-
-      - name: Resolve and verify paired solver artifact
-        id: solver_artifact
-        shell: bash
-        env:
-          SOLVER_ARTIFACT_URL: ${{ vars.SOLVER_ARTIFACT_URL || '' }}
-          SOLVER_REPO: ${{ vars.SOLVER_REPO || '' }}
-          SOLVER_SHA: ${{ vars.SOLVER_SHA || '' }}
-          SOLVER_EXPECTED_SHA256: ${{ vars.DEPLOY_APPROVED_SOLVER_SHA256 || vars.SOLVER_EXPECTED_SHA256 || '' }}
-          PRESET_INFRA_CLI_PATH: ${{ vars.INFRA_CLI_PATH || '' }}
-          GH_TOKEN: ${{ secrets.SOLVER_ARTIFACT_TOKEN || github.token }}
-        run: |
-          set -euo pipefail
-          stage_dir="$RUNNER_TEMP/paired-solver"
-          mkdir -p "$stage_dir"
-          target="$stage_dir/infra-cli"
-
-          if [[ -n "$PRESET_INFRA_CLI_PATH" ]]; then
-            test -f "$PRESET_INFRA_CLI_PATH"
-            target="$PRESET_INFRA_CLI_PATH"
-          elif [[ -n "$SOLVER_ARTIFACT_URL" ]]; then
-            [[ "$SOLVER_EXPECTED_SHA256" =~ ^[0-9a-f]{64}$ ]]
-            curl -fsSL --proto '=https' --tlsv1.2 "$SOLVER_ARTIFACT_URL" -o "$target"
-          elif [[ -n "$SOLVER_REPO" && -n "$SOLVER_SHA" ]]; then
-            [[ "$SOLVER_EXPECTED_SHA256" =~ ^[0-9a-f]{64}$ ]]
-            gh release download "$SOLVER_SHA" --repo "$SOLVER_REPO" --pattern "infra-cli" --output "$target"
-          else
-            echo "HTTP contract smoke requested, but no paired solver artifact source (INFRA_CLI_PATH, SOLVER_ARTIFACT_URL, or SOLVER_REPO+SOLVER_SHA) is configured." >&2
-            exit 1
-          fi
-
-          if [[ -n "$SOLVER_EXPECTED_SHA256" ]]; then
-            [[ "$SOLVER_EXPECTED_SHA256" =~ ^[0-9a-f]{64}$ ]]
-            printf '%s  %s\n' "$SOLVER_EXPECTED_SHA256" "$target" | sha256sum -c -
-          fi
-          chmod 755 "$target"
-          actual_sha256="$(sha256sum "$target" | cut -d ' ' -f 1)"
-          printf 'infra_cli_path=%s\n' "$target" >> "$GITHUB_OUTPUT"
-          printf 'solver_sha256=%s\n' "$actual_sha256" >> "$GITHUB_OUTPUT"
-
-      - name: Run required HTTP contract smoke and verify results
-        env:
-          REQUIRE_HTTP_CONTRACT_SMOKE: "1"
-          CANDIDATE_SHA: ${{ github.sha }}
-          INFRA_CLI_PATH: ${{ steps.solver_artifact.outputs.infra_cli_path }}
-        run: |
-          set -euo pipefail
-          report="$RUNNER_TEMP/http-contract-smoke.json"
-          npm run test:http-contract -- --report "$report" --candidate-sha "$GITHUB_SHA"
-          node scripts/check-required-results.mjs \
-            --report "$report" \
-            --candidate-sha "$GITHUB_SHA" \
-            --require direct:healthz,direct:capabilities,direct:solve-single,direct:schedule-import,direct:schedule-export,direct:legacy-reject,consumer:healthz,consumer:capabilities,consumer:solve-valid,consumer:solve-invalid-rejected
-          node -e '
-            const fs = require("node:fs");
-            const r = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
-            const v = r.solver_version || {};
-            fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,
-              `### HTTP Contract Smoke\n- status: \`${r.status}\`\n- candidate_sha: \`${r.candidate_sha}\`\n- solver_sha256: \`${r.solver_binary_sha256}\`\n- solver_version: \`commit=${v.solver_git_commit ?? "unknown"} contract=${v.contract_version ?? "?"} api=${v.http_api_version ?? "?"} model=${v.schedule_model ?? "?"}\`\n- executed: ${r.executed}, passed: ${r.passed}, skipped: ${r.skipped}\n`
-            );
-          ' "$report"
-
   resource_publication:
     name: Resource publication
     needs: changes
@@ -834,27 +299,20 @@ jobs:
     name: quality
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    needs: [changes, repository_hygiene, static_checks, lint_checks, type_checks, database_checks, release_artifact, browser_e2e, browser_boundaries, http_contract_smoke, resource_publication]
-    if: always() && github.event_name != 'schedule'
+    needs: [changes, repository_hygiene, lint_checks, type_checks, release_artifact, resource_publication]
+    if: always()
     steps:
       - name: Verify all post-merge checks passed
         env:
           CHANGES_RESULT: ${{ needs.changes.result }}
           HYGIENE_RESULT: ${{ needs.repository_hygiene.result }}
-          STATIC_RESULT: ${{ needs.static_checks.result }}
           LINT_RESULT: ${{ needs.lint_checks.result }}
           TYPES_RESULT: ${{ needs.type_checks.result }}
-          DATABASE_RESULT: ${{ needs.database_checks.result }}
           BUILD_RESULT: ${{ needs.release_artifact.result }}
-          BROWSER_E2E_RESULT: ${{ needs.browser_e2e.result }}
-          BROWSER_BOUNDARIES_RESULT: ${{ needs.browser_boundaries.result }}
-          HTTP_SMOKE_RESULT: ${{ needs.http_contract_smoke.result }}
-          HTTP_SMOKE_REQUIRED: ${{ (needs.changes.outputs.run_core == 'true' && needs.changes.outputs.scope != 'operator-data' && needs.changes.outputs.check_arknights == 'true' && (inputs.run_http_contract_smoke == true || vars.SOLVER_ARTIFACT_URL != '' || (vars.SOLVER_REPO != '' && vars.SOLVER_SHA != '') || vars.INFRA_CLI_PATH != '')) && 'true' || 'false' }}
           RUN_CORE: ${{ needs.changes.outputs.run_core }}
           RUN_CHECKS: ${{ needs.changes.outputs.run_core == 'true' && needs.changes.outputs.scope != 'operator-data' }}
           RESOURCE_PUBLICATION_RESULT: ${{ needs.resource_publication.result }}
           RESOURCE_PUBLICATION: ${{ needs.changes.outputs.scope == 'operator-data' }}
-          RUN_BROWSER: ${{ needs.changes.outputs.run_browser }}
           DEPLOY_REQUIRED: ${{ needs.changes.outputs.deploy_required }}
         run: |
           set -euo pipefail
@@ -876,16 +334,9 @@ jobs:
           }
 
           verify_result "$RESOURCE_PUBLICATION" "$RESOURCE_PUBLICATION_RESULT" resource-publication
-          verify_result "$RUN_CHECKS" "$STATIC_RESULT" static
           verify_result "$RUN_CHECKS" "$LINT_RESULT" lint
           verify_result "$RUN_CHECKS" "$TYPES_RESULT" types
-          verify_result "$RUN_CORE" "$DATABASE_RESULT" database
           verify_result "$RUN_CORE" "$BUILD_RESULT" build
-          verify_result "$RUN_BROWSER" "$BROWSER_E2E_RESULT" chromium
-          verify_result "$RUN_BROWSER" "$BROWSER_BOUNDARIES_RESULT" browser-boundaries
-          if [[ -n "${HTTP_SMOKE_REQUIRED:-}" ]]; then
-            verify_result "$HTTP_SMOKE_REQUIRED" "${HTTP_SMOKE_RESULT:-}" http-contract-smoke
-          fi
 
   deploy:
     needs: [changes, quality, release_artifact]

@@ -18,7 +18,6 @@
     "tsBuildInfoFile": "./node_modules/.cache/tooling.tsbuildinfo"
   },
   "include": [
-    "playwright*.config.ts",
     "drizzle.config.ts"
   ],
   "exclude": [
