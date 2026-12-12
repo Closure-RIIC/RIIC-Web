@@ -3,7 +3,7 @@
 import { useLocale } from "use-intl";
 import { createLocalizer } from "@riic/arknights-domain/i18n/localize";
 import type Messages from "../../../messages/zh-CN/AK_Raw_components_agent_PlanArtifactView.json";
-import { readAgentDailyProduction, type AgentProductionProduct } from "@/agent-plan-production";
+import { readAgentDailyProduction, type AgentProductionProduct } from "../../agent-plan-production.ts";
 
 const text = createLocalizer<typeof Messages>("AK_Raw_components_agent_PlanArtifactView");
 

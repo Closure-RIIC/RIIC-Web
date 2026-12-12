@@ -13,7 +13,7 @@
     "release:pr": "node scripts/release-pr.mjs",
     "test:release-pr": "node --test scripts/release-pr.test.mjs",
     "test:pr-batch": "node --test --experimental-strip-types apps/arknights/src/wish-validation.test.ts packages/platform-server/src/auth/session-lifetime.test.ts",
-    "posttest": "npm run test:pr-batch && npm run test:schedule-poster && npm run test:training-planner && npm run test:route-preload && npm run test:skland-qr",
+    "posttest": "npm run test:pr-batch && npm run test:schedule-poster && npm run test:training-planner && npm run test:route-preload && npm run test:skland-qr && npm run test:agent-transport",
     "test:schedule-poster": "node --experimental-strip-types --import ./scripts/register-hooks.mjs --test apps/arknights/src/schedule-poster-document.test.ts apps/arknights/src/server/schedule-poster-api.test.ts apps/arknights/src/poster-resource.test.ts apps/arknights/src/schedule-poster-dorm.test.ts",
     "test:wishes-integration": "node --experimental-strip-types --import ./scripts/register-hooks.mjs --test apps/arknights/src/server/wishes.integration.test.mjs",
     "test:agent-resources": "node --experimental-strip-types --experimental-test-module-mocks --test apps/arknights/src/server/agent/message-history.test.ts apps/arknights/src/server/agent/answer-boundary.test.ts apps/arknights/src/server/agent/resource-policy.test.ts apps/arknights/src/server/agent/resource-import.test.ts apps/arknights/src/server/agent/resources-api.test.ts",
@@ -119,7 +119,10 @@
     "test:i18n": "node --test --experimental-strip-types scripts/i18n/*.test.mjs packages/contracts/locale.test.ts packages/shell/message-resources.test.ts apps/arknights/src/i18n/config.test.ts",
     "test:skland-qr": "node --experimental-transform-types --experimental-test-module-mocks --import ./scripts/register-hooks.mjs --test packages/platform-server/src/skland/scan-*.test.ts",
     "test:referral": "node --experimental-strip-types --experimental-test-module-mocks --import ./scripts/register-hooks.mjs --test packages/platform-server/src/auth/referral-hooks.test.ts packages/platform-server/src/skland/bindings-referral.test.ts apps/arknights/src/server/referral-api.test.ts packages/shell/auth/referral-code.test.ts",
-    "test:referral-integration": "node --experimental-transform-types --experimental-test-module-mocks --import ./scripts/register-hooks.mjs --test packages/platform-server/src/referral/service.integration.test.mjs && node --experimental-transform-types --test packages/platform-server/src/auth/referral-hooks.integration.test.mjs"
+    "test:referral-integration": "node --experimental-transform-types --experimental-test-module-mocks --import ./scripts/register-hooks.mjs --test packages/platform-server/src/referral/service.integration.test.mjs && node --experimental-transform-types --test packages/platform-server/src/auth/referral-hooks.integration.test.mjs",
+    "test:agent-transport": "node --test --experimental-strip-types apps/arknights/src/agent-chat-transport.test.ts && npm run test:agent-plan-context",
+    "test:agent-plan-context": "node --experimental-strip-types --test apps/arknights/src/server/agent/schedule-context.test.ts",
+    "test:agent-plan-context:integration": "node scripts/test-agent-billing.mjs --plan-context"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

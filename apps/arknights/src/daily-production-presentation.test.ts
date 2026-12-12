@@ -2,6 +2,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { dailyProductionGroups, dailyProductionValueBreakdown } from "./daily-production-presentation.ts";
+import "./i18n/test-setup.ts";
+import { createAgentDailyProduction, readAgentDailyProduction } from "./agent-plan-production.ts";
+import { createCalculatorProductionPresentation } from "./production-summary-adapters.ts";
+import { withOriginiumLmdCost } from "./originium-lmd-cost.ts";
+import type { BaseBlueprint } from "@riic/arknights-domain/types";
+import type { ContractScheduleModel } from "@riic/contracts/solver-http";
 
 test("solver daily production drives the same summary amount and detail row", () => {
   const groups = dailyProductionGroups(null, {
@@ -117,4 +123,130 @@ test("missing drone fields mean zero increment and preserve the site's external 
   assert.equal(values.gold.total, 5_500);
   assert.equal(values.gold.drones, 0);
   assert.equal(values.gold.equivalent, 0);
+});
+
+function agentFixture(template: "153" | "252", goldFactories: number) {
+  const factoryRecipes = Array.from({ length: 5 }, (_, index) => index < goldFactories ? "gold" as const : "battle_record" as const);
+  const layout: BaseBlueprint = {
+    template, drone_cap: 200, scenario: {},
+    rooms: [
+      ...Array.from({ length: Number(template[0]) }, (_, index) => ({ id: `trade_${index}`, kind: "trade_post" as const, level: 3, product: { trade: { order: "gold" as const } } })),
+      ...factoryRecipes.map((recipe, index) => ({ id: `factory_${index}`, kind: "factory" as const, level: 3, product: { factory: { recipe } } })),
+    ],
+  };
+  const schedule: ContractScheduleModel = {
+    profile_key: "abc_12_12_12",
+    rotation_mode: "timed",
+    execution_complete: true,
+    daily_is_estimate: false,
+    drone_accounting: { per_shift: [], total_lmd_per_day: 0, total_pure_gold_per_day: 0, total_battle_records_per_day: 0 },
+    shifts: [0, 1, 2].map((index) => ({
+      index,
+      name: `shift ${index + 1}`,
+      duration_hours: 12,
+      efficiencies: { trade_efficiency: 2.46, manufacture_efficiency: 11.05, power_efficiency: 1.63, weighted_trade: 0, weighted_manufacture: 0, weighted_power: 0 },
+      events: { drone_target_room_id: `factory_${goldFactories}` },
+      rooms: layout.rooms.map((room) => ({
+        room_id: room.id,
+        facility: room.kind,
+        level: room.level,
+        slots: [],
+        efficiency: {
+          base_efficiency: 1,
+          skill_efficiency: 1,
+          global_efficiency: 0,
+          total_efficiency: 2,
+          order_multiplier: 1,
+          gold_equivalent_efficiency: 0,
+          final_efficiency: 2,
+        },
+      })),
+    })),
+    daily: {
+      trade: 2.46,
+      manufacture: 11.05,
+      power: 1.63,
+      production: undefined as unknown as ContractScheduleModel["daily"]["production"],
+    },
+  };
+  return { layout, schedule };
+}
+
+test("Agent final products match calculator display, including drones, equivalents and gold rounding", () => {
+  const input = agentFixture("153", 1);
+  input.schedule.daily.production = { lmd: 25_288.4, pure_gold: 25_499.2, equivalent_gold: 50.2, battle_records: 60_000, originium_shards: 0, orundum: 0 };
+  input.schedule.daily.drone_production = { lmd: 0, pure_gold: 0, battle_records: 16_924.6 };
+  const before = structuredClone(input);
+  const actual = createAgentDailyProduction(input);
+  const webpage = withOriginiumLmdCost(createCalculatorProductionPresentation(input).groups, "orirock", "zh-CN")
+    .flatMap((group) => [group.primary, ...(group.supporting ? [group.supporting] : [])]);
+  for (const product of actual.products) {
+    const shown = webpage.find((item) => item.id === product.id)!;
+    assert.equal(product.value, shown.amount.value === null ? null : Math.round(shown.amount.value), product.id);
+  }
+  assert.deepEqual(actual.products.map((product) => product.value), [76_925, 25_288, 61, 0, 0]);
+  assert.equal(actual.basis, "daily_24h");
+  assert.equal(actual.includesDrones, true);
+  assert.equal(actual.droneAllocations.length, 3);
+  assert.deepEqual(actual.droneAllocations[0], { shift: 1, durationHours: 12, room: "manufacture", index: 2 });
+  assert.deepEqual(input, before, "projection cannot mutate natural production or the handoff result");
+  assert.deepEqual(readAgentDailyProduction(JSON.parse(JSON.stringify(actual))), actual);
+});
+
+test("Agent recipe comparison changes gold and experience despite identical aggregate efficiencies and a 36h cycle", () => {
+  const twoGold = agentFixture("252", 2);
+  const threeGold = agentFixture("252", 3);
+  const values = (input: ReturnType<typeof agentFixture>) => Object.fromEntries(createAgentDailyProduction(input).products.map((product) => [product.id, product.value]));
+  assert.deepEqual(twoGold.schedule.daily, threeGold.schedule.daily);
+  assert.deepEqual(values(twoGold), { experience: 48_000, "lmd-orders": 41_060, gold: 80, orundum: 0, shards: 0 });
+  assert.deepEqual(values(threeGold), { experience: 32_000, "lmd-orders": 41_060, gold: 120, orundum: 0, shards: 0 });
+  twoGold.schedule.daily.drone_production = { lmd: 500, pure_gold: 999, battle_records: 800 };
+  assert.deepEqual(values(twoGold), { experience: 48_800, "lmd-orders": 41_560, gold: 81, orundum: 0, shards: 0 });
+});
+
+test("Agent Orundum output uses the same recipe costs and negative net LMD as the calculator", () => {
+  const input = agentFixture("252", 2);
+  input.schedule.daily.production = { lmd: 34_254.5, pure_gold: 999, equivalent_gold: 501, battle_records: 0, originium_shards: 24.5, orundum: 120 };
+  input.schedule.daily.drone_production = { lmd: 500, pure_gold: 0, battle_records: 0 };
+  for (const shardRecipe of ["orirock", "device"] as const) {
+    const actual = createAgentDailyProduction({ ...input, shardRecipe });
+    const webpage = withOriginiumLmdCost(createCalculatorProductionPresentation(input).groups, shardRecipe, "zh-CN");
+    const lmd = actual.products.find((product) => product.id === "lmd-orders")!;
+    assert.equal(lmd.net, true);
+    assert.equal(lmd.value, Math.round(webpage[1].primary.amount.value!));
+    assert.equal(lmd.value, shardRecipe === "orirock" ? -4_445 : 10_255);
+    assert.equal(actual.products.find((product) => product.id === "orundum")?.value, 120);
+    assert.equal(actual.products.find((product) => product.id === "shards")?.value, 25);
+  }
+});
+
+test("Agent unknown products and historical efficiency payloads are never reported as zero production", () => {
+  const input = agentFixture("153", 1);
+  input.schedule.shifts.forEach((shift) => { shift.rooms = []; });
+  const actual = createAgentDailyProduction(input);
+  assert.equal(actual.products.find((product) => product.id === "experience")?.value, null);
+  assert.equal(actual.products.find((product) => product.id === "lmd-orders")?.value, null);
+  assert.equal(actual.products.find((product) => product.id === "gold")?.value, null);
+  assert.equal(actual.products.find((product) => product.id === "orundum")?.value, 0);
+  for (const legacy of [undefined, null, {}, { daily_trade_efficiency: 2.46, daily_manufacture_efficiency: 11.05 }, { ...actual, schemaVersion: 2 }]) {
+    assert.equal(readAgentDailyProduction(legacy), null);
+  }
+  const invalid = structuredClone(actual);
+  invalid.products[0].value = Number.NaN;
+  assert.equal(readAgentDailyProduction(invalid), null);
+  invalid.products[0].value = null;
+  invalid.products[1].id = invalid.products[0].id;
+  assert.equal(readAgentDailyProduction(invalid), null);
+});
+
+test("Agent drone allocations map shift target rooms to 1-based trading/manufacture indices", () => {
+  const input = agentFixture("252", 2);
+  input.schedule.shifts[0].events.drone_target_room_id = "factory_0";
+  input.schedule.shifts[1].events.drone_target_room_id = "trade_0";
+  input.schedule.shifts[2].events.drone_target_room_id = "trade_1";
+  assert.deepEqual(createAgentDailyProduction(input).droneAllocations, [
+    { shift: 1, durationHours: 12, room: "manufacture", index: 1 },
+    { shift: 2, durationHours: 12, room: "trading", index: 1 },
+    { shift: 3, durationHours: 12, room: "trading", index: 2 },
+  ]);
 });

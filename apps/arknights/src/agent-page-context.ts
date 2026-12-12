@@ -6,6 +6,7 @@ import type { BaseBlueprint, PublicPlanData } from "@riic/arknights-domain/types
 import type { AccountHealthInput } from "./account-health-input.ts";
 import type { HealthAdviceReport } from "./account-health-advice.ts";
 import type { TrainingGoal, TrainingPlannerData, TrainingPlannerResult } from "./training-planner.ts";
+import { agentDailyProductionLines, createAgentDailyProduction } from "./agent-plan-production.ts";
 
 import { AGENT_PAGE_CONTEXT_LIMIT, type AgentPageContext } from "./agent-page-context-shared.ts";
 export { AGENT_PAGE_CONTEXT_LIMIT, sameAgentPageContext, type AgentPageContext } from "./agent-page-context-shared.ts";
@@ -23,15 +24,8 @@ function roomLines(rows: readonly RoomRow[]): string[] {
   });
 }
 
-function productionLines(result: PublicPlanData | null): string[] {
-  const production = result?.schedule.daily.production;
-  if (!production) return [];
-  return [
-    `日均产出：龙门币 ${production.lmd}，赤金 ${production.pure_gold}，经验卡 ${production.battle_records}，源石碎片 ${production.originium_shards}，合成玉 ${production.orundum}`,
-    ...(result.schedule.daily.drone_production ? [
-      `无人机日均产出：龙门币 ${result.schedule.daily.drone_production.lmd}，赤金 ${result.schedule.daily.drone_production.pure_gold}，经验卡 ${result.schedule.daily.drone_production.battle_records}`,
-    ] : []),
-  ];
+function productionLines(layout: BaseBlueprint, result: PublicPlanData | null): string[] {
+  return result ? agentDailyProductionLines(createAgentDailyProduction({ layout, schedule: result.schedule })) : [];
 }
 
 type OptionalDroneEvents = {
@@ -114,11 +108,11 @@ export function buildAutomaticScheduleContext(input: {
     `页面：自动排班结果；布局 ${text(layout.template, 80)}；设施数 ${layout.rooms.length}。`,
     scheduleResult ? `方案：${scheduleResult === result ? "当前方案" : "升级模拟方案"}；求解耗时 ${Math.max(0, Math.round(scheduleResult.durationMs))} 毫秒。` : "当前还没有排班结果。",
     shift ? `当前画面显示第 ${activeShift + 1}/${scheduleResult?.schedule.shifts.length ?? 1} 班。` : "",
+    ...productionLines(layout, scheduleResult),
     "当前画面中的设施安排：",
     ...roomLines(rows),
     shift ? `本班效率：贸易 ${shift.efficiencies.trade_efficiency}，制造 ${shift.efficiencies.manufacture_efficiency}，供电 ${shift.efficiencies.power_efficiency}。` : "",
     ...(scheduleResult ? ["全部班次（包含设施、干员、效率和无人机）：", ...allShifts] : []),
-    ...productionLines(scheduleResult),
   ]);
 }
 
@@ -132,7 +126,6 @@ export function buildManualScheduleContext(input: {
   const { layout, draft, activeShift, rows, result } = input;
   const shift = draft.shifts[activeShift];
   const duration = shift?.durationHours;
-  const production = result?.schedule.daily.production;
   const allShiftLines = draft.shifts.flatMap((item, index) => {
     const shiftRows = buildManualEditorRows({
       layout,
@@ -157,22 +150,17 @@ export function buildManualScheduleContext(input: {
       ...roomLines(assignedRows),
     ];
   });
-  const metrics = production ? [
-    `当前预估日均产出：龙门币 ${production.lmd}，赤金 ${production.pure_gold}，经验卡 ${production.battle_records}，源石碎片 ${production.originium_shards}，合成玉 ${production.orundum}`,
-    ...(result?.schedule.daily.drone_production ? [
-      `当前预估无人机日均产出：龙门币 ${result.schedule.daily.drone_production.lmd}，赤金 ${result.schedule.daily.drone_production.pure_gold}，经验卡 ${result.schedule.daily.drone_production.battle_records}`,
-    ] : []),
-  ] : [];
+  const metrics = result ? agentDailyProductionLines(createAgentDailyProduction({ layout, schedule: result.schedule })) : [];
   return createContext("manual", "手动排班", [
     `页面：手动排班编辑器；布局 ${text(layout.template, 80)}；排班模式 ${draft.scheduleMode === "period" ? "周期" : "连续"}。`,
     shift ? `当前编辑第 ${activeShift + 1}/${draft.shifts.length} 班，时长 ${duration ?? "未知"} 小时；开始时间 ${text(draft.startTime, 30)}。` : "",
     `当前班次法术 ${draft.fiammettaEnabled ? "已启用" : "未启用"}。`,
+    ...metrics,
     "当前画面中的设施安排：",
     ...roomLines(rows),
     "全部手动班次：",
     ...allShiftLines,
     result ? `当前效率评估已完成，提示 ${result.warnings.length} 条。` : "当前尚未生成效率评估。",
-    ...metrics,
   ]);
 }
 
