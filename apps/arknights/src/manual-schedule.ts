@@ -1705,6 +1705,7 @@ export function setManualDormAutofill(
     operators: Array.from({ length: manualRoomCapacity(room) }, () => null),
   };
   delete assignment.implicitDefault;
+  delete assignment.skip;
   assignment.autofill = enabled;
   if (!enabled) delete assignment.autofillSlots;
   shift.rooms[roomId] = assignment;

@@ -180,8 +180,8 @@ function restoreDormRoomMetadataAfterClear(
   } else {
     delete assignment.candidates;
   }
-  if (previous.skip !== undefined) {
-    assignment.skip = previous.skip;
+  if (previous.skip === false) {
+    assignment.skip = false;
   } else {
     delete assignment.skip;
   }

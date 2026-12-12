@@ -886,6 +886,7 @@ export function ManualSchedulePage({
       const selected = new Set(dormBatchSelection);
       const dormRoomIds = new Set(dormRooms.map((room) => room.id));
       for (const [roomId, room] of Object.entries(shift.rooms)) {
+        let removed = false;
         room.operators = room.operators.map((operator, index) => {
           if (!operator || !selected.has(operator)) return operator;
           if (dormRoomIds.has(roomId)) {
@@ -894,8 +895,17 @@ export function ManualSchedulePage({
               return operator;
             }
           }
+          removed = true;
+          if (room.skillIndexes) room.skillIndexes[index] = null;
           return null;
         });
+        if (removed) {
+          delete room.implicitDefault;
+          delete room.useGroups;
+          delete room.maaGroupName;
+          delete room.candidates;
+          delete room.skip;
+        }
       }
       let offset = 0;
       for (const room of dormRooms) {
@@ -917,7 +927,13 @@ export function ManualSchedulePage({
           operators: nextOperators,
           autofill: false,
         };
+        delete nextRoom.implicitDefault;
+        delete nextRoom.useGroups;
+        delete nextRoom.maaGroupName;
+        delete nextRoom.candidates;
+        delete nextRoom.skip;
         delete nextRoom.autofillSlots;
+        delete nextRoom.skillIndexes;
         shift.rooms[room.id] = nextRoom;
       }
       return withPrunedDormLocks(next, layout);
