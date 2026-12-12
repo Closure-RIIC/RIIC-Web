@@ -1378,8 +1378,8 @@ test("two-shift output drives product estimates, room formulas, and profile deta
 
   const manufactureFormula = page.locator('[data-room-title="制造站 1"]');
   const tradeFormula = page.locator('[data-room-title="贸易站 1"]');
-  await expect(manufactureFormula).toContainText(/236%\s*=\s*100%\s*\+\s*130%\s*纯技能\s*\+\s*6%\s*跨设施/);
-  await expect(tradeFormula).toContainText(/333\.7%\s*=\s*100%\s*\+\s*135%\s*综合加成\s*×\s*1\.42\s*订单机制/);
+  await expect(manufactureFormula).toContainText(/236%\s*=\s*100%\s*\+\s*130%\s*技能效率\s*\+\s*6%\s*跨设施/);
+  await expect(tradeFormula).toContainText(/333\.7%\s*=\s*100%\s*\+\s*132%\s*技能效率\s*\+\s*3%\s*跨设施\s*×\s*1\.42\s*订单机制/);
   await expect(manufactureFormula.getByText("基础", { exact: true })).toHaveCount(0);
   await expect(tradeFormula.getByText("基础", { exact: true })).toHaveCount(0);
 
@@ -1476,13 +1476,9 @@ test("old sessions normalize duplicate operator names before training advice ren
   ]);
 });
 
-test("four-shift output persists the fourth tab and migrates an old v4 profile", async ({ page }) => {
-  const legacyResult = structuredClone(fourShiftPlanData);
-  delete (legacyResult.profile as { rotation_profile?: string }).rotation_profile;
-  delete (legacyResult.rotation as { profile?: string }).profile;
-
+test("four-shift output persists the fourth tab across reload", async ({ page }) => {
   await mockApis(page);
-  await seedV4Session(page, legacyResult, {
+  await seedV4Session(page, fourShiftPlanData, {
     activeShift: 0,
     rotationProfile: "fiammetta_8_8_4_4",
   });
@@ -1507,7 +1503,7 @@ test("four-shift output persists the fourth tab and migrates an old v4 profile",
     window.localStorage.getItem("arknights-infra-calc-session-v5") ?? "{}"
   ));
   expect(persisted.activeShift).toBe(3);
-  expect(persisted.result.rotation.profile).toBe("fiammetta_8_8_4_4");
+  expect(persisted.result.schedule.profile_key).toBe("fiammetta_8_8_4_4");
 });
 
 test("ignores root attributes injected by browser extensions during hydration", async ({ page }) => {

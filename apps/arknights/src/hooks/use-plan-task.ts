@@ -13,7 +13,7 @@ import {
   planTaskCancellationDecision,
   runPlanTaskPollAttempt,
 } from "@/plan-task-cancellation";
-import type { PublicPlanData } from "@riic/arknights-domain/types";
+import type { PublicPlanData, ResultStatus } from "@riic/arknights-domain/types";
 
 const STORAGE_KEY = "aic-plan-task-v1";
 const MANUAL_QUERY_INTERVAL_MS = 1_000;
@@ -28,9 +28,27 @@ export type PlanTaskUiState = {
   error: string | null;
 };
 
+export type PlanTaskMessages = {
+  legacyRecalculationRequired: string;
+  noResult: string;
+  taskAlreadyRunning: string;
+  cancelled: string;
+  cancelPending: string;
+};
+
+const DEFAULT_PLAN_TASK_MESSAGES: PlanTaskMessages = {
+  legacyRecalculationRequired: "Legacy schedule result requires recalculation.",
+  noResult: "Schedule task completed with no result.",
+  taskAlreadyRunning: "A schedule task is already in progress.",
+  cancelled: "Task cancelled.",
+  cancelPending: "Cancel confirmation pending; polling continues.",
+};
+
 type PlanTaskOptions = {
   onDone: (result: PublicPlanData) => void;
   onFailed: (message: string) => void;
+  onLegacyRecalculationRequired?: () => void;
+  messages?: Partial<PlanTaskMessages>;
   /** Disable persistence for secondary task flows that cannot be restored without their local context. */
   storageKey?: string | null;
   /** Secondary flows can release their local wait when authentication expires. */
@@ -67,7 +85,14 @@ function clearStoredTaskId(storageKey: string | null) {
   }
 }
 
-export function usePlanTask({ onDone, onFailed, storageKey, rejectOnAuthPause = false }: PlanTaskOptions) {
+export function usePlanTask({
+  onDone,
+  onFailed,
+  onLegacyRecalculationRequired,
+  messages,
+  storageKey,
+  rejectOnAuthPause = false,
+}: PlanTaskOptions) {
   const taskStorageKey = storageKey === undefined ? STORAGE_KEY : storageKey;
   const [state, setState] = useState<PlanTaskUiState>({
     taskId: null,
@@ -86,6 +111,18 @@ export function usePlanTask({ onDone, onFailed, storageKey, rejectOnAuthPause = 
   const cooldownRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const onDoneRef = useRef(onDone);
   const onFailedRef = useRef(onFailed);
+  const onLegacyRef = useRef(onLegacyRecalculationRequired);
+  const resolvedMessages: PlanTaskMessages = {
+    ...DEFAULT_PLAN_TASK_MESSAGES,
+    ...messages,
+  };
+  const messagesRef = useRef(resolvedMessages);
+  useEffect(() => {
+    messagesRef.current = {
+      ...DEFAULT_PLAN_TASK_MESSAGES,
+      ...messages,
+    };
+  }, [messages]);
   const waiterRef = useRef<{
     resolve: (result: PublicPlanData) => void;
     reject: (reason: Error) => void;
@@ -103,6 +140,9 @@ export function usePlanTask({ onDone, onFailed, storageKey, rejectOnAuthPause = 
   useEffect(() => {
     onFailedRef.current = onFailed;
   }, [onFailed]);
+  useEffect(() => {
+    onLegacyRef.current = onLegacyRecalculationRequired;
+  }, [onLegacyRecalculationRequired]);
 
   const clearTimer = useCallback(() => {
     if (timerRef.current) {
@@ -196,9 +236,16 @@ export function usePlanTask({ onDone, onFailed, storageKey, rejectOnAuthPause = 
           startResumeCooldown(retryAfterUntilRef.current);
           return delay;
         },
-        finishDone: (result) => {
+        finishDone: (result, resultStatus?: ResultStatus) => {
+          if (resultStatus === "legacy_recalculation_required") {
+            const message = messagesRef.current.legacyRecalculationRequired;
+            finish({ status: "done", result: null, error: null });
+            onLegacyRef.current?.();
+            rejectWaiter(message);
+            return;
+          }
           if (!result) {
-            const message = "排班任务已完成，但没有返回可用结果。";
+            const message = messagesRef.current.noResult;
             finish({ status: "failed", error: message });
             onFailedRef.current(message);
             rejectWaiter(message);
@@ -277,7 +324,7 @@ export function usePlanTask({ onDone, onFailed, storageKey, rejectOnAuthPause = 
       return Promise.resolve(submitted.result);
     }
     if (waiterRef.current || taskIdRef.current) {
-      return Promise.reject(new Error("已有排班任务正在查询，请等待完成后再试。"));
+      return Promise.reject(new Error(messagesRef.current.taskAlreadyRunning));
     }
     return new Promise<PublicPlanData>((resolve, reject) => {
       waiterRef.current = { resolve, reject };
@@ -323,7 +370,7 @@ export function usePlanTask({ onDone, onFailed, storageKey, rejectOnAuthPause = 
       const decision = planTaskCancellationDecision(response);
       if (decision.clearTask) {
         finish({ status: "cancelled", error: null });
-        rejectWaiter("任务已取消。");
+        rejectWaiter(messagesRef.current.cancelled);
         return true;
       }
       setState((current) => ({
@@ -336,7 +383,7 @@ export function usePlanTask({ onDone, onFailed, storageKey, rejectOnAuthPause = 
       setState((current) => ({
         ...current,
         pollStopped: false,
-        error: "取消请求未确认，任务仍会继续查询。",
+        error: messagesRef.current.cancelPending,
       }));
     }
     void pollOnceRef.current(taskId, 0);

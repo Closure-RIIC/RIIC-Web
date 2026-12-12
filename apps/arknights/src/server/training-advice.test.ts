@@ -56,22 +56,46 @@ function completeReport() {
       reason: "standalone",
       product: "originium_shards",
       efficiency: { value: 20, unit: "production_percent", note: null, stdout: "private" },
-      conditions: [{
-        condition: {
-          kind: "custom",
-          key: "fixture",
-          value: {
-            visible: true,
-            command: "private",
-            candidates: ["private"],
-            serverRequest: { private: true },
-            nested: { solver: "private" },
+      conditions: [
+        {
+          condition: {
+            kind: "layout",
+            key: "has_originium_shard_factory",
+            value: true,
+            description: "布局存在源石碎片制造站",
+            backend_note: "private condition note",
           },
-          description: "测试条件",
-          cliPath: "private",
+          status: "satisfied",
+          access_token: "private status token",
         },
-        status: "unknown",
-      }],
+        {
+          condition: {
+            kind: "facility",
+            key: "meeting_room_max_level_at_least",
+            value: 3,
+            description: "会客室达到三级",
+          },
+          status: "unsatisfied",
+        },
+        {
+          condition: {
+            kind: "custom",
+            key: "fixture",
+            value: {
+              visible: true,
+              backend_note: "private note",
+              access_token: "tok-secret",
+              command: "private",
+              candidates: ["private"],
+              serverRequest: { private: true },
+              nested: { solver: "private", access_token: "nested-tok" },
+            },
+            description: "测试条件",
+            cliPath: "private",
+          },
+          status: "unknown",
+        },
+      ],
       acquisition: { kind: "event", detail: "活动获取", stderr: "private" },
       solver: { private: true },
     }],
@@ -96,10 +120,34 @@ test("parses and recursively whitelists the complete training advice v2 contract
   assert.equal(parsed.newbie_section_status, "shown");
   assert.equal(parsed.combinations[0].state, "needs_review");
   assert.equal(parsed.combinations[0].members[0].progress, "needs_review");
-  assert.deepEqual(parsed.recommendations[0].conditions?.[0].condition.value, {
-    visible: true,
-    nested: {},
-  });
+  assert.deepEqual(parsed.recommendations[0].conditions, [
+    {
+      condition: {
+        kind: "layout",
+        key: "has_originium_shard_factory",
+        value: true,
+        description: "布局存在源石碎片制造站",
+      },
+      status: "satisfied",
+    },
+    {
+      condition: {
+        kind: "facility",
+        key: "meeting_room_max_level_at_least",
+        value: 3,
+        description: "会客室达到三级",
+      },
+      status: "unsatisfied",
+    },
+    {
+      condition: {
+        kind: "custom",
+        key: "fixture",
+        description: "测试条件",
+      },
+      status: "unknown",
+    },
+  ]);
 
   const keys = keysDeep(parsed);
   for (const forbidden of [
@@ -111,6 +159,10 @@ test("parses and recursively whitelists the complete training advice v2 contract
     "solver",
     "serverRequest",
     "candidates",
+    "backend_note",
+    "access_token",
+    "visible",
+    "nested",
     "unknown_future_field",
   ]) {
     assert.equal(keys.has(forbidden), false, `must not expose ${forbidden}`);

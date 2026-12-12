@@ -12,8 +12,12 @@ const input: TrainingInput = {
 };
 const data: TrainingData = { profile: {
   schema_version: 4, layout_label: "243", operbox_label: "Skland", baseline_label: "test",
-  summary: { owned: 1, tier_up_owned: 1, trade_pool_ready: 1 },
-  domains: [], rotation: {}, baseline_rotation: {}, actions: [], flags: [], narration_hints: [],
+  summary: { owned: 1, tier_up_owned: 1, trade_pool_ready: 1, manufacture_pool_ready: 1 },
+  domains: [],
+  rotation: { daily_manufacture_efficiency: 0, daily_power_efficiency: 0, daily_trade_efficiency: 0 },
+  baseline_rotation: { daily_manufacture_efficiency: 0, daily_power_efficiency: 0, daily_trade_efficiency: 0 },
+  rotation_profile: "abc_12_6_6",
+  actions: [], flags: [], narration_hints: [],
 } };
 function session(operbox = input.operbox): SklandSessionData {
   return {

@@ -5,7 +5,7 @@ import { SolverVersion } from "./solver-version";
 import { DiagnosticsPanel } from "./diagnostics-panel";
 
 
-export default function AdminPage({ plannerReady, solverFingerprint }: { plannerReady: boolean; solverFingerprint: import("@riic/arknights-domain/types").SolverPingFingerprint | null }) {
+export default function AdminPage({ plannerReady, solverHealth }: { plannerReady: boolean; solverHealth: import("@riic/arknights-domain/types").SolverHttpHealth | null }) {
 
   return (
     <main id="admin-content" className={adminPageClass}>
@@ -14,7 +14,7 @@ export default function AdminPage({ plannerReady, solverFingerprint }: { planner
 
       <SolverVersion
         plannerReady={plannerReady}
-        solverFingerprint={solverFingerprint}
+        solverHealth={solverHealth}
       />
       <DiagnosticsPanel />
     </main>

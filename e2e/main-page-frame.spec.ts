@@ -9,6 +9,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 375, height: 812 
     await seedV4Session(page);
     await page.goto("/settings");
     await expect(page.locator("[data-user-settings-page]")).toBeVisible();
+    await expect(page.locator("[data-workbench-dock] [data-agent-dock-trigger]")).toBeVisible({ timeout: 15_000 });
 
     const frame = page.locator('[data-slot="sidebar-inset"]');
     const scroll = page.locator("[data-app-scroll-area]");

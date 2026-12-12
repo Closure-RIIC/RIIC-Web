@@ -23,6 +23,11 @@ on:
         required: false
         default: ""
         type: string
+      run_http_contract_smoke:
+        description: Require live HTTP v1 contract smoke against the paired solver artifact
+        required: false
+        default: false
+        type: boolean
   push:
     branches: [main, develop]
     paths-ignore: ["docs/**", "*.md"]
@@ -729,6 +734,92 @@ jobs:
           path: test-results/
           retention-days: 3
 
+  http_contract_smoke:
+    name: HTTP contract smoke
+    needs: changes
+    if: >-
+      needs.changes.outputs.run_core == 'true' &&
+      needs.changes.outputs.scope != 'operator-data' &&
+      needs.changes.outputs.check_arknights == 'true' &&
+      (inputs.run_http_contract_smoke == true || vars.SOLVER_ARTIFACT_URL != '' || (vars.SOLVER_REPO != '' && vars.SOLVER_SHA != '') || vars.INFRA_CLI_PATH != '')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Use Node.js 22
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund --prefer-offline
+
+      - name: Resolve and verify paired solver artifact
+        id: solver_artifact
+        shell: bash
+        env:
+          SOLVER_ARTIFACT_URL: ${{ vars.SOLVER_ARTIFACT_URL || '' }}
+          SOLVER_REPO: ${{ vars.SOLVER_REPO || '' }}
+          SOLVER_SHA: ${{ vars.SOLVER_SHA || '' }}
+          SOLVER_EXPECTED_SHA256: ${{ vars.DEPLOY_APPROVED_SOLVER_SHA256 || vars.SOLVER_EXPECTED_SHA256 || '' }}
+          PRESET_INFRA_CLI_PATH: ${{ vars.INFRA_CLI_PATH || '' }}
+          GH_TOKEN: ${{ secrets.SOLVER_ARTIFACT_TOKEN || github.token }}
+        run: |
+          set -euo pipefail
+          stage_dir="$RUNNER_TEMP/paired-solver"
+          mkdir -p "$stage_dir"
+          target="$stage_dir/infra-cli"
+
+          if [[ -n "$PRESET_INFRA_CLI_PATH" ]]; then
+            test -f "$PRESET_INFRA_CLI_PATH"
+            target="$PRESET_INFRA_CLI_PATH"
+          elif [[ -n "$SOLVER_ARTIFACT_URL" ]]; then
+            [[ "$SOLVER_EXPECTED_SHA256" =~ ^[0-9a-f]{64}$ ]]
+            curl -fsSL --proto '=https' --tlsv1.2 "$SOLVER_ARTIFACT_URL" -o "$target"
+          elif [[ -n "$SOLVER_REPO" && -n "$SOLVER_SHA" ]]; then
+            [[ "$SOLVER_EXPECTED_SHA256" =~ ^[0-9a-f]{64}$ ]]
+            gh release download "$SOLVER_SHA" --repo "$SOLVER_REPO" --pattern "infra-cli" --output "$target"
+          else
+            echo "HTTP contract smoke requested, but no paired solver artifact source (INFRA_CLI_PATH, SOLVER_ARTIFACT_URL, or SOLVER_REPO+SOLVER_SHA) is configured." >&2
+            exit 1
+          fi
+
+          if [[ -n "$SOLVER_EXPECTED_SHA256" ]]; then
+            [[ "$SOLVER_EXPECTED_SHA256" =~ ^[0-9a-f]{64}$ ]]
+            printf '%s  %s\n' "$SOLVER_EXPECTED_SHA256" "$target" | sha256sum -c -
+          fi
+          chmod 755 "$target"
+          actual_sha256="$(sha256sum "$target" | cut -d ' ' -f 1)"
+          printf 'infra_cli_path=%s\n' "$target" >> "$GITHUB_OUTPUT"
+          printf 'solver_sha256=%s\n' "$actual_sha256" >> "$GITHUB_OUTPUT"
+
+      - name: Run required HTTP contract smoke and verify results
+        env:
+          REQUIRE_HTTP_CONTRACT_SMOKE: "1"
+          CANDIDATE_SHA: ${{ github.sha }}
+          INFRA_CLI_PATH: ${{ steps.solver_artifact.outputs.infra_cli_path }}
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/http-contract-smoke.json"
+          npm run test:http-contract -- --report "$report" --candidate-sha "$GITHUB_SHA"
+          node scripts/check-required-results.mjs \
+            --report "$report" \
+            --candidate-sha "$GITHUB_SHA" \
+            --require direct:healthz,direct:capabilities,direct:solve-single,direct:schedule-import,direct:schedule-export,direct:legacy-reject,consumer:healthz,consumer:capabilities,consumer:solve-valid,consumer:solve-invalid-rejected
+          node -e '
+            const fs = require("node:fs");
+            const r = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+            const v = r.solver_version || {};
+            fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,
+              `### HTTP Contract Smoke\n- status: \`${r.status}\`\n- candidate_sha: \`${r.candidate_sha}\`\n- solver_sha256: \`${r.solver_binary_sha256}\`\n- solver_version: \`commit=${v.solver_git_commit ?? "unknown"} contract=${v.contract_version ?? "?"} api=${v.http_api_version ?? "?"} model=${v.schedule_model ?? "?"}\`\n- executed: ${r.executed}, passed: ${r.passed}, skipped: ${r.skipped}\n`
+            );
+          ' "$report"
+
   resource_publication:
     name: Resource publication
     needs: changes
@@ -743,7 +834,7 @@ jobs:
     name: quality
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    needs: [changes, repository_hygiene, static_checks, lint_checks, type_checks, database_checks, release_artifact, browser_e2e, browser_boundaries, resource_publication]
+    needs: [changes, repository_hygiene, static_checks, lint_checks, type_checks, database_checks, release_artifact, browser_e2e, browser_boundaries, http_contract_smoke, resource_publication]
     if: always() && github.event_name != 'schedule'
     steps:
       - name: Verify all post-merge checks passed
@@ -757,6 +848,8 @@ jobs:
           BUILD_RESULT: ${{ needs.release_artifact.result }}
           BROWSER_E2E_RESULT: ${{ needs.browser_e2e.result }}
           BROWSER_BOUNDARIES_RESULT: ${{ needs.browser_boundaries.result }}
+          HTTP_SMOKE_RESULT: ${{ needs.http_contract_smoke.result }}
+          HTTP_SMOKE_REQUIRED: ${{ (needs.changes.outputs.run_core == 'true' && needs.changes.outputs.scope != 'operator-data' && needs.changes.outputs.check_arknights == 'true' && (inputs.run_http_contract_smoke == true || vars.SOLVER_ARTIFACT_URL != '' || (vars.SOLVER_REPO != '' && vars.SOLVER_SHA != '') || vars.INFRA_CLI_PATH != '')) && 'true' || 'false' }}
           RUN_CORE: ${{ needs.changes.outputs.run_core }}
           RUN_CHECKS: ${{ needs.changes.outputs.run_core == 'true' && needs.changes.outputs.scope != 'operator-data' }}
           RESOURCE_PUBLICATION_RESULT: ${{ needs.resource_publication.result }}
@@ -790,6 +883,9 @@ jobs:
           verify_result "$RUN_CORE" "$BUILD_RESULT" build
           verify_result "$RUN_BROWSER" "$BROWSER_E2E_RESULT" chromium
           verify_result "$RUN_BROWSER" "$BROWSER_BOUNDARIES_RESULT" browser-boundaries
+          if [[ -n "${HTTP_SMOKE_REQUIRED:-}" ]]; then
+            verify_result "$HTTP_SMOKE_REQUIRED" "${HTTP_SMOKE_RESULT:-}" http-contract-smoke
+          fi
 
   deploy:
     needs: [changes, quality, release_artifact]

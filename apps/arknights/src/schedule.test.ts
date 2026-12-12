@@ -1,9 +1,11 @@
+import "./i18n/test-setup.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 
 import { presentRoomEfficiency } from "@riic/arknights-domain/efficiency";
-import { planToRows } from "./schedule.ts";
-import type { BaseBlueprint, MaaPlan, RotationShift, TrainingRoomShift } from "@riic/arknights-domain/types";
+import { shiftToRows } from "./schedule.ts";
+import type { ContractRoomEfficiencyDetail, ContractScheduleShift } from "@riic/contracts/solver-http";
+import type { BaseBlueprint, TrainingRoomShift } from "@riic/arknights-domain/types";
 
 const layout: BaseBlueprint = {
   template: "243",
@@ -15,15 +17,42 @@ const layout: BaseBlueprint = {
   ],
 };
 
-const plan: MaaPlan = {
-  name: "第一班",
-  rooms: {
-    control: [{ operators: ["阿米娅"] }],
-  },
-};
+function makeShift(
+  rooms: ContractScheduleShift["rooms"],
+  events: ContractScheduleShift["events"] = {},
+): ContractScheduleShift {
+  return {
+    index: 0,
+    duration_hours: 12,
+    efficiencies: { trade_efficiency: 0, manufacture_efficiency: 0, power_efficiency: 0, weighted_trade: 0, weighted_manufacture: 0, weighted_power: 0 },
+    events,
+    rooms,
+  };
+}
 
-function trainingRow(shift?: TrainingRoomShift) {
-  const row = planToRows(plan, undefined, layout, shift).find((candidate) => candidate.group === "training");
+const shiftWithControl = makeShift([
+  { room_id: "control", facility: "control_center", level: 5, slots: [{ operator: "阿米娅" }] },
+]);
+
+function trainingRow(trainingShift?: TrainingRoomShift) {
+  const shift = makeShift(
+    [
+      ...shiftWithControl.rooms,
+      ...(trainingShift
+        ? [{
+          room_id: "training_room",
+          facility: "training_room" as const,
+          level: 3,
+          slots: [
+            { operator: trainingShift.trainee ?? null },
+            { operator: trainingShift.trainer ?? null },
+          ],
+        }]
+        : []),
+    ],
+    trainingShift?.trainer ? { training_assist: trainingShift.trainer } : {},
+  );
+  const row = shiftToRows(shift, layout).find((candidate) => candidate.group === "training");
   assert.ok(row);
   return row;
 }
@@ -47,11 +76,11 @@ test("keeps each training shift independent and preserves an empty leading posit
   assert.deepEqual(first.positionSlots?.map((position) => position.slot?.name ?? null), ["能天使", "德克萨斯"]);
   assert.deepEqual(second.positionSlots?.map((position) => position.slot?.name ?? null), [null, "拉普兰德"]);
   assert.deepEqual(second.operatorSlots.map((slot) => slot.name), ["拉普兰德"]);
-  assert.equal("training" in plan.rooms, false);
+  assert.equal(shiftWithControl.rooms.some((room) => room.facility === "training_room"), false);
 });
 
 test("also adds the training room while only a layout is available", () => {
-  const row = planToRows(undefined, undefined, layout).find((candidate) => candidate.group === "training");
+  const row = shiftToRows(undefined, layout).find((candidate) => candidate.group === "training");
   assert.deepEqual(row?.positionSlots?.map((position) => position.positionLabel), ["训练位", "协助位"]);
 });
 
@@ -65,35 +94,24 @@ test("omits unavailable efficiency and marks Lancet-2 when its power room omits 
       { id: "power_2", kind: "power_plant", level: 3 },
     ],
   };
-  const powerPlan: MaaPlan = {
-    name: "第一班",
-    rooms: {
-      power: [
-        { operators: ["Castle-3"] },
-        { operators: ["Lancet-2"] },
-      ],
+  const shift = makeShift([
+    {
+      room_id: "power_1",
+      facility: "power_plant",
+      level: 3,
+      slots: [{ operator: "Castle-3" }],
+      efficiency: { order_multiplier: 1 } as unknown as ContractRoomEfficiencyDetail,
     },
-  };
-  const shift: RotationShift = {
-    index: 0,
-    duration_hours: 12,
-    active_teams: [],
-    resting_team: "",
-    scores: {
-      trade_score: 0,
-      manu_prod_sum: 0,
-      power_charge_sum: 0,
-      room_lines: [
-        { room_id: "power_1", order_multiplier: 1 },
-        { room_id: "power_2", order_multiplier: 1 },
-      ],
+    {
+      room_id: "power_2",
+      facility: "power_plant",
+      level: 3,
+      slots: [{ operator: "Lancet-2" }],
+      efficiency: { order_multiplier: 1 } as unknown as ContractRoomEfficiencyDetail,
     },
-    weighted_trade: 0,
-    weighted_manu: 0,
-    weighted_power: 0,
-  };
+  ]);
 
-  const rows = planToRows(powerPlan, shift, powerLayout);
+  const rows = shiftToRows(shift, powerLayout);
   const firstPower = rows.find((row) => row.roomId === "power_1");
   const lancetPower = rows.find((row) => row.roomId === "power_2");
 
@@ -116,18 +134,13 @@ test("rows carry the shift's own product label instead of the layout's", () => {
       { id: "manu_2", kind: "factory", level: 3, product: { factory: { recipe: "gold" } } },
     ],
   };
-  const productPlan: MaaPlan = {
-    name: "第一班",
-    rooms: {
-      trading: [{ product: "Originium Shard", operators: [] }],
-      manufacture: [
-        { product: "Battle Record", operators: [] },
-        { product: "Originium Shard", operators: [] },
-      ],
-    },
-  };
+  const productShift = makeShift([
+    { room_id: "trade_1", facility: "trade_post", level: 3, product: { trade: { order: "originium" } }, slots: [] },
+    { room_id: "manu_1", facility: "factory", level: 3, product: { factory: { recipe: "battle_record" } }, slots: [] },
+    { room_id: "manu_2", facility: "factory", level: 3, product: { factory: { recipe: "originium" } }, slots: [] },
+  ]);
 
-  const rows = planToRows(productPlan, undefined, productLayout);
+  const rows = shiftToRows(productShift, productLayout);
   const labelOf = (roomId: string) => rows.find((row) => row.roomId === roomId)?.product;
 
   // 贸易站读到的是这一班的开采协力，而不是布局里的龙门商法
@@ -140,7 +153,7 @@ test("rows carry the shift's own product label instead of the layout's", () => {
   assert.deepEqual(rows.find(row => row.roomId === "manu_2")?.roomProduct, { factory: { recipe: "originium" } });
 });
 
-test("missing shift products do not inherit layout products in schedule controls", () => {
+test("shift without product falls back cleanly to layout products while layoutToRows mirrors blueprint products", () => {
   const productLayout: BaseBlueprint = {
     template: "243", drone_cap: 235, scenario: {},
     rooms: [
@@ -148,9 +161,13 @@ test("missing shift products do not inherit layout products in schedule controls
       { id: "manu_1", kind: "factory", level: 3, product: { factory: { recipe: "gold" } } },
     ],
   };
-  const plan: MaaPlan = { name: "无产物班次", rooms: { trading: [{ operators: [] }], manufacture: [{ operators: [] }] } };
-  for (const rows of [planToRows(plan, undefined, productLayout), planToRows(undefined, undefined, productLayout)]) {
+  const shift = makeShift([
+    { room_id: "trade_1", facility: "trade_post", level: 3, slots: [] },
+    { room_id: "manu_1", facility: "factory", level: 3, slots: [] },
+  ]);
+  for (const rows of [shiftToRows(shift, productLayout), shiftToRows(undefined, productLayout)]) {
     assert.equal(rows.length, 2);
-    assert.ok(rows.every(row => row.roomProduct === undefined));
+    assert.deepEqual(rows.find((row) => row.roomId === "trade_1")?.roomProduct, { trade: { order: "gold" } });
+    assert.deepEqual(rows.find((row) => row.roomId === "manu_1")?.roomProduct, { factory: { recipe: "gold" } });
   }
 });

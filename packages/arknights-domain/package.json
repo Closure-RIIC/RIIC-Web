@@ -40,6 +40,7 @@
     "./maa-review": "./src/maa-review.ts",
     "./maa-safety": "./src/maa-safety.ts",
     "./manual-operbox": "./src/manual-operbox.ts",
+    "./mood-v2-contract": "./src/mood-v2-contract.ts",
     "./operator-name-normalization": "./src/operator-name-normalization.ts",
     "./operbox": "./src/operbox.ts",
     "./operbox-normalization": "./src/operbox-normalization.ts",

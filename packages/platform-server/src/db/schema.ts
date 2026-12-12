@@ -211,6 +211,9 @@ export const planTask = appSchema.table("plan_task", {
   result: jsonb("result"),
   error: text("error"),
   attempts: integer("attempts").notNull().default(0),
+  leaseOwner: text("lease_owner"),
+  leaseExpiresAt: timestamp("lease_expires_at", { withTimezone: true }),
+  heartbeatAt: timestamp("heartbeat_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   startedAt: timestamp("started_at", { withTimezone: true }),
   solverStartedAt: timestamp("solver_started_at", { withTimezone: true }),
@@ -220,6 +223,7 @@ export const planTask = appSchema.table("plan_task", {
   expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
 }, (table) => [
   index("plan_task_claim_idx").on(table.status, table.createdAt),
+  index("plan_task_running_lease_idx").on(table.status, table.leaseExpiresAt),
   index("plan_task_active_expires_idx").on(table.status, table.expiresAt).concurrently(),
   index("plan_task_account_active_idx").on(table.accountClass, table.status, table.expiresAt).concurrently(),
   index("plan_task_ip_active_idx").on(table.requestIpHmac, table.status, table.expiresAt).concurrently(),

@@ -11,7 +11,7 @@ for (const locale of ["zh", "en"] as const) {
       user: { id: "test-user", name: "Test user", email: "test@example.com", emailVerified: true, createdAt: new Date(0).toISOString(), updatedAt: new Date(0).toISOString() },
     } }));
     const result = structuredClone(twoShiftPlanData);
-    result.rotation.daily.production = {
+    result.schedule.daily.production = {
       lmd: 0, pure_gold: 0, battle_records: 0, originium_shards: 24, orundum: 0,
     };
     await seedV4Session(page, result, { rotationProfile: "main_backup_12_12" });

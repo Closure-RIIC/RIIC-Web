@@ -71,7 +71,7 @@ test("sync refreshes training advice, preserves the schedule and skips unchanged
   await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem("arknights-infra-calc-session-v5")!).operbox[0].elite)).toBe(2);
   const saved = await page.evaluate(() => JSON.parse(localStorage.getItem("arknights-infra-calc-session-v5")!));
   expect(saved.result.diagnosticId).toBe(oldResult.diagnosticId);
-  expect(saved.result.maa).toEqual(oldResult.maa);
+  expect(saved.result.schedule).toEqual(oldResult.schedule);
   expect(saved.layoutDirty).toBe(true);
 
   const firstSyncs = syncs;

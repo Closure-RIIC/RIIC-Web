@@ -105,5 +105,8 @@
   "regenerating": "Regenerating",
   "confirmAndRegenerate": "Confirm and regenerate",
   "additional1": "{hasDuration, select, yes {Shift {index} · {hours}h} other {{label}}}",
-  "starRating": "{rarity}★"
+  "starRating": "{rarity}★",
+  "dormSlotLocked": "Dorm bed locked",
+  "lockDormSlot": "Lock this bed",
+  "unlockDormSlot": "Unlock this bed"
 }

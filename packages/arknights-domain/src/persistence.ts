@@ -1,27 +1,38 @@
 import type {
+  BoxProfile,
+  ContractScheduleModel,
+  PlayerTrainingAdviceReport,
+} from "@riic/contracts/solver-http";
+import type {
   BaseBlueprint,
   BoxSource,
-  MaaJson,
   OperBoxEntry,
   PublicPlanData,
   RotationProfile,
-  UserProfile,
 } from "./types";
+import {
+  LEGACY_RECYCLE_ROOM_IDS,
+  RECYCLE_ROOM_ID,
+  hasSupportedLayoutRoomCount,
+  normalizeRecycleRoomInLayout,
+} from "./blueprint.ts";
 import { stripInternalFields } from "./internal-field-safety.ts";
 import { TELEMETRY_SESSION_STORAGE_KEY } from "./telemetry-contract.ts";
 import { parseTrainingAdviceReport } from "./training-advice-contract.ts";
-import { parseTrainingRoomSchedule } from "./training-room-contract.ts";
-import { sanitizeMaaJson } from "./maa-safety.ts";
 import {
   DEFAULT_CUSTOM_ROTATION,
-  DEFAULT_ROTATION_PROFILE,
   ROTATION_TOPOLOGY_SHIFTS,
   decodeRotationKey,
+  encodeRotationKey,
   isRotationProfile,
   normalizeRotationProfile,
   type CustomRotation,
 } from "./rotation-settings.ts";
-import { normalizeRotationResult } from "./rotation-result.ts";
+import {
+  hasExplicitInvalidShiftDuration,
+  isValidContractScheduleAutoContract,
+  isValidContractScheduleTimingOutput,
+} from "./rotation-result.ts";
 
 export const SESSION_KEY_V4 = "arknights-infra-calc-session-v4";
 export const SESSION_KEY_V5 = "arknights-infra-calc-session-v5";
@@ -47,11 +58,28 @@ export interface PersistedSessionV5 {
   rotationProfile: RotationProfile;
   /** 换班方式的字符串 key：named profile 或 custom_zb_16_8 一类的编码。 */
   rotationSelection?: string;
-  /** 自定义二/三班时长，仅当 rotationSelection 为 "custom" 时生效。 */
+  /** 自定义班次时长，仅当 rotationSelection 为 "custom" 时生效。 */
   customRotation?: CustomRotation;
   fiammettaEnabled?: boolean;
   result: PublicPlanData | null;
+  /** 仅内存态标记：本地旧版排班结果已不兼容当前版本而被剥离，但核心资产已完整保留。 */
+  legacyResultRejected?: boolean;
   activeShift: number;
+}
+
+export type PersistSessionInput = Omit<
+  PersistedSessionV5,
+  "version" | "savedAt" | "expiresAt" | "localLayoutBackup" | "legacyResultRejected"
+> & {
+  localLayoutBackup?: BaseBlueprint | null;
+};
+
+function toStoredSession(
+  session: PersistedSessionV5,
+): Omit<PersistedSessionV5, "legacyResultRejected"> {
+  const stored: PersistedSessionV5 = { ...session };
+  delete stored.legacyResultRejected;
+  return stored;
 }
 
 export interface SourceAwareLayoutState {
@@ -103,12 +131,12 @@ function validLayout(value: unknown): value is BaseBlueprint {
   if (!isObject(value) || typeof value.template !== "string" || !Array.isArray(value.rooms) || !isObject(value.scenario)) {
     return false;
   }
-  return value.rooms.length <= 64 && value.rooms.every((room) =>
+  return value.rooms.every((room) =>
     isObject(room)
     && typeof room.id === "string"
     && typeof room.kind === "string"
     && Number.isInteger(room.level)
-  );
+  ) && hasSupportedLayoutRoomCount(value.rooms);
 }
 
 function validOperbox(value: unknown): value is OperBoxEntry[] {
@@ -122,46 +150,123 @@ function validOperbox(value: unknown): value is OperBoxEntry[] {
     );
 }
 
+function isValidScheduleShape(value: unknown): value is ContractScheduleModel {
+  if (!isObject(value)) return false;
+  if (typeof value.profile_key !== "string" || !isRotationProfile(value.profile_key)) return false;
+  if (value.rotation_mode !== "auto_rotation" && value.rotation_mode !== "timed") return false;
+  if (typeof value.execution_complete !== "boolean") return false;
+  if (typeof value.daily_is_estimate !== "boolean") return false;
+  if (!isObject(value.daily) || !isObject(value.daily.production)) return false;
+  if (!isObject(value.drone_accounting)) return false;
+  if (!Array.isArray(value.shifts) || value.shifts.length === 0) return false;
+  if (hasExplicitInvalidShiftDuration(value.shifts)) return false;
+  return value.shifts.every((shift) =>
+    isObject(shift)
+    && typeof shift.index === "number"
+    && Number.isInteger(shift.index)
+    && typeof shift.duration_hours === "number"
+    && Number.isFinite(shift.duration_hours)
+    && shift.duration_hours > 0
+    && isObject(shift.efficiencies)
+    && isObject(shift.events)
+    && Array.isArray(shift.rooms)
+    && shift.rooms.every((room) =>
+      isObject(room)
+      && typeof room.room_id === "string"
+      && typeof room.facility === "string"
+      && Array.isArray(room.slots),
+    ),
+  );
+}
+
+function isValidBoxProfileShape(value: unknown): value is BoxProfile {
+  if (!isObject(value)) return false;
+  if (typeof value.schema_version !== "number" || !Number.isInteger(value.schema_version)) return false;
+  if (!isRotationProfile(value.rotation_profile)) return false;
+  if (!Array.isArray(value.domains)) return false;
+  if (!isObject(value.summary) || typeof value.summary.owned !== "number") return false;
+  return isObject(value.rotation) && isObject(value.baseline_rotation);
+}
+
 export function normalizePersistedPlanData(
   value: unknown,
   fallbackProfile: RotationProfile | string,
+  options: { requestedRotation?: string } = {},
 ): PublicPlanData | null {
   if (!isObject(value)) return null;
+  if ("maa" in value || "maaJson" in value || "rotation" in value || "rotationJson" in value) {
+    return null;
+  }
+  if (value.contractVersion !== 2) return null;
+  if (!isValidBoxProfileShape(value.profile) || !isValidScheduleShape(value.schedule)) {
+    return null;
+  }
 
-  const profile = (value.profile ?? value.profileJson) as UserProfile | undefined;
-  const maa = (value.maa ?? value.maaJson) as MaaJson | undefined;
-  const rotation = value.rotation ?? value.rotationJson;
-  if (!isObject(profile) || !isObject(maa) || !isObject(rotation)) return null;
-  if (!Array.isArray(maa.plans) || !Array.isArray(rotation.shifts)) return null;
+  const decodedFallback = decodeRotationKey(String(fallbackProfile));
+  if (!decodedFallback) return null;
 
-  let trainingAdvice: PublicPlanData["trainingAdvice"];
-  if (value.trainingAdvice !== undefined) {
+  if (options.requestedRotation !== undefined) {
+    const requestedTiming = decodeRotationKey(options.requestedRotation);
+    if (!requestedTiming) return null;
+    if (!isValidContractScheduleTimingOutput({
+      schedule: value.schedule as unknown as Record<string, unknown>,
+      requested: requestedTiming,
+      profile: value.profile,
+    })) {
+      return null;
+    }
+  } else {
+    const expectedMode: "auto_rotation" | undefined =
+      fallbackProfile === "auto" || (typeof decodedFallback !== "string" && decodedFallback.topology === "auto")
+        ? "auto_rotation"
+        : undefined;
+    if (!isValidContractScheduleAutoContract({
+      schedule: value.schedule as unknown as Record<string, unknown>,
+      profile: value.profile,
+      expectedMode,
+    })) {
+      return null;
+    }
+  }
+
+  let trainingAdvice: PlayerTrainingAdviceReport | undefined;
+  if (value.trainingAdvice !== undefined && value.trainingAdvice !== null) {
     try {
-      trainingAdvice = parseTrainingAdviceReport(value.trainingAdvice);
+      trainingAdvice = parseTrainingAdviceReport(stripInternalFields(structuredClone(value.trainingAdvice))) as PlayerTrainingAdviceReport;
     } catch {
       trainingAdvice = undefined;
     }
   }
 
-  let trainingRoom: PublicPlanData["trainingRoom"];
-  if (value.trainingRoom !== undefined) {
-    try {
-      trainingRoom = parseTrainingRoomSchedule(value.trainingRoom, maa);
-    } catch {
-      trainingRoom = undefined;
+  const sanitizedSchedule = stripInternalFields(structuredClone(value.schedule)) as PublicPlanData["schedule"];
+  const rawShifts = Array.isArray((value.schedule as { shifts?: unknown }).shifts)
+    ? ((value.schedule as { shifts: unknown[] }).shifts)
+    : [];
+  for (let shiftIdx = 0; shiftIdx < sanitizedSchedule.shifts.length; shiftIdx += 1) {
+    const sanitizedShift = sanitizedSchedule.shifts[shiftIdx];
+    const rawShift = rawShifts[shiftIdx];
+    if (!sanitizedShift || !rawShift || typeof rawShift !== "object" || !Array.isArray((rawShift as { rooms?: unknown }).rooms)) {
+      continue;
+    }
+    const rawRooms = (rawShift as { rooms: unknown[] }).rooms;
+    for (let roomIdx = 0; roomIdx < sanitizedShift.rooms.length; roomIdx += 1) {
+      const sanitizedRoom = sanitizedShift.rooms[roomIdx];
+      const rawRoom = rawRooms[roomIdx];
+      if (!sanitizedRoom || !rawRoom || typeof rawRoom !== "object") continue;
+      if (sanitizedRoom.facility === "recycle" && LEGACY_RECYCLE_ROOM_IDS.includes(sanitizedRoom.room_id)) {
+        sanitizedRoom.room_id = RECYCLE_ROOM_ID;
+      }
+      const rawCandidates = (rawRoom as { candidates?: unknown }).candidates;
+      if (Array.isArray(rawCandidates) && rawCandidates.every((item) => typeof item === "string")) {
+        sanitizedRoom.candidates = [...rawCandidates];
+      }
     }
   }
 
   return {
-    profile: stripInternalFields(structuredClone(profile)),
-    maa: sanitizeMaaJson(maa),
-    rotation: normalizeRotationResult({
-      source: rotation,
-      profile,
-      // 自定义时长的编码没有 named profile 语义，兜底用默认 profile。
-      fallbackProfile: isRotationProfile(fallbackProfile) ? fallbackProfile : DEFAULT_ROTATION_PROFILE,
-    }),
-    ...(trainingRoom ? { trainingRoom } : {}),
+    contractVersion: 2,
+    schedule: sanitizedSchedule,
+    profile: stripInternalFields(structuredClone(value.profile)),
     ...(trainingAdvice ? { trainingAdvice } : {}),
     durationMs: safeDuration(value.durationMs),
     diagnosticId:
@@ -175,8 +280,59 @@ export function normalizePersistedPlanData(
 
 function clampActiveShift(value: unknown, result: PublicPlanData | null): number {
   if (!Number.isInteger(value) || !result) return 0;
-  const shiftCount = Math.min(result.maa.plans.length, result.rotation.shifts.length);
+  const shiftCount = result.schedule.shifts.length;
   return Math.max(0, Math.min(Math.max(0, shiftCount - 1), Number(value)));
+}
+
+function deriveSelectionFromValidResult(
+  result: PublicPlanData,
+  fallbackProfile: RotationProfile,
+): string | undefined {
+  const { schedule } = result;
+  let candidate: string | undefined;
+  if (schedule.rotation_mode === "auto_rotation" && schedule.auto_metadata) {
+    const hours = schedule.auto_metadata.timing.shift_hours;
+    candidate = hours[0] === 24 && hours[1] === 24 && fallbackProfile === "auto"
+      ? "auto"
+      : encodeRotationKey({ topology: "auto", shift_hours: hours });
+  } else if (schedule.profile_key === "generic_single" && schedule.shifts.length === 1) {
+    candidate = encodeRotationKey({
+      topology: "single",
+      shift_hours: [schedule.shifts[0]!.duration_hours],
+    });
+  } else if (schedule.profile_key === "generic_main_backup" && schedule.shifts.length === 2) {
+    candidate = encodeRotationKey({
+      topology: "main_backup",
+      shift_hours: [schedule.shifts[0]!.duration_hours, schedule.shifts[1]!.duration_hours],
+    });
+  } else if (schedule.profile_key === "generic_abc" && schedule.shifts.length === 3) {
+    candidate = encodeRotationKey({
+      topology: "abc",
+      shift_hours: [
+        schedule.shifts[0]!.duration_hours,
+        schedule.shifts[1]!.duration_hours,
+        schedule.shifts[2]!.duration_hours,
+      ],
+    });
+  } else if (
+    isRotationProfile(schedule.profile_key)
+    && schedule.profile_key !== "generic_single"
+    && schedule.profile_key !== "generic_main_backup"
+    && schedule.profile_key !== "generic_abc"
+  ) {
+    candidate = schedule.profile_key;
+  }
+  if (!candidate) return undefined;
+  const decoded = decodeRotationKey(candidate);
+  if (!decoded) return undefined;
+  if (!isValidContractScheduleTimingOutput({
+    schedule: schedule as unknown as Record<string, unknown>,
+    requested: decoded,
+    profile: result.profile,
+  })) {
+    return undefined;
+  }
+  return candidate;
 }
 
 function normalizeSession(value: unknown, now: number): PersistedSessionV5 | null {
@@ -205,9 +361,22 @@ function normalizeSession(value: unknown, now: number): PersistedSessionV5 | nul
         : null;
   const hasLegacySklandIdentity = boxSource === "skland" && rawSourceName?.startsWith("skland:");
   const rotationProfile = normalizeRotationProfile(value.rotationProfile);
-  const rotationSelection = normalizeRotationSelection(value.rotationSelection, rotationProfile);
+  const explicitSelection =
+    typeof value.rotationSelection === "string" && decodeRotationKey(value.rotationSelection) !== null
+      ? value.rotationSelection
+      : undefined;
   const customRotation = normalizeStoredCustomRotation(value.customRotation);
-  const result = hasLegacySklandIdentity ? null : normalizePersistedPlanData(value.result, rotationProfile);
+  const hasNonNullStoredResult = value.result !== null && value.result !== undefined && !hasLegacySklandIdentity;
+  const result = hasLegacySklandIdentity
+    ? null
+    : normalizePersistedPlanData(
+      value.result,
+      explicitSelection ?? rotationProfile,
+      explicitSelection !== undefined ? { requestedRotation: explicitSelection } : {},
+    );
+  const legacyResultRejected = hasNonNullStoredResult && result === null;
+  const rotationSelection = explicitSelection
+    ?? (result ? deriveSelectionFromValidResult(result, rotationProfile) : undefined);
   const layoutDirty = Boolean(value.layoutDirty);
   return {
     version: 5,
@@ -219,7 +388,7 @@ function normalizeSession(value: unknown, now: number): PersistedSessionV5 | nul
         : isObject(value.preset) && typeof value.preset.label === "string"
           ? value.preset.label
           : layout.template,
-    layout: structuredClone(layout),
+    layout: normalizeRecycleRoomInLayout(layout),
     operbox: operbox ? structuredClone(operbox) : null,
     sourceName: boxSource === "skland" ? SKLAND_SOURCE_NAME : rawSourceName,
     boxSource,
@@ -229,26 +398,23 @@ function normalizeSession(value: unknown, now: number): PersistedSessionV5 | nul
       : boxSource === "skland" && !layoutDirty
         ? "skland"
         : "local",
-    localLayoutBackup: localLayoutBackup ? structuredClone(localLayoutBackup) : null,
+    localLayoutBackup: localLayoutBackup ? normalizeRecycleRoomInLayout(localLayoutBackup) : null,
     rotationProfile,
-    rotationSelection,
+    ...(rotationSelection !== undefined ? { rotationSelection } : {}),
     customRotation,
     fiammettaEnabled: Boolean(value.fiammettaEnabled),
     result,
+    ...(legacyResultRejected ? { legacyResultRejected: true } : {}),
     activeShift: clampActiveShift(value.activeShift, result),
   };
-}
-
-/** 旧会话没有 rotationSelection 时，跟随已保存的 named profile。 */
-function normalizeRotationSelection(value: unknown, fallback: RotationProfile): string {
-  if (typeof value !== "string") return fallback;
-  return decodeRotationKey(value) ? value : fallback;
 }
 
 /** 自定义时长只接受形状与班次数合法的记录；否则退回默认值。 */
 function normalizeStoredCustomRotation(value: unknown): CustomRotation {
   if (!isObject(value)) return DEFAULT_CUSTOM_ROTATION;
-  const topology = value.topology === "main_backup" || value.topology === "abc" ? value.topology : null;
+  const topology = value.topology === "single" || value.topology === "main_backup" || value.topology === "abc"
+    ? value.topology
+    : null;
   if (!topology) return DEFAULT_CUSTOM_ROTATION;
   const hours = Array.isArray(value.hours) ? value.hours : null;
   if (!hours || hours.length !== ROTATION_TOPOLOGY_SHIFTS[topology]) return DEFAULT_CUSTOM_ROTATION;
@@ -262,8 +428,9 @@ export function loadPersistedSession(storage: StorageLike, now = Date.now()): Pe
   const currentRaw = storage.getItem(SESSION_KEY_V5);
   const current = normalizeSession(parseJson(currentRaw), now);
   if (current) {
-    if (currentRaw && currentRaw !== JSON.stringify(current)) {
-      try { storage.setItem(SESSION_KEY_V5, JSON.stringify(current)); } catch {
+    const serializedCurrent = JSON.stringify(toStoredSession(current));
+    if (currentRaw && currentRaw !== serializedCurrent) {
+      try { storage.setItem(SESSION_KEY_V5, serializedCurrent); } catch {
         // Reading valid data must not depend on storage being writable.
       }
     }
@@ -280,7 +447,7 @@ export function loadPersistedSession(storage: StorageLike, now = Date.now()): Pe
       continue;
     }
     try {
-      storage.setItem(SESSION_KEY_V5, JSON.stringify(migrated));
+      storage.setItem(SESSION_KEY_V5, JSON.stringify(toStoredSession(migrated)));
       storage.removeItem(legacyKey);
     } catch {
       // Keep the original and restore in memory; normal autosave reports write failures.
@@ -292,14 +459,21 @@ export function loadPersistedSession(storage: StorageLike, now = Date.now()): Pe
 
 export function persistSession(
   storage: StorageLike,
-  input: Omit<PersistedSessionV5, "version" | "savedAt" | "expiresAt" | "localLayoutBackup"> & {
-    localLayoutBackup?: BaseBlueprint | null;
-  },
-  now = Date.now()
+  input: PersistSessionInput,
+  now = Date.now(),
 ): PersistedSessionV5 {
   const hasLegacySklandIdentity =
     input.boxSource === "skland" && input.sourceName?.startsWith("skland:");
-  const result = hasLegacySklandIdentity ? null : normalizePersistedPlanData(input.result, input.rotationProfile);
+  const hasExplicitSelection =
+    typeof input.rotationSelection === "string" && decodeRotationKey(input.rotationSelection) !== null;
+  const fallbackRotation = hasExplicitSelection ? input.rotationSelection! : input.rotationProfile;
+  const result = hasLegacySklandIdentity
+    ? null
+    : normalizePersistedPlanData(
+      input.result,
+      fallbackRotation,
+      hasExplicitSelection ? { requestedRotation: fallbackRotation } : {},
+    );
   const value: PersistedSessionV5 = {
     ...input,
     localLayoutBackup: input.localLayoutBackup ? structuredClone(input.localLayoutBackup) : null,
@@ -310,11 +484,41 @@ export function persistSession(
     result,
     activeShift: clampActiveShift(input.activeShift, result),
   };
-  storage.setItem(SESSION_KEY_V5, JSON.stringify(value));
+  delete value.legacyResultRejected;
+  storage.setItem(SESSION_KEY_V5, JSON.stringify(toStoredSession(value)));
   storage.removeItem(SESSION_KEY_V4);
   storage.removeItem(SESSION_KEY_V3);
   storage.removeItem(SESSION_KEY_V2);
   return value;
+}
+
+export interface RestoredSessionAssets {
+  boxSource: BoxSource;
+  sourceName: string | null;
+  layoutSource: "local" | "skland";
+  localLayoutBackup: BaseBlueprint | null;
+  result: PublicPlanData | null;
+}
+
+export function resolveRestoredSessionAssets(
+  restored: Pick<PersistedSessionV5, "boxSource" | "sourceName" | "layoutSource" | "localLayoutBackup" | "result">,
+  options: {
+    clientSklandEnabled: boolean;
+    fallbackSklandSourceName?: string;
+  },
+): RestoredSessionAssets {
+  const maskSklandSourceName = !options.clientSklandEnabled && restored.boxSource === "skland";
+  return {
+    boxSource: restored.boxSource,
+    sourceName: maskSklandSourceName
+      ? (options.fallbackSklandSourceName ?? restored.sourceName)
+      : restored.sourceName,
+    layoutSource: restored.layoutSource,
+    localLayoutBackup: restored.localLayoutBackup
+      ? structuredClone(restored.localLayoutBackup)
+      : null,
+    result: restored.result,
+  };
 }
 
 export function clearLocalProductData(storage: StorageLike, extraKeys: string[] = []): void {

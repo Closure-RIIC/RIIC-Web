@@ -40,5 +40,10 @@
   "tradeUnlock": "{room}: mining cooperation requires a level 3 Trading Post.",
   "factoryRecipe": "{room} requires a valid manufacturing recipe.",
   "factoryUnlock": "{room}: at least one level 3 Factory must unlock Originium Shards.",
-  "controlCount": "The layout requires exactly one Control Center (currently {count})."
+  "controlCount": "The layout requires exactly one Control Center (currently {count}).",
+  "posterLibraryFull": "The local schedule library is full. Share the schedule file instead.",
+  "posterInvalidCode": "The schedule code must be 12 alphanumeric characters.",
+  "posterNotFound": "Schedule not found. Check the schedule code and site URL; local codes are only valid on the service that generated them.",
+  "posterSameOriginRequired": "Generate schedule codes on this site.",
+  "posterMissingContent": "Schedule content is missing."
 }

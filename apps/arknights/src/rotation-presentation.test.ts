@@ -4,6 +4,7 @@ import test from "node:test";
 
 import {
   formatPlanDuration,
+  isAutoRotationProfile,
   relativeMetricDelta,
   rotationMetricValue,
   rotationTeamLabel,
@@ -25,6 +26,12 @@ const shift: RotationShift = {
 
 test("shift labels and team summaries come from rotation output", () => {
   assert.equal(shiftTabLabel(shift, 0), "第 1 班 · 12h");
+  assert.equal(shiftTabLabel(shift, 0, "zh-CN", { hideDuration: true }), "第 1 班");
+  assert.equal(isAutoRotationProfile("auto"), true);
+  assert.equal(isAutoRotationProfile("auto_rotation"), true);
+  assert.equal(isAutoRotationProfile("auto_16_8"), true);
+  assert.equal(isAutoRotationProfile("abc_12_6_6"), false);
+  assert.equal(isAutoRotationProfile(undefined), false);
   assert.equal(shiftTeamSummary(shift, "abc_12_6_6"), "α+β 上班 · γ 休息");
   assert.equal(rotationTeamLabel("main_backup_12_12", "alpha"), "主力");
   assert.equal(rotationTeamLabel("abyssal_7_5_7_5", "beta"), "β");

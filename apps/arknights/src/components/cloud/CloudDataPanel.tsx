@@ -154,6 +154,8 @@ export function CloudDataPanel({
                       <p className="mt-1 text-xs leading-5 text-white/64">{intl("components_cloud_CloudDataPanel.calculationSettingsAreMissingThisPlanCannotBeRestored")}</p>
                     ) : !plan.boxMatchesWorkspace ? (
                       <p className="mt-1 text-xs leading-5 text-white/64">{intl("components_cloud_CloudDataPanel.maaBoxDoesNotMatchThisPlanCannotBe")}</p>
+                    ) : plan.resultStatus === "legacy_recalculation_required" ? (
+                      <p className="mt-1 text-xs leading-5 text-amber-300" data-cloud-plan-legacy-recalc>{intl("components_cloud_CloudDataPanel.legacyPlanNeedsRecalculation")}</p>
                     ) : null}
                   </div>
                   <div className="flex flex-wrap items-center justify-end gap-1.5 max-sm:justify-start">
@@ -199,7 +201,7 @@ export function CloudDataPanel({
                           size="sm"
                           variant="ghost"
                           className={CLOUD_PLAN_BUTTON_CLASS}
-                          disabled={busy !== null || !plan.calculationContext || !plan.boxMatchesWorkspace}
+                          disabled={busy !== null || syncStatus === "pending" || syncStatus === "syncing" || !plan.calculationContext || !plan.boxMatchesWorkspace}
                           aria-label={intl("components_cloud_CloudDataPanel.restorePlan", { title: plan.title })}
                           onClick={() => onRestorePlan?.(plan)}
                         >

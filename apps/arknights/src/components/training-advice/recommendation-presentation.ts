@@ -1,6 +1,7 @@
 import type { AppLocale } from "@riic/contracts/locale";
 import { localize } from "../../i18n/helpers/components_RecommendationCard.ts";
-import type { OperBoxEntry, UserProfileAction } from "@riic/arknights-domain/types";
+import type { ProfileAction } from "@riic/contracts/solver-http";
+import type { OperBoxEntry } from "@riic/arknights-domain/types";
 import { legacyTrainingTarget } from "./skill-selection.ts";
 
 function eliteLabel(elite: number | undefined, en: AppLocale): string | undefined {
@@ -8,8 +9,8 @@ function eliteLabel(elite: number | undefined, en: AppLocale): string | undefine
   return localize.text(en, "eliteStage", { elite: String(elite) });
 }
 
-export function recommendationMessage(action: UserProfileAction, en: AppLocale = "zh-CN"): string {
-  const target = legacyTrainingTarget(action.tier_up_requirement)
+export function recommendationMessage(action: ProfileAction, en: AppLocale = "zh-CN"): string {
+  const target = legacyTrainingTarget(action.tier_up_requirement ?? undefined)
     ?? legacyTrainingTarget(action.message.match(/tier_up\s*[（(]需([^（）()]+)[）)]/i)?.[1]);
   const targetLabel = eliteLabel(target?.elite, en);
   // Only rewrite the solver's promotion phrase; keep the combination explanation.
@@ -23,10 +24,10 @@ export function recommendationMessage(action: UserProfileAction, en: AppLocale =
     ));
 }
 
-export function recommendationCurrentState(action: UserProfileAction, entry?: OperBoxEntry, en: AppLocale = "zh-CN"): string {
+export function recommendationCurrentState(action: ProfileAction, entry?: OperBoxEntry, en: AppLocale = "zh-CN"): string {
   if (entry && !entry.own) return localize.text(en, "notOwned");
   const current = eliteLabel(action.current_elite ?? entry?.elite, en);
-  const target = eliteLabel(legacyTrainingTarget(action.tier_up_requirement)?.elite, en);
+  const target = eliteLabel(legacyTrainingTarget(action.tier_up_requirement ?? undefined)?.elite, en);
   if (current && target) return localize.text(en, "currentAndTarget", { current, target });
   if (current) return localize.text(en, "currentStage", { current });
   return localize.text(en, "progressUnknown");

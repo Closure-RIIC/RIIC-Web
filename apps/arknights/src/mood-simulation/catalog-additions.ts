@@ -70,6 +70,22 @@ export function moodCatalogAdditions() {
       id: "dorm_rec_all&unfull_100#2", name: "微小的帮助", kind: "dorm_group", value: "0.01",
       facility_types: [], template_id: "M08", basis: "dorm_unfull",
     }),
+    "dorm_rec_all_015#1": skill({
+      id: "dorm_rec_all_015#1", name: "面面俱到", kind: "dorm_group", value: "0.15",
+      facility_types: [], template_id: "M08",
+    }),
+    "dorm_rec_all_031#1": skill({
+      id: "dorm_rec_all_031#1", name: "无微不至", kind: "dorm_group", value: "0.2",
+      facility_types: [], template_id: "M08",
+    }),
+    "hire_spd_cost_240#1": skill({
+      id: "hire_spd_cost_240#1", name: "社会化训练·α", kind: "self_consume", value: "1",
+      facility_types: ["office"], template_id: "M07a",
+    }),
+    "hire_spd_cost_250#1": skill({
+      id: "hire_spd_cost_250#1", name: "社会化训练·β", kind: "self_consume", value: "1",
+      facility_types: ["office"], template_id: "M07a",
+    }),
   };
   const equip = (elite: number, replaces: string | null = null) => ({ unlock_elite: elite, unlock_level: 1, replaces });
   return {
@@ -86,6 +102,9 @@ export function moodCatalogAdditions() {
       "行铃": [],
       "奥尔佳": [],
       "塔露拉": [],
+      "莫菲丝": [],
+      "罗兰": ["dorm_rec_all_015#1", "dorm_rec_all_031#1"],
+      "初旬": ["hire_spd_cost_240#1", "hire_spd_cost_250#1"],
     },
     equips: {
       "克莱门莎": { "meet_spd&cost_110#1": equip(0), "meet_spd&cost_char_000#1": equip(2) },
@@ -97,6 +116,9 @@ export function moodCatalogAdditions() {
       "行铃": {},
       "奥尔佳": {},
       "塔露拉": {},
+      "莫菲丝": {},
+      "罗兰": { "dorm_rec_all_015#1": equip(0), "dorm_rec_all_031#1": equip(2, "dorm_rec_all_015") },
+      "初旬": { "hire_spd_cost_240#1": equip(0), "hire_spd_cost_250#1": equip(2, "hire_spd_cost_240") },
     },
   };
 }

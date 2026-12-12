@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { Buffer } from "node:buffer";
@@ -6,30 +7,50 @@ import path from "node:path";
 import { parseLosslessJson } from "./i18n/lossless-json.mjs";
 
 // Select a reviewed snapshot explicitly. Never mix versions after a failed request.
-export const dataSources = {
-  github: {
-    repository: "https://github.com/rmxlinux/EndfieldData",
-    revision: "8b955ea78c6f04b6e5164b75f63f46b503c5f6f2",
-    tableCfgUrl: "https://raw.githubusercontent.com/rmxlinux/EndfieldData/8b955ea78c6f04b6e5164b75f63f46b503c5f6f2/TableCfg",
-    cacheKey: "8b955ea78c6f04b6e5164b75f63f46b503c5f6f2",
-  },
+const dataSources = {
   akedata: {
     repository: "https://github.com/nagiyume/akedatabase",
-    revision: "1.6.4@11529267-11",
+    revision: "1.7.2@12153128-4",
     manifest: "https://data.akedata.wiki/manifest.json",
-    tableCfgUrl: "https://data.akedata.wiki/public/1.6.4/11529267-11/TableCfg",
-    cacheKey: "akedata/1.6.4-11529267-11",
+    tableCfgUrl: "https://data.akedata.wiki/public/1.7.2/12153128-4/TableCfg",
+    cacheKey: "akedata/1.7.2-12153128-4",
   },
 };
-export const dataSource = dataSources.akedata;
+export const endfieldRepository = "rmxlinux/EndfieldData";
+export const endfieldTables = ["CharacterTable", "CharGrowthTable", "WeaponBasicTable", "ItemTable", "SpaceshipCharSkillTable", "SpaceshipSkillTable", "I18nTextTable_CN", "I18nTextTable_EN", "I18nTextTable_TC"];
+const githubRepository = `https://github.com/${endfieldRepository}`;
 const root = fileURLToPath(new URL("../", import.meta.url));
 
-export async function loadEndfieldTables(names, { offline = false, source = dataSource } = {}) {
+export function githubEndfieldSource(revision) {
+  assert.match(revision, /^[0-9a-f]{40}$/, "Endfield source must be an immutable Git commit");
+  return { repository: githubRepository, revision, cacheKey: revision,
+    tableCfgUrl: `https://raw.githubusercontent.com/${endfieldRepository}/${revision}/TableCfg` };
+}
+
+export function pinnedEndfieldSource(pin) {
+  if (pin?.repository === githubRepository) return githubEndfieldSource(pin.revision);
+  assert.equal(pin?.repository, dataSources.akedata.repository, "Unknown Endfield data source");
+  assert.equal(pin.revision, dataSources.akedata.revision, "Unreviewed AKEData snapshot");
+  return dataSources.akedata;
+}
+
+// Legacy export for callers that explicitly select the original snapshot.
+export const dataSource = githubEndfieldSource("19d202bca3ba1dad4dd7b161393557fc3d8cb44d");
+
+export async function loadEndfieldTables(names, { offline = false, source, pin, expectedInputs } = {}) {
+  const previous = pin ?? JSON.parse(await readFile(path.join(root, "packages/endfield-data/sources.json"), "utf8")).data;
+  source ??= pinnedEndfieldSource(previous);
+  const sameRevision = previous.repository === source.repository && previous.revision === source.revision;
+  const expected = expectedInputs ?? (sameRevision ? previous.inputs ?? {} : null);
+  if (expected !== null) {
+    for (const name of names) {
+      if (typeof expected[name] !== "string" || !/^[a-f0-9]{64}$/.test(expected[name])) {
+        throw new Error("Pinned " + source.revision + "/" + name + " is missing a valid SHA-256 checksum; review a new snapshot before syncing.");
+      }
+    }
+  }
   const cache = path.join(root, ".tmp/endfield-upstream", source.cacheKey);
   await mkdir(cache, { recursive: true });
-  const previous = JSON.parse(await readFile(path.join(root, "packages/endfield-data/sources.json"), "utf8"));
-  const expected = previous.data.repository === source.repository && previous.data.revision === source.revision
-    ? previous.data.inputs : {};
   const tableData = {}, inputs = {};
   const queue = [...names];
   await Promise.all(Array.from({ length: 3 }, async () => {
@@ -49,7 +70,7 @@ export async function loadEndfieldTables(names, { offline = false, source = data
         await writeFile(file, bytes);
       }
       const hash = createHash("sha256").update(bytes).digest("hex");
-      if (expected[name] && hash !== expected[name]) throw new Error(`Pinned ${source.revision}/${name} checksum changed; review a new snapshot before syncing.`);
+      if (expected !== null && hash !== expected[name]) throw new Error(`Pinned ${source.revision}/${name} checksum changed; review a new snapshot before syncing.`);
       const value = parseLosslessJson(bytes.toString("utf8"));
       if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(`Invalid upstream table: ${name}`);
       tableData[name] = value;

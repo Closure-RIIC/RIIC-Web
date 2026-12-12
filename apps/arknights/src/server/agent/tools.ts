@@ -15,7 +15,7 @@ import { sklandDataOwnerTag } from "@riic/platform-server/skland/session";
 import { getMaaOperboxSnapshot, listSavedPlans } from "@riic/platform-server/workspace";
 import { createRequestId } from "@riic/platform-server/api-contract";
 import type { BaseBlueprint, OperBoxEntry, RotationProfile } from "@riic/arknights-domain/types";
-import { projectPlanResult } from "./plan-artifact.ts";
+import { projectPlanResult, saveAgentPlanArtifact } from "./plan-artifact.ts";
 import { readKnowledgeDoc, searchKnowledgeBase } from "./knowledge.ts";
 import { readAgentSkill } from "./knowledge-policy.ts";
 import { agentKnowledgeDir } from "./config.ts";
@@ -26,15 +26,17 @@ import { buildHealthTools } from "./health-tools.ts";
 import { chargeAgentTool, refundFailedAgentTool } from "@/server/billing/service";
 import { SOLVE_TOOL_POINTS } from "@/server/billing/config";
 import { resourceSkill, type AgentResourcePolicy } from "./resource-policy.ts";
+import { buildScheduleContextTools, scheduleGoldBalance, type AgentScheduleContext } from "./schedule-context.ts";
 
 export interface AgentToolContext {
+  scheduleContext?: AgentScheduleContext;
   request: Request;
   userId: string;
   gatewayBilling?: boolean;
   resources?: AgentResourcePolicy;
 }
 
-const ROTATION_PROFILES: RotationProfile[] = ["abc_12_6_6", "abc_12_12_12", "main_backup_12_12", "fiammetta_8_8_4_4", "abyssal_7_5_7_5"];
+const ROTATION_PROFILES: RotationProfile[] = ["single_24", "abc_12_6_6", "abc_12_12_12", "main_backup_12_12", "fiammetta_8_8_4_4", "abyssal_7_5_7_5"];
 const SOLVE_TIMEOUT_MS = 180_000;
 
 function logToolCall(userId: string, name: string, input: unknown, startedAt: number, failed: boolean) {
@@ -300,6 +302,7 @@ export function buildAgentTools(ctx: AgentToolContext) {
   let operatorPool: Promise<AgentOperatorPool> | undefined;
   const loadPool = () => operatorPool ??= loadAgentOperatorPool(ctx);
   return {
+    ...buildScheduleContextTools(ctx.scheduleContext),
     ...buildCalculatorTools(
       loadPool,
       (name, input, run) => guarded(ctx.userId, name, input, run),
@@ -400,8 +403,8 @@ export function buildAgentTools(ctx: AgentToolContext) {
         layoutPreset: z.enum(["243", "153", "333", "252", "342"]).optional().describe("布局预设：贸易/制造/发电站数量。省略则自动推断（游戏内布局 → 最近排班 → 默认 243）"),
         boxSource: z.enum(["skland", "maa", "sample"]).optional().describe("干员数据来源：skland=用户森空岛同步，maa=最近上传的 MAA 文件，sample=243 全精二示例。省略则按森空岛 → MAA → 示例 Box 三级降级"),
         scene: z.enum(["balanced", "orundum", "money"]).optional().describe("场景默认配方：balanced=常规（沿用布局默认配方）、orundum=搓玉（仅 243/333/342 默认配齐碎片线+贸易线两条；153/252 无搓玉默认，沿用布局默认配方且不含碎片线）、money=纯产钱（全贸易站龙门商法+全制造站赤金）。用户提到搓玉/合成玉必选 orundum；提到纯产钱/产龙门币必选 money。省略为 balanced"),
-        rotation: z.enum(["abc_12_6_6", "abc_12_12_12", "main_backup_12_12"]).optional().describe(
-          "换班节奏：abc_12_12_12=一天两换（三班 12/12/12 小时，默认）、abc_12_6_6=一天三换（三班 12/6/6 小时）、main_backup_12_12=主备轮换（两班 12/12 小时）。省略为 abc_12_12_12"
+        rotation: z.enum(["single_24", "abc_12_6_6", "abc_12_12_12", "main_backup_12_12"]).optional().describe(
+          "换班节奏：single_24=单班不换（单班 24 小时）、abc_12_12_12=一天两换（三班 12/12/12 小时，默认）、abc_12_6_6=一天三换（三班 12/6/6 小时）、main_backup_12_12=主备轮换（两班 12/12 小时）。省略为 abc_12_12_12"
         ),
         manufactureRecipes: z.array(z.enum(["gold", "battle_record", "originium"])).optional().describe(
           "制造站配方，按制造站顺序给定：gold=贵金属（产赤金）、battle_record=作战记录（产经验）、originium=源石碎片（搓玉用）。省略时按场景取默认：balanced 沿用布局默认配方（243 为 2 赤金＋2 作战记录）、money 全部产赤金、orundum 仅 243/333/342 有搓玉默认（依次为 2 赤金＋1 作战记录＋1 源石碎片、2 赤金＋1 源石碎片、3 赤金＋1 源石碎片；153/252 沿用布局默认配方、不含碎片线，需搓玉时必须显式传入）。"
@@ -490,7 +493,7 @@ export function buildAgentTools(ctx: AgentToolContext) {
             { layoutLabel: preset.label, sourceName, layout },
             createRequestId()
           );
-          const projected = projectPlanResult(publicResult);
+          const projected = projectPlanResult(publicResult, layout);
           const workbenchSession = {
             presetLabel: preset.label,
             layout,
@@ -502,8 +505,14 @@ export function buildAgentTools(ctx: AgentToolContext) {
             result: publicResult,
             activeShift: 0,
           };
+          const artifactId = await saveAgentPlanArtifact(ctx.userId, projected, {
+            layoutPreset: preset.label, boxSource, factoryRecipes: recipes, tradeOrders, operatorCount: operbox.length,
+          }, workbenchSession, ctx.scheduleContext?.conversationId);
+          ctx.scheduleContext?.remember(artifactId);
           return {
             solved: true,
+            artifactId,
+            goldBalance: scheduleGoldBalance(publicResult),
             defaultsApplied: {
               layoutPreset: preset.label,
               layoutSource: LAYOUT_SOURCE_LABELS[defaults.layoutSource],

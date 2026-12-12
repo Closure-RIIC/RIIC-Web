@@ -15,7 +15,7 @@
   "unknownDirective": "Shift {shift}: unknown setting “@{directive}”.",
   "capacity": "{room} holds at most {capacity} operators; shift {shift} has {actual}.",
   "unknownOperator": "Shift {shift}: unknown operator “{name}”. Use the full Simplified Chinese catalog name.",
-  "autofill": "The Training Room and Recycling Station do not support MAA autofill.",
+  "autofill": "The Training Room does not support MAA autofill.",
   "efficiencyRange": "Skill efficiency must be between 0% and 10000%.",
   "efficiencyRoom": "Efficiency applies only to Trading Posts, Factories, and Power Plants.",
   "tradeLevel": "Orundum requires a level 3 Trading Post. Adjust its level in Box and schedule settings.",

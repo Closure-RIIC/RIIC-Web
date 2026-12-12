@@ -26,22 +26,24 @@ async function audit(client: PoolClient, actor: string, action: string, target: 
   await client.query(`INSERT INTO app.billing_admin_audit (id,actor_id,action,target,reason,idempotency_key,details) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
     [randomUUID(), actor, action, target, reason, key, JSON.stringify(details)]);
 }
-export async function billingOverview(from: Date, to: Date) {
+export async function billingOverview(from: Date, to?: Date) {
   const pool = getDatabasePool();
+  const hasExplicitTo = to !== undefined;
+  const effectiveTo = to ?? new Date();
   const [usage, orders, wallet, exceptions, series] = await Promise.all([
     pool.query(`SELECT count(*)::int AS runs,coalesce(sum(points),0)::text AS points,
       count(*) FILTER (WHERE upstream_cost_rmb_fen IS NULL)::int AS unknown_cost_runs,
       (coalesce(sum(upstream_cost_rmb_fen) FILTER (WHERE coalesce(metadata->>'billingVersion','') NOT IN ('4','5')),0)
-        +coalesce((SELECT sum(upstream_rmb)*100 FROM app.agent_model_call WHERE created_at >= $1 AND created_at < $2),0))::text AS known_cost_fen
-      FROM app.agent_usage WHERE created_at >= $1 AND created_at < $2`, [from, to]),
-    pool.query(`SELECT count(*)::int AS paid_orders,coalesce(sum(amount_fen),0)::text AS paid_fen FROM app.billing_order WHERE status='paid' AND paid_at >= $1 AND paid_at < $2`, [from, to]),
+        +coalesce((SELECT sum(upstream_rmb)*100 FROM app.agent_model_call WHERE created_at >= $1 AND (($3 AND created_at < $2) OR (NOT $3 AND created_at <= clock_timestamp()))),0))::text AS known_cost_fen
+      FROM app.agent_usage WHERE created_at >= $1 AND (($3 AND created_at < $2) OR (NOT $3 AND created_at <= clock_timestamp()))`, [from, effectiveTo, hasExplicitTo]),
+    pool.query(`SELECT count(*)::int AS paid_orders,coalesce(sum(amount_fen),0)::text AS paid_fen FROM app.billing_order WHERE status='paid' AND paid_at >= $1 AND (($3 AND paid_at < $2) OR (NOT $3 AND paid_at <= clock_timestamp()))`, [from, effectiveTo, hasExplicitTo]),
     pool.query(`SELECT coalesce(sum(paid_points),0)::text AS paid_points,
       coalesce(sum(CASE WHEN monthly_expires_at > now() THEN monthly_points ELSE 0 END),0)::text AS monthly_points,
       coalesce(sum(held_paid_points+held_monthly_points),0)::text AS reserved_points FROM app.billing_wallet`),
     pool.query("SELECT count(*)::int AS open_reviews FROM app.billing_review WHERE status='open'"),
     pool.query(`SELECT (created_at AT TIME ZONE 'Asia/Shanghai')::date::text AS day,count(*)::int AS runs,
       sum(points)::text AS points,count(*) FILTER (WHERE upstream_cost_rmb_fen IS NULL)::int AS unknown_cost_runs,
-      sum(upstream_cost_rmb_fen)::text AS known_cost_fen FROM app.agent_usage WHERE created_at >= $1 AND created_at < $2 GROUP BY 1 ORDER BY 1`, [from, to]),
+      sum(upstream_cost_rmb_fen)::text AS known_cost_fen FROM app.agent_usage WHERE created_at >= $1 AND (($3 AND created_at < $2) OR (NOT $3 AND created_at <= clock_timestamp())) GROUP BY 1 ORDER BY 1`, [from, effectiveTo, hasExplicitTo]),
   ]);
   return { ...usage.rows[0], ...orders.rows[0], ...wallet.rows[0], ...exceptions.rows[0], series: series.rows };
 }
@@ -49,7 +51,7 @@ export function billingRange(params: URLSearchParams) {
   const to = params.get("to") ? new Date(params.get("to")!) : new Date();
   const from = params.get("from") ? new Date(params.get("from")!) : new Date(to.getTime() - 30 * 86400_000);
   if (!Number.isFinite(+from) || !Number.isFinite(+to) || +from >= +to || +to - +from > 366 * 86400_000) throw new BillingAdminError("日期范围应在一年以内。");
-  return { from, to };
+  return { from, to, hasExplicitTo: Boolean(params.get("to")) };
 }
 const listings = {
   usage: { from: `(SELECT coalesce(u.id,r.id) AS id,coalesce(u.user_id,r.user_id) AS user_id,coalesce(r.id,u.run_id) AS run_id,
@@ -70,13 +72,14 @@ export async function listBilling(section: string, params: URLSearchParams) {
   const page = Number(params.get("page") || "1");
   if (!Number.isSafeInteger(page) || page < 1 || page > 10_000) throw new BillingAdminError("页码无效。");
   const { from, to } = billingRange(params);
+  const hasExplicitTo = Boolean(params.get("to"));
   const q = (params.get("q") ?? "").trim().slice(0, 200); const status = (params.get("status") ?? "").slice(0, 80);
   const where = `WHERE ($1='' OR (${config.q}) ILIKE '%' || $1 || '%') AND ($2='' OR ${config.status}=$2)
-    AND ($5 OR (${config.time} >= $3 AND ${config.time} < $4))`;
-  const values = [q, status, from, to, section === "wallets"];
+    AND ($5 OR (${config.time} >= $3 AND (($6 AND ${config.time} < $4) OR (NOT $6 AND ${config.time} <= clock_timestamp()))))`;
+  const values = [q, status, from, to, section === "wallets", hasExplicitTo];
   const pool = getDatabasePool();
   const [rows, count] = await Promise.all([
-    pool.query(`SELECT ${config.select} FROM ${config.from} ${where} ORDER BY ${config.time} DESC LIMIT 25 OFFSET $6`, [...values, (page - 1) * 25]),
+    pool.query(`SELECT ${config.select} FROM ${config.from} ${where} ORDER BY ${config.time} DESC LIMIT 25 OFFSET $7`, [...values, (page - 1) * 25]),
     pool.query(`SELECT count(*)::int AS total FROM ${config.from} ${where}`, values),
   ]);
   return { rows: rows.rows.map(numericBillingFields), total: count.rows[0].total, page, pages: Math.max(1, Math.ceil(count.rows[0].total / 25)) };
@@ -117,7 +120,7 @@ export async function adjustBilling(actor: string, input: unknown) {
     }
     if (!(await client.query('SELECT id FROM public."user" WHERE id=$1', [userId])).rowCount) throw new BillingAdminError("用户不存在。");
     await client.query("INSERT INTO app.billing_wallet (user_id) VALUES ($1) ON CONFLICT DO NOTHING", [userId]);
-    const wallet = (await client.query("SELECT * FROM app.billing_wallet WHERE user_id=$1 FOR UPDATE", [userId])).rows[0];
+    const wallet = (await client.query("SELECT *, clock_timestamp() AS db_now FROM app.billing_wallet WHERE user_id=$1 FOR UPDATE", [userId])).rows[0];
     for (const key of ["paid_points", "monthly_points", "held_paid_points", "held_monthly_points"]) wallet[key] = Number(wallet[key]);
     let paid = action === "debit" ? -points : points; let monthly = 0; let expiredPoints = 0;
     let monthlyExpiresAt = wallet.monthly_expires_at;
@@ -133,7 +136,7 @@ export async function adjustBilling(actor: string, input: unknown) {
       if (monthly) {
         const expiry = meta.monthlyExpiresAt ? new Date(meta.monthlyExpiresAt) : null;
         if (!expiry || !Number.isFinite(+expiry)) throw new BillingAdminError("原月卡有效期缺失，不能自动退还。");
-        if (+expiry <= Date.now()) { expiredPoints = monthly; monthly = 0; }
+        if (+expiry <= +(wallet.db_now ?? Date.now())) { expiredPoints = monthly; monthly = 0; }
         else if (wallet.monthly_points > 0 && +new Date(wallet.monthly_expires_at) !== +expiry) throw new BillingAdminError("月卡有效期已变化，请在对账中处理；不能延长原退款积分有效期。");
         else monthlyExpiresAt = expiry;
       }

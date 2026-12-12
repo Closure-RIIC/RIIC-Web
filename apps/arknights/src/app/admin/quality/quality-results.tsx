@@ -8,10 +8,10 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { CompactScheduleView } from "@/components/CompactScheduleView";
-import { planToRows } from "@/schedule";
+import { shiftToRows } from "@/schedule";
 import type { QualityBatchData, QualityVersion } from "@riic/arknights-domain/quality";
 import type { ReproductionPackage } from "@riic/arknights-domain/reproduction-package";
-import type { MaaJson, RotationJson } from "@riic/arknights-domain/types";
+import type { ContractScheduleModel } from "@riic/contracts/solver-http";
 import { Choice, dateText, download, Panel, Status, statusText, useWorkbenchText, versionText } from "./workbench-ui";
 
 export function BatchDetails({ batch, busy, onAction, onResult }: { batch: QualityBatchData; busy: boolean; onAction: (action: "cancel" | "retry") => void; onResult: (attempt: string, name: string) => void }) {
@@ -36,7 +36,7 @@ export function BatchDetails({ batch, busy, onAction, onResult }: { batch: Quali
 
 type ResultData = {
   summary?: { error?: string }; error?: string;
-  results?: { bundleId: string; ok: boolean; valid: boolean; elapsedMs: number; error?: string; summary?: { daily: { trade: number | null; manu: number | null; power: number | null } } | null; response?: { result?: { maa: MaaJson; rotation: RotationJson } } }[];
+  results?: { bundleId: string; ok: boolean; valid: boolean; elapsedMs: number; error?: string; summary?: { daily: { trade: number | null; manu: number | null; power: number | null } } | null; response?: { schedule?: ContractScheduleModel | null } }[];
   input?: ReproductionPackage;
   comparison?: { scheduleChanged: boolean; dailyDelta: { trade: number | null; manu: number | null; power: number | null }; elapsedDeltaMs: number } | null;
 };
@@ -59,13 +59,12 @@ export function ResultPanel({ result, name, versions }: { result: unknown; name:
     </div>)}</div>
     {data.comparison && <div className="rounded-lg bg-muted/50 p-4 text-sm"><h3 className="font-semibold">{t("versionComparison")}</h3><p className="mt-2">{data.comparison.scheduleChanged ? t("scheduleChanged") : t("scheduleUnchanged")}</p><dl className="mt-3 grid gap-3 sm:grid-cols-3">{[[t("tradingDelta"), data.comparison.dailyDelta.trade], [t("manufacturingDelta"), data.comparison.dailyDelta.manu], [t("powerDelta"), data.comparison.dailyDelta.power]].map(([title, value]) => <div key={String(title)}><dt className="text-xs text-muted-foreground">{title}</dt><dd className="mt-1 font-medium tabular-nums">{typeof value === "number" && value > 0 ? "+" : ""}{number(value as number | null)}</dd></div>)}</dl></div>}
     {data.results?.map(item => {
-      const payload = item.response?.result;
-      if (!payload?.maa?.plans?.length || !data.input) return null;
-      const active = Math.min(Number(shift), payload.maa.plans.length - 1);
-      const plan = payload.maa.plans[active];
-      const detailRows = planToRows(plan, payload.rotation?.shifts?.[active], data.input.layout);
+      const schedule = item.response?.schedule;
+      if (!schedule?.shifts?.length || !data.input) return null;
+      const active = Math.min(Number(shift), schedule.shifts.length - 1);
+      const detailRows = shiftToRows(schedule.shifts[active], data.input.layout);
       const detailProducts = new Map(detailRows.flatMap(row => row.roomProduct ? [[row.roomId, row.roomProduct] as const] : []));
-      return <div key={item.bundleId} className="grid min-w-0 gap-3 border-t pt-4"><h3 className="text-sm font-semibold">{t("scheduleDetails")} · {versionName(item.bundleId)}</h3><div className="max-w-sm"><Choice label={t("viewShift")} value={String(active)} options={payload.maa.plans.map((_, i) => ({ value: String(i), label: t("shift", { value1: i + 1 }) }))} onChange={setShift} /></div><CompactScheduleView layout={data.input.layout} rows={detailRows} roomProducts={detailProducts} activeShift={active} activePlan={plan} shiftDirection={0} feedbackDisabled /></div>;
+      return <div key={item.bundleId} className="grid min-w-0 gap-3 border-t pt-4"><h3 className="text-sm font-semibold">{t("scheduleDetails")} · {versionName(item.bundleId)}</h3><div className="max-w-sm"><Choice label={t("viewShift")} value={String(active)} options={schedule.shifts.map((_, i) => ({ value: String(i), label: t("shift", { value1: i + 1 }) }))} onChange={setShift} /></div><CompactScheduleView layout={data.input.layout} rows={detailRows} roomProducts={detailProducts} activeShift={active} shiftDirection={0} feedbackDisabled /></div>;
     })}
     <details className="rounded-lg border p-3"><summary className="cursor-pointer text-sm font-medium">{t("fullExecutionRecordJson")}</summary><div data-yeye-scroll="auto" className="mt-3 max-h-96 overflow-auto whitespace-pre-wrap break-all text-xs"><pre className="m-0 whitespace-[inherit]">{JSON.stringify(result, null, 2)}</pre></div></details>
   </Panel>;

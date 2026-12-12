@@ -103,7 +103,7 @@ test.beforeEach(async ({ page }) => {
       fiammettaEnabled: false, result, activeShift: 0,
     }));
     window.localStorage.setItem("arknights-infra-manual-schedule-v1", JSON.stringify({
-      version: 2, activeShift: 0, fiammettaEnabled: false,
+      version: 4, scheduleMode: "period", externalOperatorNames: [], startTime: "08:00", activeShift: 0, fiammettaEnabled: false,
       shifts: [{ durationHours: 24, fiammettaTarget: null, rooms: { trade_1: { operators: ["阿米娅", null, null] } } }],
     }));
   }, {
@@ -368,10 +368,10 @@ test("manual upload enforces the 5 MiB boundary and preserves the draft and layo
   await expect(upload.getByRole("alert")).toBeVisible();
   expect(await workspaceData(page)).toEqual(before);
 
-  await chooseFile(page, upload, jsonFile("single-shift.json", {
-    ...importedSchedule, plans: importedSchedule.plans.slice(0, 1),
+  await chooseFile(page, upload, jsonFile("invalid-shift.json", {
+    ...importedSchedule, plans: [{ name: "破损", rooms: null }],
   }));
-  await expect(upload.getByRole("alert")).toContainText("至少需要 2 个班次");
+  await expect(upload.getByRole("alert")).toBeVisible();
   await expect(page.getByRole("dialog", { name: "导入这个 MAA 排班？" })).toHaveCount(0);
   expect(await workspaceData(page)).toEqual(before);
 

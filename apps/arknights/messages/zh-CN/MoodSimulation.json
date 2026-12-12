@@ -40,6 +40,9 @@
   "entry": "换心情",
   "idle": "闲置入宿",
   "skipped": "未执行",
+  "shift_change": "换班",
+  "mood_zero": "心情耗尽",
+  "mood_full": "心情回满",
   "entry_target_missing": "交换目标不在基建内",
   "dorm_unavailable": "指定宿舍不存在或已满",
   "no_candidate": "没有可替换的宿舍干员",
@@ -53,6 +56,7 @@
   "shift": "第 {n} 班",
   "targetMode": "第 {n} 班目标模式",
   "target": "第 {n} 班指定目标",
+  "noNamedTarget": "未指定干员",
   "specified": "指定干员",
   "previous": "同宿舍前一位",
   "autoTarget": "全基建最低心情",
@@ -64,5 +68,12 @@
   "idleTarget": "{name} 的入宿目标",
   "automatic": "自动",
   "vacancy": "空位",
-  "noIdle": "当前没有需要入宿的闲置干员；可增加周期数查看后续班次。"
+  "noIdle": "当前没有需要入宿的闲置干员；可增加周期数查看后续班次。",
+  "signInRequired": "请先登录后再发起心情模拟计算。",
+  "offlineBlocked": "当前处于离线状态，无法发起新计算；仍可查看已有模拟结果与拖动时间轴。",
+  "signInAction": "前往登录",
+  "effectiveDormLocks": "生效宿舍锁：{locks}",
+  "dormLockPosition": "第 {cycle} 周期 · 第 {shift} 班",
+  "dormLockShiftOnly": "第 {shift} 班",
+  "dormLockAllShifts": "全部班次"
 }

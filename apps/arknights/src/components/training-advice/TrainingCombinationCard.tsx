@@ -14,7 +14,7 @@ import {
   operatorProfessionPresentation,
 } from "@/operatorPortraits";
 import { cn } from "@/lib/utils";
-import type { TrainingCombination, TrainingAdviceMember } from "@riic/arknights-domain/types";
+import type { CombinationMemberProgress, CombinationProgress } from "@riic/contracts/solver-http";
 import { localizedOperatorName } from "@/i18n/game-data";
 import { useGameCatalog } from "@/i18n/game-data-client";
 
@@ -41,7 +41,7 @@ const STATE_CLASSES: Record<string, string> = {
   needs_review: "border-sky-400/60 bg-sky-400/10 text-sky-300",
 };
 
-function MemberRow({ member }: { member: TrainingAdviceMember }) {
+function MemberRow({ member }: { member: CombinationMemberProgress }) {
   const intl = useTranslations();
   const locale = useLocale();
   const gameCatalog = useGameCatalog();
@@ -116,14 +116,14 @@ function MemberRow({ member }: { member: TrainingAdviceMember }) {
         name={member.operator}
         trigger={cardButton}
         header={professionHeader}
-        currentElite={member.owned ? member.current?.elite : null}
-        currentLevel={member.owned ? member.current?.level : undefined}
+        currentElite={member.owned ? (member.current?.elite ?? null) : null}
+        currentLevel={member.owned ? (member.current?.level ?? undefined) : undefined}
       />
     </Suspense>
   );
 }
 
-export function TrainingCombinationCard({ combination }: { combination: TrainingCombination }) {
+export function TrainingCombinationCard({ combination }: { combination: CombinationProgress }) {
   const intl = useTranslations();
   const locale = useLocale();
   const en = locale;

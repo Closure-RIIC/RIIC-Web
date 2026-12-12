@@ -115,7 +115,7 @@ function InventoryContent({ identityKey }: { identityKey: string }) {
   const items = useMemo(() => {
     const normalized = query.trim().toLocaleLowerCase();
     return (data?.items ?? [])
-      .filter((item) => /^\d+$/.test(item.id))
+      .filter((item) => /^\d+$/.test(item.id) || Object.hasOwn(itemCatalog, item.id))
       .filter((item) => !normalized || [catalog[item.id]?.name, gameCatalog.itemNames[item.id]].some(name => name?.toLocaleLowerCase().includes(normalized)));
   }, [data, query, gameCatalog]);
   const apiCountById = useMemo(() => new Map((data?.items ?? []).map((item) => [item.id, item.count])), [data]);

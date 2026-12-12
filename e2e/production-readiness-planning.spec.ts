@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
-import { requestId, diagnosticId, expectUnifiedDialogTypography, expectUnifiedDialogAction, expectButtonGeometryStable, armEndingTransitionCapture, expectCapturedExitDuration, armMotionCapture, expectCapturedMotion, armTransientStyleCapture, expectCapturedStyleMotion, waitForContentReady, waitForOwnAnimations, planData, twoShiftPlanData, scheduleVisualPlanData, productChangePlanData, motionPlanData, authenticatedSklandSnapshot, mockApis, sidebarNavigation, navigateToPrimaryPage, seedPreferences, seedV4Session } from "./production-readiness.fixture";
+import type { ContractRoomEfficiencyDetail } from "@riic/contracts/solver-http";
+import { contractDetail, contractRoom, contractSlot, requestId, diagnosticId, expectUnifiedDialogTypography, expectUnifiedDialogAction, expectButtonGeometryStable, armEndingTransitionCapture, expectCapturedExitDuration, armMotionCapture, expectCapturedMotion, armTransientStyleCapture, expectCapturedStyleMotion, waitForContentReady, waitForOwnAnimations, planData, twoShiftPlanData, scheduleVisualPlanData, productChangePlanData, motionPlanData, authenticatedSklandSnapshot, mockApis, sidebarNavigation, navigateToPrimaryPage, seedPreferences, seedV4Session, updateScheduleRooms } from "./production-readiness.fixture";
 import type { PublicPlanData } from "@riic/arknights-domain/types";
 
 test.beforeEach(async ({ page }) => {
@@ -240,8 +241,9 @@ test("stopped task polling allows immediate manual retry and single-flight netwo
 
 test("operator skill terms reveal square hover cards on pointer and keyboard focus", async ({ page }) => {
   await mockApis(page);
-  const termPlanData = structuredClone(scheduleVisualPlanData);
-  termPlanData.maa.plans[0].rooms.trading[0].operators = [{ name: "陈", skill: 1 }];
+  const termPlanData = updateScheduleRooms(scheduleVisualPlanData, (rooms, index) => (index === 0 ? rooms.map((room) => (
+    room.room_id === "trade_1" ? { ...room, slots: [contractSlot({ name: "陈", skill: 1 })] } : room
+  )) : rooms));
   await seedV4Session(page, termPlanData, {
     boxSource: "maa",
     operbox: [{ id: "char_010_chen", name: "陈", elite: 0, level: 1, own: true, potential: 1, rarity: 6 }],
@@ -272,16 +274,11 @@ test("operator skill terms reveal square hover cards on pointer and keyboard foc
 
 test("Lancet-2 power rooms without total efficiency omit the readout with a red portrait filter", async ({ page }) => {
   await mockApis(page);
-  const lancetPlanData = structuredClone(scheduleVisualPlanData) as PublicPlanData;
-  lancetPlanData.maa.plans[0]!.rooms.power = [
-    { operators: ["Castle-3"] },
-    { operators: ["Lancet-2"] },
-  ];
-  lancetPlanData.rotation.shifts[0]!.scores.room_lines = [
-    ...lancetPlanData.rotation.shifts[0]!.scores.room_lines.filter((line) => line.room_id !== "power_1" && line.room_id !== "power_2"),
-    { room_id: "power_1", order_multiplier: 1 },
-    { room_id: "power_2", order_multiplier: 1 },
-  ];
+  const lancetPlanData = updateScheduleRooms(scheduleVisualPlanData, (rooms, index) => (index === 0 ? [
+    ...rooms.filter((room) => room.facility !== "power_plant"),
+    contractRoom("power_1", "power_plant", [contractSlot("Castle-3")], { efficiency: contractDetail(1.2, 0.2) }),
+    contractRoom("power_2", "power_plant", [contractSlot("Lancet-2")], { efficiency: { order_multiplier: 1 } as unknown as ContractRoomEfficiencyDetail }),
+  ] : rooms)) as PublicPlanData;
   await seedV4Session(page, lancetPlanData, { boxSource: "maa" });
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto("/");
@@ -476,18 +473,9 @@ test("100% Skland match does not count fatigue-only notices as adjustments", asy
       },
     },
   });
-  const exactPlacementPlanData = {
-    ...planData,
-    maa: {
-      ...planData.maa,
-      plans: planData.maa.plans.map((plan) => ({
-        ...plan,
-        rooms: {
-          control: [{ operators: ["阿米娅"] }],
-        },
-      })),
-    },
-  };
+  const exactPlacementPlanData = updateScheduleRooms(planData, () => [
+    contractRoom("control", "control_center", [contractSlot("阿米娅")]),
+  ]);
   await page.route("**/api/plan", (route) => route.fulfill({
     status: 200,
     contentType: "application/json",
@@ -1229,18 +1217,18 @@ test("scheduled product changes require destructive confirmation and rerun with 
   });
   await page.route("**/api/plan", async (route) => {
     planRequests += 1;
-    const planData = structuredClone(productChangePlanData);
+    let result = structuredClone(productChangePlanData);
     if (planRequests === 2) {
       rerunPayload = route.request().postDataJSON() as Record<string, unknown>;
       await rerunGate;
-      for (const plan of planData.maa.plans) {
-        plan.rooms.trading[0].product = "Orundum";
-      }
+      result = updateScheduleRooms(result, (rooms) => rooms.map((room) => (
+        room.room_id === "trade_1" ? { ...room, product: { trade: { order: "originium" } } } : room
+      )));
     }
     await route.fulfill({
       status: 200,
       contentType: "application/json",
-      body: JSON.stringify({ success: true, data: planData, requestId }),
+      body: JSON.stringify({ success: true, data: result, requestId }),
     });
   });
   await seedV4Session(page, null);

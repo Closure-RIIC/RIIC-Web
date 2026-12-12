@@ -13,7 +13,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { cn } from "@/lib/utils";
-import type { MaaRoom, OperBoxEntry, PublicPlanData } from "@riic/arknights-domain/types";
+import type { OperBoxEntry, PublicPlanData } from "@riic/arknights-domain/types";
 import { hasOperboxEliteStateChange } from "@/upgrade-simulation";
 
 type Metric = "trade" | "manufacture" | "power";
@@ -66,20 +66,19 @@ export function UpgradeSimulationDialog({
   const pendingRef = useRef(false);
   const scheduledOperatorShifts = useMemo(() => {
     const shiftsByName: Record<string, number[]> = {};
-    baseline.maa.plans.slice(0, 3).forEach((plan, planIndex) => {
+    baseline.schedule.shifts.slice(0, 3).forEach((planShift, planIndex) => {
       const shift = planIndex + 1;
-      (Object.values(plan.rooms) as Array<MaaRoom[] | undefined>)
-        .flatMap((rooms) => rooms ?? [])
-        .flatMap((room) => room.operators)
-        .forEach((operator) => {
-          const name = typeof operator === "string" ? operator : operator?.name;
+      planShift.rooms
+        .flatMap((room) => room.slots)
+        .forEach((slot) => {
+          const name = slot.operator?.trim();
           if (!name) return;
           const shifts = shiftsByName[name] ?? [];
           if (!shifts.includes(shift)) shiftsByName[name] = [...shifts, shift];
         });
     });
     return shiftsByName;
-  }, [baseline.maa.plans]);
+  }, [baseline.schedule.shifts]);
   const scheduledOperatorNames = useMemo(() => Object.keys(scheduledOperatorShifts), [scheduledOperatorShifts]);
 
   const apply = async (nextBox: OperBoxEntry[]) => {
@@ -133,7 +132,7 @@ export function UpgradeSimulationDialog({
                 operbox={operbox}
                 scheduledOperatorNames={scheduledOperatorNames}
                 scheduledOperatorShifts={scheduledOperatorShifts}
-                scheduledShiftCount={Math.min(3, baseline.maa.plans.length)}
+                scheduledShiftCount={Math.min(3, baseline.schedule.shifts.length)}
                 title={intl("components_UpgradeSimulationDialog.operatorsForThisRecalculation")}
                 description={intl("components_UpgradeSimulationDialog.changeAtLeastOneOperatorTheseUpdatesAreSaved")}
                 applyLabel={pending
@@ -159,11 +158,11 @@ export function UpgradeSimulationDialog({
                   </div>
                   <dl className="grid w-full grid-cols-3 divide-x divide-primary/15 border border-primary/15 bg-background sm:w-auto">
                     {METRICS.map(({ key, content }) => {
-                      const change = delta(baseline.rotation.daily[key], trial.rotation.daily[key], en);
+                      const change = delta(baseline.schedule.daily[key], trial.schedule.daily[key], en);
                       return (
                         <div key={key} className="min-w-24 px-3 py-1.5">
                           <dt className="text-[11px] text-muted-foreground">{messageRecord(en, content).value}</dt>
-                          <dd className="font-number text-base font-semibold">{metric(trial.rotation.daily[key])}</dd>
+                          <dd className="font-number text-base font-semibold">{metric(trial.schedule.daily[key])}</dd>
                           <span className={cn("block text-[11px] font-medium", change.startsWith("+") ? "text-emerald-700" : change.startsWith("-") ? "text-red-700" : "text-muted-foreground")}>
                             {intl("components_UpgradeSimulationDialog.vsCurrent", { change: change })}
                           </span>

@@ -3,7 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { applyScheduleText, scheduleDraftToText } from "./schedule-poster-text.ts";
-import { createManualScheduleDraft, manualScheduleToMaa, reconcileManualScheduleDraft } from "./manual-schedule.ts";
+import { buildScheduleExportShiftsInput, createManualScheduleDraft, reconcileManualScheduleDraft } from "./manual-schedule.ts";
 import { evaluateManualSchedule } from "./manual-schedule-evaluator.ts";
 import type { BaseBlueprint, OperBoxEntry } from "@riic/arknights-domain/types";
 const layout = JSON.parse(readFileSync(new URL("../../../packages/arknights-domain/src/layouts/252.json", import.meta.url), "utf8")) as BaseBlueprint;
@@ -84,6 +84,27 @@ test("bulk text round-trips operator-level autofill markers without facility dir
   assert.deepEqual(result.draft.shifts.map(shift => shift.rooms.dorm_1?.autofill), [true, false, true]);
 });
 
+test("recycling text round-trips auto and free while training room auto is rejected", () => {
+  const initial = empty();
+  const imported = applyScheduleText("回收站：auto、杜宾 | Free | -", layout, initial, names);
+  assert.deepEqual(imported.errors, []);
+  const assignments = [
+    { operators: [null, "杜宾"], autofill: true, autofillSlots: [0] },
+    { operators: [null], autofill: true, autofillSlots: [0] },
+    { operators: [], autofill: false },
+  ];
+  assert.deepEqual(imported.draft.shifts.map(shift => shift.rooms.recycle), assignments);
+  const exported = scheduleDraftToText(layout, imported.draft);
+  assert.match(exported, /回收站：auto、杜宾 \| auto \| -/);
+  const restored = applyScheduleText(exported, layout, initial, names);
+  assert.deepEqual(restored.errors, []);
+  assert.deepEqual(restored.draft.shifts.map(shift => shift.rooms.recycle), assignments);
+
+  const rejected = applyScheduleText("训练室：auto | - | -", layout, initial, names);
+  assert.match(rejected.errors.join("\n"), /训练室不支持 MAA 自动填充/);
+  assert.deepEqual(rejected.draft, initial);
+});
+
 test("bulk text exports the default empty marker as an operator-level auto", () => {
   const draft = empty();
   const before = structuredClone(draft);
@@ -121,13 +142,14 @@ test("auto and Free retain individual slots and export fixed operators with faci
   assert.deepEqual(result.draft.shifts[0]!.rooms.control?.operators, ["能天使", "德克萨斯", "拉普兰德", null, null]);
   assert.deepEqual(result.draft.shifts[0]!.rooms.control?.autofillSlots, [3, 4]);
   assert.equal(result.draft.shifts[0]!.rooms.control?.autofill, true);
-  const maa = manualScheduleToMaa(result.draft, layout, false);
-  assert.deepEqual(maa.plans[0]?.rooms.control?.[0], {
-    operators: ["能天使", "德克萨斯", "拉普兰德"], sort: true, skip: false, autofill: true,
-  });
-  assert.deepEqual(maa.plans[2]?.rooms.control?.[0], {
-    operators: [], sort: true, skip: false, autofill: false,
-  });
+  const exportShifts = buildScheduleExportShiftsInput(result.draft, layout);
+  const shift0Control = exportShifts[0]?.rooms?.find((room) => room.room_id === "control");
+  const shift2Control = exportShifts[2]?.rooms?.find((room) => room.room_id === "control");
+  assert.deepEqual(shift0Control?.slots?.filter((slot) => slot.operator).map((slot) => slot.operator), ["能天使", "德克萨斯", "拉普兰德"]);
+  assert.equal(shift0Control?.autofill, true);
+  assert.deepEqual(shift0Control?.autofill_slots, [3, 4]);
+  assert.deepEqual(shift2Control?.slots?.filter((slot) => slot.operator).map((slot) => slot.operator), []);
+  assert.equal(shift2Control?.autofill, false);
   const text = scheduleDraftToText(layout, result.draft);
   assert.match(text, /中枢：能天使、德克萨斯、拉普兰德、auto、auto \|/);
   const roundTrip = applyScheduleText(text, layout, empty(), names);
@@ -147,11 +169,17 @@ test("dash clears eligible facilities while named-only teams stay manual", () =>
   assert.deepEqual(result.draft.shifts.map(shift => shift.rooms.control?.autofill), [false, false, false]);
   assert.deepEqual(result.draft.shifts.map(shift => shift.rooms.control?.operators), [[], [null], ["能天使"]]);
   assert.deepEqual(result.draft.shifts.map(shift => shift.rooms.control?.autofillSlots), [undefined, undefined, undefined]);
-  const maa = manualScheduleToMaa(result.draft, layout, false);
-  assert.deepEqual(maa.plans.map(plan => plan.rooms.control?.[0]), [
-    { operators: [], sort: true, skip: false, autofill: false },
-    { operators: [], sort: true, skip: false, autofill: false },
-    { operators: ["能天使"], sort: true, skip: false, autofill: false },
+  const exportShifts = buildScheduleExportShiftsInput(result.draft, layout);
+  assert.deepEqual(exportShifts.map((shift) => {
+    const control = shift.rooms?.find((room) => room.room_id === "control");
+    return {
+      operators: (control?.slots ?? []).filter((slot) => slot.operator).map((slot) => slot.operator),
+      autofill: control?.autofill,
+    };
+  }), [
+    { operators: [], autofill: false },
+    { operators: [], autofill: false },
+    { operators: ["能天使"], autofill: false },
   ]);
 });
 test("overwriting a production team without an efficiency directive clears its prior manual override", () => {

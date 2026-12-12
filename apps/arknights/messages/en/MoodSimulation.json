@@ -40,6 +40,9 @@
   "entry": "Morale swap",
   "idle": "Idle operators to dorms",
   "skipped": "Skipped",
+  "shift_change": "Shift change",
+  "mood_zero": "Morale exhausted",
+  "mood_full": "Morale full",
   "entry_target_missing": "The swap target is not in the base",
   "dorm_unavailable": "The selected dorm is missing or full",
   "no_candidate": "No eligible dorm occupant",
@@ -53,6 +56,7 @@
   "shift": "Shift {n}",
   "targetMode": "Shift {n} target mode",
   "target": "Shift {n} named target",
+  "noNamedTarget": "No operator selected",
   "specified": "Named operator",
   "previous": "Previous dorm occupant",
   "autoTarget": "Lowest morale in the base",
@@ -64,5 +68,12 @@
   "idleTarget": "Dorm target for {name}",
   "automatic": "Automatic",
   "vacancy": "Vacant bed",
-  "noIdle": "No idle operators currently need a dorm. Increase the cycle count to inspect later shifts."
+  "noIdle": "No idle operators currently need a dorm. Increase the cycle count to inspect later shifts.",
+  "signInRequired": "Please sign in before running morale simulation.",
+  "offlineBlocked": "You are offline and cannot start a new calculation. Existing results and timeline playback remain available.",
+  "signInAction": "Sign in",
+  "effectiveDormLocks": "Active dorm locks: {locks}",
+  "dormLockPosition": "Cycle {cycle} · Shift {shift}",
+  "dormLockShiftOnly": "Shift {shift}",
+  "dormLockAllShifts": "All shifts"
 }

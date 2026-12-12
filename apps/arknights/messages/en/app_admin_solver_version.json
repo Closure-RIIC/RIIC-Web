@@ -4,7 +4,7 @@
   "buildIdentityAndProtocolCapabilitiesCurrentlyRunningOnThe": "Build identity and protocol capabilities currently running on the production worker",
   "running": "Running",
   "notReady": "Not ready",
-  "workerPingDidNotReturnAValidSolverExecutable": "Worker ping did not return a valid solver_executable_sha256",
+  "workerPingDidNotReturnAValidSolverExecutable": "Solver health check did not return a valid solver_executable_sha256",
   "fullWorkerFingerprint": "Full worker fingerprint",
   "buildCommitProtocolVersionsAndPlanContract": "Build commit, protocol versions, and plan contract",
   "expand": "Expand",

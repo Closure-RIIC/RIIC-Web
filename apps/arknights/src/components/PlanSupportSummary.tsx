@@ -4,17 +4,27 @@ import { createLocalizer as createUiLocalizer } from "@riic/arknights-domain/i18
 import type UiMessages from "../../messages/zh-CN/AK_components_PlanSupportSummary.json";
 const uiText = createUiLocalizer<typeof UiMessages>("AK_components_PlanSupportSummary");
 
-
 import { useLocale } from "use-intl";
 import { ChevronDown, HeartPulse } from "lucide-react";
 import { PRODUCT_ICON_URLS } from "@/product-assets";
 import { Switch } from "@/components/ui/switch";
 import { localizedOperatorName, localizedRoomTitle } from "@/i18n/game-data";
 import { useGameCatalog } from "@/i18n/game-data-client";
-import type { MaaPlan } from "@riic/arknights-domain/types";
+import type { BaseBlueprint } from "@riic/arknights-domain/types";
+import { resolveDroneTargetDisplay } from "@/components/DroneTargetChip";
 
-export function PlanSupportSummary({ drones, target, portrait, automatic, onAutomaticChange, onChooseFacility, automaticDisabled = false }: {
-  drones?: MaaPlan["drones"];
+export function PlanSupportSummary({
+  droneTargetRoomId,
+  layout,
+  target,
+  portrait,
+  automatic,
+  onAutomaticChange,
+  onChooseFacility,
+  automaticDisabled = false,
+}: {
+  droneTargetRoomId?: string | null;
+  layout?: BaseBlueprint;
   target?: string | null;
   portrait?: string | null;
   automatic: boolean;
@@ -26,10 +36,9 @@ export function PlanSupportSummary({ drones, target, portrait, automatic, onAuto
   const locale = useLocale();
   const en = locale;
   const catalog = useGameCatalog();
-  const validDrone = drones?.enable && Number.isInteger(drones.index) && drones.index > 0;
-  const group = drones?.room === "trading" ? "trading" : "manufacture";
-  const room = validDrone
-    ? localizedRoomTitle(`${group === "trading" ? "贸易站" : "制造站"} ${drones.index}`, group, locale, catalog)
+  const resolved = resolveDroneTargetDisplay(droneTargetRoomId, layout);
+  const room = resolved
+    ? localizedRoomTitle(`${resolved.group === "trading" ? "贸易站" : "制造站"} ${resolved.index}`, resolved.group, locale, catalog)
     : uiText.text(en, "notAssigned");
   const operator = target ? localizedOperatorName(target, locale, catalog) : uiText.text(en, "notEnabled");
   const cell = "relative min-h-[84px] min-w-0 border-r border-b border-[#313131]/10 px-3 py-3 max-sm:min-h-[78px] max-sm:border-t";

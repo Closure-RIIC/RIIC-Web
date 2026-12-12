@@ -9,7 +9,6 @@ const result252 = {
   ...planData,
   diagnosticId: '33333333-3333-4333-8333-333333333333',
   profile: { ...planData.profile, layout_label: '252' },
-  maa: { ...planData.maa, title: 'Agent 252 result' },
 };
 const session252 = {
   presetLabel: '252',

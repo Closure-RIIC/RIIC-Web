@@ -1,141 +1,58 @@
+import type { ContractScheduleModel, ContractScheduleShift } from "@riic/contracts/solver-http";
 import type { CaseSummaryV1, RotationProfileName, ShiftSummary, RoomLineSummary } from "./types.ts";
-
-type JsonRecord = Record<string, unknown>;
-
-function isObject(value: unknown): value is JsonRecord {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
 
 function finiteNumber(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
-function nullableStringArray(value: unknown): string[] {
-  if (!Array.isArray(value)) return [];
-  return value.filter((item): item is string => typeof item === "string");
-}
-
-export function extractSummaryV1(payload: {
-  profile: JsonRecord;
-  rotation: JsonRecord;
-  maa: JsonRecord;
-}): CaseSummaryV1 {
-  const daily = isObject(payload.rotation.daily) ? payload.rotation.daily : {};
-  const profileRotation = isObject(payload.profile.rotation) ? payload.profile.rotation : {};
-
-  const trade = finiteNumber(
-    daily.trade
-    ?? payload.rotation.daily_trade_efficiency
-    ?? profileRotation.daily_trade_efficiency
-    ?? profileRotation.daily_trade
-  );
-  const manu = finiteNumber(
-    daily.manufacture
-    ?? daily.manu
-    ?? payload.rotation.daily_manufacture_efficiency
-    ?? profileRotation.daily_manufacture_efficiency
-    ?? profileRotation.daily_manu
-  );
-  const power = finiteNumber(
-    daily.power
-    ?? payload.rotation.daily_power_efficiency
-    ?? profileRotation.daily_power_efficiency
-    ?? profileRotation.daily_power
-  );
-
-  const warnings = nullableStringArray(payload.rotation.warnings);
-  const shifts = Array.isArray(payload.rotation.shifts)
-    ? payload.rotation.shifts.map((shift, index) => summarizeShift(shift, index))
+export function extractSummaryFromSchedule(schedule: ContractScheduleModel): CaseSummaryV1 {
+  const warnings = Array.isArray(schedule.warnings)
+    ? schedule.warnings.map((warning) => warning.message).filter((msg) => typeof msg === "string" && msg.length > 0)
     : [];
+  const shifts: ShiftSummary[] = schedule.shifts.map((shift, index): ShiftSummary => ({
+    index: Number.isInteger(shift.index) ? shift.index : index,
+    duration_hours: finiteNumber(shift.duration_hours) ?? 12,
+    active_teams: Array.isArray(shift.active_teams) ? [...shift.active_teams] : [],
+    resting_team: typeof shift.resting_team === "string" ? shift.resting_team : "",
+    trade: finiteNumber(shift.efficiencies.trade_efficiency),
+    manu: finiteNumber(shift.efficiencies.manufacture_efficiency) !== null
+      ? shift.efficiencies.manufacture_efficiency * 100
+      : null,
+    power: finiteNumber(shift.efficiencies.power_efficiency) !== null
+      ? shift.efficiencies.power_efficiency * 100
+      : null,
+    room_lines: shift.rooms.map((room): RoomLineSummary => {
+      const operatorCount = room.slots.filter((slot) => typeof slot.operator === "string" && slot.operator.trim().length > 0).length;
+      const eff = room.efficiency;
+      return {
+        room_id: room.room_id,
+        operator_count: operatorCount,
+        trade: room.facility === "trade_post" ? finiteNumber(eff?.final_efficiency) : null,
+        manu: room.facility === "factory" ? finiteNumber(eff?.final_efficiency) : null,
+        power: room.facility === "power_plant" ? finiteNumber(eff?.final_efficiency) : null,
+      };
+    }),
+  }));
 
   return {
     schema_version: 1,
-    daily: { trade, manu, power },
+    daily: {
+      trade: finiteNumber(schedule.daily?.trade),
+      manu: finiteNumber(schedule.daily?.manufacture),
+      power: finiteNumber(schedule.daily?.power),
+    },
     warnings,
     shifts,
   };
 }
 
-function summarizeShift(shift: unknown, index: number): ShiftSummary {
-  const record = isObject(shift) ? shift : {};
-  const efficiencies = isObject(record.efficiencies) ? record.efficiencies : {};
-  const scores = isObject(record.scores) ? record.scores : {};
-  const roomLines = Array.isArray(efficiencies.room_lines)
-    ? efficiencies.room_lines
-    : Array.isArray(scores.room_lines)
-      ? scores.room_lines
-      : [];
-
-  const durationHours =
-    finiteNumber(record.duration_hours) && finiteNumber(record.duration_hours)! > 0
-      ? finiteNumber(record.duration_hours)
-      : index === 0
-        ? 12
-        : 6;
-
-  return {
-    index: Number.isInteger(record.index) ? Number(record.index) : index,
-    duration_hours: durationHours ?? 6,
-    active_teams: nullableStringArray(record.active_teams),
-    resting_team: typeof record.resting_team === "string" ? record.resting_team : "",
-    trade: finiteNumber(scores.trade_score) ?? finiteNumber(efficiencies.trade_efficiency),
-    manu: finiteNumber(scores.manu_prod_sum)
-      ?? (finiteNumber(efficiencies.manufacture_efficiency) !== null
-        ? finiteNumber(efficiencies.manufacture_efficiency)! * 100
-        : null),
-    power: finiteNumber(scores.power_charge_sum)
-      ?? (finiteNumber(efficiencies.power_efficiency) !== null
-        ? finiteNumber(efficiencies.power_efficiency)! * 100
-        : null),
-    room_lines: roomLines.map(summarizeRoomLine),
-  };
-}
-
-function summarizeRoomLine(line: unknown): RoomLineSummary {
-  const record = isObject(line) ? line : {};
-  return {
-    room_id: typeof record.room_id === "string" ? record.room_id : "",
-    operator_count: finiteNumber(record.operator_count),
-    trade: finiteNumber(record.trade_efficiency) ?? finiteNumber(record.trade_score) ?? null,
-    manu: finiteNumber(record.manufacture_efficiency) ?? finiteNumber(record.manu_score) ?? null,
-    power: finiteNumber(record.power_efficiency) ?? finiteNumber(record.power_score) ?? null,
-  };
-}
-
-export function extractMaaRoomOperators(maa: JsonRecord, shiftIndex: number): Record<string, string[]> {
-  const plans = Array.isArray(maa.plans) ? maa.plans : [];
-  const plan = isObject(plans[shiftIndex]) ? plans[shiftIndex] : {};
-  const rooms = isObject(plan.rooms) ? plan.rooms : {};
+export function extractShiftRoomOperators(shift: ContractScheduleShift): Record<string, string[]> {
   const result: Record<string, string[]> = {};
-
-  const roomKinds = [
-    "trading",
-    "manufacture",
-    "power",
-    "control",
-    "dormitory",
-    "meeting",
-    "hire",
-    "processing",
-  ];
-
-  for (const kind of roomKinds) {
-    const entries = Array.isArray(rooms[kind]) ? rooms[kind] : [];
-    for (const [index, room] of entries.entries()) {
-      const roomRecord = isObject(room) ? room : {};
-      const operators = Array.isArray(roomRecord.operators)
-        ? roomRecord.operators
-            .map((op) => {
-              if (typeof op === "string") return op;
-              if (isObject(op) && typeof op.name === "string") return op.name;
-              return null;
-            })
-            .filter((name): name is string => Boolean(name))
-        : [];
-      result[`${kind}[${index}]`] = operators;
-    }
+  for (const room of shift.rooms) {
+    result[room.room_id] = room.slots
+      .map((slot) => slot.operator)
+      .filter((name): name is string => typeof name === "string" && name.trim().length > 0);
   }
-
   return result;
 }
 
@@ -146,12 +63,11 @@ export function rotationProfileName(value: unknown): RotationProfileName {
 }
 
 export function describeSummaryDelta(a: CaseSummaryV1 | null, b: CaseSummaryV1 | null) {
-  const dailyDelta = {
+  return {
     trade: delta(a?.daily.trade ?? null, b?.daily.trade ?? null),
     manu: delta(a?.daily.manu ?? null, b?.daily.manu ?? null),
     power: delta(a?.daily.power ?? null, b?.daily.power ?? null),
   };
-  return dailyDelta;
 }
 
 function delta(left: number | null, right: number | null): number | null {

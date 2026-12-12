@@ -2,21 +2,22 @@ import {
   operatorBuildingSkillList,
   type BuildingSkillPresentation,
 } from "../../operatorPortraits.ts";
-import type { TrainingAdviceState, TrainingAdviceTarget } from "@riic/arknights-domain/types";
+import type { KnowledgeTarget } from "@riic/contracts/solver-http";
+import type { TrainingAdviceTarget } from "@riic/arknights-domain/types";
 
-type SkillLevel = Pick<TrainingAdviceState, "elite" | "level">;
+type SkillLevel = { elite?: number | null; level?: number | null };
 
 export interface TrainingAdviceSkillSummary {
   skills: BuildingSkillPresentation[];
   highlightedSkillIds: string[];
 }
 
-function levelScore(value: Partial<SkillLevel> | undefined): number | null {
+function levelScore(value: SkillLevel | null | undefined): number | null {
   if (typeof value?.elite !== "number") return null;
   return value.elite * 100_000 + (value.level ?? 1);
 }
 
-function targetLevelScore(target: TrainingAdviceTarget | undefined): number | null {
+function targetLevelScore(target: KnowledgeTarget | TrainingAdviceTarget | null | undefined): number | null {
   if (!target || target.kind === "no_requirement" || target.kind === "needs_review") return null;
   return levelScore(target);
 }
@@ -27,8 +28,8 @@ function targetLevelScore(target: TrainingAdviceTarget | undefined): number | nu
  */
 export function trainingAdviceSkillSummary(
   operator: string,
-  current?: Partial<SkillLevel>,
-  target?: TrainingAdviceTarget,
+  current?: SkillLevel | null,
+  target?: KnowledgeTarget | TrainingAdviceTarget | null,
 ): TrainingAdviceSkillSummary {
   const skills = operatorBuildingSkillList(operator);
   const targetScore = targetLevelScore(target);

@@ -19,12 +19,13 @@ import { WorkbenchCard } from "@/components/workbench/WorkbenchCard";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { Chat, useChat } from "@ai-sdk/react";
-import { DefaultChatTransport, convertFileListToFileUIParts, type FileUIPart, type UIMessage } from "ai";
+import { convertFileListToFileUIParts, type FileUIPart, type UIMessage } from "ai";
 import { ArrowDown, ArrowUpRight, Bot, ChevronDown, FileText, Paperclip, Plus, RotateCcw, Settings2, Trash2, Upload, X } from "lucide-react";
 import { Link } from "@tanstack/react-router";
 import { useLocale, useTranslations } from "use-intl";
 
 import { PlanArtifactView } from "@/components/agent/PlanArtifactView";
+import { AgentPlanProductionSummary } from "@/components/agent/AgentPlanProductionSummary";
 import { Button } from "@/components/ui/button";
 import { Combobox, ComboboxContent, ComboboxTrigger, ComboboxItem, ComboboxList } from "@/components/ui/combobox";
 import { SidebarTrigger } from "@/components/ui/sidebar";
@@ -47,6 +48,7 @@ import { parsePersonaAvatar } from "@/agent-persona-avatar";
 import { builtinAgentPersona, type AgentPersona, type BuiltinAgentPersona, type UploadedAgentPersona } from "@/agent-personas";
 import { MAX_PERSONA_LENGTH, removeLocalPersona, saveLocalPersona, setAgentPersonaSelection, updateLocalPersonaAvatar, useAgentPersona } from "./agent-persona-store";
 import { buildAgentDisplayTurns, hasActiveAgentContent, readAgentReplyPersona, snapshotAgentReplyPersona } from "@/agent-response-layout";
+import { createAgentChatTransport } from "@/agent-chat-transport";
 import { agentChatErrorMessage } from "@/agent-chat-errors";
 import { useAgentRuntime } from "./AgentRuntimeProvider";
 import { useAgentHistory } from "@/hooks/use-agent-history";
@@ -59,6 +61,26 @@ import type { AgentPageContext } from "@/agent-page-context";
 
 type AgentStatus = "loading" | "ready" | "unconfigured" | "unauthenticated" | "payment_required" | "unavailable";
 type AgentModelChoice = { id: "deepseek" | "glm"; label: string };
+
+const THINK_TAGS = ["<think>", "</think>"];
+
+/** Strip inline `<think>...</think>` blocks and incomplete trailing tags in pure frontend rendering. */
+function stripInlineThinking(text: string): string {
+  let depth = 0;
+  let visible = "";
+  let offset = 0;
+  for (const tag of text.matchAll(/<\/?think>/gi)) {
+    if (!depth) visible += text.slice(offset, tag.index);
+    depth = tag[0][1] === "/" ? Math.max(0, depth - 1) : depth + 1;
+    offset = (tag.index ?? 0) + tag[0].length;
+  }
+  if (depth) return visible;
+  const tail = text.slice(offset);
+  const start = tail.lastIndexOf("<");
+  const suffix = start < 0 ? "" : tail.slice(start);
+  const pending = suffix && THINK_TAGS.some((tag) => tag.startsWith(suffix.toLowerCase())) ? suffix : "";
+  return visible + tail.slice(0, tail.length - pending.length);
+}
 
 type PersonaCard = UploadedAgentPersona;
 
@@ -79,6 +101,7 @@ const TOOL_LABELS: Record<string, keyof typeof RawMessages> = {
   preview_solve_defaults: "tool_preview_solve_defaults",
   diagnose_account: "tool_diagnose_account",
   solve_schedule: "tool_solve_schedule",
+  read_schedule: "tool_read_schedule",
   query_skills: "tool_query_skills",
   kb_route: "tool_kb_route",
   kb_read: "tool_kb_read",
@@ -142,6 +165,7 @@ export function ToolResultSummary({ name, output, openLabel }: { name: string; o
             <span>{rawText.rich(rawLocale, "tradingOrders", { part1: richValue((record.tradeOrders.map((order) => (order === "originium" ? rawText.text(rawLocale, "originiumOrder") : rawText.text(rawLocale, "goldOrder"))).join(" / "))) })}</span>
           ) : null}
         </div>
+        <AgentPlanProductionSummary production={plan.dailyProduction} />
         {handoff ? (
           <div className="flex flex-wrap items-center gap-3">
             <Button
@@ -161,7 +185,7 @@ export function ToolResultSummary({ name, output, openLabel }: { name: string; o
         ) : null}
         <details className="rounded border bg-muted/20 px-2 py-1">
           <summary className="cursor-pointer select-none text-xs font-medium">{rawText.text(rawLocale, "viewTheFullScheduleInChatSwitchBetweenShifts")}</summary>
-          <div className="mt-2"><PlanArtifactView plan={plan} dense /></div>
+          <div className="mt-2"><PlanArtifactView plan={plan} dense showProduction={false} /></div>
         </details>
       </div>
     );
@@ -343,7 +367,7 @@ export function AgentChat({ conversationId, initialMessages, userName, userId, b
   const [restoredMessageIds] = useState(() => new Set(initialMessages.map((message) => message.id)));
   const runtime = useAgentRuntime();
   const [runtimeConversation] = useState(() => runtime.getConversation(userId ?? "anonymous", conversationId, initialMessages, historyStore.save,
-    () => new Chat({ id: conversationId, messages: initialMessages, transport: new DefaultChatTransport({ api: "/api/agent/chat" }) })));
+    () => new Chat({ id: conversationId, messages: initialMessages, transport: createAgentChatTransport() })));
   const { messages, sendMessage, status, error, stop, clearError, regenerate } = useChat({
     chat: runtimeConversation.chat,
     throttle: 50,
@@ -574,6 +598,22 @@ export function AgentChat({ conversationId, initialMessages, userName, userId, b
   };
 
   const pageGuideLines = pageContext?.summary.split("\n").filter(Boolean).slice(0, 3) ?? [];
+  const modelSelector = modelChoices.length > 0 ? (
+    <Combobox
+      items={modelChoices}
+      filteredItems={modelChoices}
+      value={currentModel ?? null}
+      itemToStringValue={(choice) => `${modeLabel(choice.id)} ${choice.label}`}
+      isItemEqualToValue={(choice, value) => choice.id === value.id}
+      disabled={busy}
+      onValueChange={(choice) => { if (choice) setSelectedModel(choice.id); }}
+    >
+      <ComboboxTrigger ref={modeAnchor} aria-label={`${uiText.text(en, "assistantMode")}：${modeLabel(selectedModel)}`} className={dialogueStyles.modeTrigger}>
+        <span className="min-w-0 text-left"><span className="block truncate text-xs font-semibold">{modeLabel(selectedModel)}</span><span className="block truncate text-[10px] leading-4 text-muted-foreground">{currentModel?.label}</span></span>
+      </ComboboxTrigger>
+      <ComboboxContent anchor={modeAnchor} className="min-w-56"><ComboboxList>{(choice) => <ComboboxItem key={choice.id} value={choice} className="min-h-14"><span><span className="block font-medium">{modeLabel(choice.id)}</span><span className="block text-xs text-muted-foreground">{choice.label}</span></span></ComboboxItem>}</ComboboxList></ComboboxContent>
+    </Combobox>
+  ) : null;
   return (
     <section className={`${dialogueStyles.theme} ${dialogueStyles.chat} ${personaTheme} ${compact ? dialogueStyles.compactChat : ""}`} data-agent-chat data-agent-compact={compact ? "true" : undefined} data-agent-persona={pureMode ? "none" : activePersona?.id ?? "default"}>
       <div className={compact ? dialogueStyles.compactHeaderSlot : dialogueStyles.headerSlot} data-agent-header-slot data-hidden={headerHidden} inert={headerHidden}>
@@ -592,15 +632,7 @@ export function AgentChat({ conversationId, initialMessages, userName, userId, b
         </div>
         <div className={dialogueStyles.headerActions}>
         {automaticRouting && <span className="text-xs text-muted-foreground">{uiText.text(en, "auto")}</span>}
-        {modelChoices.length > 0 ? <Combobox items={modelChoices} filteredItems={modelChoices}
-          value={currentModel ?? null}
-          itemToStringValue={(choice) => `${modeLabel(choice.id)} ${choice.label}`} isItemEqualToValue={(choice, value) => choice.id === value.id}
-          disabled={busy} onValueChange={(choice) => { if (choice) setSelectedModel(choice.id); }}>
-          <ComboboxTrigger ref={modeAnchor} aria-label={`${uiText.text(en, "assistantMode")}：${modeLabel(selectedModel)}`} className={dialogueStyles.modeTrigger}>
-            <span className="min-w-0 text-left"><span className="block truncate text-xs font-semibold">{modeLabel(selectedModel)}</span><span className="block truncate text-[10px] leading-4 text-muted-foreground">{currentModel?.label}</span></span>
-          </ComboboxTrigger>
-          <ComboboxContent anchor={modeAnchor} className="min-w-56"><ComboboxList>{(choice) => <ComboboxItem key={choice.id} value={choice} className="min-h-14"><span><span className="block font-medium">{modeLabel(choice.id)}</span><span className="block text-xs text-muted-foreground">{choice.label}</span></span></ComboboxItem>}</ComboboxList></ComboboxContent>
-        </Combobox> : null}
+        {modelSelector}
         <AgentCreditBalance enabled={billingAllowed && (agentStatus === "ready" || agentStatus === "payment_required" || agentStatus === "unconfigured")} busy={busy} en={en} />
         <Button type="button" variant="outline" size="sm" aria-label={uiText.text(en, "newConversation")} title={uiText.text(en, "newConversation")} className={dialogueStyles.newConversation} disabled={busy || messages.length === 0} onClick={() => { runtime.flush(); historyStore.startNew(); }}>
           <Plus className="size-4" aria-hidden="true" /><span className="max-md:hidden">{uiText.text(en, "newConversation")}</span>
@@ -608,6 +640,12 @@ export function AgentChat({ conversationId, initialMessages, userName, userId, b
         </div>
       </header>}
       </div>
+      {compact && modelChoices.length > 1 && modelSelector ? (
+        <div className="flex min-w-0 items-center gap-2 border-b border-border/65 px-3 py-1" data-agent-compact-model>
+          {automaticRouting && <span className="text-xs text-muted-foreground">{uiText.text(en, "auto")}</span>}
+          {modelSelector}
+        </div>
+      ) : null}
       {compact && onSharePageContextChange ? <div className={dialogueStyles.compactContextBar}>
         <span className={dialogueStyles.compactContextLabel}><FileText size={13} aria-hidden="true" />{uiText.text(en, "pageContext")}</span>
         <label className={dialogueStyles.compactShare}>
@@ -720,7 +758,14 @@ export function AgentChat({ conversationId, initialMessages, userName, userId, b
                   part.type === "text" && part.state === "streaming" && !!part.text.trim() ? index : last, -1) : -1;
                 return message.parts.map((part, partIndex) => {
                 const key = `${message.id}:${partIndex}`;
-                if (part.type === "text") return part.text.trim() ? <ChatBubble key={key} speaker="assistant" name={personaName} label={uiText.text(en, "reply", { value1: personaName })} avatar={<PersonaAvatar name={personaName} src={personaAvatar} mascot={personaMascot} appearance={replyAppearance} active={partIndex === activeAvatarIndex} />}><StreamingText content={INTERNAL_ANSWER_MARKERS.test(part.text) ? (uiText.text(en, "thisSavedReplyContainsInvalidFormattingPleaseAsk")) : part.text} running={active && part.state === "streaming"} animate={animate} previousParts={message.parts.slice(0, partIndex).flatMap((previous) => previous.type === "text" && !INTERNAL_ANSWER_MARKERS.test(previous.text) ? [previous.text] : [])} /></ChatBubble> : null;
+                if (part.type === "text") {
+                  const visibleText = stripInlineThinking(part.text);
+                  return visibleText.trim() ? <ChatBubble key={key} speaker="assistant" name={personaName} label={uiText.text(en, "reply", { value1: personaName })} avatar={<PersonaAvatar name={personaName} src={personaAvatar} mascot={personaMascot} appearance={replyAppearance} active={partIndex === activeAvatarIndex} />}><StreamingText content={INTERNAL_ANSWER_MARKERS.test(visibleText) ? (uiText.text(en, "thisSavedReplyContainsInvalidFormattingPleaseAsk")) : visibleText} running={active && part.state === "streaming"} animate={animate} previousParts={message.parts.slice(0, partIndex).flatMap((previous) => {
+                    if (previous.type !== "text") return [];
+                    const prevVisible = stripInlineThinking(previous.text);
+                    return prevVisible.trim() && !INTERNAL_ANSWER_MARKERS.test(prevVisible) ? [prevVisible] : [];
+                  })} /></ChatBubble> : null;
+                }
                 if (part.type === "reasoning") return part.text.trim() || (active && part.state === "streaming") ? <div key={key} className={dialogueStyles.activity}><ThinkingState label={uiText.text(en, "thinking")} activeLabel={uiText.text(en, "thinking2")} running={active && part.state === "streaming"} animate={animate}>{part.text}</ThinkingState></div> : null;
                 if (isToolPart(part)) {
                   // Keep every completed schedule in its original conversation position,

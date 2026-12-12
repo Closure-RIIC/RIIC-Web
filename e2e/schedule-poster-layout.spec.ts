@@ -9,7 +9,7 @@ import layout342 from "@riic/arknights-domain/layouts/342.json" with { type: "js
 import { createManualScheduleDraft, manualRoomCapacity } from "../apps/arknights/src/manual-schedule";
 import { createPosterDocument } from "../apps/arknights/src/schedule-poster-document";
 import sampleTeams from "../apps/arknights/src/schedule-poster-sample.json" with { type: "json" };
-import { mockApis } from "./production-readiness.fixture";
+import { mockApis, mockSignedInWebsiteSession } from "./production-readiness.fixture";
 
 async function expectReadableEfficiencies(poster: Locator) {
   await expect(poster.locator(".poster-production").first()).toBeVisible();
@@ -24,7 +24,11 @@ async function expectReadableEfficiencies(poster: Locator) {
       // container used to let the fixed-size portraits cover the efficiency.
       for (const card of shift.querySelectorAll(".poster-member, .poster-operator-art")) {
         const rect = card.getBoundingClientRect();
-        if (rect.right > efficiency.left + .5) failures.push(`${label}: portrait overlaps efficiency`);
+        const overlaps2d = rect.right > efficiency.left + .5
+          && rect.left < efficiency.right - .5
+          && rect.bottom > efficiency.top + .5
+          && rect.top < efficiency.bottom - .5;
+        if (overlaps2d) failures.push(`${label}: portrait overlaps efficiency`);
         if (rect.top < bounds.top - .5 || rect.bottom > bounds.bottom + .5) failures.push(`${label}: portrait clipped vertically`);
       }
       if (panel.scrollWidth > panel.clientWidth + 1) failures.push(`${label}: efficiency panel overflows`);
@@ -59,6 +63,7 @@ for (const layout of [layout153, layout243, layout252, layout333, layout342] as 
   test(`${layout.template} poster keeps efficiency labels clear for one to four shifts and PNG export`, async ({ page }, testInfo) => {
     test.setTimeout(120_000);
     await mockApis(page);
+    await mockSignedInWebsiteSession(page);
     const draft = createManualScheduleDraft([8, 8, 8]);
     for (const [index, shift] of draft.shifts.entries()) {
       for (const room of layout.rooms) {

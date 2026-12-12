@@ -1,8 +1,10 @@
 import type Decimal from "decimal.js";
+import { ALLOWED_CYCLE_HOURS } from "@riic/arknights-domain/rotation-settings";
 import { pointAt, segmentAt } from "./presentation.ts";
 export { pointAt, segmentAt } from "./presentation.ts";
 import { D, catalog, factions, ledger, occupants, operator, serializeLedger, variables, working, zero, type Op, type Room, type World } from "./rules.ts";
 import type { MoodSimulationInput, MoodSimulationResult, MoodSegment, MoodRate, MoodEvent, MoodSeries, MoodSeriesPoint } from "./types.ts";
+import { resolveFiammettaRule } from "./settings.ts";
 import { roomCapacity } from "./rooms.ts";
 import { FIAMMETTA_OPERATOR, FIAMMETTA_SKILL_TEMPLATE, MONSTER_CUISINE } from "./constants.ts";
 
@@ -45,7 +47,9 @@ export function simulate(input: MoodSimulationInput): MoodSimulationResult {
   if (!input.draft.shifts.length || input.draft.shifts.some(s => !Number.isFinite(s.durationHours) || s.durationHours <= 0)) throw new Error("Invalid shift duration");
   const {ops,warnings} = prepare(input);
   const cycleHours = input.draft.shifts.reduce((n,s) => n.add(s.durationHours),zero());
-  if (cycleHours.sub(24).abs().gt("0.000001")) throw new Error("Shift durations must total 24 hours");
+  if (!ALLOWED_CYCLE_HOURS.some(hours => cycleHours.sub(hours).abs().lte("0.000001"))) {
+    throw new Error(`Shift durations must total ${ALLOWED_CYCLE_HOURS.join("/")} hours`);
+  }
   const result: MoodSimulationResult = {
     revision:catalog.revision,names:[...ops.keys()],total:cycleHours.mul(input.settings.cycles).toNumber(),
     points:[],series:[],segments:[],events:[],idleCandidates:[],warnings,cycleEnds:[],
@@ -68,7 +72,7 @@ export function simulate(input: MoodSimulationInput): MoodSimulationResult {
     for (let shift=0;shift<input.draft.shifts.length;shift++) {
       const w = worldFor(input,shift,ops);
       const end = t.add(input.draft.shifts[shift]!.durationHours);
-      const rule = input.settings.fiammetta[shift] ?? {enabled:true,mode:"specified",wait:false};
+      const rule = resolveFiammettaRule(input.settings.fiammetta[shift], input.draft.shifts[shift]!.fiammettaTarget);
       const swapped = new Set<string>();
       const entryHolders = () => w.rooms.filter(r => r.type === "dormitory").flatMap(r => r.ops.filter(o => o.skills.some(s => s.template_id === FIAMMETTA_SKILL_TEMPLATE)).map(o => ({o,r})));
       const swap = () => {
@@ -76,8 +80,13 @@ export function simulate(input: MoodSimulationInput): MoodSimulationResult {
         for (const {o,r} of entryHolders()) {
           if (swapped.has(o.name) || !o.mood.gte(24)) continue;
           const targetName = input.draft.shifts[shift]!.fiammettaTarget;
-          const target = rule.mode === "auto" ? occupants(w).filter(other => other !== o).sort((a,b) => a.mood.cmp(b.mood))[0] :
-            rule.mode === "previous" || !targetName ? r.ops[r.ops.indexOf(o)-1] : occupants(w).find(other => other !== o && other.name === targetName);
+          const target = rule.mode === "auto"
+            ? occupants(w).filter(other => other !== o).sort((a,b) => a.mood.cmp(b.mood))[0]
+            : rule.mode === "previous"
+              ? r.ops[r.ops.indexOf(o)-1]
+              : targetName
+                ? occupants(w).find(other => other !== o && other.name === targetName)
+                : undefined;
           if (!target) {
             result.events.push({time:t.toNumber(),kind:"skipped",operator:o.name,reason:"entry_target_missing",target:targetName ?? undefined});
             continue;

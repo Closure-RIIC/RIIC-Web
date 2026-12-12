@@ -286,22 +286,19 @@ test("progression adjustments sync back to the schedule settings manual BOX", as
   await mockApis(page, { taskQueueEnabled: true });
   const adjustedPlanData = {
     ...planData,
-    maa: {
-      ...planData.maa,
-      plans: planData.maa.plans.map((plan, index) => index === 0 ? {
-        ...plan,
-        rooms: { ...plan.rooms, processing: [{ operators: [] }] },
-      } : plan),
-    },
-    rotation: {
-      ...planData.rotation,
+    schedule: {
+      ...planData.schedule,
       daily: {
-        ...planData.rotation.daily,
+        ...planData.schedule.daily,
         production: {
-          ...planData.rotation.daily.production,
+          ...planData.schedule.daily.production,
           lmd: 41_200,
         },
       },
+      shifts: planData.schedule.shifts.map((shift, index) => (index === 0 ? {
+        ...shift,
+        rooms: shift.rooms.map((room) => (room.room_id === "workshop" ? { ...room, slots: [] } : room)),
+      } : shift)),
     },
     diagnosticId: `${diagnosticId}-progression-adjustment`,
   };
@@ -628,18 +625,28 @@ test("setup exposes and persists only worker-supported rotation profiles", async
   expect(Math.abs((triggerBox?.x ?? 0) - (popupBox?.x ?? 0))).toBeLessThanOrEqual(1);
   expect(popupBox?.width).toBeCloseTo(triggerBox?.width ?? 0, 0);
   await expect(dialog.locator('[data-slot="select-trigger"]')).toHaveCount(0);
-  await expect(page.getByRole("option", { name: /自动轮换/ })).toHaveCount(0);
-  await expect(page.getByRole("option", { name: /一天两换/ })).toHaveCount(1);
-  await expect(page.getByRole("option", { name: /自定义/ })).toHaveCount(1);
-  await expect(page.getByRole("option")).toHaveCount(7);
+  await expect(page.getByRole("option")).toHaveText([
+    "一天两换三班倒 · 12/12/12",
+    "一天三换三班倒 · 12/6/6",
+    "主备两班轮换 · 24/24",
+    "一键自动轮换",
+    "自定义时长",
+  ]);
   await expect(rotationTrigger).toHaveJSProperty("readOnly", true);
-  await page.getByRole("option", { name: /一天两换/ }).click();
-  await expect(rotationTrigger).toHaveValue("一天两换 · 12/12/12");
+  await page.getByRole("option", { name: "一键自动轮换", exact: true }).click();
+  await expect(rotationTrigger).toHaveValue("一键自动轮换");
+  await expect(dialog.locator("[data-rotation-auto]")).toContainText("每个设施分别配置主力和替补，使用游戏内置队列换班。");
+  await expect(dialog.locator('[data-rotation-auto-trigger="explicit"]')).toHaveCount(0);
   await rotationTrigger.click();
   await expect(page.locator('[data-slot="combobox-content"]')).toBeVisible();
-  await expect(page.getByRole("option")).toHaveCount(7);
+  await expect(page.getByRole("option")).toHaveCount(5);
+  await page.getByRole("option", { name: "一天两换三班倒 · 12/12/12", exact: true }).click();
+  await expect(rotationTrigger).toHaveValue("一天两换三班倒 · 12/12/12");
+  await rotationTrigger.click();
+  await expect(page.locator('[data-slot="combobox-content"]')).toBeVisible();
+  await expect(page.getByRole("option")).toHaveCount(5);
   await rotationTrigger.press("Escape");
-  await expect(rotationTrigger).toHaveValue("一天两换 · 12/12/12");
+  await expect(rotationTrigger).toHaveValue("一天两换三班倒 · 12/12/12");
   await expect(dialog.getByText("完整循环 24 小时")).toHaveCount(0);
   await expect(dialog.getByText("第 4 班 4h")).toHaveCount(0);
   await dialog.getByRole("button", { name: "检查设施", exact: true }).click();
@@ -693,15 +700,15 @@ test("layout level steppers respect bounds and keep recycling power at zero", as
   for (const name of ["控制中枢", "会客室", "加工站", "办公室", "训练室", "回收站"]) {
     await expect(functionGroup.getByText(name, { exact: true })).toBeVisible();
   }
-  const recyclingLevel = dialog.locator('output[aria-label="recycling_station 等级"]');
+  const recyclingLevel = dialog.locator('output[aria-label="recycle 等级"]');
   await expect(recyclingLevel).toHaveText("3");
-  await expect(dialog.getByRole("button", { name: "recycling_station 等级加一" })).toBeDisabled();
+  await expect(dialog.getByRole("button", { name: "recycle 等级加一" })).toBeDisabled();
   const initialPowerStatus = await dialog.locator('[data-setup-footer] [role="status"]').innerText();
-  for (let count = 0; count < 2; count++) await dialog.getByRole("button", { name: "recycling_station 等级减一" }).click();
+  for (let count = 0; count < 2; count++) await dialog.getByRole("button", { name: "recycle 等级减一" }).click();
   await expect(recyclingLevel).toHaveText("1");
-  await expect(dialog.getByRole("button", { name: "recycling_station 等级减一" })).toBeDisabled();
+  await expect(dialog.getByRole("button", { name: "recycle 等级减一" })).toBeDisabled();
   expect(await dialog.locator('[data-setup-footer] [role="status"]').innerText()).toBe(initialPowerStatus);
-  for (let count = 0; count < 2; count++) await dialog.getByRole("button", { name: "recycling_station 等级加一" }).click();
+  for (let count = 0; count < 2; count++) await dialog.getByRole("button", { name: "recycle 等级加一" }).click();
   await expect(recyclingLevel).toHaveText("3");
   await expect.poll(() => page.evaluate(() => {
     const session = JSON.parse(localStorage.getItem("arknights-infra-calc-session-v5") ?? "{}");

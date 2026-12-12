@@ -1,10 +1,12 @@
 import type { RoomRow } from "./schedule.ts";
-import { planToRows } from "./schedule.ts";
-import { manualScheduleToMaa, type ManualScheduleDraft } from "./manual-schedule.ts";
+import { shiftToRows } from "./schedule.ts";
+import { buildManualEditorRows, type ManualScheduleDraft } from "./manual-schedule.ts";
+import type { ContractScheduleModel, ContractScheduleShift } from "@riic/contracts/solver-http";
 import type { BaseBlueprint, PublicPlanData } from "@riic/arknights-domain/types";
 import type { AccountHealthInput } from "./account-health-input.ts";
 import type { HealthAdviceReport } from "./account-health-advice.ts";
 import type { TrainingGoal, TrainingPlannerData, TrainingPlannerResult } from "./training-planner.ts";
+import { agentDailyProductionLines, createAgentDailyProduction } from "./agent-plan-production.ts";
 
 import { AGENT_PAGE_CONTEXT_LIMIT, type AgentPageContext } from "./agent-page-context-shared.ts";
 export { AGENT_PAGE_CONTEXT_LIMIT, sameAgentPageContext, type AgentPageContext } from "./agent-page-context-shared.ts";
@@ -22,47 +24,66 @@ function roomLines(rows: readonly RoomRow[]): string[] {
   });
 }
 
-function productionLines(result: PublicPlanData | null): string[] {
-  const production = result?.rotation.daily.production;
-  if (!production) return [];
-  return [
-    `日均产出：龙门币 ${production.lmd}，赤金 ${production.pure_gold}，经验卡 ${production.battle_records}，源石碎片 ${production.originium_shards}，合成玉 ${production.orundum}`,
-    ...(result.rotation.daily.drone_production ? [
-      `无人机日均产出：龙门币 ${result.rotation.daily.drone_production.lmd}，赤金 ${result.rotation.daily.drone_production.pure_gold}，经验卡 ${result.rotation.daily.drone_production.battle_records}`,
-    ] : []),
-  ];
+function productionLines(layout: BaseBlueprint, result: PublicPlanData | null): string[] {
+  return result ? agentDailyProductionLines(createAgentDailyProduction({ layout, schedule: result.schedule })) : [];
 }
 
-function droneLine(plan: PublicPlanData["maa"]["plans"][number] | undefined): string {
-  const drones = plan?.drones;
-  if (!drones?.enable) return "无人机：未启用。";
-  const room = drones.room === "trading" ? "贸易站" : "制造站";
-  return `无人机：${room}${drones.index}；执行顺序 ${drones.order === "pre" ? "换班前" : "换班后"}${drones.rule ? `；规则 ${text(drones.rule, 100)}` : ""}。`;
+type OptionalDroneEvents = {
+  drone_order?: string | null;
+  drone_rule?: string | null;
+};
+
+function droneMetadataHints(events: ContractScheduleShift["events"] | undefined): string {
+  if (!events) return "";
+  const extra = events as ContractScheduleShift["events"] & OptionalDroneEvents;
+  const parts: string[] = [];
+  if (extra.drone_order === "pre" || extra.drone_order === "post") {
+    parts.push(`执行顺序 ${extra.drone_order === "pre" ? "换班前" : "换班后"}`);
+  }
+  const rule = text(extra.drone_rule, 100);
+  if (rule) parts.push(`规则 ${rule}`);
+  const summary = events.drone_summary;
+  if (summary) {
+    const gains = [
+      summary.lmd_per_day > 0 ? `龙门币 ${summary.lmd_per_day}` : "",
+      summary.pure_gold_per_day > 0 ? `赤金 ${summary.pure_gold_per_day}` : "",
+      summary.battle_records_per_day > 0 ? `经验 ${summary.battle_records_per_day}` : "",
+    ].filter(Boolean);
+    if (gains.length) parts.push(`日增 ${gains.join("、")}`);
+  }
+  return parts.length ? `；${parts.join("；")}` : "";
 }
 
-function planLines(input: {
+function droneLine(shift: ContractScheduleShift | undefined, layout: BaseBlueprint): string {
+  const targetRoomId = shift?.events?.drone_target_room_id;
+  if (!targetRoomId) return "无人机：未启用。";
+  const targetRoom = layout.rooms.find((room) => room.id === targetRoomId);
+  const label = targetRoom
+    ? `${targetRoom.kind === "trade_post" ? "贸易站" : "制造站"} ${layout.rooms.filter((r) => r.kind === targetRoom.kind).findIndex((r) => r.id === targetRoom.id) + 1}`
+    : targetRoomId;
+  return `无人机：${label}${droneMetadataHints(shift?.events)}。`;
+}
+
+function shiftLines(input: {
   layout: BaseBlueprint;
   result: PublicPlanData;
   index: number;
   active: boolean;
 }): string[] {
-  const plan = input.result.maa.plans[input.index];
-  if (!plan) return [];
-  const rows = planToRows(
-    plan,
-    input.result.rotation.shifts[input.index],
-    input.layout,
-    input.result.trainingRoom?.shifts[input.index],
-  );
-  const comparison = input.result.rotation.shifts[input.index];
+  const shift = input.result.schedule.shifts[input.index];
+  if (!shift) return [];
+  const rows = shiftToRows(shift, input.layout);
+  const trainingRow = rows.find((row) => row.group === "training");
+  const trainee = trainingRow?.positionSlots?.find((slot) => slot.position === "trainee")?.slot?.name ?? null;
+  const trainer = trainingRow?.positionSlots?.find((slot) => slot.position === "trainer")?.slot?.name ?? null;
   const prefix = input.active ? "当前班次" : "班次";
   return [
-    `${prefix} ${input.index + 1}/${input.result.maa.plans.length}${plan.name ? `（${text(plan.name, 80)}）` : ""}：${plan.duration ?? "未知"} 小时。`,
-    `班次效率：贸易 ${comparison?.scores.trade_score ?? "—"}，制造 ${comparison?.scores.manu_prod_sum ?? "—"}，供电 ${comparison?.scores.power_charge_sum ?? "—"}。`,
-    droneLine(plan),
+    `${prefix} ${input.index + 1}/${input.result.schedule.shifts.length}${shift.name ? `（${text(shift.name, 80)}）` : ""}：${shift.duration_hours} 小时。`,
+    `班次效率：贸易 ${shift.efficiencies.trade_efficiency}，制造 ${shift.efficiencies.manufacture_efficiency}，供电 ${shift.efficiencies.power_efficiency}。`,
+    droneLine(shift, input.layout),
     "设施安排：",
     ...roomLines(rows),
-    ...(input.result.trainingRoom?.shifts[input.index] ? [`训练室：学员 ${text(input.result.trainingRoom.shifts[input.index]?.trainee, 60) || "未安排"}；协助 ${text(input.result.trainingRoom.shifts[input.index]?.trainer, 60) || "未安排"}。`] : []),
+    ...(trainee || trainer ? [`训练室：学员 ${text(trainee, 60) || "未安排"}；协助 ${text(trainer, 60) || "未安排"}。`] : []),
   ];
 }
 
@@ -79,20 +100,19 @@ export function buildAutomaticScheduleContext(input: {
   rows: readonly RoomRow[];
 }): AgentPageContext {
   const { layout, result, scheduleResult, activeShift, rows } = input;
-  const plan = scheduleResult?.maa.plans?.[activeShift];
-  const comparison = scheduleResult?.rotation.shifts[activeShift];
-  const allPlans = scheduleResult
-    ? scheduleResult.maa.plans.flatMap((_, index) => planLines({ layout, result: scheduleResult, index, active: index === activeShift }))
+  const shift = scheduleResult?.schedule.shifts[activeShift];
+  const allShifts = scheduleResult
+    ? scheduleResult.schedule.shifts.flatMap((_, index) => shiftLines({ layout, result: scheduleResult, index, active: index === activeShift }))
     : [];
   return createContext("calculator", "自动排班", [
     `页面：自动排班结果；布局 ${text(layout.template, 80)}；设施数 ${layout.rooms.length}。`,
     scheduleResult ? `方案：${scheduleResult === result ? "当前方案" : "升级模拟方案"}；求解耗时 ${Math.max(0, Math.round(scheduleResult.durationMs))} 毫秒。` : "当前还没有排班结果。",
-    plan ? `当前画面显示第 ${activeShift + 1}/${scheduleResult?.maa.plans.length ?? 1} 班。` : "",
+    shift ? `当前画面显示第 ${activeShift + 1}/${scheduleResult?.schedule.shifts.length ?? 1} 班。` : "",
+    ...productionLines(layout, scheduleResult),
     "当前画面中的设施安排：",
     ...roomLines(rows),
-    comparison ? `本班效率：贸易 ${comparison.scores.trade_score}，制造 ${comparison.scores.manu_prod_sum}，供电 ${comparison.scores.power_charge_sum}。` : "",
-    ...(scheduleResult ? ["全部班次（包含设施、干员、效率和无人机）：", ...allPlans] : []),
-    ...productionLines(scheduleResult),
+    shift ? `本班效率：贸易 ${shift.efficiencies.trade_efficiency}，制造 ${shift.efficiencies.manufacture_efficiency}，供电 ${shift.efficiencies.power_efficiency}。` : "",
+    ...(scheduleResult ? ["全部班次（包含设施、干员、效率和无人机）：", ...allShifts] : []),
   ]);
 }
 
@@ -101,28 +121,20 @@ export function buildManualScheduleContext(input: {
   draft: ManualScheduleDraft;
   activeShift: number;
   rows: readonly RoomRow[];
-  result: { rotation: PublicPlanData["rotation"]; warnings: readonly unknown[] } | null;
+  result: { schedule: ContractScheduleModel; warnings: readonly unknown[] } | null;
 }): AgentPageContext {
   const { layout, draft, activeShift, rows, result } = input;
   const shift = draft.shifts[activeShift];
   const duration = shift?.durationHours;
-  const production = result?.rotation.daily.production;
-  const manualMaa = manualScheduleToMaa(draft, layout, draft.fiammettaEnabled);
   const allShiftLines = draft.shifts.flatMap((item, index) => {
-    const assignmentByRoom = item.rooms;
-    const trainingRoom = layout.rooms.find((room) => room.kind === "training_room");
-    const shiftRows = planToRows(
-      manualMaa.plans[index],
-      result?.rotation.shifts[index],
+    const shiftRows = buildManualEditorRows({
       layout,
-      trainingRoom ? {
-        trainee: assignmentByRoom[trainingRoom.id]?.operators[0] ?? null,
-        trainer: assignmentByRoom[trainingRoom.id]?.operators[1] ?? null,
-      } : undefined,
-    );
+      draft,
+      activeShift: index,
+      activeEvaluationShift: result?.schedule.shifts[index],
+    });
     const assignedRows = shiftRows.map((row) => {
-      const assignment = assignmentByRoom[row.roomId];
-      const names = (assignment?.operators ?? []).filter((name): name is string => Boolean(name));
+      const names = (item.rooms[row.roomId]?.operators ?? []).filter((name): name is string => Boolean(name));
       return {
         ...row,
         operators: names,
@@ -132,27 +144,23 @@ export function buildManualScheduleContext(input: {
     const drone = item.droneTargetRoomId
       ? rows.find((row) => row.roomId === item.droneTargetRoomId)
       : undefined;
+    const droneHints = drone ? droneMetadataHints(result?.schedule.shifts[index]?.events) : "";
     return [
-      `班次 ${index + 1}/${draft.shifts.length}：${item.durationHours} 小时；无人机目标 ${drone?.title ?? "未设置"}。`,
+      `班次 ${index + 1}/${draft.shifts.length}：${item.durationHours} 小时；无人机目标 ${drone?.title ?? "未设置"}${droneHints}。`,
       ...roomLines(assignedRows),
     ];
   });
-  const metrics = production ? [
-    `当前预估日均产出：龙门币 ${production.lmd}，赤金 ${production.pure_gold}，经验卡 ${production.battle_records}，源石碎片 ${production.originium_shards}，合成玉 ${production.orundum}`,
-    ...(result?.rotation.daily.drone_production ? [
-      `当前预估无人机日均产出：龙门币 ${result.rotation.daily.drone_production.lmd}，赤金 ${result.rotation.daily.drone_production.pure_gold}，经验卡 ${result.rotation.daily.drone_production.battle_records}`,
-    ] : []),
-  ] : [];
+  const metrics = result ? agentDailyProductionLines(createAgentDailyProduction({ layout, schedule: result.schedule })) : [];
   return createContext("manual", "手动排班", [
     `页面：手动排班编辑器；布局 ${text(layout.template, 80)}；排班模式 ${draft.scheduleMode === "period" ? "周期" : "连续"}。`,
     shift ? `当前编辑第 ${activeShift + 1}/${draft.shifts.length} 班，时长 ${duration ?? "未知"} 小时；开始时间 ${text(draft.startTime, 30)}。` : "",
     `当前班次法术 ${draft.fiammettaEnabled ? "已启用" : "未启用"}。`,
+    ...metrics,
     "当前画面中的设施安排：",
     ...roomLines(rows),
     "全部手动班次：",
     ...allShiftLines,
     result ? `当前效率评估已完成，提示 ${result.warnings.length} 条。` : "当前尚未生成效率评估。",
-    ...metrics,
   ]);
 }
 

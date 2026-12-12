@@ -30,6 +30,8 @@ type LockedWallet = {
   paidPoints: number;
   monthlyPoints: number;
   monthlyExpiresAt: Date | null;
+  monthlyExpired?: boolean;
+  dbNow: Date;
   heldPaidPoints?: number;
   heldMonthlyPoints?: number;
 };
@@ -37,7 +39,8 @@ type LockedWallet = {
 type BillingTransaction = Parameters<Parameters<ReturnType<typeof getDatabase>["transaction"]>[0]>[0];
 
 function viewWallet(wallet: LockedWallet): BillingWalletView {
-  const monthlyActive = wallet.monthlyExpiresAt && wallet.monthlyExpiresAt.getTime() > Date.now();
+  const monthlyActive = Boolean(wallet.monthlyExpiresAt)
+    && !(wallet.monthlyExpired ?? (wallet.monthlyExpiresAt!.getTime() <= Date.now()));
   const monthlyPoints = monthlyActive ? wallet.monthlyPoints : 0;
   return {
     paidPoints: wallet.paidPoints,
@@ -55,6 +58,8 @@ async function ensureWallet(tx: BillingTransaction, userId: string): Promise<voi
 async function lockWallet(tx: BillingTransaction, userId: string): Promise<LockedWallet> {
   const result = await tx.execute(sql`
     SELECT "paid_points" AS "paidPoints", "monthly_points" AS "monthlyPoints", "monthly_expires_at" AS "monthlyExpiresAt",
+      ("monthly_expires_at" IS NOT NULL AND "monthly_expires_at" <= clock_timestamp()) AS "monthlyExpired",
+      clock_timestamp() AS "dbNow",
       "held_paid_points" AS "heldPaidPoints", "held_monthly_points" AS "heldMonthlyPoints"
     FROM "app"."billing_wallet"
     WHERE "user_id" = ${userId}
@@ -66,14 +71,17 @@ async function lockWallet(tx: BillingTransaction, userId: string): Promise<Locke
     paidPoints: Number(row.paidPoints ?? 0),
     monthlyPoints: Number(row.monthlyPoints ?? 0),
     monthlyExpiresAt: row.monthlyExpiresAt ? new Date(String(row.monthlyExpiresAt)) : null,
+    monthlyExpired: Boolean(row.monthlyExpired),
+    dbNow: row.dbNow ? new Date(String(row.dbNow)) : new Date(),
     heldPaidPoints: Number(row.heldPaidPoints ?? 0), heldMonthlyPoints: Number(row.heldMonthlyPoints ?? 0),
   };
 }
 
 async function expireWalletIfNeeded(tx: BillingTransaction, userId: string, wallet: LockedWallet): Promise<LockedWallet> {
-  if (!wallet.monthlyExpiresAt || wallet.monthlyExpiresAt.getTime() > Date.now() || wallet.monthlyPoints <= (wallet.heldMonthlyPoints ?? 0)) return wallet;
+  const expired = wallet.monthlyExpired ?? Boolean(wallet.monthlyExpiresAt && wallet.monthlyExpiresAt.getTime() <= Date.now());
+  if (!wallet.monthlyExpiresAt || !expired || wallet.monthlyPoints <= (wallet.heldMonthlyPoints ?? 0)) return wallet;
   const remaining = wallet.heldMonthlyPoints ?? 0;
-  const next = { ...wallet, monthlyPoints: remaining, monthlyExpiresAt: remaining ? wallet.monthlyExpiresAt : null };
+  const next = { ...wallet, monthlyPoints: remaining, monthlyExpiresAt: remaining ? wallet.monthlyExpiresAt : null, monthlyExpired: true };
   await tx.update(billingWallet).set({ monthlyPoints: remaining, monthlyExpiresAt: next.monthlyExpiresAt, updatedAt: new Date() }).where(eq(billingWallet.userId, userId));
   await tx.insert(billingLedger).values({ id: randomUUID(), userId, kind: "monthly_expiry", pointsDelta: sumPoints(remaining, -wallet.monthlyPoints),
     paidPointsAfter: wallet.paidPoints, monthlyPointsAfter: remaining, idempotencyKey: `monthly_expiry:${userId}:${wallet.monthlyExpiresAt.toISOString()}` });
@@ -253,7 +261,7 @@ export async function fulfillBillingOrder(input: { orderId?: string; customOrder
       throw new BillingError("order_not_payable", "支付金额与订单商品不一致，暂不入账。");
     }
     const next = product.kind === "monthly"
-      ? { ...wallet, monthlyPoints: sumPoints(wallet.monthlyPoints, order.points), monthlyExpiresAt: new Date(Date.now() + (product.durationDays ?? 30) * 86_400_000) }
+      ? { ...wallet, monthlyPoints: sumPoints(wallet.monthlyPoints, order.points), monthlyExpiresAt: new Date(wallet.dbNow.getTime() + (product.durationDays ?? 30) * 86_400_000), monthlyExpired: false }
       : { ...wallet, paidPoints: sumPoints(wallet.paidPoints, order.points) };
     await tx.update(billingWallet).set({
       paidPoints: next.paidPoints,
@@ -324,7 +332,7 @@ export async function refundFailedAgentTool(usageId: string) {
     if (!reservation || reservation.paidPoints == null || reservation.monthlyPoints == null) throw new Error("工具扣费缺少原分桶依据。");
     const wallet = await expireWalletIfNeeded(tx, usage.userId, await lockWallet(tx, usage.userId));
     const expiry = reservation.monthlyExpiresAt ? new Date(reservation.monthlyExpiresAt) : null;
-    const monthly = expiry && expiry > new Date() ? reservation.monthlyPoints : 0;
+    const monthly = expiry && +expiry > +(wallet.dbNow ?? Date.now()) ? reservation.monthlyPoints : 0;
     if (monthly && wallet.monthlyPoints > 0 && wallet.monthlyExpiresAt?.getTime() !== expiry!.getTime()) throw new Error("月卡有效期已变化，工具退款需要对账。");
     const paidPoints = sumPoints(wallet.paidPoints, reservation.paidPoints);
     const monthlyPoints = sumPoints(wallet.monthlyPoints, monthly);

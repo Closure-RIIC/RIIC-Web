@@ -9,7 +9,7 @@ import {
 } from "@riic/arknights-domain/deployment";
 import { validateLayoutJson } from "@riic/arknights-domain/layout-validation";
 import { assertOperbox } from "@riic/arknights-domain/operbox";
-import { isRotationProfile } from "@riic/arknights-domain/rotation-settings";
+import { isRotationProfile, isSubmittableRotationTiming } from "@riic/arknights-domain/rotation-settings";
 import type {
   ApiFieldError,
   AppErrorCode,
@@ -77,6 +77,7 @@ export class PublicApiError extends Error {
     code: AppErrorCode,
     options: {
       message?: string;
+      status?: number;
       fieldErrors?: ApiFieldError[];
       retryAfter?: number;
       retryable?: boolean;
@@ -87,7 +88,7 @@ export class PublicApiError extends Error {
     super(options.message ?? definition.message, { cause: options.cause });
     this.name = "PublicApiError";
     this.code = code;
-    this.status = definition.status;
+    this.status = options.status ?? definition.status;
     this.retryable = options.retryable ?? definition.retryable;
     this.fieldErrors = options.fieldErrors;
     this.retryAfter = options.retryAfter;
@@ -493,7 +494,7 @@ export function validateFeedbackRequest(value: unknown): asserts value is Feedba
   const reproductionValid = Boolean(reproduction)
     && validateLayoutJson(reproduction?.layout).length === 0
     && operboxValid
-    && isRotationProfile(reproduction?.rotation)
+    && (isRotationProfile(reproduction?.rotation) || isSubmittableRotationTiming(reproduction?.rotation))
     && typeof reproduction?.fiammettaEnabled === "boolean"
     && !(reproduction?.rotation === "fiammetta_8_8_4_4" && reproduction.fiammettaEnabled === false)
     && (reproduction?.sourceType === "maa" || reproduction?.sourceType === "skland");
@@ -588,6 +589,39 @@ export function assertFiammettaEnableCompatible(fiammettaEnable: boolean, rotati
         path: "fiammetta_enable",
         code: "fiammetta_enable_conflicts_with_rotation",
         message: "未启用菲亚梅塔时不能使用菲亚梅塔轮换。",
+      }],
+    });
+  }
+}
+
+export function assertNoLegacyProtocolFields(
+  body: unknown,
+  extraForbiddenFields: readonly string[] = [],
+): void {
+  if (!body || typeof body !== "object" || Array.isArray(body)) return;
+  const record = body as Record<string, unknown>;
+  const forbidden = ["method", "schema_version", "maa_import", ...extraForbiddenFields];
+  for (const field of forbidden) {
+    if (Object.prototype.hasOwnProperty.call(record, field) && record[field] !== undefined) {
+      throw new PublicApiError("AIC-REQ-1001", {
+        fieldErrors: [{
+          path: field,
+          code: "retired_protocol_field",
+          message: `已退役旧版协议字段 ${field}，请升级至新版契约。`,
+        }],
+      });
+    }
+  }
+  if (
+    Object.prototype.hasOwnProperty.call(record, "contract_version")
+    && record.contract_version !== undefined
+    && record.contract_version !== 2
+  ) {
+    throw new PublicApiError("AIC-REQ-1001", {
+      fieldErrors: [{
+        path: "contract_version",
+        code: "unsupported_contract_version",
+        message: "contract_version 必须为 2。",
       }],
     });
   }

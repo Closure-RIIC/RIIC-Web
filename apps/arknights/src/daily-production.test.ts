@@ -2,7 +2,28 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { estimateDailyProduction } from "./daily-production.ts";
-import type { BaseBlueprint, MaaJson, RotationJson, RotationRoomLine } from "@riic/arknights-domain/types";
+import type { ContractRoomEfficiencyDetail, ContractScheduleModel } from "@riic/contracts/solver-http";
+import type { BaseBlueprint } from "@riic/arknights-domain/types";
+
+type RoomEfficiencyLine = { room_id: string } & Partial<ContractRoomEfficiencyDetail> & Record<string, unknown>;
+
+function toTradeProduct(product: string) {
+  return { trade: { order: product === "Orundum" ? "originium" as const : "gold" as const } };
+}
+
+function toFactoryProduct(product: string) {
+  return {
+    factory: {
+      recipe: product === "Battle Record"
+        ? "battle_record" as const
+        : product === "Originium Shard"
+          ? "originium" as const
+          : product === "all"
+            ? "all" as const
+            : "gold" as const,
+    },
+  };
+}
 
 function fixture({
   tradeLevels = [1, 2, 3],
@@ -16,9 +37,9 @@ function fixture({
   tradeProducts?: string[];
   factoryProducts?: string[];
   durations?: number[];
-  lines: RotationRoomLine[][];
-  drones?: MaaJson["plans"][number]["drones"][];
-}): { layout: BaseBlueprint; maa: MaaJson; rotation: RotationJson } {
+  lines: RoomEfficiencyLine[][];
+  drones?: Array<{ enable: boolean; room: "trading" | "manufacture"; index: number; order: "pre" | "post" }>;
+}): { layout: BaseBlueprint; schedule: ContractScheduleModel } {
   const layout: BaseBlueprint = {
     template: "test",
     drone_cap: 200,
@@ -29,41 +50,82 @@ function fixture({
         id: `manu_${index + 1}`,
         kind: "factory" as const,
         level: 3,
-        product: { factory: { recipe: product === "Battle Record" ? "battle_record" as const : product === "Originium Shard" ? "originium" as const : "gold" as const } },
+        product: toFactoryProduct(product),
       })),
       { id: "power_1", kind: "power_plant", level: 3 },
       { id: "power_2", kind: "power_plant", level: 3 },
     ],
   };
-  const maa: MaaJson = {
-    title: "test",
-    plans: durations.map((_, index) => ({
-      name: `shift ${index + 1}`,
-      rooms: {
-        trading: tradeProducts.map((product) => ({ product, operators: [] })),
-        manufacture: factoryProducts.map((product) => ({ product, operators: [] })),
-      },
-      ...(drones?.[index] ? { drones: drones[index] } : {}),
-    })),
+  const schedule: ContractScheduleModel = {
+    profile_key: "main_backup_12_12",
+    rotation_mode: "timed",
+    execution_complete: true,
+    daily_is_estimate: false,
+    drone_accounting: {
+      total_lmd_per_day: 0,
+      total_pure_gold_per_day: 0,
+      total_battle_records_per_day: 0,
+      per_shift: [],
+    },
+    shifts: durations.map((duration, index) => {
+      const shiftLines = lines[index] ?? [];
+      const lineById = new Map(shiftLines.map((line) => [line.room_id, line]));
+      const rooms = [
+        ...tradeProducts.map((product, tradeIdx) => {
+          const roomId = `trade_${tradeIdx + 1}`;
+          const line = lineById.get(roomId);
+          return {
+            room_id: roomId,
+            facility: "trade_post" as const,
+            level: tradeLevels[tradeIdx] ?? 3,
+            slots: [],
+            product: toTradeProduct(product),
+            ...(line ? { efficiency: line as unknown as ContractRoomEfficiencyDetail } : {}),
+          };
+        }),
+        ...factoryProducts.map((product, manuIdx) => {
+          const roomId = `manu_${manuIdx + 1}`;
+          const line = lineById.get(roomId);
+          return {
+            room_id: roomId,
+            facility: "factory" as const,
+            level: 3,
+            slots: [],
+            product: toFactoryProduct(product),
+            ...(line ? { efficiency: line as unknown as ContractRoomEfficiencyDetail } : {}),
+          };
+        }),
+        ...["power_1", "power_2"]
+          .filter((roomId) => lineById.has(roomId))
+          .map((roomId) => ({
+            room_id: roomId,
+            facility: "power_plant" as const,
+            level: 3,
+            slots: [],
+            efficiency: lineById.get(roomId) as unknown as ContractRoomEfficiencyDetail,
+          })),
+      ];
+      const drone = drones?.[index];
+      const droneRoomId = drone ? `${drone.room === "trading" ? "trade" : "manu"}_${drone.index}` : undefined;
+      return {
+        index,
+        duration_hours: duration,
+        efficiencies: { trade_efficiency: 0, manufacture_efficiency: 0, power_efficiency: 0, weighted_trade: 0, weighted_manufacture: 0, weighted_power: 0 },
+        events: droneRoomId ? { drone_target_room_id: droneRoomId } : {},
+        rooms,
+      };
+    }),
+    daily: {
+      trade: 0,
+      manufacture: 0,
+      power: 0,
+      production: { pure_gold: 0, lmd: 0, battle_records: 0, originium_shards: 0, orundum: 0 },
+    },
   };
-  const rotation: RotationJson = {
-    profile: "main_backup_12_12",
-    shifts: durations.map((duration, index) => ({
-      index,
-      duration_hours: duration,
-      active_teams: [],
-      resting_team: "",
-      scores: { trade_score: 0, manu_prod_sum: 0, power_charge_sum: 0, room_lines: lines[index] ?? [] },
-      weighted_trade: 0,
-      weighted_manu: 0,
-      weighted_power: 0,
-    })),
-    daily: { trade: null, manufacture: null, power: null },
-  };
-  return { layout, maa, rotation };
+  return { layout, schedule };
 }
 
-const completeLines = (trade = [1, 1, 1], manufacture = [2, 2, 2]): RotationRoomLine[] => [
+const completeLines = (trade = [1, 1, 1], manufacture = [2, 2, 2]): RoomEfficiencyLine[] => [
   ...trade.map((score, index) => ({ room_id: `trade_${index + 1}`, final_efficiency: score, trade_score: score, trade_pct: (score - 1) * 100 })),
   ...manufacture.map((score, index) => ({ room_id: `manu_${index + 1}`, final_efficiency: score, manu_score: score * 100 })),
   { room_id: "power_1", final_efficiency: 1.2, power_charge_speed_pct: 20 },
@@ -163,7 +225,7 @@ test("marks only affected products unavailable for missing room data and recipe 
   assert.equal(estimateDailyProduction(missing).experience.unavailableReason, "missing-room-data");
 
   const ambiguous = fixture({ durations: [24], lines: [completeLines()] });
-  ambiguous.maa.plans[0].rooms.manufacture![1].product = "all";
+  ambiguous.schedule.shifts[0]!.rooms.find((room) => room.room_id === "manu_2")!.product = { factory: { recipe: "all" } };
   const result = estimateDailyProduction(ambiguous);
   assert.equal(result.experience.value, null);
   assert.equal(result.experience.unavailableReason, "ambiguous-recipe");
@@ -181,7 +243,7 @@ test("does not require power data for natural production estimates", () => {
 });
 
 test("normalizes 36-hour rotation cycles back to daily production", () => {
-  const lines: RotationRoomLine[] = [
+  const lines: RoomEfficiencyLine[] = [
     { room_id: "trade_1", final_efficiency: 1 },
     { room_id: "manu_1", final_efficiency: 1 },
     { room_id: "power_1", final_efficiency: 1 },

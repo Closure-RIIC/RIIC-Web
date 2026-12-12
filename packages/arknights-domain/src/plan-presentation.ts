@@ -1,4 +1,3 @@
-import { factoryRecipeFromMaaProduct } from "./factory-recipes.ts";
 import type { BaseBlueprint, OperBoxEntry, PublicPlanData, RotationProfile } from "./types.ts";
 
 export function effectiveFiammettaSetting(
@@ -12,23 +11,26 @@ export function effectiveFiammettaSetting(
 
 export function resolvePlanPresentationLayout(layout: BaseBlueprint, result: PublicPlanData): BaseBlueprint {
   let next = layout;
-  const maaFactoryRooms = result.maa.plans[0]?.rooms?.manufacture;
-  if (!maaFactoryRooms) return next;
+  const firstShiftRooms = result.schedule.shifts[0]?.rooms;
+  if (!firstShiftRooms) return next;
+  const shiftFactoryRooms = firstShiftRooms.filter((room) => room.facility === "factory");
   const layoutFactoryRooms = layout.rooms.filter((room) => room.kind === "factory");
-  maaFactoryRooms.forEach((maaRoom, index) => {
-    const layoutRoom = layoutFactoryRooms[index];
-    const currentRecipe = layoutRoom?.product && "factory" in layoutRoom.product
+  for (let index = 0; index < layoutFactoryRooms.length; index += 1) {
+    const layoutRoom = layoutFactoryRooms[index]!;
+    const currentRecipe = layoutRoom.product && "factory" in layoutRoom.product
       ? layoutRoom.product.factory.recipe
       : "gold";
-    if (!layoutRoom || !maaRoom.product || currentRecipe !== "all") return;
-    const recipe = factoryRecipeFromMaaProduct(maaRoom.product);
-    if (!recipe) return;
+    if (currentRecipe !== "all") continue;
+    const shiftRoom = shiftFactoryRooms.find((room) => room.room_id === layoutRoom.id) ?? shiftFactoryRooms[index];
+    const product = shiftRoom?.product;
+    const recipe = product && "factory" in product ? product.factory.recipe : null;
+    if (!recipe || recipe === "all") continue;
     next = {
       ...next,
       rooms: next.rooms.map((room) => room.id === layoutRoom.id && room.kind === "factory"
         ? { ...room, product: { factory: { recipe } } }
         : room),
     };
-  });
+  }
   return next;
 }

@@ -1,6 +1,8 @@
+import { hasSupportedLayoutRoomCount, normalizeRecycleRoomInLayout } from "@riic/arknights-domain/blueprint";
 import { validateLayoutJson } from "@riic/arknights-domain/layout-validation";
 import { assertOperbox } from "@riic/arknights-domain/operbox";
 import { normalizePersistedPlanData } from "@riic/arknights-domain/persistence";
+import { hasExplicitInvalidShiftDuration } from "@riic/arknights-domain/rotation-result";
 import { effectiveFiammettaSetting } from "@riic/arknights-domain/plan-presentation";
 import { decodeRotationKey } from "@riic/arknights-domain/rotation-settings";
 import type {
@@ -54,7 +56,9 @@ function sanitizeLayout(value: unknown): BaseBlueprint {
     scenario: Record<string, unknown>;
     rooms: Array<Record<string, unknown>>;
   };
-  if (rawLayout.template.length > 120 || rawLayout.rooms.length > 64) return invalidWorkspace("工作区布局超过大小限制。");
+  if (rawLayout.template.length > 120 || !hasSupportedLayoutRoomCount(rawLayout.rooms)) {
+    return invalidWorkspace("工作区布局超过大小限制。");
+  }
   const rawScenario = rawLayout.scenario;
   const baseWorkforce = rawScenario.base_workforce;
   if (baseWorkforce !== undefined && (
@@ -90,7 +94,12 @@ function sanitizeLayout(value: unknown): BaseBlueprint {
     if (room.kind === "dormitory" && raw.dorm_beds !== undefined) room.dorm_beds = Number(raw.dorm_beds);
     return room;
   });
-  return { template: rawLayout.template, drone_cap: Number(rawLayout.drone_cap), scenario, rooms };
+  return normalizeRecycleRoomInLayout({
+    template: rawLayout.template,
+    drone_cap: Number(rawLayout.drone_cap),
+    scenario,
+    rooms,
+  });
 }
 
 export function validateWorkspaceState(value: unknown): CloudWorkspaceState {
@@ -201,9 +210,16 @@ export function validateWorkspacePutRequest(value: unknown): ValidatedWorkspaceP
   } else if (value.operbox !== null && value.operbox !== undefined) {
     return invalidWorkspace(state.boxSource === "skland" ? "森空岛 Box 禁止写入云端工作区。" : "样例 Box 不需要写入云端工作区。");
   }
-  const result = state.boxSource === "skland" || value.result === null || value.result === undefined
-    ? null
-    : normalizePersistedPlanData(value.result, state.rotationProfile);
+  let result: PublicPlanData | null = null;
+  if (state.boxSource !== "skland" && value.result !== null && value.result !== undefined) {
+    if (!isObject(value.result) || value.result.contractVersion !== 2 || !isObject(value.result.schedule)) {
+      return invalidWorkspace("排班结果无效。");
+    }
+    if (hasExplicitInvalidShiftDuration(value.result.schedule.shifts)) {
+      return invalidWorkspace("排班结果无效。");
+    }
+    result = normalizePersistedPlanData(value.result, state.rotationProfile);
+  }
   if (state.boxSource !== "skland" && value.result != null && !result) return invalidWorkspace("排班结果无效。");
   return { baseRevision, state, operbox, result };
 }

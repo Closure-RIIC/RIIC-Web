@@ -57,3 +57,39 @@ test("failed and revoked in-flight reads cannot poison or restore the cache", as
   finish(1); await pending;
   assert.equal(await cache.read(identity, async () => 2), 2);
 });
+
+test("resolveTtlMs applies per-value TTLs, skips caching non-positive TTLs, and cleans up on error", async () => {
+  let time = 1_000, calls = 0;
+  let throwInResolver = false;
+  const cache = createSnapshotCache<{ complete: boolean; zero?: boolean; call: number }>({
+    ttlMs: 30_000,
+    now: () => time,
+    resolveTtlMs: value => {
+      if (throwInResolver) throw new Error("ttl resolver failed");
+      if (value.zero) return 0;
+      return value.complete ? 30_000 : 4_000;
+    },
+  });
+  const identity = { userId: "one", game: "endfield" as const, accountId: "account", serverId: "server", roleId: "role", version: 1 };
+
+  // Incomplete value uses 4_000ms short TTL.
+  assert.equal((await cache.read(identity, async () => ({ complete: false, call: ++calls }))).call, 1);
+  time += 3_999;
+  assert.equal((await cache.read(identity, async () => ({ complete: false, call: ++calls }))).call, 1);
+  time += 1;
+  // Short TTL expired -> reloads and caches complete value with 30_000ms TTL.
+  assert.equal((await cache.read(identity, async () => ({ complete: true, call: ++calls }))).call, 2);
+  time += 10_000;
+  assert.equal((await cache.read(identity, async () => ({ complete: true, call: ++calls }))).call, 2);
+  // force=true bypasses valid complete cache immediately.
+  assert.equal((await cache.read(identity, async () => ({ complete: true, call: ++calls }), true)).call, 3);
+  time += 30_000;
+  // Zero TTL is returned to caller without staying cached.
+  assert.equal((await cache.read(identity, async () => ({ complete: false, zero: true, call: ++calls }))).call, 4);
+  assert.equal((await cache.read(identity, async () => ({ complete: true, call: ++calls }))).call, 5);
+  // Resolver error must remove the entry rather than leaving an infinite in-flight lock.
+  throwInResolver = true;
+  await assert.rejects(cache.read(identity, async () => ({ complete: true, call: ++calls }), true), /ttl resolver failed/);
+  throwInResolver = false;
+  assert.equal((await cache.read(identity, async () => ({ complete: true, call: ++calls }))).call, 7);
+});

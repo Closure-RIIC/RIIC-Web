@@ -4,7 +4,7 @@
   "buildIdentityAndProtocolCapabilitiesCurrentlyRunningOnThe": "線上 Worker 當前實際執行的構建身份與協議能力",
   "running": "執行中",
   "notReady": "未就緒",
-  "workerPingDidNotReturnAValidSolverExecutable": "Worker ping 未返回有效的 solver_executable_sha256",
+  "workerPingDidNotReturnAValidSolverExecutable": "求解器健康檢查未返回有效的 solver_executable_sha256",
   "fullWorkerFingerprint": "完整 Worker 指紋",
   "buildCommitProtocolVersionsAndPlanContract": "構建提交、協議版本與計劃契約",
   "expand": "展開",

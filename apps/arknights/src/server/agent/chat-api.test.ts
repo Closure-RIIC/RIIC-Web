@@ -27,6 +27,7 @@ test("chat API separates automatic gateway routing from direct model selection",
   const mocks: Array<[string | URL, Record<string, unknown>]> = [
     ["node:fs/promises", { appendFile: async () => {} }],
     ["ai", {
+      tool: (definition: unknown) => definition,
       convertToModelMessages: async (messages: unknown) => messages,
       stepCountIs: () => () => false,
       streamText: ({ model }: { model: string }) => {
@@ -78,6 +79,7 @@ test("chat API separates automatic gateway routing from direct model selection",
     [new URL("./persona-catalog.ts", import.meta.url), {
       listBuiltinAgentPersonas: async () => [], resolveAgentPersonaContent: async () => undefined,
     }],
+    [new URL("./plan-artifact.ts", import.meta.url), { getAgentPlanArtifact: async () => { throw new Error("Unexpected schedule lookup"); } }],
     [new URL("./tools.ts", import.meta.url), { buildAgentTools: () => ({}) }],
     [new URL("../billing/pricing.ts", import.meta.url), { calculateAgentTokenCost: unexpected }],
     [new URL("../billing/points.ts", import.meta.url), { splitPoints: unexpected }],
@@ -164,5 +166,18 @@ test("chat API separates automatic gateway routing from direct model selection",
       assert.deepEqual(await response.json(), { mode: "direct" });
       assert.deepEqual(calls, [`direct:${model ?? "deepseek"}`]);
     }
+  });
+
+  await t.test("legacy direct chat needs no conversation ID unless it sends a plan reference", async () => {
+    calls.length = 0;
+    for (const planArtifactIds of [undefined, []]) {
+      assert.equal((await post("deepseek", { conversationId: undefined, planArtifactIds })).status, 200);
+    }
+    assert.deepEqual(calls, ["direct:deepseek", "direct:deepseek"]);
+    calls.length = 0;
+    const response = await post("deepseek", { conversationId: undefined, planArtifactIds: ["11111111-2222-4333-8444-555555555555"] });
+    assert.equal(response.status, 400);
+    assert.equal((await response.json()).error.code, "AIC-REQ-1001");
+    assert.deepEqual(calls, []);
   });
 });

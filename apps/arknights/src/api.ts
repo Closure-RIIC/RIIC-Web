@@ -1,3 +1,4 @@
+import type { MoodSimulateV2Response } from "@riic/arknights-domain/mood-v2-contract";
 import type {
   ApiFailure,
   ApiResponse,
@@ -23,6 +24,16 @@ import type {
   SklandInventoryData,
 } from "@riic/arknights-domain/types";
 import type { RotationTiming } from "@riic/arknights-domain/types";
+import {
+  SOLVER_HTTP_CONTRACT_VERSION,
+  type ManualEvaluateRequest,
+  type ManualEvaluateResponse,
+  type MoodSimulateRequest,
+  type ScheduleExportRequest,
+  type ScheduleExportResponse,
+  type ScheduleImportRequest,
+  type ScheduleImportResponse,
+} from "@riic/contracts/solver-http";
 import type { SklandPolicyConsentRequest } from "@riic/platform/legal-policy";
 import type { GameReportRecord, GameReportSource } from "@riic/arknights-domain/game-report";
 
@@ -34,8 +45,9 @@ export class ApiClientError extends Error implements DisplayError {
   readonly retryable: boolean;
   readonly retryAfterSeconds?: number;
   readonly fieldErrors?: ApiFailure["error"]["fieldErrors"];
+  readonly isNetworkError?: boolean;
 
-  constructor(error: DisplayError) {
+  constructor(error: DisplayError, options?: { isNetworkError?: boolean }) {
     super(error.message);
     this.name = "ApiClientError";
     this.code = error.code;
@@ -43,6 +55,7 @@ export class ApiClientError extends Error implements DisplayError {
     this.retryable = error.retryable;
     this.retryAfterSeconds = error.retryAfterSeconds;
     this.fieldErrors = error.fieldErrors;
+    this.isNetworkError = options?.isNetworkError;
   }
 }
 
@@ -51,7 +64,7 @@ function networkError(): ApiClientError {
     code: "AIC-SYS-5000",
     message: "无法连接服务，请检查网络后重试。",
     retryable: true,
-  });
+  }, { isNetworkError: true });
 }
 
 function nonApiResponseError(path: string, response: Response): ApiClientError {
@@ -231,6 +244,35 @@ export function cancelPlanTask(taskId: string): Promise<{
   return requestData(`/api/tasks/${encodeURIComponent(taskId)}`, { method: "DELETE" });
 }
 
+export type ManualEvaluateApiRequest = ManualEvaluateRequest;
+export type ManualEvaluateApiResponse = ManualEvaluateResponse;
+export type MoodSimulateApiRequest = MoodSimulateRequest;
+export type MoodSimulateApiResponse = MoodSimulateV2Response;
+
+export function evaluateManualSchedule(
+  payload: ManualEvaluateApiRequest,
+  options: PlanRequestOptions = {},
+): Promise<ManualEvaluateApiResponse> {
+  return requestData("/api/manual/evaluate", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+    signal: options.signal,
+  });
+}
+
+export function simulateMood(
+  payload: MoodSimulateApiRequest,
+  options: PlanRequestOptions = {},
+): Promise<MoodSimulateApiResponse> {
+  return requestData("/api/mood/simulate", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+    signal: options.signal,
+  });
+}
+
 export function getHealth(): Promise<PublicHealthData> {
   return requestData("/api/readiness");
 }
@@ -370,4 +412,34 @@ export function updateAccountSavedPlan(id: string, pinned: boolean): Promise<Sav
 
 export function deleteAccountSavedPlan(id: string): Promise<{ deleted: true }> {
   return requestData(`/api/account/saved-plans/${encodeURIComponent(id)}`, { method: "DELETE" });
+}
+
+export function importSchedule(
+  payload: Omit<ScheduleImportRequest, "contract_version"> & { contract_version?: number },
+  signal?: AbortSignal,
+): Promise<ScheduleImportResponse> {
+  return requestData("/api/schedule/import", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      ...payload,
+      contract_version: payload.contract_version ?? SOLVER_HTTP_CONTRACT_VERSION,
+    }),
+    signal,
+  });
+}
+
+export function exportSchedule(
+  payload: Omit<ScheduleExportRequest, "contract_version"> & { contract_version?: number },
+  signal?: AbortSignal,
+): Promise<ScheduleExportResponse> {
+  return requestData("/api/schedule/export", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      ...payload,
+      contract_version: payload.contract_version ?? SOLVER_HTTP_CONTRACT_VERSION,
+    }),
+    signal,
+  });
 }

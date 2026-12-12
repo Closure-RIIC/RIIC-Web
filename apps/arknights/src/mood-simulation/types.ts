@@ -2,9 +2,9 @@ import type { BaseBlueprint, OperBoxEntry } from "@riic/arknights-domain/types";
 import type { ManualScheduleDraft } from "../manual-schedule.ts";
 
 export interface FiammettaRule {
-  enabled: boolean;
+  enabled?: boolean;
   mode: "specified" | "previous" | "auto";
-  wait: boolean;
+  wait?: boolean;
 }
 export interface IdleRule { enabled: boolean; target?: string; dorm?: string }
 export interface MoodSettings {
