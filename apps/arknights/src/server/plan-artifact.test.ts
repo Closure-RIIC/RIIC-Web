@@ -34,8 +34,8 @@ test("Agent tool projection and calculator page context share final daily output
         efficiencies: { trade_efficiency: 2.46, manufacture_efficiency: 11.05, power_efficiency: 1.63, weighted_trade: 2.46, weighted_manufacture: 11.05, weighted_power: 1.63 },
         events: { drone_target_room_id: "trade_1" },
         rooms: [
-          { room_id: "trade_1", facility: "trade_post", level: 3, slots: [{ slot_index: 0, operator: "但书" }] },
-          { room_id: "factory_1", facility: "factory", level: 3, slots: [{ slot_index: 0, operator: "温蒂" }] },
+          { room_id: "trade_1", facility: "trade_post", level: 3, slots: [{ operator: "但书" }] },
+          { room_id: "factory_1", facility: "factory", level: 3, slots: [{ operator: "温蒂" }] },
         ],
       }],
       daily: {
