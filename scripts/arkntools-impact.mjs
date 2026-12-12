@@ -107,7 +107,7 @@ function skillBindingChanges(oldOperators, newOperators, operatorName, skillName
   return { bindings, masteryBindings, controlBindings };
 }
 
-export function renderCatalogImpact({ beforeOperators, operators, beforeSkills, skills, changedImages, moodCoverage }) {
+export function renderCatalogImpact({ beforeOperators, operators, beforeSkills, skills, changedImages }) {
   const oldOperators = operatorMap(beforeOperators);
   const newOperators = operatorMap(operators);
   const oldSkills = recordMap(beforeSkills);
@@ -158,11 +158,6 @@ export function renderCatalogImpact({ beforeOperators, operators, beforeSkills, 
     masteryDefinitions.push(`${skillEntry(id, false)}；删除定义，需核对数值规则`);
   }
 
-  const pending = moodCoverage?.pending;
-  const pendingEntries = (pending ?? []).map((entry) => `${namedId(entry.name, entry.operatorId)} / ${namedId(entry.skillName, entry.skillId)}（${unlock(entry)}）：${dataText(entry.reason)}`).sort();
-  const compiledEntries = (moodCoverage?.generated ?? []).filter(r => r.kind !== "pending").map(r =>
-    `${namedId(r.name,r.operatorId)} / ${namedId(r.skillName,r.skillId)}（槽 ${dataText(r.slot)}，${unlock(r)}）：${dataText(r.kind)}${r.kind === "neutral" ? "" : ` ${dataText(r.value)}`}`).sort();
-
   return [
     ...section("干员池与头像｜目录和展示", [
       ...changeLines("新增干员", operatorChanges.added.map(operatorName)),
@@ -181,8 +176,5 @@ export function renderCatalogImpact({ beforeOperators, operators, beforeSkills, 
       ...changeLines("Agent 专精中枢加成的绑定或解锁输入", controlBindings),
       ...changeLines("需核对独立数值规则的训练技能", masteryDefinitions),
     ], "教官技能的可用性按训练技能绑定、顺序和解锁判断；描述与图标不会直接生成数值规则。"),
-    ...section("心情模拟｜计算待适配", [...changeLines("已自动解析", compiledEntries), ...changeLines("同步后待适配", pendingEntries)],
-      "此处列出同步后覆盖报告中的待适配项（不是本次增量）；公共目录可展示不代表引擎支持。",
-      pending === undefined ? "未取得待适配覆盖报告，无法判断覆盖状态。" : "覆盖报告未列出待适配项；不据此判定引擎支持。"),
   ];
 }

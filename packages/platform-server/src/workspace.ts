@@ -12,6 +12,7 @@ import type {
   CloudWorkspaceState,
   OperBoxEntry,
   PublicPlanData,
+  ResultStatus,
   SavedPlanCalculationContext,
   SavedPlanData,
   SavedPlanListData,
@@ -30,6 +31,7 @@ import {
   planCache,
   planCacheReference,
   planRun,
+  planTask,
   policyConsent,
   savedPlan,
   userWorkspace,
@@ -51,6 +53,22 @@ import {
   type ValidatedWorkspace,
 } from "./workspace-payload";
 import { publicPlanSha256 } from "./plan-result-binding";
+import {
+  classifyStoredSavedPlanResult,
+  sanitizePublicPlanOutput,
+  sanitizeStoredSavedPlanOutput,
+  type StoredPlanResultClassification,
+} from "./public-plan";
+
+function projectStoredSavedPlanResult(
+  rawResult: unknown,
+  rotationProfile?: string | null,
+): PublicPlanData | null {
+  return sanitizeStoredSavedPlanOutput(
+    rawResult,
+    rotationProfile ? { rotationKey: rotationProfile } : {},
+  );
+}
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -202,6 +220,21 @@ async function storeSavedPlan(
     const normalized = calculationContext
       ? normalizePersistedPlanData(result, calculationContext.rotationProfile)
       : null;
+    const storedReprojected = calculationContext
+      ? projectStoredSavedPlanResult(ownedPlan.publicResult, calculationContext.rotationProfile)
+      : null;
+    const storedReprojectedPersisted = storedReprojected && calculationContext
+      ? normalizePersistedPlanData(storedReprojected, calculationContext.rotationProfile)
+      : null;
+    const normalizedSha = normalized ? publicPlanSha256(normalized) : null;
+    const resultMatchesStored = Boolean(
+      storedReprojectedPersisted
+      && normalizedSha
+      && (
+        (storedResult && normalizedSha === publicPlanSha256(storedResult))
+        || normalizedSha === publicPlanSha256(storedReprojectedPersisted)
+      ),
+    );
     const activeBinding = activeOperboxBinding(
       userId,
       operbox,
@@ -210,9 +243,7 @@ async function storeSavedPlan(
     );
     if (
       !calculationContext
-      || !storedResult
-      || !normalized
-      || publicPlanSha256(normalized) !== publicPlanSha256(storedResult)
+      || !resultMatchesStored
       || !activeBinding
     ) {
       return invalidSavedPlanBinding("排班结果与已保存的计算记录不一致，请重新求解后再同步。");
@@ -230,6 +261,7 @@ async function storeSavedPlan(
     return ownedPlan.id;
   }
   const [binding] = await db.select({
+    layoutTemplate: planRun.layoutTemplate,
     calculationContext: planRun.calculationContext,
     publicResultSha256: planRun.publicResultSha256,
     operboxContentHmac: planRun.operboxContentHmac,
@@ -244,8 +276,38 @@ async function storeSavedPlan(
     return invalidSavedPlanBinding("找不到与该结果绑定的求解记录，请重新求解后再同步。");
   }
   const normalized = normalizePersistedPlanData(result, calculationContext.rotationProfile);
-  if (!normalized || publicPlanSha256(normalized) !== binding.publicResultSha256) {
+  if (!normalized) {
     return invalidSavedPlanBinding("排班结果校验失败，请重新求解后再同步。");
+  }
+  if (publicPlanSha256(normalized) !== binding.publicResultSha256) {
+    const [serverTask] = await db.select({
+      result: planTask.result,
+    }).from(planTask).where(and(
+      eq(planTask.userId, userId),
+      eq(planTask.status, "done"),
+      sql`${planTask.result}->>'diagnosticId' = ${candidate.diagnosticId}`,
+    )).orderBy(desc(planTask.finishedAt)).limit(1);
+    const serverTaskResult = serverTask?.result;
+    const serverTaskPersisted = serverTaskResult
+      ? normalizePersistedPlanData(serverTaskResult, calculationContext.rotationProfile)
+      : null;
+    const serverReprojected = serverTaskResult
+      ? sanitizePublicPlanOutput(serverTaskResult, { rotationKey: calculationContext.rotationProfile })
+      : null;
+    const serverReprojectedPersisted = serverReprojected
+      ? normalizePersistedPlanData(serverReprojected, calculationContext.rotationProfile)
+      : null;
+    const serverMatchesBinding = Boolean(
+      (serverTaskPersisted && publicPlanSha256(serverTaskPersisted) === binding.publicResultSha256)
+      || (isObject(serverTaskResult) && publicPlanSha256(serverTaskResult as unknown as PublicPlanData) === binding.publicResultSha256),
+    );
+    const clientMatchesReprojected = Boolean(
+      serverReprojectedPersisted
+      && publicPlanSha256(normalized) === publicPlanSha256(serverReprojectedPersisted),
+    );
+    if (!serverMatchesBinding || !clientMatchesReprojected) {
+      return invalidSavedPlanBinding("排班结果校验失败，请重新求解后再同步。");
+    }
   }
   const activeBinding = activeOperboxBinding(
     userId,
@@ -305,15 +367,18 @@ async function pruneUserHistory(userId: string, now: Date): Promise<void> {
 async function savedPlanAttachment(
   userId: string,
   id: string | null,
+  db: WorkspaceWriter = getDatabase(),
 ): Promise<{
   id: string;
-  result: PublicPlanData;
-  calculationContext: SavedPlanCalculationContext;
+  result: PublicPlanData | null;
+  classification: StoredPlanResultClassification["kind"];
+  calculationContext: SavedPlanCalculationContext | null;
+  hasMissingCalculationContext: boolean;
   operboxContentHmac: string | null;
   operboxHmacKeyVersion: string | null;
 } | null> {
   if (!id) return null;
-  const [row] = await getDatabase().select({
+  const [row] = await db.select({
     id: savedPlan.id,
     result: savedPlan.publicResult,
     calculationContext: savedPlan.calculationContext,
@@ -322,20 +387,30 @@ async function savedPlanAttachment(
   }).from(savedPlan).where(and(
     eq(savedPlan.id, id), eq(savedPlan.userId, userId),
   )).limit(1);
-  const calculationContext = validateSavedPlanCalculationContext(row?.calculationContext);
-  const result = calculationContext
-    ? normalizePersistedPlanData(row?.result, calculationContext.rotationProfile)
-    : null;
-  return result && calculationContext ? {
+  if (!row) return null;
+  const hasMissingCalculationContext = row.calculationContext === null;
+  const calculationContext = validateSavedPlanCalculationContext(row.calculationContext);
+  const classified: StoredPlanResultClassification = calculationContext
+    ? classifyStoredSavedPlanResult(row.result, calculationContext.rotationProfile)
+    : hasMissingCalculationContext
+      ? classifyStoredSavedPlanResult(row.result, null)
+      : { kind: "corrupted" };
+  return {
     id: row.id,
-    result,
+    result: classified.kind === "valid" ? classified.result : null,
+    classification: classified.kind,
     calculationContext,
+    hasMissingCalculationContext,
     operboxContentHmac: row.operboxContentHmac,
     operboxHmacKeyVersion: row.operboxHmacKeyVersion,
-  } : null;
+  };
 }
 
-async function putValidatedWorkspace(userId: string, value: ValidatedWorkspace & { baseRevision: number }): Promise<CloudWorkspaceData> {
+async function putValidatedWorkspace(
+  userId: string,
+  value: ValidatedWorkspace & { baseRevision: number },
+  options: { preservedLegacySavedPlanId?: string | null } = {},
+): Promise<CloudWorkspaceData> {
   const now = new Date();
   const written = await getDatabase().transaction(async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${userId}))`);
@@ -358,7 +433,82 @@ async function putValidatedWorkspace(userId: string, value: ValidatedWorkspace &
     }
     const [current] = await tx.select().from(userWorkspace).where(eq(userWorkspace.userId, userId)).limit(1);
     assertWorkspaceRevision(value.baseRevision, current?.currentRevision ?? 0);
-    const savedPlanId = await storeSavedPlan(userId, value.state, value.operbox, value.result, now, tx);
+    const projectedResult = value.result
+      ? projectStoredSavedPlanResult(value.result, value.state.rotationProfile)
+      : null;
+    if (value.result && !projectedResult) {
+      return invalidSavedPlanBinding("排班结果与当前工作区计算设置不一致，请重新求解后再同步。");
+    }
+    let savedPlanId = await storeSavedPlan(userId, value.state, value.operbox, value.result, now, tx);
+    let resultStatus: ResultStatus = projectedResult ? "ready" : "none";
+    if (savedPlanId === null && options.preservedLegacySavedPlanId) {
+      const preserved = await savedPlanAttachment(userId, options.preservedLegacySavedPlanId, tx);
+      const preservedMatchesContext = Boolean(
+        preserved
+        && (
+          preserved.hasMissingCalculationContext
+          || (
+            preserved.calculationContext
+            && workspaceMatchesSavedPlanContext(value.state, preserved.calculationContext, value.operbox)
+          )
+        ),
+      );
+      const preservedBinding = preserved ? activeOperboxBinding(
+        userId,
+        value.operbox,
+        preserved.operboxContentHmac,
+        preserved.operboxHmacKeyVersion,
+      ) : null;
+      if (
+        preserved
+        && preservedBinding
+        && preservedMatchesContext
+        && preserved.classification === "legacy_retired"
+      ) {
+        savedPlanId = preserved.id;
+        resultStatus = "legacy_recalculation_required";
+        await tx.update(savedPlan).set({
+          operboxContentHmac: preservedBinding.contentHmac,
+          operboxHmacKeyVersion: preservedBinding.keyVersion,
+          updatedAt: now,
+          expiresAt: new Date(now.getTime() + BUSINESS_DATA_TTL_MS),
+        }).where(and(
+          eq(savedPlan.id, preserved.id),
+          eq(savedPlan.userId, userId),
+          eq(savedPlan.pinned, false),
+        ));
+      }
+    } else if (savedPlanId === null && current?.currentSavedPlanId) {
+      const existingAttachment = await savedPlanAttachment(userId, current.currentSavedPlanId, tx);
+      const existingMatchesContext = Boolean(
+        existingAttachment
+        && existingAttachment.calculationContext
+        && workspaceMatchesSavedPlanContext(value.state, existingAttachment.calculationContext, value.operbox),
+      );
+      const existingBinding = existingAttachment ? activeOperboxBinding(
+        userId,
+        value.operbox,
+        existingAttachment.operboxContentHmac,
+        existingAttachment.operboxHmacKeyVersion,
+      ) : null;
+      const existingAllowsLegacyNullCtx = Boolean(
+        existingAttachment
+        && existingAttachment.hasMissingCalculationContext
+        && existingAttachment.classification === "legacy_retired",
+      );
+      if (
+        existingAttachment
+        && existingBinding
+        && !existingAllowsLegacyNullCtx
+        && (
+          !existingAttachment.calculationContext
+          || (existingMatchesContext && existingAttachment.classification === "corrupted")
+        )
+      ) {
+        // 损坏或非 legacy_retired 却缺少计算上下文的匹配附件仍阻断；legacy_retired（含历史合法 calculation_context IS NULL）允许 PUT(result: null) 解除指针并保留历史。
+        throw new PublicApiError("AIC-SYS-5000");
+      }
+    }
     const snapshotId = await storeSnapshot(userId, value.operbox, now, tx);
     const revision = (current?.currentRevision ?? 0) + 1;
     if (current) {
@@ -376,7 +526,7 @@ async function putValidatedWorkspace(userId: string, value: ValidatedWorkspace &
       if (current.operboxSnapshotId) {
         await tx.update(operboxSnapshot).set({ expiresAt: revisionExpiresAt }).where(eq(operboxSnapshot.id, current.operboxSnapshotId));
       }
-      if (current.currentSavedPlanId) {
+      if (current.currentSavedPlanId && current.currentSavedPlanId !== savedPlanId) {
         await tx.update(savedPlan).set({ expiresAt: revisionExpiresAt }).where(and(
           eq(savedPlan.id, current.currentSavedPlanId),
           eq(savedPlan.pinned, false),
@@ -415,7 +565,8 @@ async function putValidatedWorkspace(userId: string, value: ValidatedWorkspace &
       revision,
       state: value.state,
       operbox: value.operbox,
-      result: value.result,
+      result: projectedResult,
+      resultStatus,
       updatedAt: now.toISOString(),
       syncedAt: now.toISOString(),
       revisions: revisions.map((item) => ({ ...item, createdAt: item.createdAt.toISOString(), expiresAt: item.expiresAt.toISOString() })),
@@ -454,7 +605,7 @@ export async function getWorkspace(userId: string): Promise<CloudWorkspaceData> 
     expiresAt: workspaceRevision.expiresAt,
   }).from(workspaceRevision).where(eq(workspaceRevision.userId, userId)).orderBy(desc(workspaceRevision.revision)).limit(WORKSPACE_REVISION_LIMIT);
   if (!current) {
-    return { exists: false, revision: 0, state: null, operbox: null, result: null, updatedAt: null, syncedAt: null, revisions: [] };
+    return { exists: false, revision: 0, state: null, operbox: null, result: null, resultStatus: "none", updatedAt: null, syncedAt: null, revisions: [] };
   }
   const syncedAt = new Date();
   const activeExpiresAt = new Date(syncedAt.getTime() + BUSINESS_DATA_TTL_MS);
@@ -473,12 +624,33 @@ export async function getWorkspace(userId: string): Promise<CloudWorkspaceData> 
   const state = validateWorkspaceState(current.state);
   const operbox = state.boxSource === "maa" ? await decryptSnapshot(userId, current.operboxSnapshotId) : null;
   const attachment = await savedPlanAttachment(userId, current.currentSavedPlanId);
+  const attachmentMatchesContext = Boolean(
+    attachment
+    && attachment.calculationContext
+    && workspaceMatchesSavedPlanContext(state, attachment.calculationContext, operbox),
+  );
+  const attachmentAllowsLegacyNullCtx = Boolean(
+    attachment
+    && attachment.hasMissingCalculationContext
+    && attachment.classification === "legacy_retired",
+  );
   const attachmentBinding = attachment ? activeOperboxBinding(
     userId,
     operbox,
     attachment.operboxContentHmac,
     attachment.operboxHmacKeyVersion,
   ) : null;
+  if (
+    attachment
+    && attachmentBinding
+    && !attachmentAllowsLegacyNullCtx
+    && (
+      !attachment.calculationContext
+      || (attachmentMatchesContext && attachment.classification === "corrupted")
+    )
+  ) {
+    throw new PublicApiError("AIC-SYS-5000");
+  }
   if (attachment && attachmentBinding && (
     attachmentBinding.contentHmac !== attachment.operboxContentHmac
     || attachmentBinding.keyVersion !== attachment.operboxHmacKeyVersion
@@ -488,16 +660,22 @@ export async function getWorkspace(userId: string): Promise<CloudWorkspaceData> 
       operboxHmacKeyVersion: attachmentBinding.keyVersion,
     }).where(and(eq(savedPlan.id, attachment.id), eq(savedPlan.userId, userId)));
   }
+  const matchedAttachment =
+    attachment && attachmentBinding && (attachmentMatchesContext || attachmentAllowsLegacyNullCtx)
+      ? attachment
+      : null;
+  const resultStatus: ResultStatus = !matchedAttachment
+    ? "none"
+    : matchedAttachment.classification === "legacy_retired"
+      ? "legacy_recalculation_required"
+      : "ready";
   return {
     exists: true,
     revision: current.currentRevision,
     state,
     operbox,
-    result: attachment
-      && workspaceMatchesSavedPlanContext(state, attachment.calculationContext, operbox)
-      && attachmentBinding
-      ? attachment.result
-      : null,
+    result: matchedAttachment?.classification === "valid" ? matchedAttachment.result : null,
+    resultStatus,
     updatedAt: current.updatedAt.toISOString(),
     syncedAt: syncedAt.toISOString(),
     revisions: revisions.map((item) => ({ ...item, createdAt: item.createdAt.toISOString(), expiresAt: item.expiresAt.toISOString() })),
@@ -516,33 +694,60 @@ export async function putWorkspace(userId: string, body: unknown): Promise<Cloud
     const state = validateWorkspaceState(revision.state);
     const operbox = state.boxSource === "maa" ? await decryptSnapshot(userId, revision.operboxSnapshotId) : null;
     const attachment = await savedPlanAttachment(userId, revision.savedPlanId);
+    const attachmentMatchesContext = Boolean(
+      attachment
+      && attachment.calculationContext
+      && workspaceMatchesSavedPlanContext(state, attachment.calculationContext, operbox),
+    );
+    const attachmentAllowsLegacyNullCtx = Boolean(
+      attachment
+      && attachment.hasMissingCalculationContext
+      && attachment.classification === "legacy_retired",
+    );
     const attachmentBinding = attachment ? activeOperboxBinding(
       userId,
       operbox,
       attachment.operboxContentHmac,
       attachment.operboxHmacKeyVersion,
     ) : null;
+    if (
+      attachment
+      && attachmentBinding
+      && !attachmentAllowsLegacyNullCtx
+      && (
+        !attachment.calculationContext
+        || (attachmentMatchesContext && attachment.classification === "corrupted")
+      )
+    ) {
+      throw new PublicApiError("AIC-SYS-5000");
+    }
+    const matchedLegacyId =
+      attachment
+      && attachmentBinding
+      && attachment.classification === "legacy_retired"
+      && (attachmentMatchesContext || attachmentAllowsLegacyNullCtx)
+        ? attachment.id
+        : undefined;
     return putValidatedWorkspace(userId, {
       baseRevision: request.baseRevision,
       state,
       operbox,
-      result: attachment
-        && workspaceMatchesSavedPlanContext(state, attachment.calculationContext, operbox)
-        && attachmentBinding
+      result: attachmentMatchesContext && attachmentBinding && attachment?.classification === "valid"
         ? attachment.result
         : null,
-    });
+    }, matchedLegacyId ? { preservedLegacySavedPlanId: matchedLegacyId } : {});
   }
   return putValidatedWorkspace(userId, request);
 }
 
 function toSavedPlanData(row: typeof savedPlan.$inferSelect, boxMatchesWorkspace: boolean): SavedPlanData | null {
+  const hasMissingCalculationContext = row.calculationContext === null;
   const calculationContext = validateSavedPlanCalculationContext(row.calculationContext);
-  const result = normalizePersistedPlanData(
-    row.publicResult,
-    calculationContext?.rotationProfile ?? "abc_12_6_6",
-  );
-  if (!result) return null;
+  if (!hasMissingCalculationContext && !calculationContext) return null;
+  const classified = calculationContext
+    ? classifyStoredSavedPlanResult(row.publicResult, calculationContext.rotationProfile)
+    : classifyStoredSavedPlanResult(row.publicResult, null);
+  if (classified.kind === "corrupted") return null;
   return {
     id: row.id,
     diagnosticId: row.diagnosticId,
@@ -553,7 +758,8 @@ function toSavedPlanData(row: typeof savedPlan.$inferSelect, boxMatchesWorkspace
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
     expiresAt: row.expiresAt?.toISOString() ?? null,
-    result,
+    result: classified.kind === "valid" ? classified.result : null,
+    resultStatus: classified.kind === "legacy_retired" ? "legacy_recalculation_required" : "ready",
   };
 }
 

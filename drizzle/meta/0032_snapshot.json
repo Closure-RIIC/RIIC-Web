@@ -1,5 +1,5 @@
 {
-  "id": "360ad263-06f0-4f02-be88-60a78b609a45",
+  "id": "ed6c2437-90ad-4b2e-b072-282991773b58",
   "prevId": "3e9e40fe-5f53-4987-939e-7188fac57aac",
   "version": "7",
   "dialect": "postgresql",
@@ -780,7 +780,7 @@
       "checkConstraints": {
         "agent_policy_kind": {
           "name": "agent_policy_kind",
-          "value": "\"app\".\"agent_policy_version\".\"kind\" in ('rates','filter','resources','models','model-settings')"
+          "value": "\"app\".\"agent_policy_version\".\"kind\" in ('rates','filter','resources')"
         },
         "agent_policy_status": {
           "name": "agent_policy_status",
@@ -854,12 +854,6 @@
           "type": "text",
           "primaryKey": false,
           "notNull": true
-        },
-        "model_selection": {
-          "name": "model_selection",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": false
         },
         "held_paid": {
           "name": "held_paid",
@@ -3763,6 +3757,24 @@
           "notNull": true,
           "default": 0
         },
+        "lease_owner": {
+          "name": "lease_owner",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "lease_expires_at": {
+          "name": "lease_expires_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "heartbeat_at": {
+          "name": "heartbeat_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
         "created_at": {
           "name": "created_at",
           "type": "timestamp with time zone",
@@ -3819,6 +3831,27 @@
             },
             {
               "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "plan_task_running_lease_idx": {
+          "name": "plan_task_running_lease_idx",
+          "columns": [
+            {
+              "expression": "status",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "lease_expires_at",
               "isExpression": false,
               "asc": true,
               "nulls": "last"

@@ -40,14 +40,13 @@ function delta(value, previous) {
 const options = parseArguments(process.argv.slice(2));
 const root = process.cwd();
 const generatedRoot = path.join(root, "packages/arknights-domain/src/generated/arkntools");
-const [beforeOperators, beforeSkills, operators, skills, source, moodCoverage, beforeTrainingPlanner, trainingPlanner,
+const [beforeOperators, beforeSkills, operators, skills, source, beforeTrainingPlanner, trainingPlanner,
   beforeGachaUp, gachaUp, beforeRecruitment, recruitment] = await Promise.all([
   json(options.beforeOperators, []),
   json(options.beforeSkills, {}),
   json(path.join(generatedRoot, "operator-catalog.json"), []),
   json(path.join(generatedRoot, "building-skill-catalog.json"), {}),
   json(path.join(generatedRoot, "source.json"), null),
-  json(path.join(generatedRoot, "mood-coverage.json")),
   json(options.beforeTrainingPlanner, { operators: {} }),
   json(path.join(root, "apps/arknights/src/generated/training-planner-data.json"), null),
   json(options.beforeGachaUp, {}),
@@ -56,7 +55,6 @@ const [beforeOperators, beforeSkills, operators, skills, source, moodCoverage, b
   json(path.join(root, "apps/arknights/src/generated/recruitment-data.json"), null),
 ]);
 
-if (moodCoverage !== undefined && !Array.isArray(moodCoverage?.pending)) throw new Error("心情覆盖报告缺少待适配列表。");
 
 // Managed image paths are fixed, not taken from upstream data. Compare before the workflow stages its patch.
 const publicRoot = "apps/arknights/public";
@@ -87,7 +85,7 @@ console.log([
   `- 数据上游：${sourceLabel(source.source)}；头像上游：${sourceLabel(source.portraitsSource)}`,
   `- 公共目录：${operators.length} 名干员（${delta(operators.length, beforeOperators.length)}），${Object.keys(skills).length} 个基建技能（${delta(Object.keys(skills).length, Object.keys(beforeSkills).length)}）`,
   `- 资源数量：干员头像 ${dataText(source.counts.portraits)}，去重后的基建技能图标 ${dataText(source.counts.buildingSkillIcons)}，产物图标 ${dataText(source.counts.productIcons)}`, "",
-  ...renderCatalogImpact({ beforeOperators, operators, beforeSkills, skills, changedImages, moodCoverage }),
+  ...renderCatalogImpact({ beforeOperators, operators, beforeSkills, skills, changedImages }),
   ...section("养成规划｜成本计算数据", [
     ...changeLines("新增成本覆盖", costChanges.added.map(operatorName)),
     ...changeLines("移除成本覆盖", costChanges.removed.map(operatorName)),

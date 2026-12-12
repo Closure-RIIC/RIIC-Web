@@ -40,5 +40,10 @@
   "tradeUnlock": "{room} 僅 3 級貿易站可使用開採協力。",
   "factoryRecipe": "{room} 缺少有效製造配方。",
   "factoryUnlock": "{room} 需要至少一個 3 級製造站以解鎖源石碎片配方。",
-  "controlCount": "配置必須且只能包含一個控制中樞（目前 {count} 個）。"
+  "controlCount": "配置必須且只能包含一個控制中樞（目前 {count} 個）。",
+  "posterLibraryFull": "本地作業庫已滿，請使用檔案分享。",
+  "posterInvalidCode": "作業碼應為 12 位英數字元。",
+  "posterNotFound": "找不到作業。請確認作業碼與網站位址；本地作業碼僅在產生它的服務中有效。",
+  "posterSameOriginRequired": "請於本站產生作業碼。",
+  "posterMissingContent": "缺少作業內容。"
 }

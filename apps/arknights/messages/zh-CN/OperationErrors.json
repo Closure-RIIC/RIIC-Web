@@ -40,5 +40,10 @@
   "tradeUnlock": "{room} 仅 3 级贸易站可使用开采协力。",
   "factoryRecipe": "{room} 缺少有效制造配方。",
   "factoryUnlock": "{room} 需至少一个 3 级制造站解锁源石碎片配方。",
-  "controlCount": "布局必须且只能包含一个控制中枢（当前 {count} 个）。"
+  "controlCount": "布局必须且只能包含一个控制中枢（当前 {count} 个）。",
+  "posterLibraryFull": "本地作业库已满，请使用文件分享。",
+  "posterInvalidCode": "作业码应为 12 位字母数字。",
+  "posterNotFound": "未找到作业。请确认作业码和网站地址；本地作业码只在生成它的服务中有效。",
+  "posterSameOriginRequired": "请在本站生成作业码。",
+  "posterMissingContent": "缺少作业内容。"
 }

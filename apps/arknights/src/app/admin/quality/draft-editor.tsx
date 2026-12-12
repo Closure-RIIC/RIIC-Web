@@ -19,7 +19,7 @@ export function DraftEditor({ draft, input, setInput, busy, onSave }: { draft: Q
   const t = useTranslations("QualityWorkbench");
   const dirty = reproductionInputKey(input) !== reproductionInputKey(draft.input);
   const changed = reproductionInputKey(input) !== reproductionInputKey(draft.original);
-  const names: Record<string, string> = { control_center: t("controlCenter"), power_plant: t("powerPlant"), factory: t("factory"), trade_post: t("tradingPost"), dormitory: t("dormitory"), meeting_room: t("reception"), office: t("office"), workshop: t("workshop"), training_room: t("trainingRoom") };
+  const names: Record<string, string> = { control_center: t("controlCenter"), power_plant: t("powerPlant"), factory: t("factory"), trade_post: t("tradingPost"), dormitory: t("dormitory"), meeting_room: t("reception"), office: t("office"), workshop: t("workshop"), training_room: t("trainingRoom"), recycle: t("recycle") };
   const products = [{ value: "all", label: t("allProducts") }, { value: "gold", label: t("preciousMetals") }, { value: "battle_record", label: t("battleRecords") }, { value: "originium", label: t("originiumShards") }];
   const originalOperators = new Map(draft.original.operbox.map(operator => [operator.id, operator]));
   const changedOperators = input.operbox.filter(operator => Object.entries(operator).some(([key, value]) => originalOperators.get(operator.id)?.[key as keyof typeof operator] !== value)).map(operator => operator.name);
@@ -40,10 +40,8 @@ export function DraftEditor({ draft, input, setInput, busy, onSave }: { draft: Q
           {room.kind === "trade_post" && <Choice label={t("orderType")} value={tradeOrderFor(room)} options={[{ value: "gold", label: t("lmdOrders") }, { value: "originium", label: t("orundumOrders") }]} onChange={value => setInput({ ...input, layout: updateTradeOrder(input.layout, room.id, value as "gold" | "originium") })} />}
         </div>)}</div>
       </details>
-      {/* 自定义时长只能通过导入的 reproduction request 保留。 */}
       <RotationSettings
         value={encodeRotationKey(input.rotation)}
-        allowAuto
         custom={customTiming}
         onCustomChange={custom => setInput({ ...input, rotation: toRotationTiming(custom) })}
         onChange={rotation => {
@@ -56,7 +54,7 @@ export function DraftEditor({ draft, input, setInput, busy, onSave }: { draft: Q
     </fieldset>
     {changed && <div className="grid gap-2 rounded-lg bg-muted/50 p-3 text-sm"><h3 className="font-medium">{t("changesFromTheOriginalInput")}</h3><ul className="list-inside list-disc space-y-1 text-muted-foreground">
       {JSON.stringify(input.layout) !== JSON.stringify(draft.original.layout) && <li>{t("layoutOrRoomSettingsChanged")}</li>}
-      {JSON.stringify(input.rotation) !== JSON.stringify(draft.original.rotation) && <li>{rotationTimingDescription(draft.original.rotation, en)} → {rotationTimingDescription(input.rotation, en)}</li>}
+      {encodeRotationKey(input.rotation) !== encodeRotationKey(draft.original.rotation) && <li>{rotationTimingDescription(draft.original.rotation, en)} → {rotationTimingDescription(input.rotation, en)}</li>}
       {input.fiammetta_enable !== draft.original.fiammetta_enable && <li>{input.fiammetta_enable ? t("fiammettaEnabled") : t("fiammettaDisabled")}</li>}
       {!!changedOperators.length && <li>{t("addedOrChanged")}{changedOperators.join("、")}</li>}
       {!!removedOperators.length && <li>{t("removed")}{removedOperators.join("、")}</li>}

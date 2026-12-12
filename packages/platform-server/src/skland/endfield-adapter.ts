@@ -1,12 +1,17 @@
 import { endfieldRolesFromBinding, normalizeEndfieldSnapshot, EndfieldDataError, type EndfieldRole } from "@riic/endfield-skland/model";
 import { consumeScan, pollSklandIdentity, scanCompletionSignal, startScan, withSklandSession, withSklandCredential, SklandServiceError } from "./adapter";
 import type { SklandPolicyConsentRequest } from "@riic/platform/legal-policy";
-import type { SklandPolicyConsent, SklandSessionPayload } from "./session";
+import { mergeSklandCredential, type SklandPolicyConsent, type SklandSessionCredential, type SklandSessionPayload } from "./session";
 import { readEndfieldCalculatorData, type EndfieldInventoryClient } from "./endfield-inventory.ts";
 import { createSnapshotCache, SnapshotCapacityError } from "../snapshot-cache";
 import { createHash } from "node:crypto";
 
-const snapshots = createSnapshotCache<{ session: SklandSessionPayload; result: Awaited<ReturnType<typeof readEndfieldSnapshot>> }>();
+const COMPLETE_SNAPSHOT_TTL_MS = 30_000;
+const INCOMPLETE_SNAPSHOT_TTL_MS = 4_000;
+const snapshots = createSnapshotCache<{ credential: SklandSessionCredential; result: Awaited<ReturnType<typeof readEndfieldSnapshot>> }>({
+  ttlMs: COMPLETE_SNAPSHOT_TTL_MS,
+  resolveTtlMs: value => value.result.rosterComplete ? COMPLETE_SNAPSHOT_TTL_MS : INCOMPLETE_SNAPSHOT_TTL_MS,
+});
 export const invalidateEndfieldSnapshots = snapshots.invalidateOwner;
 
 const scanOwner = (owner: string) => `endfield:${owner}`;
@@ -41,6 +46,8 @@ export async function endfieldRoles(session: SklandSessionPayload) {
   return withSklandSession(session, async client => endfieldRolesFromBinding(await client.collections.player.getBinding()));
 }
 
+export class EndfieldRoleUnavailableError extends EndfieldDataError {}
+
 type EndfieldReader = EndfieldInventoryClient & { collections: { player: {
   getBinding: () => Promise<unknown>;
   getEndfieldDetails: (role: { roleId: string; serverId: string }) => Promise<unknown>;
@@ -49,7 +56,7 @@ export async function readEndfieldSnapshot(client: EndfieldReader, selected: Pic
   // Recheck membership for each read. The browser cannot supply an arbitrary role.
   const roles = endfieldRolesFromBinding(await client.collections.player.getBinding());
   const role = roles.find(item => item.roleId === selected.roleId && item.serverId === selected.serverId);
-  if (!role) throw new EndfieldDataError("该角色不属于当前森空岛账号，请重新选择。");
+  if (!role) throw new EndfieldRoleUnavailableError("该角色不属于当前森空岛账号，请重新选择。");
   // Hold the admission slot until every parallel read settles, including after a detail failure.
   const [details, calculator] = await Promise.allSettled([
     client.collections.player.getEndfieldDetails({ roleId: role.roleId, serverId: role.serverId }),
@@ -67,10 +74,23 @@ export async function endfieldSync(session: SklandSessionPayload, selected: Pick
   const load = () => withSklandSession(session, client => readEndfieldSnapshot(client, selected));
   if (!identity) return load();
   try {
-    return await snapshots.read({
+    const cached = await snapshots.read({
       userId: identity.userId, game: "endfield", accountId: `${identity.accountId}:${createHash("sha256").update(session.cred).update("\0").update(session.token).digest("hex")}`,
       serverId: selected.serverId, roleId: selected.roleId, version: 1,
-    }, load, identity.force);
+    }, async () => {
+      const loaded = await load();
+      // Cache only refreshed credential fields and snapshot data, never other apps' session state (e.g. Arknights selectedUid).
+      return {
+        credential: {
+          cred: loaded.session.cred,
+          token: loaded.session.token,
+          refreshedAt: loaded.session.refreshedAt,
+          expiresAt: loaded.session.expiresAt,
+        },
+        result: loaded.result,
+      };
+    }, identity.force);
+    return { session: mergeSklandCredential(session, cached.credential), result: cached.result };
   } catch (error) {
     if (error instanceof SnapshotCapacityError) throw new SklandServiceError("RATE_LIMITED", "森空岛同步繁忙，请稍后再试。", 429);
     throw error;

@@ -73,12 +73,13 @@ import {
 } from "@riic/arknights-domain/blueprint";
 import { presentRoomEfficiency, RoomEfficiencyPresentation } from "@riic/arknights-domain/efficiency";
 import {
+  isAutoRotationProfile,
   shiftTabLabel,
   shiftTeamSummary,
 } from "./rotation-presentation";
 import { DEFAULT_ROTATION_PROFILE } from "@riic/arknights-domain/rotation-settings";
 import { RoomRow } from "./schedule";
-import { recyclingRoom, recyclingRoomCapacity, withRecyclingRoom, type RecyclingRoom } from "./recycling-room";
+import { withRecyclingRoom } from "./recycling-room";
 import {
   COMPACT_OPERATOR_SIZE_CLASS,
   LevelDiamondVariant,
@@ -101,10 +102,7 @@ import {
 } from "./schedule-list-layout";
 import {
   BaseBlueprint,
-  MaaJson,
-  MaaPlan,
   PresetDef,
-  RotationJson,
   RoomProduct,
 } from "@riic/arknights-domain/types";
 
@@ -204,6 +202,27 @@ function useSharedScheduleViewMode(): [ScheduleViewMode | null, (mode: ScheduleV
   return [mode,setMode];
 }
 type CompactScheduleComponent = typeof import("@/components/CompactScheduleView").CompactScheduleView;
+
+let cachedCompactScheduleView: CompactScheduleComponent | null = null;
+let compactScheduleViewPromise: Promise<CompactScheduleComponent> | null = null;
+
+function loadCompactScheduleView(
+  load: () => Promise<{ CompactScheduleView: CompactScheduleComponent }>,
+): Promise<CompactScheduleComponent> {
+  if (cachedCompactScheduleView) return Promise.resolve(cachedCompactScheduleView);
+  if (!compactScheduleViewPromise) {
+    compactScheduleViewPromise = load()
+      .then((module) => {
+        cachedCompactScheduleView = module.CompactScheduleView;
+        return module.CompactScheduleView;
+      })
+      .catch((error) => {
+        compactScheduleViewPromise = null;
+        throw error;
+      });
+  }
+  return compactScheduleViewPromise;
+}
 
 type Option<T extends string> = {
   value: T;
@@ -434,35 +453,27 @@ export function LayoutEditor({
   onFactoryRecipeChange,
   onTradeOrderChange,
   onRoomLevelChange,
-  recyclingRoomLevel = 3,
 }: {
   layout: BaseBlueprint;
   onFactoryRecipeChange: (roomId: string, recipe: FactoryRecipe) => void;
   onTradeOrderChange: (roomId: string, order: TradeOrder) => void;
   onRoomLevelChange: (roomId: string, level: number) => void;
   /** 只有导入的旧布局缺少回收站时才补一座，等级取这里。 */
-  recyclingRoomLevel?: number;
 }) {
   const intl = useTranslations();
   const locale = useLocale();
   const gameCatalog = useGameCatalog();
 
   const factoryRecipesUnlocked = hasUnlockedFactoryRecipes(layout);
-  type LayoutEditorRoom = BaseBlueprint["rooms"][number] | RecyclingRoom;
-  const roomGroups: Array<{ key: string; label: string; rooms: LayoutEditorRoom[] }> = [
+  const roomGroups: Array<{ key: string; label: string; rooms: BaseBlueprint["rooms"][number][] }> = [
     { key: "trade", label: intl("components.tradingPosts"), rooms: layout.rooms.filter((room) => room.kind === "trade_post") },
     { key: "factory", label: intl("components.factories"), rooms: layout.rooms.filter((room) => room.kind === "factory") },
     { key: "power", label: intl("components.powerPlants"), rooms: layout.rooms.filter((room) => room.kind === "power_plant") },
     {
       key: "function",
       label: intl("components.controlFunctional"),
-      // 预设布局已自带回收站；只有缺失时才补一座，避免同一房间出现两次。
-      rooms: layout.rooms.some((room) => room.kind === "recycle")
-        ? layout.rooms.filter((room) => !["trade_post", "factory", "power_plant", "dormitory"].includes(room.kind))
-        : [
-            ...layout.rooms.filter((room) => !["trade_post", "factory", "power_plant", "dormitory"].includes(room.kind)),
-            recyclingRoom(recyclingRoomLevel),
-          ],
+      // 严格遵守真实 layout.rooms，与 ScheduleBoardImpl 和手排保持一致。
+      rooms: layout.rooms.filter((room) => !["trade_post", "factory", "power_plant", "dormitory"].includes(room.kind)),
     },
     { key: "dormitory", label: intl("components.dormitories"), rooms: layout.rooms.filter((room) => room.kind === "dormitory") },
   ].filter((group) => group.rooms.length > 0);
@@ -586,9 +597,17 @@ export function RunButton({
   );
 }
 
+export interface ShiftTabItem {
+  duration_hours: number;
+  name?: string | null;
+  active_teams?: string[];
+  resting_team?: string | null;
+}
+
 export function ShiftTabs({
-  maaJson,
-  rotation,
+  shifts,
+  profile,
+  rotationMode,
   durations,
   labels,
   wrap = false,
@@ -597,8 +616,9 @@ export function ShiftTabs({
   onChange,
   control = "tabs",
 }: {
-  maaJson?: MaaJson;
-  rotation?: RotationJson;
+  shifts?: readonly ShiftTabItem[];
+  profile?: string;
+  rotationMode?: string;
   durations?: readonly number[];
   labels?: readonly { content: ReactNode; ariaLabel: string }[];
   wrap?: boolean;
@@ -610,9 +630,11 @@ export function ShiftTabs({
   const intl = useTranslations();
   const locale = useLocale();
   const en = locale;
-  const plans = maaJson?.plans ?? [];
+  const items: ShiftTabItem[] = shifts
+    ? [...shifts]
+    : (durations ?? []).map((duration_hours, index) => ({ duration_hours, name: `shift-${index + 1}` }));
 
-  if (plans.length === 0) {
+  if (items.length === 0) {
     return (
       <Button type="button" variant="outline" disabled size="sm">
         {intl("components.awaitingResult")}
@@ -620,10 +642,11 @@ export function ShiftTabs({
     );
   }
 
+  const isAutoRotation = rotationMode === "auto_rotation" || isAutoRotationProfile(profile);
   const labelForShift = (index: number) => {
     // 自动轮换的时长是评价窗口，不作为班次页签的换班时长显示。
-    if (rotation && "auto_rotation" in rotation && rotation.auto_rotation) return shiftTabLabel(undefined, index, en);
-    const shift = rotation?.shifts[index];
+    if (isAutoRotation) return shiftTabLabel(undefined, index, en);
+    const shift = items[index];
     const durationHours = shift?.duration_hours ?? durations?.[index];
     return localize_components.text(en, "additional1", { hasDuration: durationHours !== undefined ? "yes" : "no", index: index + 1, hours: durationHours !== undefined ? compactNumber(durationHours) : "", label: shiftTabLabel(shift, index, en) });
   };
@@ -638,9 +661,9 @@ export function ShiftTabs({
           className="h-9 max-w-full rounded-md border border-input bg-background px-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
           aria-label={uiText.text(en, "shift")}
         >
-          {plans.map((plan, index) => {
+          {items.map((shift, index) => {
             const label = labelForShift(index);
-            return <option key={`${plan.name}-${index}`} value={String(index)}>{label}</option>;
+            return <option key={`${shift.name ?? "shift"}-${index}`} value={String(index)}>{label}</option>;
           })}
         </select>
       </label>
@@ -659,14 +682,13 @@ export function ShiftTabs({
         data-shift-tabs
         data-ui-number-font
       >
-        {plans.map((plan, index) => {
-          const shift = rotation?.shifts[index];
+        {items.map((shift, index) => {
           const label = labelForShift(index);
-          const teamSummary = shiftTeamSummary(shift, rotation?.profile ?? DEFAULT_ROTATION_PROFILE, en);
+          const teamSummary = shiftTeamSummary(shift, profile ?? DEFAULT_ROTATION_PROFILE, en);
           const customLabel = labels?.[index];
           return (
             <TabsTrigger
-              key={`${plan.name}-${index}`}
+              key={`${shift.name ?? "shift"}-${index}`}
               value={String(index)}
               aria-label={customLabel?.ariaLabel ?? (teamSummary ? `${label}${intl("components.label")}${teamSummary}` : label)}
             >
@@ -699,7 +721,11 @@ export function scheduleIssueTriggerId(row: RoomRow) {
 }
 
 
-function roomSlotCountFor(group: string, level?: number) {
+function recyclingRoomCapacity(level: number): number {
+  return level >= 2 ? 2 : 1;
+}
+
+export function roomSlotCountFor(group: string, level?: number) {
   if (group === "trading" || group === "manufacture") return 3;
   if (group === "recycle") return recyclingRoomCapacity(level ?? 3);
   if (group === "training" || group === "meeting") return 2;
@@ -947,7 +973,9 @@ function OperatorSlotShell({
 
   const layoutClass = cn(
     "infra-operator-slot min-w-0 shrink-0",
-    compactView ? COMPACT_OPERATOR_SIZE_CLASS : "[--operator-slot-size:clamp(70px,7.3vw,80px)] max-sm:[--operator-slot-size:clamp(56px,16vw,76px)]",
+    compactView
+      ? COMPACT_OPERATOR_SIZE_CLASS
+      : "[--operator-slot-size:clamp(70px,7.3vw,80px)] max-sm:[--operator-slot-size:clamp(56px,16vw,76px)]",
     compactFactory && "min-[1800px]:[--operator-slot-size:70px]",
     centerFrameInList && "max-sm:w-full sm:relative sm:h-full sm:w-[var(--operator-slot-size)]",
   );
@@ -985,10 +1013,12 @@ function OperatorSlotShell({
     </div>
   );
   if (!frameControl) return content;
-  return <div className={cn(layoutClass,"relative")}>
-    {content}
-    <div className={cn("absolute right-0.5 top-0.5 z-40",centerFrameInList && "sm:top-[calc((100%_-_var(--operator-slot-size))/2_+_2px)]")}>{frameControl}</div>
-  </div>;
+  return (
+    <div className={cn(layoutClass, "relative")}>
+      {content}
+      <div className={cn("absolute right-0.5 top-0.5 z-40", centerFrameInList && "sm:top-[calc((100%_-_var(--operator-slot-size))/2_+_2px)]")}>{frameControl}</div>
+    </div>
+  );
 }
 
 function BuildingSkillBadge({
@@ -1244,11 +1274,23 @@ export function OperatorSlot({
       unavailable={unavailable}
       editableHint={unavailable ? unavailableLabel : onActivate && !selectionMode ? (intl("components.edit")) : undefined}
       frameClassName={frameClassName}
-      frameControl={onToggleLock && <button type="button" data-dorm-slot-toggle data-dorm-slot-locked={locked || undefined}
-        aria-label={lockActionLabel || undefined} title={lockActionLabel || undefined} aria-pressed={locked} onClick={onToggleLock}
-        className={cn("flex size-7 items-center justify-center rounded bg-black/80 text-white shadow-sm hover:bg-black focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-[#FFD800]",locked && "text-[#FFD800]")}>
-        {locked ? <LockKeyhole className="size-4" aria-hidden="true" /> : <LockKeyholeOpen className="size-4" aria-hidden="true" />}
-      </button>}
+      frameControl={onToggleLock && (
+        <button
+          type="button"
+          data-dorm-slot-toggle
+          data-dorm-slot-locked={locked || undefined}
+          aria-label={lockActionLabel || undefined}
+          title={lockActionLabel || undefined}
+          aria-pressed={locked}
+          onClick={onToggleLock}
+          className={cn(
+            "flex size-7 items-center justify-center rounded bg-black/80 text-white shadow-sm hover:bg-black focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-[#FFD800]",
+            locked && "text-[#FFD800]",
+          )}
+        >
+          {locked ? <LockKeyhole className="size-4" aria-hidden="true" /> : <LockKeyholeOpen className="size-4" aria-hidden="true" />}
+        </button>
+      )}
       frameContent={
         <>
         <AnimatePresence initial={false} mode="sync">
@@ -1340,7 +1382,15 @@ export function OperatorSlot({
             )}
           </motion.div>
         </AnimatePresence>
-        {lockedLabel && !onToggleLock && <span data-dorm-slot-locked className="pointer-events-none absolute right-0.5 top-0.5 z-30 rounded bg-black/75 p-1 text-white" title={lockedLabel}><LockKeyhole className="size-3" aria-hidden="true" /></span>}
+        {lockedLabel && !onToggleLock && (
+          <span
+            data-dorm-slot-locked
+            className="pointer-events-none absolute right-0.5 top-0.5 z-30 rounded bg-black/75 p-1 text-white"
+            title={lockedLabel}
+          >
+            <LockKeyhole className="size-3" aria-hidden="true" />
+          </span>
+        )}
         </>
       }
       frameFocusable={showSkillTooltip && skillTooltipFocusable && Boolean(slot)}
@@ -1423,7 +1473,6 @@ function ScheduleBoardImpl({
   shiftTabsSlot,
   activeShift,
   shiftDirection = 0,
-  activePlan,
   searchQuery = "",
   animateInitialView = false,
   onIssue,
@@ -1468,7 +1517,6 @@ function ScheduleBoardImpl({
   toolbarNoticeSlot?: ReactNode;
   activeShift: number;
   shiftDirection?: ShiftDirection;
-  activePlan?: MaaPlan;
   searchQuery?: string;
   animateInitialView?: boolean;
   onIssue?: (row: RoomRow) => void;
@@ -1501,13 +1549,20 @@ function ScheduleBoardImpl({
   const gameCatalog = useGameCatalog();
 
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
-  const rows = useMemo(() => layout.template === "Mower" ? sourceRows : withRecyclingRoom(sourceRows), [layout.template, sourceRows]);
+  const recycleRoom = layout.rooms.find((room) => room.kind === "recycle");
+  const rows = useMemo(
+    () => (layout.template === "Mower" || !recycleRoom)
+      ? sourceRows
+      : withRecyclingRoom(sourceRows, recycleRoom.level, recycleRoom.id),
+    [layout.template, recycleRoom, sourceRows],
+  );
   const [hiddenGroups, setHiddenGroups] = useState<Record<string, boolean>>({});
   const [viewMode, setViewMode] = useSharedScheduleViewMode();
   const [supportsCompactLayout, setSupportsCompactLayout] = useState<boolean | null>(null);
-  const [CompactScheduleView, setCompactScheduleView] = useState<CompactScheduleComponent | null>(null);
+  const [CompactScheduleView, setCompactScheduleView] = useState<CompactScheduleComponent | null>(() => cachedCompactScheduleView);
   const [compactScheduleLoadFailed, setCompactScheduleLoadFailed] = useState(false);
   const [prepareInactiveView, setPrepareInactiveView] = useState(false);
+  const shouldPrepareInactiveView = !simulation && prepareInactiveView;
   const preferredViewMode = useRef<ScheduleViewMode | null>(null);
   const scheduleBoardRef = useRef<HTMLDivElement | null>(null);
   const shouldReduceMotion = useReducedMotion();
@@ -1552,7 +1607,7 @@ function ScheduleBoardImpl({
   }, [editableSchedule, onViewModeChange, setViewMode]);
 
   useEffect(() => {
-    if (!supportsCompactLayout || !viewMode || prepareInactiveView) return;
+    if (simulation || !supportsCompactLayout || !viewMode || prepareInactiveView) return;
     const prepare = () => startTransition(() => setPrepareInactiveView(true));
     if (window.requestIdleCallback) {
       const idle = window.requestIdleCallback(prepare, { timeout: 1500 });
@@ -1560,30 +1615,34 @@ function ScheduleBoardImpl({
     }
     const timer = window.setTimeout(prepare, 500);
     return () => window.clearTimeout(timer);
-  }, [supportsCompactLayout, viewMode, prepareInactiveView]);
+  }, [simulation, supportsCompactLayout, viewMode, prepareInactiveView]);
 
   useEffect(() => {
-    if ((viewMode !== "compact" && !(supportsCompactLayout && prepareInactiveView)) || CompactScheduleView || compactScheduleLoadFailed) return;
+    if (CompactScheduleView || compactScheduleLoadFailed) return;
+    if (viewMode !== "compact" && !(supportsCompactLayout && shouldPrepareInactiveView)) return;
+    if (cachedCompactScheduleView) {
+      setCompactScheduleView(() => cachedCompactScheduleView);
+      return;
+    }
 
     let cancelled = false;
-    void import("@/components/CompactScheduleView").then(
-      (module) => {
-        if (!cancelled) setCompactScheduleView(() => module.CompactScheduleView);
-      },
-      () => {
+    void loadCompactScheduleView(() => import("@/components/CompactScheduleView"))
+      .then((component) => {
+        if (!cancelled) setCompactScheduleView(() => component);
+      })
+      .catch(() => {
         if (!cancelled) setCompactScheduleLoadFailed(true);
-      },
-    );
+      });
     return () => { cancelled = true; };
-  }, [CompactScheduleView, compactScheduleLoadFailed, viewMode, supportsCompactLayout, prepareInactiveView]);
+  }, [CompactScheduleView, compactScheduleLoadFailed, viewMode, supportsCompactLayout, shouldPrepareInactiveView]);
 
   async function changeViewMode(nextViewMode: ScheduleViewMode) {
     if (nextViewMode === preferredViewMode.current && nextViewMode === viewMode) return;
     preferredViewMode.current = nextViewMode;
-    let compactComponent = CompactScheduleView;
+    let compactComponent = CompactScheduleView ?? cachedCompactScheduleView;
     if (nextViewMode === "compact" && !compactComponent) {
       try {
-        compactComponent = (await import("@/components/CompactScheduleView")).CompactScheduleView;
+        compactComponent = await loadCompactScheduleView(() => import("@/components/CompactScheduleView"));
       } catch {
         setCompactScheduleLoadFailed(true);
       }
@@ -1684,10 +1743,11 @@ function ScheduleBoardImpl({
                 const compactFactoryRoom = row.group === "manufacture";
                 const functionalOperatorPosition = listFunctionalOperatorPosition(row.group);
                 const functionalOperatorPlacementClass = listFunctionalOperatorPlacementClass(row.group);
-                const slotCount = row.group === "dormitory" && row.slotAssignments ? row.slotAssignments.length
+                const slotCount = row.group === "dormitory" && row.slotAssignments
+                  ? row.slotAssignments.length
                   : compactInlineRoom && row.group !== "meeting" && row.group !== "training" && row.group !== "recycle"
                   ? 1
-                  : roomSlotCountFor(row.group, row.level);
+                  : roomSlotCountFor(row.group, row.level ?? layoutRoom?.level);
                 const slots: Array<{
                   slot: RoomRow["operatorSlots"][number] | undefined;
                   positionLabel?: string;
@@ -1838,7 +1898,8 @@ function ScheduleBoardImpl({
                             unavailable={row.unavailableSlotIndices?.includes(index)}
                             locked={row.lockedSlotIndices?.includes(index)}
                             onToggleLock={!simulation && row.group === "dormitory" && onDormLockToggle
-                              ? () => onDormLockToggle(row.roomId, index) : undefined}
+                              ? () => onDormLockToggle(row.roomId, index)
+                              : undefined}
                             onActivate={onSlotClick && !row.lockedSlotIndices?.includes(index) ? () => onSlotClick(row, index) : undefined}
                             sortSelected={sortSelection?.roomId === row.roomId && sortSelection.slotIndex === index}
                             onSortActivate={sortRoomId === row.roomId && onSortSlotClick && !row.lockedSlotIndices?.includes(index) ? () => onSortSlotClick(row, index) : undefined}
@@ -1923,7 +1984,6 @@ function ScheduleBoardImpl({
               eliteByOperator={eliteByOperator}
               levelByOperator={levelByOperator}
               activeShift={activeShift}
-              activePlan={activePlan}
               roomProducts={roomProducts}
               compactProductControls={compactProductControls}
               onFactoryRecipeChange={simulation ? undefined : onFactoryRecipeChange}
@@ -1954,7 +2014,7 @@ function ScheduleBoardImpl({
         </SkeletonSwap>
 
   ), [simulation, highlightNoLayoutSkill, noRoomSkillOperators, CompactScheduleView, visibleRows, layout, eliteByOperator, levelByOperator,
-    activeShift, activePlan, shiftDirection, onIssue, feedbackDisabled, hideImages,
+    activeShift, shiftDirection, onIssue, feedbackDisabled, hideImages,
     onSlotClick, onDormLockToggle, sortRoomId, sortSelection, onSortToggle, onSortSlotClick, onClearRoom,
     onDormAutofillChange, droneTargetRoomId, onDroneTargetChange, onManualSkillEfficiencyChange, onFactoryRecipeChange, onTradeOrderChange, roomProducts, compactProductControls, compactScheduleLoadFailed, intl]);
 
@@ -2086,10 +2146,10 @@ function ScheduleBoardImpl({
                 ease: MOTION_EASE_OUT,
               }}
             >
-        {viewMode && (viewMode === "list" || (supportsCompactLayout && prepareInactiveView)) ? (
+        {viewMode && (viewMode === "list" || (supportsCompactLayout && shouldPrepareInactiveView)) ? (
           <CachedScheduleView key="list" mode="list" active={viewMode === "list"}>{listContent}</CachedScheduleView>
         ) : null}
-        {supportsCompactLayout && (viewMode === "compact" || prepareInactiveView) ? (
+        {supportsCompactLayout && (viewMode === "compact" || shouldPrepareInactiveView) ? (
           <CachedScheduleView key="compact" mode="compact" active={viewMode === "compact"}>{compactContent}</CachedScheduleView>
         ) : null}
         {!viewMode ? <div className="min-h-[420px]" data-schedule-view-pending aria-hidden="true" /> : null}

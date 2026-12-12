@@ -15,7 +15,8 @@ export async function requireWebsiteSession(request: Request | Headers) {
   try {
     session = await websiteSession(request);
   } catch (cause) {
-    throw new PublicApiError("AIC-AUTH-2008", { cause });
+    if (cause instanceof PublicApiError) throw cause;
+    throw new PublicApiError("AIC-SYS-5000", { cause });
   }
   if (!session?.user?.id) throw new PublicApiError("AIC-AUTH-2008");
   return session;

@@ -3,10 +3,10 @@ import "@tanstack/react-start/server-only";
 import { randomUUID } from "node:crypto";
 import { and, eq, lt } from "drizzle-orm";
 
-import { toPublicPlanData } from "@riic/platform-server/public-plan";
+import { classifyStoredSavedPlanResult, toPublicPlanData } from "@riic/platform-server/public-plan";
 import { getDatabase } from "@riic/platform-server/db";
 import { agentPlanArtifact } from "@riic/platform-server/db/schema";
-import type { BaseBlueprint, MaaRoom } from "@riic/arknights-domain/types";
+import type { BaseBlueprint } from "@riic/arknights-domain/types";
 import { createAgentDailyProduction, type AgentDailyProduction } from "../../agent-plan-production.ts";
 
 export interface AgentPlanShiftRoom {
@@ -56,7 +56,7 @@ export interface AgentPlanArtifactRecord {
   conversationId: string | null;
 }
 
-/** 与前端 PersistedSessionV6 等价的注入载荷。 */
+/** 与前端 PersistedSessionV5 等价的注入载荷。 */
 export interface AgentPlanSession {
   presetLabel: string;
   layout: unknown;
@@ -66,6 +66,7 @@ export interface AgentPlanSession {
   rotationProfile: string;
   fiammettaEnabled: boolean;
   result: unknown;
+  legacyResultRejected?: boolean;
   activeShift: number;
 }
 
@@ -89,18 +90,16 @@ const ARTIFACT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 /** 求解器输出 → 使用计算器展示口径的排班与日均产出投影。 */
 export function projectPlanResult(publicResult: ReturnType<typeof toPublicPlanData>, layout: BaseBlueprint): AgentPlanProjection {
-  const { profile, maa, trainingAdvice, durationMs, diagnosticId } = publicResult;
-  const plans: AgentPlanShift[] = maa.plans.map((plan, planIndex) => ({
-    shift: planIndex + 1,
-    name: plan.name,
-    rooms: Object.entries(plan.rooms).flatMap(([roomType, roomList]) =>
-      ((roomList ?? []) as MaaRoom[]).map((room, roomIndex) => ({
-        room: `${roomType}${roomIndex + 1}`,
-        operators: roomType === "training" ? [plan.rooms.training?.[roomIndex]?.operatorsB?.[0], plan.rooms.training?.[roomIndex]?.operatorsA?.[0]].filter((name): name is string => !!name) : (room.operators ?? []).map((operator) =>
-          typeof operator === "string" ? operator : operator?.name ?? "（未安排干员）"
-        ),
-      }))
-    ),
+  const { profile, schedule, trainingAdvice, durationMs, diagnosticId } = publicResult;
+  const plans: AgentPlanShift[] = schedule.shifts.map((shift, shiftIndex) => ({
+    shift: shiftIndex + 1,
+    name: shift.name?.trim() || `班次 ${shiftIndex + 1}`,
+    rooms: shift.rooms.map((room) => ({
+      room: room.room_id,
+      operators: room.slots
+        .map((slot) => slot.operator)
+        .filter((name): name is string => typeof name === "string" && name.trim().length > 0),
+    })),
   }));
   return {
     diagnosticId,
@@ -108,7 +107,7 @@ export function projectPlanResult(publicResult: ReturnType<typeof toPublicPlanDa
     layoutLabel: profile.layout_label,
     operboxLabel: profile.operbox_label,
     summary: profile.summary as unknown as Record<string, unknown>,
-    dailyProduction: createAgentDailyProduction({ layout, maa, rotation: publicResult.rotation }),
+    dailyProduction: createAgentDailyProduction({ layout, schedule }),
     efficiencies: profile.rotation as unknown as Record<string, unknown>,
     plans,
     trainingAdvice: trainingAdvice
@@ -167,6 +166,25 @@ export async function getAgentPlanArtifact(id: string, userId: string): Promise<
     projection = typed.projection;
     session = typed.session ?? null;
     if (typed.version === 3) conversationId = typed.conversationId;
+    if (session && session.result !== null && session.result !== undefined) {
+      const classified = classifyStoredSavedPlanResult(session.result, session.rotationProfile);
+      if (classified.kind === "valid") {
+        session = { ...session, result: classified.result };
+      } else if (classified.kind === "legacy_retired") {
+        session = {
+          ...session,
+          result: null,
+          legacyResultRejected: true,
+          activeShift: 0,
+        };
+      } else {
+        session = {
+          ...session,
+          result: null,
+          activeShift: 0,
+        };
+      }
+    }
   } else {
     projection = stored as AgentPlanProjection;
   }

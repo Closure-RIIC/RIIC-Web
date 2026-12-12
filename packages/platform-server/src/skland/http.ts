@@ -1,3 +1,4 @@
+import { parseCookie } from "cookie";
 import { getCookies, getRequestHeaders } from "../request-context";
 import { setResponseCookie } from "../response-cookies";
 
@@ -54,14 +55,19 @@ function cookieOptions(request: Request, maxAge = SKLAND_SESSION_TTL_SECONDS) {
   };
 }
 
-export async function readSklandAccountStore(verifiedWebsiteUserId?: string): Promise<SklandAccountStore> {
-  const websiteUserId = verifiedWebsiteUserId ?? (await websiteSession(getRequestHeaders()))?.user.id;
+export async function readSklandAccountStore(
+  verifiedWebsiteUserId?: string,
+  requestHeaders?: Headers,
+): Promise<SklandAccountStore> {
+  if (!isSklandConfigured()) {
+    return { accounts: [], activeAccountId: null, staleCookieNames: [], migratedSnapshot: null, websiteOwnerTag: null };
+  }
+  const websiteUserId = verifiedWebsiteUserId ?? (await websiteSession(requestHeaders ?? getRequestHeaders()))?.user.id;
   const websiteOwnerTag = websiteUserId ? websiteUserOwnerTag(websiteUserId) : null;
   if (!websiteOwnerTag) return { accounts: [], activeAccountId: null, staleCookieNames: [], migratedSnapshot: null, websiteOwnerTag: null };
-  if (!isSklandConfigured()) {
-    return { accounts: [], activeAccountId: null, staleCookieNames: [], migratedSnapshot: null, websiteOwnerTag };
-  }
-  const cookieValues = getCookies();
+  const cookieValues = requestHeaders
+    ? Object.fromEntries(Object.entries(parseCookie(requestHeaders.get("cookie") ?? "")).filter((entry): entry is [string, string] => entry[1] !== undefined))
+    : getCookies();
   const allCookies = Object.entries(cookieValues).map(([name, value]) => ({ name, value }));
   const store = { get: (name: string) => allCookies.find((cookie) => cookie.name === name) };
   const indexCookie = store.get(SKLAND_ACCOUNT_INDEX_COOKIE);

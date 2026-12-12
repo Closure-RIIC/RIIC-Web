@@ -1,8 +1,9 @@
 import type { ManualPlanResult } from "./manual-plan-result.ts";
+import { loadManualScheduleDraft } from "./manual-schedule.ts";
 
 export const MANUAL_EVALUATION_CACHE_STORAGE_KEY = "arknights-infra-manual-evaluation-v1";
-const CACHE_VERSION = 5;
-const EVALUATOR_VERSION = 5;
+const CACHE_VERSION = 7;
+const EVALUATOR_VERSION = 7;
 const CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 type StorageLike = Pick<Storage, "getItem" | "setItem" | "removeItem">;
@@ -20,14 +21,14 @@ function validEvaluation(value: unknown): value is ManualPlanResult {
   const candidate = value as Partial<ManualPlanResult>;
   return typeof candidate.elapsedMs === "number"
     && Number.isFinite(candidate.elapsedMs)
-    && Array.isArray(candidate.roomsByShift)
+    && (candidate.mode === "schedule" || candidate.mode === "efficiency")
     && Array.isArray(candidate.warnings)
     && candidate.kind === "manual"
-    && candidate.revision === 1
+    && candidate.revision === 2
     && candidate.layout !== undefined
-    && candidate.maa !== undefined
-    && candidate.rotation !== undefined
-    && Array.isArray(candidate.rotation.shifts);
+    && candidate.schedule !== undefined
+    && Array.isArray(candidate.schedule.shifts)
+    && Boolean(candidate.schedule.drone_accounting && Array.isArray(candidate.schedule.drone_accounting.per_shift));
 }
 
 export function loadManualEvaluationCache(storage: StorageLike): ManualPlanResult | null {
@@ -66,4 +67,13 @@ export function persistManualEvaluationCache(storage: StorageLike, evaluation: M
 
 export function clearManualEvaluationCache(storage: Pick<Storage, "removeItem">): void {
   storage.removeItem(MANUAL_EVALUATION_CACHE_STORAGE_KEY);
+}
+
+export function hasViewableLocalManualContent(storage: StorageLike | null | undefined): boolean {
+  if (!storage) return false;
+  try {
+    return Boolean(loadManualScheduleDraft(storage) || loadManualEvaluationCache(storage));
+  } catch {
+    return false;
+  }
 }

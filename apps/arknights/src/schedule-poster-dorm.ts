@@ -1,74 +1,288 @@
 import type { BaseBlueprint } from "@riic/arknights-domain/types";
-import { assignManualOperator, manualRoomCapacity, type ManualScheduleDraft } from "./manual-schedule.ts";
-import { dormLocksAt, scheduledShiftWithDormLocks } from "./manual-dorm-locks.ts";
+import {
+  assignManualOperator,
+  dormSlotLocksAt,
+  findManualOperatorConflict,
+  manualRoomCapacity,
+  scheduledShiftWithDormLocks,
+  type ManualOperatorConflict,
+  type ManualRoomAssignment,
+  type ManualScheduleDraft,
+} from "./manual-schedule.ts";
 
 export const POSTER_DORM_SLOTS = 6;
 
-function dormPositions(layout: BaseBlueprint) {
+export type PosterDormPosition = {
+  roomId: string;
+  slotIndex: number;
+};
+
+export type PosterDormSlotTarget = PosterDormPosition & {
+  posterSlot: number;
+  operator: string | null;
+  source: "dorm" | "legacy-hanger" | "empty";
+  isLegacyHanger: boolean;
+};
+
+function dormPositions(layout: BaseBlueprint): PosterDormPosition[] {
   const rooms = layout.rooms.filter(room => room.kind === "dormitory");
-  return Array.from({ length: 5 }, (_, slotIndex) => rooms
-    .filter(room => slotIndex < manualRoomCapacity(room))
-    .map(room => ({ roomId: room.id, slotIndex }))).flat();
+  const capacities = rooms.map(room => manualRoomCapacity(room));
+  const maxCapacity = capacities.reduce((max, cap) => Math.max(max, cap), 0);
+  const positions: PosterDormPosition[] = [];
+  for (let slotIndex = 0; slotIndex < maxCapacity; slotIndex++) {
+    for (let roomIndex = 0; roomIndex < rooms.length; roomIndex++) {
+      if (slotIndex < capacities[roomIndex]!) {
+        positions.push({ roomId: rooms[roomIndex]!.id, slotIndex });
+      }
+    }
+  }
+  return positions;
 }
 
-export function posterDormPosition(layout: BaseBlueprint, posterSlot: number) {
-  if (!Number.isInteger(posterSlot) || posterSlot < 0 || posterSlot >= POSTER_DORM_SLOTS) return null;
-  return dormPositions(layout)[posterSlot] ?? null;
+export function posterDormSlotCount(layout: BaseBlueprint): number {
+  return Math.min(POSTER_DORM_SLOTS, dormPositions(layout).length);
+}
+
+function normalizeLegacyHanger(value: string | null | undefined): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+/**
+ * Resolve every visible poster dorm card to its exact backing `(roomId, slotIndex)`.
+ * Fixed occupants are compacted vertically so empty/AUTO beds never push real
+ * occupants off the poster; empty cards map to the first available empty beds.
+ */
+export function posterDormSlotTargets(
+  layout: BaseBlueprint,
+  draft: ManualScheduleDraft,
+  shiftIndex: number,
+  legacyHanger: string | null = null,
+): PosterDormSlotTarget[] {
+  const shift = scheduledShiftWithDormLocks(draft, shiftIndex);
+  const positions = dormPositions(layout);
+  const slotCount = Math.min(POSTER_DORM_SLOTS, positions.length);
+  if (!shift || slotCount === 0) return [];
+
+  const slotLocks = dormSlotLocksAt(draft, shiftIndex);
+  const occupied: Array<PosterDormPosition & { operator: string }> = [];
+  const empty: PosterDormPosition[] = [];
+  for (const position of positions) {
+    const raw = shift.rooms[position.roomId]?.operators[position.slotIndex];
+    const name = typeof raw === "string" && raw.trim().length > 0 ? raw : null;
+    if (name) {
+      occupied.push({ ...position, operator: name });
+    } else if (!slotLocks.some(lock => !lock.operator && lock.roomId === position.roomId && lock.slotIndex === position.slotIndex)) {
+      empty.push(position);
+    }
+  }
+
+  const targets: PosterDormSlotTarget[] = [];
+  const visibleOccupied = occupied.slice(0, slotCount);
+  for (const entry of visibleOccupied) {
+    targets.push({
+      posterSlot: targets.length,
+      roomId: entry.roomId,
+      slotIndex: entry.slotIndex,
+      operator: entry.operator,
+      source: "dorm",
+      isLegacyHanger: false,
+    });
+  }
+
+  const remaining = slotCount - targets.length;
+  for (let index = 0; index < remaining; index++) {
+    const bed = empty[index];
+    if (!bed) break;
+    targets.push({
+      posterSlot: targets.length,
+      roomId: bed.roomId,
+      slotIndex: bed.slotIndex,
+      operator: null,
+      source: "empty",
+      isLegacyHanger: false,
+    });
+  }
+
+  // Legacy work files stored a poster-only last card separately from the shared
+  // schedule. Only surface it when it fits in an empty poster card AND is not
+  // already assigned in any room of the same shift.
+  const legacy = normalizeLegacyHanger(legacyHanger);
+  if (
+    legacy
+    && visibleOccupied.length < targets.length
+    && !findManualOperatorConflict(shift, legacy, "", -1)
+  ) {
+    const last = targets[targets.length - 1]!;
+    targets[targets.length - 1] = {
+      ...last,
+      operator: legacy,
+      source: "legacy-hanger",
+      isLegacyHanger: true,
+    };
+  }
+
+  return targets;
+}
+
+export function posterDormPosition(
+  layout: BaseBlueprint,
+  posterSlot: number,
+  draft?: ManualScheduleDraft,
+  shiftIndex?: number,
+  legacyHanger: string | null = null,
+): PosterDormPosition | null {
+  const positions = dormPositions(layout);
+  const slotCount = Math.min(POSTER_DORM_SLOTS, positions.length);
+  if (!Number.isInteger(posterSlot) || posterSlot < 0 || posterSlot >= slotCount) return null;
+  if (draft !== undefined && shiftIndex !== undefined) {
+    const target = posterDormSlotTargets(layout, draft, shiftIndex, legacyHanger)[posterSlot];
+    return target ? { roomId: target.roomId, slotIndex: target.slotIndex } : null;
+  }
+  return positions[posterSlot] ?? null;
 }
 
 /** Read fixed occupants vertically, without letting AUTO or empty beds consume poster slots. */
-export function posterDormOperators(layout: BaseBlueprint, draft: ManualScheduleDraft, shiftIndex: number, legacyHanger: string | null = null): (string | null)[] {
-  const shift = scheduledShiftWithDormLocks(draft, shiftIndex);
-  const names: (string | null)[] = dormPositions(layout).flatMap(({ roomId, slotIndex }) => {
-    const name = shift?.rooms[roomId]?.operators[slotIndex];
-    return name ? [name] : [];
-  }).slice(0, POSTER_DORM_SLOTS);
-  // Old work files stored the sixth card separately from the shared schedule.
-  if (legacyHanger && names.length < POSTER_DORM_SLOTS && !names.includes(legacyHanger)) {
-    while (names.length < POSTER_DORM_SLOTS - 1) names.push(null);
-    names.push(legacyHanger);
-  }
-  return Array.from({ length: POSTER_DORM_SLOTS }, (_, index) => names[index] ?? null);
+export function posterDormOperators(
+  layout: BaseBlueprint,
+  draft: ManualScheduleDraft,
+  shiftIndex: number,
+  legacyHanger: string | null = null,
+): (string | null)[] {
+  const slotCount = posterDormSlotCount(layout);
+  const targets = posterDormSlotTargets(layout, draft, shiftIndex, legacyHanger);
+  return Array.from({ length: slotCount }, (_, index) => targets[index]?.operator ?? null);
 }
 
-/** A poster edit writes its six cards back vertically and makes all other dorm beds AUTO. */
-export function assignPosterDormOperator(options: {
-  layout: BaseBlueprint; draft: ManualScheduleDraft; shiftIndex: number;
-  posterSlot: number; operator: string | null; legacyHanger?: string | null; moveExisting?: boolean;
-}) {
-  const { layout, draft, shiftIndex, posterSlot, operator, legacyHanger, moveExisting } = options;
-  const positions = dormPositions(layout);
-  const target = positions[posterSlot];
-  if (!Number.isInteger(posterSlot) || !target || posterSlot < 0 || posterSlot >= POSTER_DORM_SLOTS || !draft.shifts[shiftIndex]) return { draft, conflict: null };
-  const locks = dormLocksAt(draft, shiftIndex);
-  const isLocked = (roomId: string, slotIndex: number) => locks.some(lock => lock.roomId === roomId && lock.slotIndex === slotIndex);
-  const lockedOperators = new Set(locks.map(lock => lock.operator));
-  if (isLocked(target.roomId, target.slotIndex) || (operator && lockedOperators.has(operator))) return { draft, conflict: null };
-  const names = posterDormOperators(layout, draft, shiftIndex, legacyHanger);
-  const next = structuredClone(draft);
-  const shift = next.shifts[shiftIndex]!;
-  const preservedOperators = new Set(lockedOperators);
-  for (const room of layout.rooms.filter(room => room.kind === "dormitory")) {
-    const previous = shift.rooms[room.id];
-    const operators = Array.from({ length: manualRoomCapacity(room) }, (_, slotIndex) => {
-      const planned = previous?.operators[slotIndex] ?? null;
-      if (!isLocked(room.id, slotIndex) && !lockedOperators.has(planned)) return null;
-      preservedOperators.add(planned);
-      return planned;
+function restoreDormRoomMetadataAfterClear(
+  assignment: ManualRoomAssignment,
+  previous: ManualRoomAssignment | undefined,
+): void {
+  if (!previous) return;
+  if (previous.autofill === undefined) {
+    delete assignment.autofill;
+  } else {
+    assignment.autofill = previous.autofill;
+  }
+  if (previous.autofill !== false && previous.autofillSlots?.length) {
+    const preserved = previous.autofillSlots.filter(index => !assignment.operators[index]);
+    if (preserved.length) {
+      assignment.autofillSlots = preserved;
+    } else {
+      delete assignment.autofillSlots;
+    }
+  } else {
+    delete assignment.autofillSlots;
+  }
+  if (previous.candidates !== undefined) {
+    assignment.candidates = [...previous.candidates];
+  } else {
+    delete assignment.candidates;
+  }
+  if (previous.skip === false) {
+    assignment.skip = false;
+  } else {
+    delete assignment.skip;
+  }
+  if (previous.useGroups !== undefined) {
+    assignment.useGroups = previous.useGroups;
+  } else {
+    delete assignment.useGroups;
+  }
+  if (previous.maaGroupName !== undefined) {
+    assignment.maaGroupName = previous.maaGroupName;
+  } else {
+    delete assignment.maaGroupName;
+  }
+}
+
+/**
+ * Incrementally update only the single dormitory bed mapped to `posterSlot`,
+ * preserving all other dorm occupants (including #7+), `dormLocks`, `autofill`,
+ * unrelated `autofillSlots`, and `maaSource`.
+ */
+export function assignPosterDormOperator<TDraft extends ManualScheduleDraft>(options: {
+  layout: BaseBlueprint;
+  draft: TDraft;
+  shiftIndex: number;
+  posterSlot: number;
+  operator: string | null;
+  legacyHanger?: string | null;
+  moveExisting?: boolean;
+}): { draft: TDraft; conflict: ManualOperatorConflict | null } {
+  const { layout, draft, shiftIndex, posterSlot, operator, legacyHanger = null, moveExisting } = options;
+  const targets = posterDormSlotTargets(layout, draft, shiftIndex, legacyHanger);
+  if (!Number.isInteger(posterSlot) || posterSlot < 0 || posterSlot >= targets.length) {
+    return { draft, conflict: null };
+  }
+  const target = targets[posterSlot]!;
+  if (dormSlotLocksAt(draft, shiftIndex).some(lock => lock.roomId === target.roomId && lock.slotIndex === target.slotIndex)) {
+    return { draft, conflict: null };
+  }
+  const shift = draft.shifts[shiftIndex];
+  if (!shift) return { draft, conflict: null };
+
+  const previousRoom = shift.rooms[target.roomId];
+  const currentBedOperator = previousRoom?.operators[target.slotIndex] ?? null;
+  let workingDraft: TDraft = draft;
+
+  if (operator === null) {
+    if (currentBedOperator !== null) {
+      const cleared = assignManualOperator({
+        draft: workingDraft,
+        layout,
+        shiftIndex,
+        roomId: target.roomId,
+        slotIndex: target.slotIndex,
+        operator: null,
+      });
+      if (cleared.draft === draft) return { draft, conflict: null };
+      workingDraft = cleared.draft as TDraft;
+      const updatedRoom = workingDraft.shifts[shiftIndex]?.rooms[target.roomId];
+      if (updatedRoom) {
+        restoreDormRoomMetadataAfterClear(updatedRoom, previousRoom);
+      }
+    }
+  } else {
+    const assigned = assignManualOperator({
+      draft: workingDraft,
+      layout,
+      shiftIndex,
+      roomId: target.roomId,
+      slotIndex: target.slotIndex,
+      operator,
+      moveExisting,
     });
-    shift.rooms[room.id] = { ...previous, operators, autofill: true };
+    if (assigned.conflict && !moveExisting) {
+      return { draft, conflict: assigned.conflict };
+    }
+    workingDraft = assigned.draft as TDraft;
   }
-  positions.forEach(({ roomId, slotIndex }, index) => {
-    const name = names[index];
-    if (name && !isLocked(roomId, slotIndex) && !preservedOperators.has(name)) shift.rooms[roomId]!.operators[slotIndex] = name;
-  });
-  const result = assignManualOperator({ draft: next, layout, shiftIndex, roomId: target.roomId, slotIndex: target.slotIndex, operator, moveExisting });
-  if (result.conflict && !moveExisting) return { ...result, draft };
-  for (const room of layout.rooms.filter(room => room.kind === "dormitory")) {
-    const assignment = result.draft.shifts[shiftIndex]!.rooms[room.id]!;
-    assignment.autofill = true;
-    assignment.autofillSlots = assignment.operators.flatMap((name, index) => name ? [] : [index]);
-    if (!assignment.autofillSlots.length) delete assignment.autofillSlots;
+
+  // Migrate a non-conflicting legacy sixth-card hanger into its mapped empty
+  // bed if the user edited a different card, using conflict validation so a
+  // duplicate-operator draft can never be written silently.
+  const legacyTarget = targets.find(item => item.source === "legacy-hanger");
+  if (
+    legacyTarget
+    && legacyTarget.posterSlot !== posterSlot
+    && legacyTarget.operator
+    && legacyTarget.operator !== operator
+  ) {
+    const migrated = assignManualOperator({
+      draft: workingDraft,
+      layout,
+      shiftIndex,
+      roomId: legacyTarget.roomId,
+      slotIndex: legacyTarget.slotIndex,
+      operator: legacyTarget.operator,
+      moveExisting: false,
+    });
+    if (!migrated.conflict) {
+      workingDraft = migrated.draft as TDraft;
+    }
   }
-  return { draft: result.draft, conflict: null };
+
+  return { draft: workingDraft, conflict: null };
 }

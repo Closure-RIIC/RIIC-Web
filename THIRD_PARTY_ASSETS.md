@@ -14,7 +14,7 @@ The wish page uses Long Cang and ZCOOL QingKe HuangYou from the `zhe-pian-da-di-
 
 ## arkntools data and building-skill assets
 
-Operator metadata, building-skill icons, and the generated presentation catalogs under the following paths come from the public [`arkntools/arknights-toolbox-data`](https://github.com/arkntools/arknights-toolbox-data) repository:
+Operator metadata, building-skill icons, and the generated presentation catalogs under the following paths come from the public Arknights Toolbox repository on [GitHub](https://github.com/arkntools/arknights-toolbox-data) or [GitLab](https://gitlab.com/arkntools/arknights-toolbox-data):
 
 - `apps/arknights/public/images/building-skills`
 - `packages/arknights-domain/src/generated/arkntools`
@@ -66,8 +66,7 @@ For a local, explicitly reviewed update, use the same pinned toolbox, portrait a
 $sourceSha = git -C .tmp/arkntools-data rev-parse HEAD
 $sourceRepository = (git -C .tmp/arkntools-data remote get-url origin) -replace '\.git$', ''
 $portraitsSha = git -C .tmp/arknights-game-resource rev-parse HEAD
-$buildingData = '.tmp/arknights-game-data/zh_CN/gamedata/excel/building_data.json'
-npm run assets:sync:arkntools -- --source .tmp/arkntools-data --source-sha $sourceSha --source-repository $sourceRepository --portraits-source .tmp/arknights-game-resource --portraits-source-sha $portraitsSha --building-data $buildingData
+npm run assets:sync:arkntools -- --source .tmp/arkntools-data --source-sha $sourceSha --source-repository $sourceRepository --portraits-source .tmp/arknights-game-resource --portraits-source-sha $portraitsSha
 ```
 
 Scheduled updates fail closed when upstream removes a managed file or reduces the operator count. After reviewing a legitimate removal, enable `allow_removals` when manually running on `develop` to preview it or on `main` to propose it for publication. The generator stages and validates the complete result before replacing managed directories.

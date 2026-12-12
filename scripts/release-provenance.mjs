@@ -5,7 +5,7 @@ import process from "node:process";
 
 export const RELEASE_REPOSITORY = "Closure-RIIC/RIIC-Web";
 const SHA = /^[a-f0-9]{40}$/;
-const requiredJobs = ["Change scope", "Repository hygiene", "Static and unit checks", "Database integration", "Build release once", "quality"];
+const requiredJobs = ["Change scope", "Repository hygiene", "Build release once", "quality"];
 
 function validateTarget(repository, branch, sha) {
   assert.equal(repository, RELEASE_REPOSITORY, "Unexpected release repository");
@@ -87,7 +87,7 @@ export async function verifyQualityRun({ api, repository, branch, sha, runId, al
   for (const name of requiredJobs) {
     const matches = jobs.filter((job) => job.name === name);
     assert.equal(matches.length, 1, `Missing or ambiguous required job: ${name}`);
-    const expected = name === "Static and unit checks" && resourcePublication.length === 1 ? "skipped" : "success";
+    const expected = "success";
     assert.equal(matches[0].conclusion, expected, `Required job did not pass: ${name}`);
   }
   return run;

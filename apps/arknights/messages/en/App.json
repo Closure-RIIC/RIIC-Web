@@ -50,5 +50,12 @@
   "agentArtifactLoading": "Loading…",
   "environmentDetails": "Solve time: {duration} ms; Shift: {shift}; Rotation: {rotation}; Layout: {layout}",
   "powerShortfallSummary": "Power shortfall {value1} · {consumed}/{generated}",
-  "rotationCycleInvalidSummary": "Total hours must be one of {allowed}"
+  "rotationCycleInvalidSummary": "Total hours must be one of {allowed}",
+  "legacyResultRecalculationRequired": "Previous schedule results are incompatible with this version; your BOX and base layout are preserved. Please recalculate.",
+  "cloudLegacyResultRecalculationRequired": "Saved cloud schedule results are incompatible with this version; your BOX and base settings are restored. Please recalculate.",
+  "maaExportOffline": "You are offline and cannot export schedule files. Reconnect and try again.",
+  "planTaskNoResult": "The schedule task completed without returning a usable result.",
+  "planTaskAlreadyRunning": "A schedule task is already in progress. Wait for it to finish and try again.",
+  "planTaskCancelled": "Task cancelled.",
+  "planTaskCancelPending": "Cancellation was not confirmed; polling will continue."
 }

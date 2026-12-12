@@ -336,7 +336,7 @@
     "菲莱": "Philae",
     "燧石": "Flint",
     "锡人": "Tin Man",
-    "莫菲丝": "莫菲丝",
+    "莫菲丝": "Morpheus",
     "裁度": "Figurino",
     "森蚺": "Eunectes",
     "凯瑟琳": "Catherine",
@@ -400,8 +400,8 @@
     "珊比": "Thumpy",
     "时隙": "Timeslot",
     "嘉辛塔": "Jacinta",
-    "罗兰": "罗兰",
-    "初旬": "初旬",
+    "罗兰": "Roland",
+    "初旬": "Renature",
     "冻河": "Тоска",
     "奥尔佳": "Ольга",
     "国度": "Территория",
@@ -872,8 +872,8 @@
       "description": "When this Operator is assigned to a Dormitory, restores <@cc.vup>+0.15</> Morale per hour to all Operators assigned to that Dormitory (Only the strongest effect of this type takes place)"
     },
     "dorm_rec_all_015": {
-      "name": "面面俱到",
-      "description": "When this Operator is assigned to a Dormitory, restores <@cc.vup>+0.15</> Morale per hour to all Operators assigned to that Dormitory (Only the strongest effect of this type takes place)"
+      "name": "Thorough Care",
+      "description": "When assigned to a Dormitory, restores <@cc.vup>+0.15</> Morale per hour to all Operators in that Dormitory (only the strongest effect of this type applies)"
     },
     "dorm_rec_all_017": {
       "name": "Meditative Rites·α",
@@ -920,8 +920,8 @@
       "description": "When this Operator is assigned to a Dormitory, restores <@cc.vup>+0.15</> Morale per hour to all Operators assigned to that Dormitory (Only the strongest effect of this type takes place)"
     },
     "dorm_rec_all_031": {
-      "name": "无微不至",
-      "description": "When this Operator is assigned to a Dormitory, restores <@cc.vup>+0.2</> Morale per hour to all Operators assigned to that Dormitory (Only the strongest effect of this type takes place)"
+      "name": "Meticulous Care",
+      "description": "When assigned to a Dormitory, restores <@cc.vup>+0.2</> Morale per hour to all Operators in that Dormitory (only the strongest effect of this type applies)"
     },
     "dorm_rec_all_999": {
       "name": "Fluffy Comfort",
@@ -1292,12 +1292,12 @@
       "description": "When this Operator is assigned to the HR Office, HR contacting speed <@cc.vup>+45%</> and Morale consumed per hour <@cc.vdown>+1</>"
     },
     "hire_spd_cost_240": {
-      "name": "社会化训练·α",
-      "description": "When this Operator is assigned to the HR Office, HR contacting speed <@cc.vup>+30%</> and Morale consumed per hour <@cc.vdown>+1</>"
+      "name": "Socialization Training α",
+      "description": "When assigned to the HR Office, HR contacting speed <@cc.vup>+30%</> and Morale consumed per hour <@cc.vdown>+1</>"
     },
     "hire_spd_cost_250": {
-      "name": "社会化训练·β",
-      "description": "When this Operator is assigned to the HR Office, HR contacting speed <@cc.vup>+45%</> and Morale consumed per hour <@cc.vdown>+1</>"
+      "name": "Socialization Training β",
+      "description": "When assigned to the HR Office, HR contacting speed <@cc.vup>+45%</> and Morale consumed per hour <@cc.vdown>+1</>"
     },
     "hire_spd_cost_999": {
       "name": "Independent Investigation",
@@ -1944,8 +1944,8 @@
       "description": "When this Operator is assigned to the Reception Room, increases the likelihood of obtaining clues that are not on the Clue Board."
     },
     "meet_spd_notOwned_005": {
-      "name": "茶会邀约",
-      "description": "When this Operator is assigned to the Reception Room, increases the likelihood of obtaining clues that are not on the Clue Board."
+      "name": "Tea Party Invitation",
+      "description": "When assigned to the Reception Room, increases the likelihood of obtaining Clues not yet present on the Clue Board"
     },
     "meet_spd_notOwned_010": {
       "name": "Overlook Nothing β",
@@ -2616,12 +2616,12 @@
       "description": "When this Operator is assigned to a Trading Post, order acquisition efficiency <@cc.vup>+5%</>, order limit <@cc.vup>+2</>, plus an additional order acquisition efficiency <@cc.vup>+3%</> for every <$cc.bd_felyne><@cc.rem>Felvine</></>"
     },
     "trade_ord_spd&limit&bd_001": {
-      "name": "去吧！卡尔顿",
-      "description": "When this Operator is assigned to a Trading Post, order acquisition efficiency <@cc.vup>+20%</>"
+      "name": "Go! Carlton",
+      "description": "When assigned to a Trading Post, order acquisition efficiency <@cc.vup>+20%</>"
     },
     "trade_ord_spd&limit&bd_002": {
-      "name": "去吧！卡尔顿们",
-      "description": "进驻贸易站时，订单获取效率<@cc.vup>+25%</>，同时每有1层<$cc.bd_a1_a2><@cc.rem>梦境</></>，则订单获取效率额外<@cc.vup>+3%</>"
+      "name": "Go! Carltons",
+      "description": "When assigned to a Trading Post, order acquisition efficiency <@cc.vup>+25%</>; for every stack of <$cc.bd_a1_a2><@cc.rem>Dream</></>, order acquisition efficiency increases by an additional <@cc.vup>+3%</>"
     },
     "trade_ord_spd&meet_000": {
       "name": "New City Trade",

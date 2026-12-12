@@ -7,8 +7,6 @@ import path from "node:path";
 
 import sharp from "sharp";
 import { pinyin } from "pinyin-pro";
-import { buildMoodCoverage, moodReviewBaseline } from "./mood-coverage.mjs";
-import { collectMoodSlots } from "./mood-source-slots.mjs";
 import { GITHUB_TOOLBOX, GITLAB_TOOLBOX } from "./arkntools-upstream.mjs";
 
 export function generateOperatorPinyin(operators) {
@@ -510,7 +508,7 @@ function json(value) {
   return `${JSON.stringify(value, null, 2)}\n`;
 }
 
-async function writeStage(stageRoot, generated, sourceSlots) {
+async function writeStage(stageRoot, generated) {
   const portraitTarget = path.join(stageRoot, MANAGED_PATHS[0]);
   const iconTarget = path.join(stageRoot, MANAGED_PATHS[1]);
   const productTarget = path.join(stageRoot, MANAGED_PATHS[2]);
@@ -537,7 +535,6 @@ async function writeStage(stageRoot, generated, sourceSlots) {
     writeFile(path.join(dataTarget, "operator-rarities.json"), json(Object.fromEntries(generated.operators.map(({ id, rarity }) => [id, rarity]))), "utf8"),
     writeFile(path.join(dataTarget, "building-skill-catalog.json"), json(generated.skills), "utf8"),
     writeFile(path.join(dataTarget, "term-catalog.json"), json(generated.terms), "utf8"),
-    writeFile(path.join(dataTarget, "mood-coverage.json"), json(buildMoodCoverage(generated.operators, generated.skills, moodReviewBaseline, sourceSlots)), "utf8"),
     writeFile(path.join(dataTarget, "source.json"), json(generated.manifest), "utf8"),
     writeFile(path.join(stageRoot, MANAGED_PATHS[4]), json(generateFullOperatorFixture(generated.operators)), "utf8"),
   ]);
@@ -648,8 +645,6 @@ export async function checkGeneratedAssets(root) {
     referencedIcons.add(`${icon}.png`);
   }
 
-  const mood = await readJson(path.join(dataRoot, "mood-coverage.json"), "心情适配清单");
-  assert(JSON.stringify(mood) === JSON.stringify(buildMoodCoverage(operators, skills, moodReviewBaseline, mood.sourceSlots)), "心情适配清单与公共目录或已审基线不一致。");
   for (const [termId, term] of Object.entries(terms)) {
     assert(isObject(term) && term.id === termId, `已生成词条 ${termId} 无效。`);
     assert(typeof term.name === "string" && term.name.trim(), `已生成词条 ${termId} 缺少名称。`);
@@ -786,7 +781,7 @@ async function installStage(root, stageRoot) {
   }
 }
 
-export async function generateAssets({ sourceRoot, sourceSha, sourceRepository = ARKNTOOLS_REPOSITORY, portraitsRoot, portraitsSha, buildingDataPath, outputRoot, allowRemovals = false }) {
+export async function generateAssets({ sourceRoot, sourceSha, sourceRepository = ARKNTOOLS_REPOSITORY, portraitsRoot, portraitsSha, outputRoot, allowRemovals = false }) {
   const root = path.resolve(outputRoot);
   const generated = await loadSource(sourceRoot, sourceSha, portraitsRoot, portraitsSha, sourceRepository);
   const currentManifest = await existingManifest(root);
@@ -797,8 +792,7 @@ export async function generateAssets({ sourceRoot, sourceSha, sourceRepository =
   await mkdir(path.join(root, ".tmp"), { recursive: true });
   const stageRoot = await mkdtemp(path.join(root, ".tmp", "arkntools-assets-stage-"));
   try {
-    const game = buildingDataPath ? await readJson(buildingDataPath, "基建技能原表") : null;
-    await writeStage(stageRoot, generated, collectMoodSlots(generated.operators, game, moodReviewBaseline));
+    await writeStage(stageRoot, generated);
     // Windows 杀毒/索引服务会对刚批量写入的图片短暂加锁；先停顿让扫描完成，
     // 再进入校验/安装，减少后续重命名整棵树时被 EBUSY 卡住的概率。
     await delay(1000);

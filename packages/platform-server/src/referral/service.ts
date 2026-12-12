@@ -51,7 +51,9 @@ async function capture(client: PoolClient, userId: string, suppliedCode?: string
   // Never attach an invitation to an existing account via an API or a login.
   if (!code || (suppliedCode != null && suppliedCode !== code)) return;
   const { rows: [inviter] } = await client.query(`SELECT c.user_id FROM app.referral_code c
-    JOIN public."user" u ON u.id=c.user_id WHERE c.code=$1 AND c.user_id<>$2 AND u.created_at<=$3 AND c.created_at<=$3`, [code, userId, account.created_at]);
+    JOIN public."user" u ON u.id=c.user_id WHERE c.code=$1 AND c.user_id<>$2
+      AND u.created_at<=($3::timestamptz + interval '60 seconds')
+      AND c.created_at<=($3::timestamptz + interval '60 seconds')`, [code, userId, account.created_at]);
   if (!inviter) return;
   // The signup marker records admission while enabled. Closing afterwards may
   // pause rewards but must not discard already admitted registrations.

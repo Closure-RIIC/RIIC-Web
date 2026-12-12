@@ -31,12 +31,11 @@ import {
   roomGridTone,
 } from "@/schedule-view-presentation";
 import type { RoomRow } from "@/schedule";
-import type { BaseBlueprint, MaaPlan, RoomProduct } from "@riic/arknights-domain/types";
+import type { BaseBlueprint, RoomProduct } from "@riic/arknights-domain/types";
 import type { ShiftDirection } from "@/motion";
 import { localizedRoomTitle } from "@/i18n/game-data";
 import { useGameCatalog } from "@/i18n/game-data-client";
 import { PRODUCT_ICON_URLS } from "@/product-assets";
-import { recyclingRoomCapacity } from "@/recycling-room";
 
 export interface CompactScheduleViewProps {
   simulation?: MoodViewStore;
@@ -46,7 +45,6 @@ export interface CompactScheduleViewProps {
   eliteByOperator?: ReadonlyMap<string, number>;
   levelByOperator?: ReadonlyMap<string, number>;
   activeShift: number;
-  activePlan?: MaaPlan;
   shiftDirection: ShiftDirection;
   onIssue?: (row: RoomRow) => void;
   feedbackDisabled?: boolean;
@@ -123,7 +121,7 @@ function CompactProductSelect({
 
 function roomSlotCountFor(group: string, level?: number) {
   if (group === "trading" || group === "manufacture") return 3;
-  if (group === "recycle") return recyclingRoomCapacity(level ?? 3);
+  if (group === "recycle") return level !== undefined && level < 2 ? 1 : 2;
   if (group === "meeting" || group === "training") return 2;
   if (group === "power" || group === "hire" || group === "processing") return 1;
   return 5;
@@ -366,7 +364,8 @@ const CompactRoomCard = memo(function CompactRoomCard({
       unavailable={row.unavailableSlotIndices?.includes(index)}
       locked={row.lockedSlotIndices?.includes(index)}
       onToggleLock={!simulation && row.group === "dormitory" && onDormLockToggle
-        ? () => onDormLockToggle(row.roomId, index) : undefined}
+        ? () => onDormLockToggle(row.roomId, index)
+        : undefined}
       onActivate={onSlotClick && !row.lockedSlotIndices?.includes(index) ? () => onSlotClick(row, index) : undefined}
       sortSelected={sortSelection?.roomId === row.roomId && sortSelection.slotIndex === index}
       onSortActivate={sortMode && onSortSlotClick && !row.lockedSlotIndices?.includes(index) ? () => onSortSlotClick(row, index) : undefined}
@@ -583,7 +582,7 @@ export function CompactScheduleView(props: CompactScheduleViewProps) {
     const layoutRoom = layoutRooms.get(row.roomId);
     const visual = roomVisualFor(row.group);
     const efficiency = presentRoomEfficiency(row.group, row.efficiency, locale);
-    const slotCount = row.group === "dormitory" && row.slotAssignments ? row.slotAssignments.length : roomSlotCountFor(row.group, row.level);
+    const slotCount = roomSlotCountFor(row.group, row.level ?? layoutRoom?.level);
     const slots = row.positionSlots
       ? row.positionSlots.map(({ slot, positionLabel }) => ({ slot, positionLabel }))
       : Array.from({ length: slotCount }, (_, i) => ({ slot: row.slotAssignments ? row.slotAssignments[i] : row.operatorSlots[i] }));

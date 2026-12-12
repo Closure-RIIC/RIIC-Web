@@ -14,13 +14,42 @@ import { useState } from "react";
 import type { AgentPlanProjection } from "@/server/agent/plan-artifact";
 import { AgentPlanProductionSummary } from "./AgentPlanProductionSummary";
 
-const ROOM_TYPE_KEYS: Record<string, keyof typeof RawMessages> = {"control":"control","trading":"trading","manufacture":"manufacture","power":"power","dormitory":"dormitory","meeting":"meeting","hire":"hire","processing":"processing"};
+const ROOM_TYPE_KEYS: Record<string, keyof typeof RawMessages> = {
+  control: "control",
+  control_center: "control",
+  trade: "trading",
+  trading: "trading",
+  trade_post: "trading",
+  manu: "manufacture",
+  manufacture: "manufacture",
+  factory: "manufacture",
+  power: "power",
+  power_plant: "power",
+  dorm: "dormitory",
+  dormitory: "dormitory",
+  meeting: "meeting",
+  meeting_room: "meeting",
+  meet: "meeting",
+  office: "hire",
+  hire: "hire",
+  workshop: "processing",
+  processing: "processing",
+  training: "training",
+  training_room: "training",
+  train: "training",
+  recycle: "recycle",
+  recycling: "recycle",
+  recycling_station: "recycle",
+};
 
 function roomLabel(room: string, locale: AppLocale): string {
-  const match = room.match(/^([a-z]+)(\d+)$/);
+  const match = room.match(/^([a-z_]+?)(?:_?(\d+))?$/);
   if (!match) return room;
   const [, type, index] = match;
-  return `${ROOM_TYPE_KEYS[type] ? rawText.text(locale, ROOM_TYPE_KEYS[type]) : type} ${index}`;
+  const key = ROOM_TYPE_KEYS[type];
+  if (!key) return room;
+  const label = rawText.text(locale, key);
+  return index ? `${label} ${index}` : label;
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {

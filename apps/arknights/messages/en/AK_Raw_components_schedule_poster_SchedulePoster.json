@@ -26,6 +26,7 @@
   "originiumBottleneck": "Estimated from the Orundum production bottleneck",
   "waiting": "Pending",
   "regularOrders": "Regular orders",
+  "specialOrders": "Special orders",
   "explainEfficiency": "Skill efficiency shows this facility’s skills. Trading and Pure Gold equivalents appear after calculation.",
   "emptySlot": "Empty",
   "untitled": "Untitled schedule",
@@ -42,5 +43,6 @@
   "goldEquivalent": "Pure Gold equivalent = {efficiency}% ({daily}/day)",
   "goldAnchor": ", gold baseline {daily}/day",
   "nextDay": "Next day ",
-  "dayNumber": "Day {day} "
+  "dayNumber": "Day {day} ",
+  "specialOrderDaily": "Special orders ({daily}/day)"
 }

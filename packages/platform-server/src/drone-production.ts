@@ -6,13 +6,18 @@ import {
   NORMAL_TRADE_DAILY,
   normalizeDroneDailyProduction,
   powerEfficiencyForShift as calculatePowerEfficiencyForShift,
-  powerStationsFromRotation as corePowerStationsFromRotation,
   type DroneDailyProduction,
   type DroneOutputTarget,
   type DroneTradeTarget,
   type PowerStationContribution,
 } from "@riic/arknights-domain/drone-production-core";
-import type { BaseBlueprint, MaaJson, MaaPlan, RotationJson, RotationShift } from "@riic/arknights-domain/types";
+import type {
+  ContractRoomEfficiencyDetail,
+  ContractScheduleModel,
+  ContractScheduleShift,
+  ContractShiftRoom,
+} from "@riic/contracts/solver-http";
+import type { BaseBlueprint } from "@riic/arknights-domain/types";
 
 export type { DroneDailyProduction, DroneTradeTarget } from "@riic/arknights-domain/drone-production-core";
 
@@ -53,12 +58,12 @@ function positive(value: unknown): value is number {
   return finite(value) && value >= 0;
 }
 
-export function equivalentGoldForRotation(rotation: RotationJson): number {
-  const totalHours = rotation.shifts.reduce((sum, shift) => sum + (positive(shift.duration_hours) ? shift.duration_hours : 0), 0);
+export function equivalentGoldForSchedule(schedule: Pick<ContractScheduleModel, "shifts">): number {
+  const totalHours = schedule.shifts.reduce((sum, shift) => sum + (positive(shift.duration_hours) ? shift.duration_hours : 0), 0);
   if (totalHours <= 0) return 0;
-  const cycleValue = rotation.shifts.reduce((sum, shift) => {
-    const efficiency = shift.scores.room_lines.reduce(
-      (roomSum, line) => roomSum + (positive(line.gold_equivalent_efficiency) ? line.gold_equivalent_efficiency : 0),
+  const cycleValue = schedule.shifts.reduce((sum, shift) => {
+    const efficiency = shift.rooms.reduce(
+      (roomSum, room) => roomSum + (positive(room.efficiency?.gold_equivalent_efficiency) ? room.efficiency.gold_equivalent_efficiency : 0),
       0,
     );
     return sum + efficiency * 10_000 * shift.duration_hours / 24;
@@ -100,26 +105,31 @@ export function droneTradeOutputForShift(input: {
   };
 }
 
-export function powerStationsFromRotation(layout: BaseBlueprint, shift: RotationShift, plan?: MaaPlan) {
-  return corePowerStationsFromRotation(layout, shift, plan);
+export function powerStationsFromScheduleShift(layout: BaseBlueprint, shift: ContractScheduleShift): PowerStationContribution[] {
+  const powerRooms = layout.rooms.filter((room) => room.kind === "power_plant");
+  return powerRooms.map((room) => {
+    const shiftRoom = shift.rooms.find((candidate) => candidate.room_id === room.id && candidate.facility === "power_plant");
+    const rawEfficiency = shiftRoom?.efficiency?.total_efficiency ?? shiftRoom?.efficiency?.final_efficiency ?? 0;
+    const equivalentEfficiency = positive(rawEfficiency) ? rawEfficiency : 0;
+    const hasOperator = Boolean(
+      shiftRoom?.slots.some((slot) => typeof slot.operator === "string" && slot.operator.trim().length > 0),
+    );
+    return {
+      equivalentEfficiency,
+      working: hasOperator && equivalentEfficiency > 0,
+    };
+  });
 }
 
-/**
- * 由求解器 rotation 的房间行构造无人机目标。
- *
- * 不再按干员名打表：订单倍率直接取求解器的 `order_multiplier`，
- * 赤金系数用 `gold_equivalent_efficiency / total_efficiency` 反推
- * （求解器省略 0 值字段，缺失按 0 处理）。
- */
 function evaluatedTradeProfile(
   level: 1 | 2 | 3,
-  line: RotationShift["scores"]["room_lines"][number] | undefined,
+  efficiency: ContractRoomEfficiencyDetail | null | undefined,
 ): DroneTradeTarget {
-  const orderMultiplier = positive(line?.order_multiplier) && line.order_multiplier > 0
-    ? line.order_multiplier
+  const orderMultiplier = positive(efficiency?.order_multiplier) && efficiency.order_multiplier > 0
+    ? efficiency.order_multiplier
     : 1;
-  const total = positive(line?.total_efficiency) ? line.total_efficiency : 0;
-  const goldEquivalent = positive(line?.gold_equivalent_efficiency) ? line.gold_equivalent_efficiency : 0;
+  const total = positive(efficiency?.total_efficiency) ? efficiency.total_efficiency : 0;
+  const goldEquivalent = positive(efficiency?.gold_equivalent_efficiency) ? efficiency.gold_equivalent_efficiency : 0;
   return {
     kind: "evaluated",
     level,
@@ -128,9 +138,7 @@ function evaluatedTradeProfile(
   };
 }
 
-/** 每单位等效效率的龙门币产量，用于在多座贸易站中挑最优目标。 */
 function tradeValuePerBase(profile: DroneTradeTarget): number {
-  // bestTradeRoom 只产出 evaluated；normal 分支保留给其它调用形态。
   if (profile.kind === "evaluated") return NORMAL_TRADE_DAILY[profile.level] * profile.orderMultiplier;
   if (profile.kind === "normal") return NORMAL_TRADE_DAILY[profile.level];
   return 0;
@@ -138,14 +146,13 @@ function tradeValuePerBase(profile: DroneTradeTarget): number {
 
 function bestTradeRoom(
   layout: BaseBlueprint,
-  plan: MaaPlan,
-  shift: RotationShift,
+  shift: ContractScheduleShift,
 ): { target: DroneRoomTarget; outputTarget: DroneOutputTarget } | null {
   const rooms = layout.rooms.filter((room) => room.kind === "trade_post");
   return rooms.map((room, index) => {
     const level = room.level === 1 || room.level === 2 ? room.level : 3;
-    const line = shift.scores.room_lines.find((candidate) => candidate.room_id === room.id);
-    const profile = evaluatedTradeProfile(level, line);
+    const shiftRoom = shift.rooms.find((candidate) => candidate.room_id === room.id && candidate.facility === "trade_post");
+    const profile = evaluatedTradeProfile(level, shiftRoom?.efficiency);
     return {
       target: { room: "trading" as const, index: index + 1, roomId: room.id, product: "lmd" as const },
       outputTarget: { room: "trading" as const, index: index + 1, profile },
@@ -155,13 +162,28 @@ function bestTradeRoom(
   }).sort((left, right) => right.priority - left.priority || right.level - left.level)[0] ?? null;
 }
 
-function bestFactoryRoom(layout: BaseBlueprint, plan: MaaPlan, product: "gold" | "experience"): { target: DroneRoomTarget; outputTarget: DroneOutputTarget } | null {
+function factoryRecipeForRoom(blueprintRoom: BaseBlueprint["rooms"][number], shiftRoom?: ContractShiftRoom): "gold" | "battle_record" | "originium" | "all" | null {
+  if (shiftRoom?.product && "factory" in shiftRoom.product) {
+    return shiftRoom.product.factory.recipe;
+  }
+  if (blueprintRoom.product && "factory" in blueprintRoom.product) {
+    return blueprintRoom.product.factory.recipe;
+  }
+  return null;
+}
+
+function bestFactoryRoom(
+  layout: BaseBlueprint,
+  shift: ContractScheduleShift,
+  product: "gold" | "experience",
+): { target: DroneRoomTarget; outputTarget: DroneOutputTarget } | null {
   const rooms = layout.rooms.filter((room) => room.kind === "factory");
-  const wanted = product === "gold"
-    ? new Set(["Gold", "Pure Gold", "gold", "贵金属"])
-    : new Set(["Battle Record", "battle_record", "作战记录"]);
-  return rooms.map((room, index) => ({ room, index, maa: plan.rooms.manufacture?.[index] }))
-    .filter(({ room, maa }) => wanted.has(maa?.product ?? "") || (room.product && "factory" in room.product && room.product.factory.recipe === (product === "gold" ? "gold" : "battle_record")))
+  const expectedRecipe = product === "gold" ? "gold" : "battle_record";
+  return rooms.map((room, index) => {
+    const shiftRoom = shift.rooms.find((candidate) => candidate.room_id === room.id && candidate.facility === "factory");
+    return { room, index, recipe: factoryRecipeForRoom(room, shiftRoom) };
+  })
+    .filter(({ recipe }) => recipe === expectedRecipe)
     .sort((left, right) => right.room.level - left.room.level)
     .map(({ room, index }) => ({
       target: { room: "manufacture" as const, index: index + 1, roomId: room.id, product },
@@ -169,8 +191,17 @@ function bestFactoryRoom(layout: BaseBlueprint, plan: MaaPlan, product: "gold" |
     }))[0] ?? null;
 }
 
-function allocationForTarget(shift: RotationShift, powerStations: PowerStationContribution[], target: DroneRoomTarget, outputTarget: DroneOutputTarget): DroneShiftAllocation {
-  const production = droneDailyProductionForActualShift({ powerStations, durationHours: shift.duration_hours, target: outputTarget });
+function allocationForTarget(
+  shift: ContractScheduleShift,
+  powerStations: PowerStationContribution[],
+  target: DroneRoomTarget,
+  outputTarget: DroneOutputTarget,
+): DroneShiftAllocation {
+  const production = droneDailyProductionForActualShift({
+    powerStations,
+    durationHours: shift.duration_hours,
+    target: outputTarget,
+  });
   return {
     shiftIndex: shift.index,
     target,
@@ -186,17 +217,14 @@ function allocationForTarget(shift: RotationShift, powerStations: PowerStationCo
 
 export function chooseDroneAllocations(input: {
   layout: BaseBlueprint;
-  plans: MaaPlan[];
-  shifts: RotationShift[];
-  dailyProduction: { lmd: number; pure_gold: number };
+  schedule: Pick<ContractScheduleModel, "shifts" | "daily">;
 }): DroneShiftAllocation[] {
-  const candidates = input.shifts.map((shift, position) => {
-    const plan = input.plans[shift.index] ?? input.plans[position];
-    if (!plan) return [];
-    const powerStations = corePowerStationsFromRotation(input.layout, shift, plan);
-    const trade = bestTradeRoom(input.layout, plan, shift);
-    const gold = bestFactoryRoom(input.layout, plan, "gold");
-    const experience = bestFactoryRoom(input.layout, plan, "experience");
+  const { shifts, daily } = input.schedule;
+  const candidates = shifts.map((shift) => {
+    const powerStations = powerStationsFromScheduleShift(input.layout, shift);
+    const trade = bestTradeRoom(input.layout, shift);
+    const gold = bestFactoryRoom(input.layout, shift, "gold");
+    const experience = bestFactoryRoom(input.layout, shift, "experience");
     if (input.layout.template === "153") {
       if (experience) return [allocationForTarget(shift, powerStations, experience.target, experience.outputTarget)];
       if (trade) return [allocationForTarget(shift, powerStations, trade.target, trade.outputTarget)];
@@ -210,18 +238,20 @@ export function chooseDroneAllocations(input: {
   if (candidates.some((options) => options.length === 0)) return [];
   if (input.layout.template === "153") return candidates.map(([only]) => only);
 
-  const totalHours = input.shifts.reduce((sum, shift) => sum + Math.max(0, shift.duration_hours), 0);
+  const totalHours = shifts.reduce((sum, shift) => sum + Math.max(0, shift.duration_hours), 0);
   const dailyScale = totalHours > 0 ? 24 / totalHours : 1;
   let bestAllocations: DroneShiftAllocation[] = [];
   let bestDistance = Number.POSITIVE_INFINITY;
   let bestLmdNotLower = false;
+  const baseLmd = daily.production.lmd;
+  const basePureGold = daily.production.pure_gold + (daily.production.equivalent_gold ?? 0);
   const visit = (position: number, allocations: DroneShiftAllocation[]) => {
     if (position < candidates.length) {
       for (const candidate of candidates[position]) visit(position + 1, [...allocations, candidate]);
       return;
     }
-    const lmd = input.dailyProduction.lmd + allocations.reduce((sum, item) => sum + item.production.lmd, 0) * dailyScale;
-    const gold = input.dailyProduction.pure_gold + 5_000 + allocations.reduce((sum, item) => sum + item.production.pure_gold, 0) * dailyScale;
+    const lmd = baseLmd + allocations.reduce((sum, item) => sum + item.production.lmd, 0) * dailyScale;
+    const gold = basePureGold + 5_000 + allocations.reduce((sum, item) => sum + item.production.pure_gold, 0) * dailyScale;
     const balance = lmd - gold;
     const distance = Math.abs(balance);
     const lmdNotLower = balance >= 0;
@@ -235,41 +265,50 @@ export function chooseDroneAllocations(input: {
   return bestAllocations;
 }
 
-export function applyDroneAllocationsToMaa(input: { layout: BaseBlueprint; maa: MaaJson; rotation: RotationJson }): MaaJson {
-  const production = input.rotation.daily.production;
-  const maa = structuredClone(input.maa);
+export function applyDroneAllocationsToSchedule(input: {
+  layout: BaseBlueprint;
+  schedule: ContractScheduleModel;
+}): ContractScheduleModel {
+  const schedule = structuredClone(input.schedule);
   const allocations = chooseDroneAllocations({
     layout: input.layout,
-    plans: maa.plans,
-    shifts: input.rotation.shifts,
-    dailyProduction: { lmd: production?.lmd ?? 0, pure_gold: (production?.pure_gold ?? 0) + (production?.equivalent_gold ?? 0) },
+    schedule,
   });
   for (const allocation of allocations) {
-    const position = input.rotation.shifts.findIndex((shift) => shift.index === allocation.shiftIndex);
-    const sourcePlanIndex = maa.plans[allocation.shiftIndex] ? allocation.shiftIndex : position;
-    if (!maa.plans[sourcePlanIndex]) continue;
-    const storagePlan = maa.plans[droneStoragePlanIndex(sourcePlanIndex, maa.plans.length)];
-    if (!storagePlan) continue;
-    storagePlan.drones = { ...storagePlan.drones, enable: true, room: allocation.target.room, index: allocation.target.index, order: "pre" };
+    const position = schedule.shifts.findIndex((shift) => shift.index === allocation.shiftIndex);
+    const sourceShiftIndex = schedule.shifts[allocation.shiftIndex] ? allocation.shiftIndex : position;
+    if (sourceShiftIndex < 0 || !schedule.shifts[sourceShiftIndex]) continue;
+    const storageShiftIndex = droneStoragePlanIndex(sourceShiftIndex, schedule.shifts.length);
+    const storageShift = schedule.shifts[storageShiftIndex];
+    if (!storageShift) continue;
+    const targetFacility = allocation.target.room === "trading" ? "trade_post" : "factory";
+    storageShift.events = {
+      ...storageShift.events,
+      drone_target_facility: targetFacility,
+      drone_target_room_id: allocation.target.roomId,
+      drone_summary: {
+        shift_index: allocation.shiftIndex,
+        target_facility: targetFacility,
+        target_room_id: allocation.target.roomId,
+        lmd_per_day: allocation.production.lmd,
+        pure_gold_per_day: allocation.production.pure_gold,
+        battle_records_per_day: allocation.production.battle_records,
+      },
+    };
   }
-  return maa;
+  return schedule;
 }
 
-export function droneProductionForRotation(input: { layout: BaseBlueprint; maa: MaaJson; rotation: RotationJson }): DroneDailyProduction {
-  const allocations = chooseDroneAllocations({
-    layout: input.layout,
-    plans: input.maa.plans,
-    shifts: input.rotation.shifts,
-    dailyProduction: {
-      lmd: input.rotation.daily.production?.lmd ?? 0,
-      pure_gold: (input.rotation.daily.production?.pure_gold ?? 0) + (input.rotation.daily.production?.equivalent_gold ?? 0),
-    },
-  });
+export function droneProductionForSchedule(input: {
+  layout: BaseBlueprint;
+  schedule: Pick<ContractScheduleModel, "shifts" | "daily">;
+}): DroneDailyProduction {
+  const allocations = chooseDroneAllocations(input);
   const cycle = allocations.reduce<DroneDailyProduction>((sum, allocation) => ({
     lmd: sum.lmd + allocation.production.lmd,
     pure_gold: sum.pure_gold + allocation.production.pure_gold,
     battle_records: sum.battle_records + allocation.production.battle_records,
   }), { lmd: 0, pure_gold: 0, battle_records: 0 });
-  const totalHours = input.rotation.shifts.reduce((sum, shift) => sum + (positive(shift.duration_hours) ? shift.duration_hours : 0), 0);
+  const totalHours = input.schedule.shifts.reduce((sum, shift) => sum + (positive(shift.duration_hours) ? shift.duration_hours : 0), 0);
   return normalizeDroneDailyProduction(cycle, totalHours);
 }

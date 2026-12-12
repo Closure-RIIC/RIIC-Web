@@ -18,12 +18,14 @@ import { OperatorRarityFilter, OperatorProfessionFilter } from "@/components/ope
 import { SkillFilterRow } from "@/components/skill-query/SkillFilterRow";
 import { operatorFor } from "@/operator-catalog";
 import type {
+  BoxProfile,
+  PlayerRecommendation,
+  PlayerTrainingAdviceReport,
+  ProfileAction,
+} from "@riic/contracts/solver-http";
+import type {
   BaseBlueprint,
   OperBoxEntry,
-  TrainingAdviceReport,
-  TrainingRecommendation,
-  UserProfile,
-  UserProfileAction,
 } from "@riic/arknights-domain/types";
 import type { TrainingPlannerHandoff } from "@/training-planner-store";
 import { trainingPlannerTargetFromAdvice } from "@/training-planner-handoff";
@@ -44,8 +46,8 @@ const RecommendationCard = lazyWithMessages(() => import("@/components/Recommend
 export type TrainingAdviceProps = {
   operbox?: OperBoxEntry[] | null;
   layout?: BaseBlueprint | null;
-  profile?: UserProfile | null;
-  trainingAdvice?: TrainingAdviceReport | null;
+  profile?: BoxProfile | null;
+  trainingAdvice?: PlayerTrainingAdviceReport | null;
   requiresAccount?: boolean;
   sync?: TrainingSyncControl;
   onOpenCalculator: () => void;
@@ -75,12 +77,12 @@ function duplicateValues(values: string[]) {
   return [...duplicates];
 }
 
-function trainingPlannerTarget(recommendation: TrainingRecommendation): TrainingPlannerHandoff[number] | null {
+function trainingPlannerTarget(recommendation: PlayerRecommendation): TrainingPlannerHandoff[number] | null {
   const operator = operatorFor(recommendation.operator);
   return trainingPlannerTargetFromAdvice(operator, recommendation.target);
 }
 
-function trainingRecommendationKey(recommendation: TrainingRecommendation, target: TrainingPlannerHandoff[number]) {
+function trainingRecommendationKey(recommendation: PlayerRecommendation, target: TrainingPlannerHandoff[number]) {
   return `${recommendation.combination_id ?? "standalone"}:${recommendation.operator}:${target.targetElite}:${target.targetLevel}`;
 }
 
@@ -108,7 +110,7 @@ function contractIssues(layout: BaseBlueprint | null | undefined, operbox: OperB
   return issues;
 }
 
-function actionKey(action: UserProfileAction, index: number) {
+function actionKey(action: ProfileAction, index: number) {
   return `${action.domain_id}-${action.kind}-${action.operator}-${index}`;
 }
 

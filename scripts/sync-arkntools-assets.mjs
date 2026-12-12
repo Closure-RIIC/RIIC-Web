@@ -22,7 +22,6 @@ function parseArguments(argv) {
     }
     else if (argument === "--portraits-source") options.portraitsRoot = argv[++index];
     else if (argument === "--portraits-source-sha") options.portraitsSha = argv[++index];
-    else if (argument === "--building-data") options.buildingDataPath = argv[++index];
     else throw new Error(`未知参数：${argument}`);
   }
   return options;
@@ -35,8 +34,8 @@ if (options.check) {
   const manifest = await checkGeneratedAssets(outputRoot);
   console.log(`arkntools 资源校验通过：${manifest.counts.operators} 名干员、${manifest.counts.buildingSkills} 个基建技能、${manifest.counts.productIcons} 张产物图标、来源 ${manifest.source.commit.slice(0, 12)}。`);
 } else {
-  if (!options.sourceRoot || !options.sourceSha || !options.portraitsRoot || !options.portraitsSha || !options.buildingDataPath) {
-    throw new Error("同步时必须同时提供 --source、--source-sha、--portraits-source、--portraits-source-sha 和 --building-data。");
+  if (!options.sourceRoot || !options.sourceSha || !options.portraitsRoot || !options.portraitsSha) {
+    throw new Error("同步时必须同时提供 --source、--source-sha、--portraits-source 和 --portraits-source-sha。");
   }
   const sourceRepository = options.sourceRepository ?? ARKNTOOLS_REPOSITORY;
   if (![GITHUB_TOOLBOX, GITLAB_TOOLBOX].includes(sourceRepository)) throw new Error("工具箱来源仓库无效。");
@@ -52,7 +51,6 @@ if (options.check) {
     sourceRepository,
     portraitsRoot: path.resolve(options.portraitsRoot),
     portraitsSha: options.portraitsSha,
-    buildingDataPath: path.resolve(options.buildingDataPath),
     outputRoot,
     allowRemovals: options.allowRemovals,
   });

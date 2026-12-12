@@ -197,8 +197,11 @@ export function toAdminReproductionData(input: {
   const context = record(input.context);
   const result = record(input.result);
   const rawRotation = context?.rotation ?? input.fallbackRotation;
-  const rotation = typeof rawRotation === "string" ? decodeRotationKey(rawRotation)
+  const timing = typeof rawRotation === "string" ? decodeRotationKey(rawRotation)
     : isRotationTiming(rawRotation) ? rawRotation : null;
+  const rotation = timing && typeof timing === "object"
+    ? { topology: timing.topology, shift_hours: timing.shift_hours } as typeof timing
+    : timing;
   const rawFiammetta = context?.fiammettaEnabled ?? input.fallbackFiammettaEnabled;
   const fiammettaEnabled = typeof rawFiammetta === "boolean" ? rawFiammetta : null;
   const safeLayout = reproductionLayout(layout);

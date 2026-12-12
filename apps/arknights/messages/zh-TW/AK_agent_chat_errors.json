@@ -1,10 +1,5 @@
 {
   "theModelResponseTimedOutYouCanRetry": "模型響應超時，請稍後重試。你的問題和附件仍保留在對話中。",
   "theReplyWasInterruptedTheReceivedTextIs": "回答中途斷開，已收到的內容仍然保留，可以重試這條問題。",
-  "theAssistantIsTemporarilyUnavailablePleaseTryAgain": "助理服務暫時不可用，請稍後重試或切換模型。",
-  "answerIncomplete": "回答未完成。",
-  "insufficientPointsForReply": "可用積分不足，無法繼續生成。",
-  "continuationBudget": "本則回答的剩餘預算不足以再次續寫。",
-  "usagePending": "上一步用量尚未確認，已停止生成。",
-  "stepLimit": "本則回答已達模型呼叫次數上限。"
+  "theAssistantIsTemporarilyUnavailablePleaseTryAgain": "助理服務暫時不可用，請稍後重試或切換模型。"
 }

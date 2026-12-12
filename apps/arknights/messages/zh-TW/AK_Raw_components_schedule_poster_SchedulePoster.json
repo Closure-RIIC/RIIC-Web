@@ -26,6 +26,7 @@
   "originiumBottleneck": "依搓玉產線瓶頸估算",
   "waiting": "待計算",
   "regularOrders": "一般訂單",
+  "specialOrders": "特殊訂單",
   "explainEfficiency": "紙面效率顯示此設施的技能加成；計算完成後顯示貿易與赤金等效效率。",
   "emptySlot": "空位",
   "untitled": "未命名排班",
@@ -42,5 +43,6 @@
   "goldEquivalent": "赤金等效 = {efficiency}%（{daily}/日）",
   "goldAnchor": "，赤金基準 {daily}/日",
   "nextDay": "次日",
-  "dayNumber": "第 {day} 日"
+  "dayNumber": "第 {day} 日",
+  "specialOrderDaily": "特殊訂單（日產 {daily}）"
 }

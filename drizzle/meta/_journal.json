@@ -229,15 +229,8 @@
     {
       "idx": 32,
       "version": "7",
-      "when": 1795278201557,
-      "tag": "0032_agent_model_selection_and_settings",
-      "breakpoints": true
-    },
-    {
-      "idx": 33,
-      "version": "7",
-      "when": 1795290005237,
-      "tag": "0033_agent_cache_write_tokens",
+      "when": 1796252864858,
+      "tag": "0032_lean_siren",
       "breakpoints": true
     }
   ]

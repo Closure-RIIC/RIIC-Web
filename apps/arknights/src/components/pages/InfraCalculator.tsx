@@ -34,7 +34,6 @@ import { operatorsWithoutRoomSkills } from "@/layout-skill-highlight";
 import type {
   BaseBlueprint,
   FeedbackData,
-  MaaPlan,
   OperBoxEntry,
   PublicPlanData,
   ShiftComparison,
@@ -78,8 +77,6 @@ export interface InfraCalculatorProps {
   scheduleResult: PublicPlanData | null;
   activeShift: number;
   rows: RoomRow[];
-  activePlan: MaaPlan | undefined;
-  activeDronePlan: MaaPlan | undefined;
   closestComparison: ShiftComparison | null;
   resultClearNotice: string | null;
   feedbackResult: FeedbackData | null;
@@ -149,7 +146,7 @@ export function InfraCalculator(props: InfraCalculatorProps) {
   const {
     layout,
     result, scheduleResult, activeShift, rows,
-    activePlan, activeDronePlan, closestComparison,
+    closestComparison,
     resultClearNotice,
     feedbackResult,
     operbox,
@@ -242,9 +239,9 @@ export function InfraCalculator(props: InfraCalculatorProps) {
     }
   }
 
-  const imageExportAction = scheduleResult?.maa ? (
+  const imageExportAction = scheduleResult?.schedule ? (
     <Suspense fallback={null}>
-      <ScheduleImageExportAction disabled={!scheduleResult?.maa || loading} exporting={imageExporting} scope={imageExportScope} onExport={handleImageExport} />
+      <ScheduleImageExportAction disabled={!scheduleResult?.schedule || loading} exporting={imageExporting} scope={imageExportScope} onExport={handleImageExport} />
     </Suspense>
   ) : null;
 
@@ -252,9 +249,10 @@ export function InfraCalculator(props: InfraCalculatorProps) {
   const searchToggleRef = useRef<HTMLButtonElement>(null);
   const [shiftDirection, setShiftDirection] = useState<ShiftDirection>(0);
   const [fiammettaPortrait, setFiammettaPortrait] = useState<string | null>(null);
-  const fiammettaTarget = activePlan?.Fiammetta?.enable
-    ? (Array.isArray(activePlan.Fiammetta.target) ? activePlan.Fiammetta.target[0] : activePlan.Fiammetta.target)
-    : undefined;
+  const activeShiftModel = scheduleResult?.schedule.shifts[activeShift];
+  const fiammettaTarget = activeShiftModel?.events?.fiammetta_applied === false
+    ? undefined
+    : activeShiftModel?.events?.fiammetta_target ?? undefined;
   useEffect(() => {
     let cancelled = false;
     if (!fiammettaTarget) {
@@ -297,7 +295,7 @@ export function InfraCalculator(props: InfraCalculatorProps) {
       {showManualScheduleEdit ? <Button type="button" size="sm" variant="outline" onClick={onEditManualSchedule}>
         <PencilLine />{intl("components_pages_InfraCalculator.editTheCurrentPlan")}<ArrowRight />
       </Button> : null}
-      <Button type="button" size="sm" variant="outline" disabled={!result?.maa} onClick={onDownloadMaa}>
+      <Button type="button" size="sm" variant="outline" disabled={!result?.schedule} onClick={onDownloadMaa}>
         <Download />{intl("components_pages_InfraCalculator.exportToMaa")}
       </Button>
       {imageExportAction}
@@ -311,7 +309,7 @@ export function InfraCalculator(props: InfraCalculatorProps) {
       <Button type="button" size="sm" variant="outline" className="h-auto min-h-11 min-w-0 w-full whitespace-normal py-2" onClick={() => setPlanActionsOpen(true)}>
         <SlidersHorizontal />{intl("components_pages_InfraCalculator.adjustPlan")}
       </Button>
-      <Button type="button" size="sm" variant="outline" className="h-auto min-h-11 min-w-0 w-full whitespace-normal py-2" disabled={!result?.maa} onClick={onDownloadMaa}>
+      <Button type="button" size="sm" variant="outline" className="h-auto min-h-11 min-w-0 w-full whitespace-normal py-2" disabled={!result?.schedule} onClick={onDownloadMaa}>
         <Download />{intl("components_pages_InfraCalculator.exportMaa")}
       </Button>
       <div className="contents [&>div]:contents [&_button]:h-auto [&_button]:min-h-11 [&_button]:min-w-0 [&_button]:w-full [&_button]:whitespace-normal [&_button]:py-2">
@@ -445,8 +443,7 @@ export function InfraCalculator(props: InfraCalculatorProps) {
                   <PlanResultSummary
                     key={result?.diagnosticId ?? scheduleResult.diagnosticId}
                     profile={scheduleResult.profile}
-                    rotation={scheduleResult.rotation}
-                    maa={scheduleResult.maa}
+                    schedule={scheduleResult.schedule}
                     layout={layout}
                     activeShift={activeShift}
                     comparison={closestComparison}
@@ -459,7 +456,7 @@ export function InfraCalculator(props: InfraCalculatorProps) {
                     feedbackDisabled={feedbackDisabledForSampleBox}
                     controlsSlot={(
                       <Suspense fallback={null}>
-                      <PlanSupportSummary drones={activeDronePlan?.drones} target={fiammettaTarget} portrait={fiammettaPortrait} automatic={!manualDroneSelection} onAutomaticChange={onDroneTargetChange ? (checked) => { if (checked) onAutoDroneAllocation(); else onManualDroneAllocation(); } : undefined} onChooseFacility={() => setDronePickerOpen(true)} />
+                      <PlanSupportSummary droneTargetRoomId={activeShiftModel?.events?.drone_target_room_id} layout={layout} target={fiammettaTarget} portrait={fiammettaPortrait} automatic={!manualDroneSelection} onAutomaticChange={onDroneTargetChange ? (checked) => { if (checked) onAutoDroneAllocation(); else onManualDroneAllocation(); } : undefined} onChooseFacility={() => setDronePickerOpen(true)} />
                       </Suspense>
                     )}
                   />
@@ -479,7 +476,6 @@ export function InfraCalculator(props: InfraCalculatorProps) {
               levelByOperator={levelByOperator}
               activeShift={activeShift}
               shiftDirection={shiftDirection}
-              activePlan={activePlan}
               searchQuery={operatorQuery}
               animateInitialView={!scheduleResult && animateEmptyScheduleEntrance}
               viewControlsSlot={upgradeComparison ? (
@@ -496,7 +492,7 @@ export function InfraCalculator(props: InfraCalculatorProps) {
               ) : undefined}
               mobileActionsSlot={scheduleResult ? renderPlanActions("mobile") : undefined}
               shiftTabsSlot={(
-                <ShiftTabs maaJson={scheduleResult?.maa} rotation={scheduleResult?.rotation} active={activeShift} closest={closestComparison?.planIndex} control={shiftViewControl} onChange={handleSetActiveShift} />
+                <ShiftTabs shifts={scheduleResult?.schedule.shifts} profile={scheduleResult?.schedule.profile_key} active={activeShift} closest={closestComparison?.planIndex} control={shiftViewControl} onChange={handleSetActiveShift} />
               )}
               shiftInfoSlot={scheduleResult ? renderPlanActions("desktop") : undefined}
               onIssue={showFeedback ? onMarkIssue : undefined}
@@ -530,20 +526,26 @@ export function InfraCalculator(props: InfraCalculatorProps) {
 
       {dronePickerOpen && <Suspense fallback={null}><DroneTargetPicker rows={rows} targetRoomId={droneTargetRoomId} manualSelection={manualDroneSelection} onTargetChange={onDroneTargetChange} onAutoAllocation={onAutoDroneAllocation} onOpenChange={setDronePickerOpen} /></Suspense>}
 
-      {resultClearNotice ? (
-        <aside className="fixed left-1/2 top-[max(5rem,calc(env(safe-area-inset-top)+5rem))] z-[70] w-[min(720px,calc(100vw-2rem))] -translate-x-1/2 border border-[#FFD800]/70 bg-[#313131] px-4 py-3 text-white shadow-[0_16px_44px_rgba(0,0,0,0.35)]" aria-live="polite">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="min-w-0">
-              <strong className="block text-sm font-semibold text-[#FFD800]">{intl("components_pages_InfraCalculator.previousResultCleared")}</strong>
-              <span className="mt-0.5 block text-xs text-white/68">{resultClearNotice}{intl("components_pages_InfraCalculator.runThePlannerAgain")}</span>
+      {resultClearNotice ? (() => {
+        const hasRecalculatePrompt = /[。！!.]$/.test(resultClearNotice)
+          || resultClearNotice.includes("重新计算")
+          || resultClearNotice.includes("重新計算")
+          || /recalculate/i.test(resultClearNotice);
+        return (
+          <aside className="fixed left-1/2 top-[max(5rem,calc(env(safe-area-inset-top)+5rem))] z-[70] w-[min(720px,calc(100vw-2rem))] -translate-x-1/2 border border-[#FFD800]/70 bg-[#313131] px-4 py-3 text-white shadow-[0_16px_44px_rgba(0,0,0,0.35)]" aria-live="polite">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="min-w-0">
+                <strong className="block text-sm font-semibold text-[#FFD800]">{intl("components_pages_InfraCalculator.previousResultCleared")}</strong>
+                <span className="mt-0.5 block text-xs text-white/68">{resultClearNotice}{hasRecalculatePrompt ? "" : intl("components_pages_InfraCalculator.runThePlannerAgain")}</span>
+              </div>
+              <div className="flex shrink-0 items-center gap-2">
+                <Button type="button" size="sm" variant="ghost" className="text-white hover:bg-white/10 hover:text-white" onClick={onClearResultNotice}>{intl("components_pages_InfraCalculator.gotIt")}</Button>
+                <Button type="button" size="sm" variant="outline" className="border-white/25 bg-transparent text-white hover:bg-white/10 hover:text-white" onClick={onDismissResultClearWarning}>{intl("components_pages_InfraCalculator.donTShowAgain")}</Button>
+              </div>
             </div>
-            <div className="flex shrink-0 items-center gap-2">
-              <Button type="button" size="sm" variant="ghost" className="text-white hover:bg-white/10 hover:text-white" onClick={onClearResultNotice}>{intl("components_pages_InfraCalculator.gotIt")}</Button>
-              <Button type="button" size="sm" variant="outline" className="border-white/25 bg-transparent text-white hover:bg-white/10 hover:text-white" onClick={onDismissResultClearWarning}>{intl("components_pages_InfraCalculator.donTShowAgain")}</Button>
-            </div>
-          </div>
-        </aside>
-      ) : null}
+          </aside>
+        );
+      })() : null}
       {operbox && scheduleResult ? (
         <Suspense fallback={null}>
           <UpgradeSimulationDialog

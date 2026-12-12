@@ -68,10 +68,12 @@ export function solverOperator(id, tables, ship) {
 async function main() {
   const file = new URL("../packages/endfield-solver/data/ship-data.json", import.meta.url);
   const ship = JSON.parse(await readFile(file, "utf8"));
+  const pin = ship.meta?.operatorUpdates;
+  if (!pin) throw new Error("Missing pinned Endfield solver operator source.");
   const revision = process.env.ENDFIELD_DATA_REVISION;
   const { tableData, provenance } = await loadEndfieldTables(tableNames, {
     offline: process.argv.includes("--offline") || process.argv.includes("--check"),
-    pin: ship.meta.operatorUpdates, source: revision ? githubEndfieldSource(revision) : undefined,
+    pin, source: revision ? githubEndfieldSource(revision) : undefined,
   });
   for (const id of operatorIds) {
     const operator = solverOperator(id, tableData, ship);

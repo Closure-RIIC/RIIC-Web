@@ -17,7 +17,7 @@ export function scheduleTextRoomLabel(room: EditableRoom, layout: BaseBlueprint)
 }
 const compact = (value: string) => value.replace(/\s/g, "");
 const automaticEfficiencyTokens = new Set(["自动", "效率自动", "auto-efficiency"]);
-const supportsMaaAutofill = (room: EditableRoom) => !["training_room", "recycle"].includes(room.kind);
+const supportsMaaAutofill = (room: EditableRoom) => room.kind !== "training_room";
 const productLabel = (room: EditableRoom, assignment: ManualScheduleDraft["shifts"][number]["rooms"][string]) => {
   const product = assignment?.product ?? (room.kind === "recycle" ? undefined : room.product);
   if (product && "trade" in product) return product.trade.order === "gold" ? "龙门币" : "合成玉";
@@ -133,6 +133,7 @@ export function applyScheduleText(text: string, layout: BaseBlueprint, draft: Ma
       if (names.length > manualRoomCapacity(room)) fail(errorText.text(locale, "capacity", { room: scheduleTextRoomLabel(room, layout), capacity: manualRoomCapacity(room), shift: index + 1, actual: names.length }));
       for (const name of names) if (name !== null && !knownNames.has(name)) fail(errorText.text(locale, "unknownOperator", { shift: index + 1, name }));
       const assignment: ManualRoomAssignment = { ...shift.rooms[room.id], operators: names };
+      delete assignment.implicitDefault;
       if (autofillSlots.length && !supportsMaaAutofill(room)) fail(errorText.text(locale, "autofill"));
       if (supportsMaaAutofill(room)) assignment.autofill = autofillSlots.length > 0;
       else delete assignment.autofill;

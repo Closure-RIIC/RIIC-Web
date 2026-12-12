@@ -2,7 +2,8 @@ import { estimateDailyProduction } from "./daily-production.ts";
 import { dailyProductionGroups, type DailyProductionGroup } from "./daily-production-presentation.ts";
 import type { ManualPlanResult } from "./manual-plan-result.ts";
 import { PRODUCT_ICON_URLS } from "./product-assets.ts";
-import type { BaseBlueprint, MaaJson, RotationJson } from "@riic/arknights-domain/types";
+import type { ContractDailyTotals, ContractScheduleModel } from "@riic/contracts/solver-http";
+import type { BaseBlueprint } from "@riic/arknights-domain/types";
 
 export type ProductionPresentationSource = "solver" | "estimate" | "pending";
 
@@ -10,17 +11,16 @@ export type ProductionSummaryPresentation = {
   source: ProductionPresentationSource;
   groups: DailyProductionGroup[];
   detailsAvailable: boolean;
-  solverProduction: NonNullable<RotationJson["daily"]["production"]> | null;
-  droneProduction: RotationJson["daily"]["drone_production"] | undefined;
+  solverProduction: ContractDailyTotals["production"] | null;
+  droneProduction: ContractDailyTotals["drone_production"] | undefined;
 };
 
 export function createCalculatorProductionPresentation(input: {
   layout: BaseBlueprint;
-  maa: MaaJson;
-  rotation: RotationJson;
+  schedule: ContractScheduleModel;
 }): ProductionSummaryPresentation {
-  const solverProduction = input.rotation.daily.production ?? null;
-  const droneProduction = input.rotation.daily.drone_production;
+  const solverProduction = input.schedule.daily.production ?? null;
+  const droneProduction = input.schedule.daily.drone_production;
   const estimate = estimateDailyProduction(input);
   const groups = dailyProductionGroups(estimate, solverProduction, droneProduction);
   return {
@@ -43,8 +43,7 @@ function pendingGroups(): DailyProductionGroup[] {
 export function createManualProductionPresentation(input: ManualPlanResult | null | {
   computed: boolean;
   layout: BaseBlueprint;
-  maa: MaaJson;
-  evaluation: ({ rotation: RotationJson } & Record<string, unknown>) | null;
+  evaluation: ({ schedule: ContractScheduleModel } & Record<string, unknown>) | null;
 }): ProductionSummaryPresentation {
   if (input && "computed" in input) {
     if (!input.computed || !input.evaluation) {
@@ -56,9 +55,10 @@ export function createManualProductionPresentation(input: ManualPlanResult | nul
         droneProduction: undefined,
       };
     }
-    const estimate = estimateDailyProduction({ layout: input.layout, maa: input.maa, rotation: input.evaluation.rotation });
-    const solverProduction = input.evaluation.rotation.daily.production ?? null;
-    const droneProduction = input.evaluation.rotation.daily.drone_production;
+    const schedule = input.evaluation.schedule;
+    const estimate = estimateDailyProduction({ layout: input.layout, schedule });
+    const solverProduction = null;
+    const droneProduction = undefined;
     const groups = dailyProductionGroups(estimate, solverProduction, droneProduction);
     return {
       source: groups[0]?.source ?? "estimate",
@@ -80,11 +80,10 @@ export function createManualProductionPresentation(input: ManualPlanResult | nul
   }
   const estimate = estimateDailyProduction({
     layout: result.layout,
-    maa: result.maa,
-    rotation: result.rotation,
+    schedule: result.schedule,
   });
-  const solverProduction = result.rotation.daily.production ?? null;
-  const droneProduction = result.rotation.daily.drone_production;
+  const solverProduction = result.schedule.daily.production ?? null;
+  const droneProduction = result.schedule.daily.drone_production;
   const groups = dailyProductionGroups(estimate, solverProduction, droneProduction);
   return {
     source: groups[0]?.source ?? "estimate",

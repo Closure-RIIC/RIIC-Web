@@ -10,7 +10,6 @@ const PRIVATE_HELPER_PATHS = new Set([
   "scripts/postgres-backup.test.sh",
   "scripts/prepare-release.sh",
   "scripts/prepare-release.test.sh",
-  "scripts/solver-contract-smoke.mjs",
 ]);
 
 const PRIVATE_DOCUMENT_PATHS = new Set([
@@ -76,8 +75,12 @@ function isForbiddenPath(filePath) {
     && normalized !== "deploy/postgres/example.env";
 
   return (
-    baseName === "AGENTS.md" ||
+    baseName === "AGENTS.local.md" ||
+    baseName === "CLAUDE.local.md" ||
     baseName === "AGENTS.override.md" ||
+    normalized === ".agents/skills.json" ||
+    /^(?:.*\/)?\.agents\/plugins(?:\/|$)/u.test(normalized) ||
+    /^(?:.*\/)?\.agents\/skills\/riic-web-(?:blind-review|docs-governance)(?:\/|$)/u.test(normalized) ||
     /^bin\/infra-cli(?:\.exe)?$/iu.test(normalized) ||
     /^(?:apps\/[^/]+\/)?public\/videos\/help\/.*\.(?:mp4|webm|mov)$/iu.test(normalized) ||
     PRIVATE_HELPER_PATHS.has(normalized) ||
@@ -121,6 +124,26 @@ for (const filePath of paths) {
     pattern.lastIndex = 0;
     for (const match of text.matchAll(pattern)) {
       sensitiveStrings.push(`${filePath}:${textLine(text, match.index)} ${label}`);
+    }
+  }
+
+  const normalizedPath = normalizePath(filePath);
+  if (
+    /(^|\/)(?:AGENTS|CLAUDE)\.md$/u.test(normalizedPath) ||
+    /(^|\/)\.agents\//u.test(normalizedPath)
+  ) {
+    const agentLeakPatterns = [
+      { label: "local drive path", pattern: /[A-Za-z]:[/\\](?:Project|Users|Windows)[/\\]/giu },
+      { label: "WSL mount path", pattern: /\/mnt\/[a-z]\//giu },
+      { label: "local home path", pattern: /\/(?:home|Users)\/[A-Za-z0-9._-]+\//giu },
+      { label: "SSH target", pattern: /\bssh\s+[^\s]+@/giu },
+      { label: "non-loopback IPv4", pattern: /\b(?!127\.0\.0\.1\b|0\.0\.0\.0\b)(?:[1-9]\d{0,2}\.){3}\d{1,3}\b/gu },
+    ];
+    for (const { label, pattern } of agentLeakPatterns) {
+      pattern.lastIndex = 0;
+      for (const match of text.matchAll(pattern)) {
+        sensitiveStrings.push(`${filePath}:${textLine(text, match.index)} ${label} in public agent doc`);
+      }
     }
   }
 

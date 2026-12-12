@@ -9,6 +9,5 @@
   "cycleTotal": "總計 {total} 小時",
   "cycleNotAllowed": "總計 {total} 小時，只支援 {allowed} 小時",
   "hourMustBePositiveInteger": "每班至少 1 小時，且必須是整數",
-  "auto": "自動佇列輪換",
   "autoDescription": "每個設施分別配置主力和替補，使用遊戲內建佇列換班。"
 }

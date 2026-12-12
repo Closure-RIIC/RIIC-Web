@@ -7,12 +7,12 @@
     "packages/arknights-domain/src/generated/arkntools/source.json": "a9b777fc14f2cf38c93366eb91841f224f8de2155ae565f829e8b6cb8270397f",
     "packages/arknights-domain/src/generated/arkntools/operator-catalog.json": "b84658ce142c01052ebae9c71d2d268a08535740444d12bc4a3e6a59ac1cd195",
     "packages/arknights-domain/src/generated/arkntools/building-skill-catalog.json": "c075d49412335f8b594f74073237f2d480258a8bc1c44cc5f3fc952449ed2f0c",
-    "apps/arknights/src/generated/item-name-catalog.json": "7152c6582dd06c7dc4062fdbc3b26bfd0de62b2520cb4e3e245654a8b6c36229",
+    "apps/arknights/src/generated/item-name-catalog.json": "15619ddd58eb5b6eb8f0d4ded178a5b8734fafd3397d22ae77c4ec2ef11ad5ce",
     "packages/arknights-domain/src/generated/operator-english-names.json": "fb16929757c2e3d7aa7292de5b2d58331d8843cbe9d5dffe4e2d42766650c7de",
     "apps/arknights/src/generated/building-skill-english.json": "9bf697ec02013f0685654eba6a546afb05a538243c1ae959c45a81a5cf2e6d23",
     "apps/arknights/src/generated/building-skill-english-manual.json": "bf42ababa9313cbf4af3d743e3c57560ce732df0f01ab0c0654fe6d7291d214c",
-    "apps/arknights/i18n/game-overrides/en.json": "a80449b45f8b165d3fcc6e174b397a7011971ebd41a8ac20211b5d545bb5ddaf",
-    "apps/arknights/i18n/game-overrides/zh-TW.json": "012f8182b4a5dc8137b0e93d915ee087409001d658214232771b911b74de0b79"
+    "apps/arknights/i18n/game-overrides/en.json": "5aefb8ed09231bf014f33b349d9ac962da13cef19fb3f6a6bd974df658986c78",
+    "apps/arknights/i18n/game-overrides/zh-TW.json": "eb6b27f54e059409f264b381bb4d98e725033f0cfcee4a33d39f0687443f7607"
   },
   "inputs": {
     "assets/data/building.json": "89afdf933db5b0da99c41b37d8f8929f9e902238cbf860a320e3e00067505ce1",
@@ -26,8 +26,8 @@
   "outputs": {
     "apps/arknights/src/generated/i18n/zh-CN/ArknightsGameData.json": "0d78a4c9876650641136fcf9c4852c6ffa9e428ee0b85dc69723bbc63a71a5a2",
     "apps/arknights/src/generated/i18n/zh-TW/ArknightsGameData.json": "9ded9172159ce69471a25671fdb342496872be30a899776332f43230fedb3f7c",
-    "apps/arknights/src/generated/i18n/en/ArknightsGameData.json": "984e485d8324aaf50528c83026fc7be90cca19bad10f7fcd0584006eacaa29a2",
-    "apps/arknights/src/generated/i18n/operator-aliases.json": "b95a83de3b972f03587c60f4753d2bad9f4af9e03f0a6249a1dba82c476444d8"
+    "apps/arknights/src/generated/i18n/en/ArknightsGameData.json": "ed9dee780b9c876c5c327c31672cd3c2ae1248afef057447a69418abc59bd448",
+    "apps/arknights/src/generated/i18n/operator-aliases.json": "f9f8028aa8db4ab4612912e36cb8a69ebfc11b722fe57d73eae1cb176f7a409d"
   },
   "coverage": {
     "zh-CN": [],
@@ -65,7 +65,7 @@
         "id": "char_4152_morphs",
         "source": "莫菲丝",
         "translation": "莫菲絲",
-        "resolution": "converted-draft"
+        "resolution": "manual"
       },
       {
         "kind": "operator",
@@ -177,14 +177,14 @@
         "id": "char_4240_roland",
         "source": "罗兰",
         "translation": "羅蘭",
-        "resolution": "converted-draft"
+        "resolution": "manual"
       },
       {
         "kind": "operator",
         "id": "char_4241_renatu",
         "source": "初旬",
         "translation": "初旬",
-        "resolution": "converted-draft"
+        "resolution": "manual"
       },
       {
         "kind": "operator",
@@ -232,12 +232,12 @@
       {
         "kind": "skill",
         "id": "dorm_rec_all_015",
-        "resolution": "converted-draft"
+        "resolution": "manual"
       },
       {
         "kind": "skill",
         "id": "dorm_rec_all_031",
-        "resolution": "converted-draft"
+        "resolution": "manual"
       },
       {
         "kind": "skill",
@@ -277,12 +277,12 @@
       {
         "kind": "skill",
         "id": "hire_spd_cost_240",
-        "resolution": "converted-draft"
+        "resolution": "manual"
       },
       {
         "kind": "skill",
         "id": "hire_spd_cost_250",
-        "resolution": "converted-draft"
+        "resolution": "manual"
       },
       {
         "kind": "skill",
@@ -322,7 +322,7 @@
       {
         "kind": "skill",
         "id": "meet_spd_notOwned_005",
-        "resolution": "converted-draft"
+        "resolution": "manual"
       },
       {
         "kind": "skill",
@@ -422,12 +422,12 @@
       {
         "kind": "skill",
         "id": "trade_ord_spd&limit&bd_001",
-        "resolution": "converted-draft"
+        "resolution": "manual"
       },
       {
         "kind": "skill",
         "id": "trade_ord_spd&limit&bd_002",
-        "resolution": "converted-draft"
+        "resolution": "manual"
       },
       {
         "kind": "skill",
@@ -527,8 +527,8 @@
         "id": "char_4152_morphs",
         "field": "name",
         "source": "莫菲丝",
-        "translation": "莫菲丝",
-        "resolution": "source-fallback"
+        "translation": "Morpheus",
+        "resolution": "manual"
       },
       {
         "kind": "operator",
@@ -647,16 +647,16 @@
         "id": "char_4240_roland",
         "field": "name",
         "source": "罗兰",
-        "translation": "罗兰",
-        "resolution": "source-fallback"
+        "translation": "Roland",
+        "resolution": "manual"
       },
       {
         "kind": "operator",
         "id": "char_4241_renatu",
         "field": "name",
         "source": "初旬",
-        "translation": "初旬",
-        "resolution": "source-fallback"
+        "translation": "Renature",
+        "resolution": "manual"
       },
       {
         "kind": "operator",
@@ -711,16 +711,16 @@
         "id": "dorm_rec_all_015",
         "field": "name",
         "source": "面面俱到",
-        "translation": "面面俱到",
-        "resolution": "source-fallback"
+        "translation": "Thorough Care",
+        "resolution": "manual"
       },
       {
         "kind": "skill",
         "id": "dorm_rec_all_031",
         "field": "name",
         "source": "无微不至",
-        "translation": "无微不至",
-        "resolution": "source-fallback"
+        "translation": "Meticulous Care",
+        "resolution": "manual"
       },
       {
         "kind": "skill",
@@ -783,16 +783,16 @@
         "id": "hire_spd_cost_240",
         "field": "name",
         "source": "社会化训练·α",
-        "translation": "社会化训练·α",
-        "resolution": "source-fallback"
+        "translation": "Socialization Training α",
+        "resolution": "manual"
       },
       {
         "kind": "skill",
         "id": "hire_spd_cost_250",
         "field": "name",
         "source": "社会化训练·β",
-        "translation": "社会化训练·β",
-        "resolution": "source-fallback"
+        "translation": "Socialization Training β",
+        "resolution": "manual"
       },
       {
         "kind": "skill",
@@ -871,8 +871,8 @@
         "id": "meet_spd_notOwned_005",
         "field": "name",
         "source": "茶会邀约",
-        "translation": "茶会邀约",
-        "resolution": "source-fallback"
+        "translation": "Tea Party Invitation",
+        "resolution": "manual"
       },
       {
         "kind": "skill",
@@ -1095,24 +1095,24 @@
         "id": "trade_ord_spd&limit&bd_001",
         "field": "name",
         "source": "去吧！卡尔顿",
-        "translation": "去吧！卡尔顿",
-        "resolution": "source-fallback"
+        "translation": "Go! Carlton",
+        "resolution": "manual"
       },
       {
         "kind": "skill",
         "id": "trade_ord_spd&limit&bd_002",
         "field": "name",
         "source": "去吧！卡尔顿们",
-        "translation": "去吧！卡尔顿们",
-        "resolution": "source-fallback"
+        "translation": "Go! Carltons",
+        "resolution": "manual"
       },
       {
         "kind": "skill",
         "id": "trade_ord_spd&limit&bd_002",
         "field": "description",
         "source": "进驻贸易站时，订单获取效率<@cc.vup>+25%</>，同时每有1层<$cc.bd_a1_a2><@cc.rem>梦境</></>，则订单获取效率额外<@cc.vup>+3%</>",
-        "translation": "进驻贸易站时，订单获取效率<@cc.vup>+25%</>，同时每有1层<$cc.bd_a1_a2><@cc.rem>梦境</></>，则订单获取效率额外<@cc.vup>+3%</>",
-        "resolution": "source-fallback"
+        "translation": "When assigned to a Trading Post, order acquisition efficiency <@cc.vup>+25%</>; for every stack of <$cc.bd_a1_a2><@cc.rem>Dream</></>, order acquisition efficiency increases by an additional <@cc.vup>+3%</>",
+        "resolution": "manual"
       },
       {
         "kind": "skill",

@@ -11,6 +11,7 @@
   "scheduleHistory": "Schedule history",
   "calculationSettingsAreMissingThisPlanCannotBeRestored": "Calculation settings are missing; this plan cannot be restored",
   "maaBoxDoesNotMatchThisPlanCannotBe": "MAA BOX does not match; this plan cannot be restored",
+  "legacyPlanNeedsRecalculation": "Legacy schedule result requires recalculation (settings and BOX will be preserved on restore)",
   "cancelDeletingPlan": "Cancel deleting plan: {title}",
   "cancelledDeletingPlan": "Cancelled deleting plan: {title}.",
   "cancel": "Cancel",

@@ -34,7 +34,8 @@ function productUnit(unit: string, en: AppLocale) {
 import { MOTION_DURATION, MOTION_EASE_OUT } from "@/motion";
 import { formatPlanDuration } from "@/rotation-presentation";
 import { countShiftPlacementAdjustments } from "@/skland";
-import type { BaseBlueprint, MaaJson, RotationJson, ShiftComparison, UserProfile } from "@riic/arknights-domain/types";
+import type { BoxProfile, ContractDailyTotals, ContractScheduleModel } from "@riic/contracts/solver-http";
+import type { BaseBlueprint, ShiftComparison } from "@riic/arknights-domain/types";
 
 type DetailSection = "efficiency" | "comparison";
 
@@ -101,8 +102,7 @@ function productRelation(relation: string, en: AppLocale): string {
 
 export function PlanResultSummary({
   profile,
-  rotation,
-  maa,
+  schedule,
   layout,
   activeShift,
   comparison,
@@ -119,9 +119,8 @@ export function PlanResultSummary({
   presentationSubtitle,
   mode = "calculator",
 }: {
-  profile?: UserProfile;
-  rotation?: RotationJson;
-  maa: MaaJson;
+  profile?: BoxProfile;
+  schedule?: ContractScheduleModel;
   layout: BaseBlueprint;
   activeShift: number;
   comparison: ShiftComparison | null;
@@ -152,10 +151,10 @@ export function PlanResultSummary({
   useEffect(() => {
     if (planRevision) reportRendered(planRevision);
   }, [planRevision]);
-  if (!profile && !rotation && !productionPresentation) return null;
+  if (!profile && !schedule && !productionPresentation) return null;
 
-  const calculatorPresentation: ProductionSummaryPresentation = rotation
-    ? createCalculatorProductionPresentation({ layout, maa, rotation })
+  const calculatorPresentation: ProductionSummaryPresentation = schedule
+    ? createCalculatorProductionPresentation({ layout, schedule })
     : { source: "pending", groups: [], detailsAvailable: false, solverProduction: null, droneProduction: undefined };
   const activePresentation = productionPresentation ?? calculatorPresentation;
   const solverDaily = activePresentation.solverProduction;
@@ -165,6 +164,8 @@ export function PlanResultSummary({
   const activeDetailSection = detailSection === "comparison" && comparison ? "comparison" : "efficiency";
   const canOpenDetails = activePresentation.detailsAvailable;
   const manual = mode === "manual";
+  const autoRotation = schedule?.auto_metadata;
+  const maaExecutionComplete = schedule?.execution_complete ?? true;
   const openDetails = (section: DetailSection) => {
     setDetailSection(section);
     setDrawerOpen(true);
@@ -276,6 +277,32 @@ export function PlanResultSummary({
             </motion.button>
           ) : null}
         </div>
+
+        {autoRotation ? (
+          <div
+            className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-[#313131]/10 bg-[#ECE9E0] px-4 py-2 text-xs text-[#313131]"
+            data-auto-rotation-status
+            data-auto-rotation-complete={String(autoRotation.complete)}
+            data-maa-execution-complete={String(maaExecutionComplete)}
+          >
+            <span className="font-semibold">{intl("components_PlanResultSummary.autoRotationLabel")}</span>
+            {autoRotation.timing?.shift_hours?.length ? (
+              <span className="font-number text-[#313131]/75">
+                {autoRotation.timing.shift_hours.join("h / ")}h
+              </span>
+            ) : null}
+            <span className={cn("rounded-sm px-1.5 py-0.5 font-medium", autoRotation.complete ? "bg-emerald-900/10 text-emerald-900" : "bg-amber-900/15 text-amber-900")}>
+              {autoRotation.complete
+                ? intl("components_PlanResultSummary.autoRotationComplete")
+                : intl("components_PlanResultSummary.autoRotationIncomplete")}
+            </span>
+            <span className={cn("rounded-sm px-1.5 py-0.5 font-medium", maaExecutionComplete ? "bg-emerald-900/10 text-emerald-900" : "bg-amber-900/15 text-amber-900")}>
+              {maaExecutionComplete
+                ? intl("components_PlanResultSummary.maaExecutionComplete")
+                : intl("components_PlanResultSummary.maaExecutionPartial")}
+            </span>
+          </div>
+        ) : null}
       </motion.section>
 
       <Drawer open={drawerOpen} onOpenChange={setDrawerOpen} onCloseComplete={handleDrawerCloseComplete} title={intl("components_PlanResultSummary.scheduleDetails")} description={intl("components_PlanResultSummary.reviewDailyOutputProductionImprovementsAndCurrentStaffingMatch")} width={560}>
@@ -372,7 +399,7 @@ function ProductionDetailItem({ product, supporting = false, en }: { product: Pr
   );
 }
 
-function ProductionDetails({ productGroups, en, solverProduction, droneProduction }: { productGroups: DailyProductionGroup[]; en: AppLocale; solverProduction?: NonNullable<RotationJson["daily"]["production"]> | null; droneProduction?: NonNullable<RotationJson["daily"]["drone_production"]> }) {
+function ProductionDetails({ productGroups, en, solverProduction, droneProduction }: { productGroups: DailyProductionGroup[]; en: AppLocale; solverProduction?: ContractDailyTotals["production"] | null; droneProduction?: ContractDailyTotals["drone_production"] }) {
   if (!productGroups.length) return null;
   const drone = droneProduction;
   const totalLmd = solverProduction ? solverProduction.lmd + (drone?.lmd ?? 0) : null;
@@ -411,7 +438,7 @@ function ProductionDetails({ productGroups, en, solverProduction, droneProductio
   );
 }
 
-function EfficiencyDetails({ productGroups, en, solverProduction, droneProduction }: { productGroups: DailyProductionGroup[]; en: AppLocale; solverProduction?: NonNullable<RotationJson["daily"]["production"]> | null; droneProduction?: NonNullable<RotationJson["daily"]["drone_production"]> }) {
+function EfficiencyDetails({ productGroups, en, solverProduction, droneProduction }: { productGroups: DailyProductionGroup[]; en: AppLocale; solverProduction?: ContractDailyTotals["production"] | null; droneProduction?: ContractDailyTotals["drone_production"] }) {
   return (
     <section className="pt-4" aria-label={localize_components_PlanResultSummary.text(en, "outputAndImprovementDetails")} data-efficiency-details>
       <ProductionDetails productGroups={productGroups} en={en} solverProduction={solverProduction} droneProduction={droneProduction} />
