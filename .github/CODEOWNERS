@@ -1,3 +1,3 @@
 # Main requires one administrator approval; develop does not require reviews.
 # Keep this list and main's PR-review bypass users in sync with repository admins.
-* @yeyouchuan @KnightCodeSquareMatrix @lejciy
+* @yeyouchuan @KnightCodeSquareMatrix
