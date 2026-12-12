@@ -50,22 +50,6 @@ const OPERATOR_DATA_FILES = new Set([
 // Reviewed resource updater/publication infrastructure may accompany a data update.
 // This is an exact list: unrelated application code, dependencies and CI files stay on the full path.
 const RESOURCE_PUBLICATION_SUPPORT = new Set([
-  "scripts/arkntools-upstream.mjs",
-  "scripts/arkntools-upstream.test.mjs",
-  "scripts/arkntools-assets-lib.mjs",
-  "scripts/arkntools-assets.test.mjs",
-  "scripts/sync-arkntools-assets.mjs",
-  "scripts/arkntools-sync-changes.mjs",
-  "scripts/arkntools-impact.mjs",
-  "scripts/arkntools-impact.test.mjs",
-  "scripts/arkntools-pr-summary.mjs",
-  "scripts/generate-recruitment-data.mjs",
-  "scripts/generate-recruitment-data.test.mjs",
-  "scripts/sync-arknights-i18n-data.mjs",
-  "scripts/i18n/arknights-game-data-sync.test.mjs",
-  "scripts/endfield-data-update.mjs",
-  "packages/endfield-data/auto-update.test.mjs",
-  ".github/workflows/sync-endfield-data.yml",
   "scripts/endfield-upstream.mjs",
   "scripts/sync-endfield-display-data.mjs",
   "scripts/sync-endfield-solver-operators.mjs",

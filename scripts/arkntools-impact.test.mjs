@@ -31,6 +31,7 @@ test("arkntools impact compares operator identities, skill references and defini
   const mastery = body.split("### 专精计时")[1];
   assert.match(mastery, /`train_a`[^\n]*解锁/);
   assert.match(mastery, /`train_a`[^\n]*原文变更，需核对数值规则/);
+  assert.match(mastery, /Agent 专精中枢加成的绑定或解锁输入（1）[^\n]*\n {2}- `同名`（`char_new`） \/ `训练加成`（`control_train_spd_010`）/);
   assert.doesNotMatch(mastery, /`base_a`|`fresh`/);
 });
 
