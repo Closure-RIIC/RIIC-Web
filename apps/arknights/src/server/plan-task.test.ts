@@ -3031,7 +3031,7 @@ test(
       const v2Result = makePublicPlanResult(randomUUID(), "agent-v2");
       const v2Id = await saveAgentPlanArtifact(
         userId,
-        projectPlanResult(v2Result),
+        projectPlanResult(v2Result, sampleLayout),
         {
           layoutPreset: "243",
           boxSource: "maa",
