@@ -119,7 +119,7 @@ jobs:
         run: |
           set -euo pipefail
           npm run check:public-repository
-          npm run test:endfield
+          npm run check:endfield
           npm run build:ci:endfield
           npm run build:platform
           RELEASE_SHA="$(git rev-parse HEAD)" RELEASE_TREE_SHA="$(git rev-parse 'HEAD^{tree}')" \
