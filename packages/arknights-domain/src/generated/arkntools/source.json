@@ -3,11 +3,11 @@
   "portraitVersioning": "sha256",
   "source": {
     "repository": "https://gitlab.com/arkntools/arknights-toolbox-data",
-    "commit": "ccf98d792bf18282743d7affc171656a01c29d8b"
+    "commit": "6f16a46db1630e8af1fb2d64ae76b50b00ce2d88"
   },
   "portraitsSource": {
     "repository": "https://github.com/yuanyan3060/ArknightsGameResource",
-    "commit": "74bff017962d60be0f711dae8bd97b2e14fbd807"
+    "commit": "37fea2c1be8dc6a6d0fbcccd2bc955e8f2871fa4"
   },
   "products": [
     {
