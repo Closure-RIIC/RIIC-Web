@@ -57,8 +57,8 @@ export function createManualProductionPresentation(input: ManualPlanResult | nul
     }
     const schedule = input.evaluation.schedule;
     const estimate = estimateDailyProduction({ layout: input.layout, schedule });
-    const solverProduction = null;
-    const droneProduction = undefined;
+    const solverProduction = schedule.daily.production ?? null;
+    const droneProduction = schedule.daily.drone_production;
     const groups = dailyProductionGroups(estimate, solverProduction, droneProduction);
     return {
       source: groups[0]?.source ?? "estimate",

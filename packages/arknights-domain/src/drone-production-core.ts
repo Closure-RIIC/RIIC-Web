@@ -4,6 +4,8 @@ import type { BaseBlueprint, MaaJson, MaaPlan, MaaRoom, RotationJson, RotationSh
 export type PowerStationContribution = {
   equivalentEfficiency: number;
   working: boolean;
+  /** True when `equivalentEfficiency` already includes the working-operator +0.05 base bonus. */
+  includesBaseBonus?: boolean;
 };
 
 /** All production fields use their calculator value domain; pure_gold is gold value, not gold pieces. */
@@ -15,7 +17,7 @@ export type DroneDailyProduction = {
 
 export type DroneTradeTarget =
   | { kind: "normal"; level: 1 | 2 | 3 }
-  | { kind: "evaluated"; level: 1 | 2 | 3; orderMultiplier: number; goldValuePerBase: number }
+  | { kind: "evaluated"; level: 1 | 2 | 3; orderMultiplier: number; goldValuePerBase: number; referenceDaily?: number }
   | { kind: "dantshu"; level: 1 | 2 | 3 }
   | { kind: "tequila" }
   | { kind: "closure" };
@@ -51,7 +53,7 @@ export function droneTradeTarget(level: number, operators: MaaRoom["operators"])
 export function powerEfficiencyForShift(powerStations: readonly PowerStationContribution[]): number {
   return 1 + powerStations.reduce(
     (sum, station) => sum
-      + (station.working ? 0.05 : 0)
+      + (station.working && !station.includesBaseBonus ? 0.05 : 0)
       + (positive(station.equivalentEfficiency) ? station.equivalentEfficiency : 0),
     0,
   );
@@ -60,18 +62,27 @@ export function powerEfficiencyForShift(powerStations: readonly PowerStationCont
 export function droneProductionForShift(input: {
   powerStations: readonly PowerStationContribution[];
   durationHours: number;
+  powerEfficiency?: number;
 }): { drones: number; equivalentEfficiency: number } {
   const durationHours = positive(input.durationHours) ? input.durationHours : 0;
-  const drones = powerEfficiencyForShift(input.powerStations) / 6 * durationHours * 60;
+  const effectivePower = positive(input.powerEfficiency) && input.powerEfficiency > 0
+    ? input.powerEfficiency
+    : powerEfficiencyForShift(input.powerStations);
+  const drones = effectivePower / 6 * durationHours * 60;
   return { drones, equivalentEfficiency: drones / 480 };
 }
 
 export function droneTradeOutputForEfficiency(target: DroneTradeTarget, equivalentEfficiency: number): DroneDailyProduction {
-  if (target.kind === "evaluated") return {
-    lmd: equivalentEfficiency * NORMAL_TRADE_DAILY[target.level] * target.orderMultiplier,
-    pure_gold: equivalentEfficiency * target.goldValuePerBase,
-    battle_records: 0,
-  };
+  if (target.kind === "evaluated") {
+    const referenceDaily = positive(target.referenceDaily) && target.referenceDaily > 0
+      ? target.referenceDaily
+      : NORMAL_TRADE_DAILY[target.level];
+    return {
+      lmd: equivalentEfficiency * referenceDaily * target.orderMultiplier,
+      pure_gold: equivalentEfficiency * target.goldValuePerBase,
+      battle_records: 0,
+    };
+  }
   if (target.kind === "normal") return { lmd: equivalentEfficiency * NORMAL_TRADE_DAILY[target.level], pure_gold: 0, battle_records: 0 };
   if (target.kind === "dantshu") return { lmd: equivalentEfficiency * DANTSHU_DAILY[target.level], pure_gold: 0, battle_records: 0 };
   const output = SPECIAL_TRADE_DAILY[target.kind];
@@ -82,6 +93,7 @@ export function droneTradeOutputForEfficiency(target: DroneTradeTarget, equivale
 export function droneDailyProductionForActualShift(input: {
   powerStations: readonly PowerStationContribution[];
   durationHours: number;
+  powerEfficiency?: number;
   target: DroneOutputTarget;
 }): DroneDailyProduction & { drones: number; equivalentEfficiency: number } {
   const quantity = droneProductionForShift(input);
