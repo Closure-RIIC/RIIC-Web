@@ -114,32 +114,68 @@ export function powerStationsFromScheduleShift(layout: BaseBlueprint, shift: Con
     const hasOperator = Boolean(
       shiftRoom?.slots.some((slot) => typeof slot.operator === "string" && slot.operator.trim().length > 0),
     );
+    const baseEff = positive(shiftRoom?.efficiency?.base_efficiency) ? shiftRoom.efficiency.base_efficiency : 0;
+    const includesBaseBonus = baseEff > 0 && baseEff <= equivalentEfficiency;
     return {
       equivalentEfficiency,
       working: hasOperator && equivalentEfficiency > 0,
+      ...(includesBaseBonus ? { includesBaseBonus: true } : {}),
     };
   });
+}
+
+function shiftPowerEfficiency(shift: ContractScheduleShift): number | undefined {
+  const raw = shift.efficiencies?.power_efficiency;
+  return finite(raw) && raw > 0 ? raw : undefined;
+}
+
+function tradeOrderForRoom(
+  blueprintRoom: BaseBlueprint["rooms"][number],
+  shiftRoom?: ContractShiftRoom,
+): "gold" | "originium" {
+  if (shiftRoom?.product && "trade" in shiftRoom.product) {
+    return shiftRoom.product.trade.order;
+  }
+  if (blueprintRoom.product && "trade" in blueprintRoom.product) {
+    return blueprintRoom.product.trade.order;
+  }
+  return "gold";
 }
 
 function evaluatedTradeProfile(
   level: 1 | 2 | 3,
   efficiency: ContractRoomEfficiencyDetail | null | undefined,
+  hasOperator: boolean,
 ): DroneTradeTarget {
+  if (!hasOperator) {
+    return { kind: "normal", level };
+  }
   const orderMultiplier = positive(efficiency?.order_multiplier) && efficiency.order_multiplier > 0
     ? efficiency.order_multiplier
     : 1;
   const total = positive(efficiency?.total_efficiency) ? efficiency.total_efficiency : 0;
   const goldEquivalent = positive(efficiency?.gold_equivalent_efficiency) ? efficiency.gold_equivalent_efficiency : 0;
+  const goldValuePerBase = positive(efficiency?.gold_output_multiplier)
+    ? efficiency.gold_output_multiplier * 10_000
+    : total > 0
+      ? goldEquivalent / total * 10_000
+      : 0;
   return {
     kind: "evaluated",
     level,
     orderMultiplier,
-    goldValuePerBase: total > 0 ? goldEquivalent / total * 10_000 : 0,
+    referenceDaily: NORMAL_TRADE_DAILY[3],
+    goldValuePerBase,
   };
 }
 
 function tradeValuePerBase(profile: DroneTradeTarget): number {
-  if (profile.kind === "evaluated") return NORMAL_TRADE_DAILY[profile.level] * profile.orderMultiplier;
+  if (profile.kind === "evaluated") {
+    const referenceDaily = positive(profile.referenceDaily) && profile.referenceDaily > 0
+      ? profile.referenceDaily
+      : NORMAL_TRADE_DAILY[profile.level];
+    return referenceDaily * profile.orderMultiplier;
+  }
   if (profile.kind === "normal") return NORMAL_TRADE_DAILY[profile.level];
   return 0;
 }
@@ -152,14 +188,21 @@ function bestTradeRoom(
   return rooms.map((room, index) => {
     const level = room.level === 1 || room.level === 2 ? room.level : 3;
     const shiftRoom = shift.rooms.find((candidate) => candidate.room_id === room.id && candidate.facility === "trade_post");
-    const profile = evaluatedTradeProfile(level, shiftRoom?.efficiency);
+    const order = tradeOrderForRoom(room, shiftRoom);
+    if (order === "originium") return null;
+    const hasOperator = Boolean(
+      shiftRoom?.slots.some((slot) => typeof slot.operator === "string" && slot.operator.trim().length > 0),
+    );
+    const profile = evaluatedTradeProfile(level, shiftRoom?.efficiency, hasOperator);
     return {
       target: { room: "trading" as const, index: index + 1, roomId: room.id, product: "lmd" as const },
       outputTarget: { room: "trading" as const, index: index + 1, profile },
       priority: tradeValuePerBase(profile),
       level: room.level,
     };
-  }).sort((left, right) => right.priority - left.priority || right.level - left.level)[0] ?? null;
+  })
+    .filter((entry): entry is NonNullable<typeof entry> => entry !== null)
+    .sort((left, right) => right.priority - left.priority || right.level - left.level)[0] ?? null;
 }
 
 function factoryRecipeForRoom(blueprintRoom: BaseBlueprint["rooms"][number], shiftRoom?: ContractShiftRoom): "gold" | "battle_record" | "originium" | "all" | null {
@@ -199,6 +242,7 @@ function allocationForTarget(
 ): DroneShiftAllocation {
   const production = droneDailyProductionForActualShift({
     powerStations,
+    powerEfficiency: shiftPowerEfficiency(shift),
     durationHours: shift.duration_hours,
     target: outputTarget,
   });
@@ -244,7 +288,8 @@ export function chooseDroneAllocations(input: {
   let bestDistance = Number.POSITIVE_INFINITY;
   let bestLmdNotLower = false;
   const baseLmd = daily.production.lmd;
-  const basePureGold = daily.production.pure_gold + (daily.production.equivalent_gold ?? 0);
+  const equivalentGold = daily.production.equivalent_gold ?? equivalentGoldForSchedule(input.schedule);
+  const basePureGold = daily.production.pure_gold + equivalentGold;
   const visit = (position: number, allocations: DroneShiftAllocation[]) => {
     if (position < candidates.length) {
       for (const candidate of candidates[position]) visit(position + 1, [...allocations, candidate]);
@@ -274,6 +319,13 @@ export function applyDroneAllocationsToSchedule(input: {
     layout: input.layout,
     schedule,
   });
+  const totalHours = schedule.shifts.reduce((sum, shift) => sum + (positive(shift.duration_hours) ? shift.duration_hours : 0), 0);
+  const dailyScale = totalHours > 0 ? 24 / totalHours : 1;
+  const perShift: ContractScheduleModel["drone_accounting"]["per_shift"] = [];
+  let totalLmdPerDay = 0;
+  let totalPureGoldPerDay = 0;
+  let totalBattleRecordsPerDay = 0;
+
   for (const allocation of allocations) {
     const position = schedule.shifts.findIndex((shift) => shift.index === allocation.shiftIndex);
     const sourceShiftIndex = schedule.shifts[allocation.shiftIndex] ? allocation.shiftIndex : position;
@@ -282,18 +334,31 @@ export function applyDroneAllocationsToSchedule(input: {
     const storageShift = schedule.shifts[storageShiftIndex];
     if (!storageShift) continue;
     const targetFacility = allocation.target.room === "trading" ? "trade_post" : "factory";
+    const summary = {
+      shift_index: allocation.shiftIndex,
+      target_facility: targetFacility as "trade_post" | "factory",
+      target_room_id: allocation.target.roomId,
+      lmd_per_day: allocation.production.lmd * dailyScale,
+      pure_gold_per_day: allocation.production.pure_gold * dailyScale,
+      battle_records_per_day: allocation.production.battle_records * dailyScale,
+    };
     storageShift.events = {
       ...storageShift.events,
       drone_target_facility: targetFacility,
       drone_target_room_id: allocation.target.roomId,
-      drone_summary: {
-        shift_index: allocation.shiftIndex,
-        target_facility: targetFacility,
-        target_room_id: allocation.target.roomId,
-        lmd_per_day: allocation.production.lmd,
-        pure_gold_per_day: allocation.production.pure_gold,
-        battle_records_per_day: allocation.production.battle_records,
-      },
+      drone_summary: summary,
+    };
+    perShift.push(summary);
+    totalLmdPerDay += summary.lmd_per_day;
+    totalPureGoldPerDay += summary.pure_gold_per_day;
+    totalBattleRecordsPerDay += summary.battle_records_per_day;
+  }
+  if (perShift.length > 0) {
+    schedule.drone_accounting = {
+      per_shift: perShift,
+      total_lmd_per_day: totalLmdPerDay,
+      total_pure_gold_per_day: totalPureGoldPerDay,
+      total_battle_records_per_day: totalBattleRecordsPerDay,
     };
   }
   return schedule;
