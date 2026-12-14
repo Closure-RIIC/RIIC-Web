@@ -50,7 +50,7 @@ import { workbenchHref, workbenchPageFromPathname, type AppPage } from "@/workbe
 import { setTrainingPlannerHandoff, type TrainingPlannerHandoff } from "@/training-planner-store";
 import { useWebsiteSession } from "@/website-session";
 import { usePlanTask } from "@/hooks/use-plan-task";
-import { useAgentHistory } from "@/hooks/use-agent-history";
+import { agentHistoryScopeKey, resetActiveAgentConversation, switchAgentHistoryIdentity } from "@/agent-history-identity";
 import { useAgentRuntime } from "@/components/agent/AgentRuntimeProvider";
 import type { SklandTrainingSyncOptions } from "@/hooks/use-skland-training-sync";
 import type { TrainingSyncSnapshot } from "@/components/workbench/SklandTrainingSyncBridge";
@@ -377,7 +377,6 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
   const page = workbenchPageFromPathname(pathname);
   const { data: websiteSession, isPending: websiteSessionPending, refetch: refetchWebsiteSession } = useWebsiteSession();
   const { agent: agentAllowed } = useFeatureAccess();
-  const { store: agentHistoryStore } = useAgentHistory();
   const agentRuntime = useAgentRuntime();
   const defaultPreset = PRESETS[0];
   const defaultLayout = buildBlueprint(defaultPreset);
@@ -597,6 +596,8 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
   const [sklandSessionLoading, setSklandSessionLoading] = useState(false);
   const [sklandError, setSklandError] = useState<DisplayError | null>(null);
   const [sklandBusy, setSklandBusy] = useState(false);
+  const [agentSklandOwner, setAgentSklandOwner] = useState<string | null>(null);
+  const [agentScopeChanging, setAgentScopeChanging] = useState(false);
   const [setupOpen, setSetupOpenState] = useState(false);
   const setupOpenRef = useRef(setupOpen);
   const setSetupOpen = useCallback<Dispatch<SetStateAction<boolean>>>((next) => {
@@ -803,7 +804,7 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
     messages: planTaskMessages,
     onDone: (rawResult) => {
       agentRuntime.flush();
-      agentHistoryStore.startNew();
+      resetActiveAgentConversation();
       workspaceMutationEpochRef.current += 1;
       setCliReady(true);
       setActiveShift(0);
@@ -1396,9 +1397,11 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
         setSklandAccounts(session.accounts);
         setSklandActiveAccountId(session.activeAccountId);
         setSklandBindingSummary(bindingSummaryFromSession(session));
+        setAgentSklandOwner(websiteUserId);
       })
       .catch(() => {
         // 摘要失败不清除已有身份；需要实时快照的页面会独立提供可操作错误。
+        if (!cancelled && sklandRestoreGuard.current.canApplySummary(generation)) setAgentSklandOwner(websiteUserId);
       });
     return () => {
       cancelled = true;
@@ -1526,6 +1529,7 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
         setSklandAccounts(session.accounts);
         setSklandActiveAccountId(session.activeAccountId);
         setSklandBindingSummary(bindingSummary);
+        setAgentSklandOwner(websiteUserId);
         setSklandStatusSnapshot(session.statusSnapshot ?? null);
         if (session.authenticated && session.scheduleSnapshot) {
           updateSklandSnapshotStale(false);
@@ -1696,6 +1700,7 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
     setSklandSessionLoading(false);
     setSklandAccounts(session.accounts);
     setSklandActiveAccountId(session.activeAccountId);
+    setAgentSklandOwner(websiteUserId);
     setSklandBindingSummary(bindingSummaryFromSession(session));
     setSklandStatusSnapshot(session.statusSnapshot ?? null);
     if (session.authenticated && session.scheduleSnapshot) {
@@ -1867,6 +1872,7 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
     const posterSyncDocumentToken = posterSklandSyncRef.current?.documentToken ?? null;
     const mutationEpoch = ++sklandMutationEpochRef.current;
     sklandRoleSwitchInFlightEpochRef.current = mutationEpoch;
+    setAgentScopeChanging(true);
     updateSklandSnapshotStale(true);
     const generation = beginSklandStateChange();
     posterOwnedSklandMutationRef.current = initiatedFromPosterSync;
@@ -1983,6 +1989,7 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
       ) {
         setSklandBusy(false);
       }
+      if (sklandMutationEpochRef.current === mutationEpoch) setAgentScopeChanging(false);
     }
   }
 
@@ -1993,6 +2000,7 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
     const posterSyncTargetKey = posterSklandSyncRef.current?.targetKey ?? null;
     const posterSyncDocumentToken = posterSklandSyncRef.current?.documentToken ?? null;
     const mutationEpoch = ++sklandMutationEpochRef.current;
+    setAgentScopeChanging(true);
     const generation = beginSklandStateChange();
     posterOwnedSklandMutationRef.current = initiatedFromPosterSync;
     setSklandBusy(true);
@@ -2048,6 +2056,7 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
       ) {
         setSklandBusy(false);
       }
+      if (sklandMutationEpochRef.current === mutationEpoch) setAgentScopeChanging(false);
     }
   }
 
@@ -3267,6 +3276,7 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
   }
 
   async function handleWebsiteSessionChanged(authenticated: boolean) {
+    setAgentScopeChanging(true);
     beginSklandStateChange();
     if (!authenticated) {
       posterDocumentTokenRef.current += 1;
@@ -3291,15 +3301,20 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
       router.push(workbenchHref("calculator"));
       setSklandAccounts([]);
       setSklandActiveAccountId(null);
+      setAgentSklandOwner(null);
       setSklandBindingSummary(emptySklandBindingSummary());
       setSklandScheduleSnapshot(null);
       setSklandStatusSnapshot(null);
       setSklandError(null);
     }
-    const next = await refetchWebsiteSession();
-    if (authenticated && !next) throw new Error("SESSION_REFRESH_FAILED");
-    if (authenticated) setWebsiteAuthResetToken(undefined);
-    setWebsiteAuthReloadKey((current) => current + 1);
+    try {
+      const next = await refetchWebsiteSession();
+      if (authenticated && !next) throw new Error("SESSION_REFRESH_FAILED");
+      if (authenticated) setWebsiteAuthResetToken(undefined);
+      setWebsiteAuthReloadKey((current) => current + 1);
+    } finally {
+      setAgentScopeChanging(false);
+    }
   }
 
   function handleProtectedSetup() {
@@ -3413,6 +3428,7 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
 
   async function handleDeleteAllSklandData() {
     const generation = beginSklandStateChange();
+    setAgentScopeChanging(true);
     sklandRoleSwitchInFlightEpochRef.current = null;
     updateSklandSnapshotStale(false);
     setSklandBusy(true);
@@ -3482,6 +3498,7 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
       throw error;
     } finally {
       if (sklandRestoreGuard.current.isCurrent(generation)) setSklandBusy(false);
+      setAgentScopeChanging(false);
     }
   }
 
@@ -3619,6 +3636,13 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
     : accountCanUseCurrentBox && operbox ? { items: operbox, source: boxSource } : undefined,
   [accountCanUseCurrentBox, activeSklandAccount?.selectedUid, boxSource, operbox, sklandStatusSnapshot]);
   const inventoryIdentityKey = JSON.stringify([websiteUserId, sklandActiveAccountId, activeSklandAccount?.selectedUid ?? null]);
+  const agentRole = activeSklandAccount?.roles.find(role => role.uid === activeSklandAccount.selectedUid);
+  const agentScopeKey = websiteUserId && !agentScopeChanging && (!CLIENT_SKLAND_ENABLED || agentSklandOwner === websiteUserId)
+    ? agentHistoryScopeKey(websiteUserId, agentRole)
+    : undefined;
+  useLayoutEffect(() => {
+    switchAgentHistoryIdentity(inventoryIdentityKey, websiteUserId, agentScopeKey, () => agentRuntime.activateOwner(null));
+  }, [agentRuntime, agentScopeKey, inventoryIdentityKey, websiteUserId]);
   const trainingOperators = activeSklandAccount && sklandStatusSnapshot?.player.uid === activeSklandAccount.selectedUid
     ? sklandStatusSnapshot.operators
     : [];

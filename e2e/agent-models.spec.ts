@@ -1,9 +1,11 @@
 import { expect, test, type Page } from "@playwright/test";
+import { createHash } from "node:crypto";
 import { SOLVER_HTTP_CONTRACT_VERSION, type ContractScheduleModel } from "@riic/contracts/solver-http";
 import { diagnosticId, layout243, mockApis, profile } from "./production-readiness.fixture";
 import { openAgentHistory } from "./agent-history";
 import { sessionStorageKey } from "./session";
 
+const scope = createHash("sha256").update(JSON.stringify(["model-user","arknights","unbound","unbound"])).digest("hex");
 const choices = [
   { id: "deepseek", label: "DeepSeek Flash", vision: false, available: true },
   { id: "glm", label: "GLM-5.3 Flash", vision: false, available: true },
@@ -14,7 +16,7 @@ async function setup(page: Page, unavailableGpt = false, imageLimits = { maxImag
   await mockApis(page);
   await page.route("**/api/telemetry", route => route.fulfill({ json: { success: true, data: {} } }));
   await page.route("**/api/referral", route => route.fulfill({ json: { success: true, data: null } }));
-  await page.route("**/api/agent/cloud", route => route.fulfill({json:{data:{enabled:false}}}));
+  await page.route("**/api/agent/cloud", route => route.fulfill({json:{data:{enabled:false,localScope:scope}}}));
   if (!plush) await page.addInitScript(() => localStorage.setItem("riic.agent.appearance.v1", "glow-cloud"));
   await page.route("**/api/account/data-consent", route => route.fulfill({ json: { success: true, data: { current: false, cloudSyncEnabled: false } } }));
   await page.route("**/api/billing", route => route.fulfill({ json: { data: { wallet: { totalPoints: 1234 } } } }));
@@ -170,6 +172,20 @@ test("restoring a disabled preference selects an available model without showing
   await input.fill("保存模型偏好");
   await input.press("Enter");
   await expect(page.getByText("回答 1", { exact: true })).toBeVisible();
+  await expect.poll(() => page.evaluate(key => new Promise<boolean>((resolve, reject) => {
+    const open = indexedDB.open("riic-agent-history-v1", 1);
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const store = open.result.transaction("accounts").objectStore("accounts");
+      const record = store.get(key);
+      record.onerror = () => reject(record.error);
+      record.onsuccess = () => {
+        const conversation = record.result?.conversations?.[0];
+        resolve(conversation?.selectedModel === "gpt" && conversation?.messages?.at(-1)?.role === "assistant");
+      };
+      open.result.close();
+    };
+  }), JSON.stringify(["model-user", scope]))).toBe(true);
   await page.route("**/api/agent/chat", route => route.request().method() !== "GET" ? route.fallback() : route.fulfill({ json: { success: true, data: {
     enabled: true, defaultModel: "deepseek", models: choices.map(choice => choice.id === "gpt" ? { ...choice, available: false, reason: "disabled" } : choice),
   } } }));
@@ -231,7 +247,7 @@ for (const choice of choices) {
   test("approval card requires an explicit click for " + choice.id, async ({page}) => {
     await setup(page);
     const updates: unknown[] = [];
-    await page.route("**/api/agent/cloud", route => route.fulfill({json:{data:{enabled:false}}}));
+    await page.route("**/api/agent/cloud", route => route.fulfill({json:{data:{enabled:false,localScope:scope}}}));
     await page.route("**/api/agent/confirm", route => {
       updates.push(route.request().postDataJSON());
       return route.fulfill({json:{data:{state:"cancelled"}}});
@@ -273,19 +289,24 @@ for (const choice of choices) {
 }
 
 test("a fresh browser restores scoped text and can remove a preference", async ({browser,page}) => {
-  let conversation: unknown;
-  const scope = "a".repeat(64);
+  let conversation: RequestBody | undefined;
   let deleted = false;
   async function connect(client: Page) {
-    await setup(client);
+    const requests = await setup(client);
     await client.route("**/api/agent/cloud", route => {
-      if (route.request().method() === "GET") return route.fulfill({json:{data:{
-        enabled:true,scope,conversations:conversation ? [conversation] : [],
+      if (route.request().method() === "GET") {
+        conversation = requests.at(-1) ?? conversation;
+        return route.fulfill({json:{data:{
+        enabled:true,serverTurns:true,scope,conversations:conversation ? [{
+          id:conversation.conversationId,title:"跨设备测试",updatedAt:Date.now(),cloudVersion:1,
+          messages:[...conversation.messages,{id:"answer-1",role:"assistant",parts:[{type:"text",text:"回答 1"}]}],
+        }] : [],
         preferences:[{key:"layout",value:deleted ? null : "243",revision:deleted ? 2 : 1}],
-      }}});
+        }}});
+      }
       const data = route.request().postDataJSON();
       expect(data.scope).toBe(scope);
-      if (data.action === "save") conversation = data.conversation;
+      expect(data.action).toBe("memory");
       if (data.action === "memory") {
         expect(data).toMatchObject({key:"layout",revision:1,value:null});
         deleted = true;
@@ -298,14 +319,15 @@ test("a fresh browser restores scoped text and can remove a preference", async (
   await expect(page.getByRole("combobox",{name:"助理模型"})).toContainText("DeepSeek Flash");
   await page.locator("[data-agent-composer] textarea").fill("跨设备测试");
   await page.getByRole("button",{name:"发送",exact:true}).click();
-  await expect.poll(()=>JSON.stringify(conversation)).toContain("回答 1");
+  await expect(page.getByText("回答 1", { exact: true })).toBeVisible();
+  await expect.poll(()=>conversation?.cloudVersion).toBe(0);
   const other = await browser.newPage({locale:"zh-CN"});
   try {
     await connect(other);
     await openAgentHistory(other,"跨设备测试");
     await expect(other.getByText("回答 1",{exact:true}).first()).toBeVisible();
     await other.getByText("长期偏好",{exact:true}).click();
-    const layout=other.locator("[data-agent-history] select").last();
+    const layout=other.locator("[data-agent-history]").getByRole("combobox", { name: "布局", exact: true });
     await expect(layout).toHaveValue("243");
     await layout.selectOption("");
     await expect.poll(()=>deleted).toBe(true);
@@ -328,7 +350,7 @@ test("restoring a schedule on mobile polls status without authorizing a solve", 
     }]},
   ];
   await page.route("**/api/agent/cloud", route => route.fulfill({json:{success:true,data:{
-    enabled:true,scope:"b".repeat(64),preferences:[],
+    enabled:true,scope,preferences:[],
     conversations:[{id:thread,title:"恢复排班",updatedAt:Date.now(),messages}],
   }}}));
   await page.route("**/api/agent/confirm", route => {
@@ -398,13 +420,16 @@ test("deep planning accepts a single structured choice and returns to normal cha
   expect(posts[2].deepPlan).toBeUndefined();
 });
 
-test("explicit preferences are stored before the new turn and pausing stops writes", async ({ page }) => {
-  await setup(page);
+test("preferences are refreshed from the server after a turn and pausing stops learning", async ({ page }) => {
+  const requests = await setup(page);
   const writes: unknown[] = [];
-  const scope = "c".repeat(64);
   await page.route("**/api/agent/cloud", route => {
     if (route.request().method() === "GET") return route.fulfill({ json: { data: {
-      enabled: true, scope, preferences: [], conversations: [],
+      enabled: true, scope, serverTurns: true, conversations: [],
+      preferences: [
+        ...(requests.length ? [{ key: "layout", value: "252", revision: 1, source: "explicit", confidence: 1 }] : []),
+        ...(writes.length ? [{ key: "memoryMode", value: "off", revision: 1 }] : []),
+      ],
     } } });
     const data = route.request().postDataJSON();
     if (data.action === "memory") writes.push(data);
@@ -416,20 +441,22 @@ test("explicit preferences are stored before the new turn and pausing stops writ
   await input.fill("记住我用 252 布局");
   await input.press("Enter");
   await expect(page.getByText("回答 1", { exact: true })).toBeVisible();
-  expect(writes).toHaveLength(1);
-  expect(writes[0]).toMatchObject({ key: "layout", value: "252", revision: 0, modeRevision: 0 });
+  expect(writes).toHaveLength(0);
+  expect(requests[0]).toMatchObject({ expectedScope: scope, cloudScope: scope, cloudVersion: 0 });
   const toggle = page.locator("[data-agent-history-toggle]");
   if (await toggle.getAttribute("aria-expanded") !== "true") await toggle.click();
   const history = page.locator("[data-agent-history]");
   await history.getByText("长期偏好", { exact: true }).click();
-  await expect(history.getByRole("combobox", { name: "布局" })).toHaveValue("252");
+  const layout = history.getByRole("combobox", { name: "布局", exact: true });
+  await expect(layout).toHaveValue("252");
   await history.getByRole("checkbox", { name: "使用偏好记忆" }).uncheck();
-  await expect(history.getByRole("combobox", { name: "布局" })).toBeDisabled();
+  await expect(layout).toBeDisabled();
   await input.fill("记住我用 243 布局");
   await input.press("Enter");
   await expect(page.getByText("回答 2", { exact: true })).toBeVisible();
-  expect(writes).toHaveLength(2);
-  expect(writes[1]).toMatchObject({ key: "memoryMode", value: "off" });
+  expect(writes).toHaveLength(1);
+  expect(writes[0]).toMatchObject({ key: "memoryMode", value: "off", revision: 0, modeRevision: 0 });
+  await expect(layout).toHaveValue("252");
 });
 
 function completedSchedule() {
@@ -497,7 +524,7 @@ test("server admission advances the version and a reload recovers the full reply
     if (route.request().method() === "POST") writes++;
     const last = requests.at(-1);
     return route.fulfill({ json: { data: {
-      enabled: true, serverTurns: true, scope: "c".repeat(64), preferences: [],
+      enabled: true, serverTurns: true, scope, preferences: [],
       conversations: !last ? [] : [{
         id: last.conversationId, title: "云端提问", updatedAt: Date.now(), cloudVersion: 2,
         messages: [...last.messages, { id: "answer-2", role: "assistant", parts: [{ type: "text", text: "回答 2 补全" }] }],

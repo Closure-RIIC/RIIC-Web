@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { test } from "node:test";
 import type { UIMessage } from "ai";
-import { emptyAgentHistory, mergeAgentHistories, parseAgentHistory, restoreAgentMessages, restoreCloudHistory, updateAgentConversation, updateAgentConversationPreferences } from "./agent-history.ts";
+import { agentRequestMessages } from "./agent-chat-transport.ts";
+import { agentHistoryScopeId, agentHistoryScopeKey, emptyAgentHistory, mergeAgentHistories, parseAgentHistory, parseAgentThreadDetail, parseAgentThreadPage, projectLegacyAgentConversation, restoreAgentMessages, restoreCloudHistory, updateAgentConversation, updateAgentConversationPreferences } from "./agent-history.ts";
 
 const question = (text: string): UIMessage[] => [{ id: "user", role: "user", parts: [{ type: "text", text }] }];
 
@@ -150,4 +152,94 @@ test("advancing the remote window keeps older local history without creating a c
   const merged = restoreCloudHistory(local, remote, () => "unexpected-fork");
   assert.equal(merged.conversations.length, 1);
   assert.deepEqual(merged.conversations[0].messages, messages);
+});
+
+test("the complete cloud thread fills a same-version window while retaining full local card and file content", () => {
+  const file = { type: "file" as const, mediaType: "text/plain", url: "data:text/plain;base64,dGVzdA==" };
+  const projected = Array.from({ length: 206 }, (_, index) => ({ ...question(String(index))[0], id: String(index) }));
+  const detail = parseAgentThreadDetail({ id: "long", title: "完整记录", updatedAt: 5, cloudVersion: 33,
+    modelId: "glm", messages: projected });
+  assert.ok(detail);
+  assert.equal(detail.selectedModel, "glm");
+  const tail = projected.slice(-200);
+  tail[0] = { ...tail[0], parts: [...tail[0].parts, file] };
+  const local = { ...detail, messages: tail };
+  const merged = restoreCloudHistory({ ...emptyAgentHistory(), conversations: [local] },
+    { ...emptyAgentHistory(), conversations: [detail] }, () => "unexpected-fork", true);
+  const transcript = merged.conversations[0].messages;
+  assert.deepEqual(transcript.map(message => message.id), projected.map(message => message.id));
+  assert.deepEqual(transcript[6].parts[1], file);
+  const request = agentRequestMessages([...transcript, { ...question("续聊")[0], id: "new-question" }]);
+  assert.ok(request.length <= 200);
+  assert.equal(request.at(-1)?.id, "new-question");
+});
+
+test("an older cloud version cannot replace newer messages even with a later local timestamp", () => {
+  const original = { ...updateAgentConversation(emptyAgentHistory(), "cloud", question("原始快照"), 9).conversations[0], cloudVersion: 1 };
+  const continued = { ...original, messages: [...original.messages, { ...question("续聊")[0], id: "continued" }], updatedAt: 5, cloudVersion: 2 };
+  const asHistory = (entry: typeof original) => ({ ...emptyAgentHistory(), conversations: [entry] });
+  assert.deepEqual(mergeAgentHistories(asHistory(continued), asHistory(original)).conversations, [continued]);
+  assert.deepEqual(restoreCloudHistory(asHistory(continued), asHistory(original), () => "unexpected-fork", true).conversations, [continued]);
+});
+
+test("thread pages retain the opaque cursor and expose summaries without message bodies", () => {
+  const thread = { id: "older", title: "更早的记录", updatedAt: 5 };
+  assert.deepEqual(parseAgentThreadPage({ threads: [{ ...thread, hasSuspendedTask: false, messages: question("正文") }], nextCursor: "cursor" }),
+    { threads: [thread], nextCursor: "cursor" });
+  assert.throws(() => parseAgentThreadPage({ threads: [thread] }), /invalid thread page/);
+});
+
+test("browser scope fingerprints match the server tuple and distinguish both owners and roles", async () => {
+  const owner = "owner";
+  const role = { channelName: "官服", uid: "123" };
+  const scope = await agentHistoryScopeId(agentHistoryScopeKey(owner, role));
+  const expected = createHash("sha256").update(JSON.stringify([owner, "arknights", role.channelName, role.uid])).digest("hex");
+  assert.equal(scope, expected);
+  assert.notEqual(await agentHistoryScopeId(agentHistoryScopeKey("other", role)), scope);
+  assert.notEqual(await agentHistoryScopeId(agentHistoryScopeKey(owner, { ...role, uid: "321" })), scope);
+  assert.notEqual(await agentHistoryScopeId(agentHistoryScopeKey(owner)), scope);
+});
+
+test("legacy import sends a stable copy with text and safe card summaries only", async () => {
+  const messages = question("保留问题");
+  messages[0].parts.push({ type: "file", mediaType: "text/plain", url: "data:text/plain;base64,dGVzdA==" });
+  const taskId = "00000000-0000-0000-0000-000000000000";
+  const solve: UIMessage["parts"][number] = { type: "tool-solve_schedule", toolCallId: taskId, input: {}, state: "output-available", output: { taskId, workbenchSession: { private: true } } };
+  messages.push({ id: "a", role: "assistant", metadata: { private: true }, parts: [
+    { type: "text", text: "<think>internal</think>公开回复" },
+    { type: "reasoning", text: "private notes" },
+    { type: "tool-query_skills", toolCallId: "skills", state: "output-available", input: { private: true }, output: { private: true } },
+    solve,
+  ] });
+  const entry = updateAgentConversation(emptyAgentHistory(), "legacy-thread", messages, 1).conversations[0];
+  const original = structuredClone(entry);
+  const imported = await projectLegacyAgentConversation(entry);
+  assert.ok(imported);
+  assert.match(imported.id, /^legacy-[0-9a-f]{64}$/);
+  assert.deepEqual(imported.messages, [
+    ...question("保留问题"),
+    { id: "a", role: "assistant", parts: [
+      { type: "text", text: "公开回复" },
+      { type: "tool-query_skills", toolCallId: "skills", state: "output-available", input: {}, output: {} },
+    ] },
+  ]);
+  assert.deepEqual(await projectLegacyAgentConversation(entry), imported);
+  assert.deepEqual(entry, original);
+  assert.equal(await projectLegacyAgentConversation({ ...entry, messages: [{ id: "a", role: "assistant", parts: [solve] }] }), undefined);
+});
+
+test("cloud task status replaces a stale local choice at the same thread version", () => {
+  const taskId = "00000000-0000-0000-0000-000000000000";
+  const choice = (output: object): UIMessage => ({ id: "a", role: "assistant", parts: [
+    { type: "tool-request_plan_choice", toolCallId: taskId, input: {}, state: "output-available", output: { taskId, ...output } },
+  ] });
+  const history = (reply: UIMessage) => {
+    const result = updateAgentConversation(emptyAgentHistory(), "chat", [...question("排班"), reply]);
+    result.conversations[0].cloudVersion = 1;
+    return result;
+  };
+  const local = history(choice({ confirmationRequired: true }));
+  const finished = choice({ taskState: "completed", selected: 0, basis: "账号快照" });
+  const merged = restoreCloudHistory(local, history(finished), () => "unexpected-fork");
+  assert.deepEqual(merged.conversations[0].messages[1], finished);
 });

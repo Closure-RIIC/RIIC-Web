@@ -2,15 +2,42 @@
 
 import { useEffect, useSyncExternalStore } from "react";
 import type { UIMessage } from "ai";
-import { cloudMessages } from "@riic/agent-core/memory/cloud-messages";
-import { explicitPreferences, type Preference } from "@riic/agent-core/memory/preferences";
-import { emptyAgentHistory, mergeAgentHistories, parseAgentHistory, restoreCloudHistory, updateAgentConversation, updateAgentConversationPreferences, type AgentConversationPreferences, type AgentHistory } from "@/agent-history";
+import type { Preference } from "@riic/agent-core/memory/preferences";
+import {
+  AGENT_HISTORY_LIMIT, agentHistoryScopeId, emptyAgentHistory, mergeAgentHistories, parseAgentHistory, parseAgentThreadDetail,
+  parseAgentThreadPage, projectLegacyAgentConversation, restoreCloudHistory, updateAgentConversation, updateAgentConversationPreferences,
+  type AgentConversation, type AgentConversationPreferences, type AgentHistory, type AgentThreadSummary,
+} from "@/agent-history";
 import { useWebsiteSession } from "@/website-session";
+import { readIdentity, serverIdentity, stores, subscribeIdentity } from "@/agent-history-identity";
 
 // IndexedDB retains attachments and tool results without localStorage's small string quota.
 const DATABASE = "riic-agent-history-v1";
 const OBJECT_STORE = "accounts";
-type Snapshot = { pendingMemory?: string[]; scope?: string; preferences?: Preference[]; cloudError?: boolean; ready: boolean; history: AgentHistory; error: boolean };
+type ImportStatus = "pending" | "done" | "conflict" | "empty" | "error";
+type LegacyImport = { status: ImportStatus; threadId?: string };
+type Snapshot = {
+  ready: boolean;
+  history: AgentHistory;
+  legacy?: AgentHistory;
+  activeLegacyId?: string;
+  legacyImports?: Record<string, LegacyImport>;
+  olderThreads?: AgentThreadSummary[];
+  olderCursor?: string | null;
+  loadingOlder?: boolean;
+  olderError?: boolean;
+  loadingThreadId?: string;
+  threadError?: string;
+  openedCloudThread?: Pick<AgentConversation, "id" | "messages">;
+  pendingMemory?: string[];
+  scope?: string;
+  expectedScope?: string;
+  scopeChanged?: boolean;
+  preferences?: Preference[];
+  cloudError?: boolean;
+  memoryConflict?: boolean;
+  error: boolean;
+};
 const initialSnapshot: Snapshot = { ready: false, history: emptyAgentHistory(), error: false };
 
 function openDatabase(): Promise<IDBDatabase> {
@@ -55,32 +82,39 @@ async function writeHistory(owner: string, history: AgentHistory): Promise<Agent
   } finally { database.close(); }
 }
 
-class AgentHistoryStore {
+export class AgentHistoryStore {
   private snapshot = initialSnapshot;
+  private selection = 0;
   private localKey?: string;
   private serverTurns = false;
+  private readonly lifetime = new AbortController();
+  isCurrent = () => !this.lifetime.signal.aborted;
+  dispose = () => this.lifetime.abort();
+  private signal(ms: number) {
+    return AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(ms)]);
+  }
   cloudVersion = (id: string) => this.serverTurns ? this.versions.get(id) ?? 0 : undefined;
+  // The HTTP request and first IndexedDB write run concurrently. A fast local
+  // reply must not invite a reload before its conversation can be reopened.
+  localCheckpoint = () => this.writes;
   admitted = (id: string, version: number) => {
-    if (!this.serverTurns || !Number.isSafeInteger(version) || version <= (this.versions.get(id) ?? 0)) return;
+    if (!this.isCurrent() || !this.serverTurns || !Number.isSafeInteger(version) || version <= (this.versions.get(id) ?? 0)) return;
     this.versions.set(id, version);
     const history = this.snapshot.history;
     this.persist({ ...history, conversations: history.conversations.map(c =>
       c.id === id ? { ...c, cloudVersion: version } : c) });
   };
-  private readonly blocked = new Set<string>();
   private readonly versions = new Map<string, number>();
-  private uploads = Promise.resolve();
-  private timers = new Map<string, ReturnType<typeof setTimeout>>();
   private async cloudPost(body: object) {
     const response = await fetch("/api/agent/cloud", {
-      method: "POST", signal: AbortSignal.timeout(8000), headers: { "Content-Type": "application/json" },
+      method: "POST", signal: this.signal(8000), headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ ...body, scope: this.snapshot.scope }),
     });
-    if (!response.ok) throw new Error("cloud");
+    if (!response.ok && response.status !== 409) throw new Error("cloud");
     return (await response.json()).data;
   }
   editPreference = async (key: string, value: string | null) => {
-    if (!this.snapshot.scope || this.snapshot.pendingMemory?.includes(key)) return;
+    if (!this.isCurrent() || !this.snapshot.scope || this.snapshot.pendingMemory?.length) return;
     const previous = this.snapshot.preferences?.find(p => p.key === key);
     const revision = previous?.revision ?? 0;
     const modeRevision = this.snapshot.preferences?.find(p => p.key === "memoryMode")?.revision ?? 0;
@@ -91,58 +125,84 @@ class AgentHistoryStore {
         ...this.snapshot, preferences: entry ? [...others, entry] : others,
         pendingMemory: pending ? [...keys, key] : keys,
         cloudError: failed || this.snapshot.cloudError,
+        memoryConflict: false,
       });
     };
     // Reflect a pause immediately. Other edits cannot race the mode change.
     update({ key, value, revision }, true);
     try {
       const result = await this.cloudPost({ action: "memory", key, value, revision, modeRevision });
-      if (!result.saved || result.revision !== revision + 1) throw new Error("stale");
-      update({ key, value, revision: result.revision }, false);
+      if (!result.saved) {
+        await this.refreshPreferences();
+        this.publish({ ...this.snapshot, pendingMemory: [], memoryConflict: true });
+        return;
+      }
+      if (result.revision !== revision + 1) throw new Error("unexpected revision");
+      update({ ...previous, key, value, revision: result.revision, source: "explicit", confidence: 1 }, false);
+      await this.refreshPreferences().catch(() => this.publish({ ...this.snapshot, cloudError: true }));
     } catch { update(previous, false, true); }
   };
-  remember = async (text: string) => {
-    if (!this.snapshot.scope || this.snapshot.pendingMemory?.includes("memoryMode") || this.snapshot.preferences?.some(p => p.key === "memoryMode" && p.value === "off")) return;
-    await Promise.all(explicitPreferences(text).map(({ key, value }) => this.editPreference(key, value)));
+  refreshPreferences = async () => {
+    if (!this.isCurrent() || !this.snapshot.scope) return;
+    const response = await fetch("/api/agent/cloud", { cache: "no-store", signal: this.signal(5000) });
+    if (!response.ok) throw new Error("cloud");
+    const { data } = await response.json();
+    if (data.scope !== this.snapshot.scope || !data.enabled) throw new Error("scope changed");
+    this.publish({ ...this.snapshot, preferences: data.preferences });
   };
   private listeners = new Set<() => void>();
   private loading: Promise<void> | undefined;
   private writes = Promise.resolve();
   private preferences = new Map<string, { value: AgentConversationPreferences; updatedAt: number }>();
-  constructor(private owner: string | null) {}
+  constructor(private owner: string | null, private scopeKey: string | undefined) {}
   getSnapshot = () => this.snapshot;
   getServerSnapshot = () => initialSnapshot;
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
   private publish(snapshot: Snapshot) {
+    if (!this.isCurrent()) return;
     this.snapshot = snapshot;
     this.listeners.forEach((listener) => listener());
   }
   load = () => {
     this.loading ??= (async () => {
       try {
-        const cloud = this.owner ? await fetch("/api/agent/cloud", { cache:"no-store", signal: AbortSignal.timeout(5000) })
+        const expectedScope = this.scopeKey ? await agentHistoryScopeId(this.scopeKey) : undefined;
+        if (!this.isCurrent() || (this.owner && !expectedScope)) return;
+        const cloud = expectedScope ? await fetch("/api/agent/cloud", { cache:"no-store", signal: this.signal(5000) })
           .then(async response => response.ok ? (await response.json()).data : null).catch(() => null) : null;
-        const scope = cloud?.enabled && typeof cloud.scope === "string" ? cloud.scope : undefined;
-        this.localKey = scope ? JSON.stringify([this.owner,scope]) : this.owner ?? undefined;
+        if (!this.isCurrent()) return;
+        const scopeChanged = !!cloud && (cloud.enabled ? cloud.scope : cloud.localScope) !== expectedScope;
+        const scope = cloud?.enabled && !scopeChanged ? expectedScope : undefined;
+        this.localKey = this.owner && expectedScope ? JSON.stringify([this.owner,expectedScope]) : undefined;
         this.serverTurns = !!scope && cloud?.serverTurns === true;
-        const local = this.localKey ? await readHistory(this.localKey).catch(() => emptyAgentHistory()) : emptyAgentHistory();
+        let readError = false;
+        const read = (key: string) => readHistory(key).catch(() => {
+          readError = true;
+          return emptyAgentHistory();
+        });
+        const [local, legacy] = await Promise.all([
+          this.localKey && !scopeChanged ? read(this.localKey) : emptyAgentHistory(),
+          this.owner ? read(this.owner) : undefined,
+        ]);
         const remote = parseAgentHistory({version:1,conversations:cloud?.conversations});
         const history = scope ? restoreCloudHistory(local, remote, () => crypto.randomUUID()) : local;
         for (const entry of history.conversations) this.versions.set(entry.id, entry.cloudVersion ?? 0);
         // A document starts a fresh chat; saved conversations remain selectable.
         // Stores survive route changes and floating-panel toggles within this page.
         history.activeId = crypto.randomUUID();
-        this.publish({ ready: true, history, scope, preferences:cloud?.preferences, cloudError: !!this.owner && !cloud, error:false });
+        this.publish({ ready: true, history, legacy, scope, expectedScope, scopeChanged,
+          preferences: scope ? cloud?.preferences : undefined, cloudError: !!this.owner && (!cloud || scopeChanged), error: readError });
       } catch {
         this.publish({ ready: true, history: { ...emptyAgentHistory(), activeId: crypto.randomUUID() }, error: true });
       }
     })();
     return this.loading;
   };
-  private persist(history: AgentHistory) {
-    this.publish({ ...this.snapshot, history });
-    if (!this.owner) return;
-    const owner = this.localKey ?? this.owner;
+  private persist(history: AgentHistory, changes?: Partial<Snapshot>) {
+    if (!this.isCurrent()) return;
+    this.publish({ ...this.snapshot, ...changes, history });
+    const owner = this.localKey;
+    if (!owner) return;
     // Queue writes so an older stream checkpoint can never overwrite a newer reply.
     this.writes = this.writes.then(() => writeHistory(owner, history)).then((saved) => {
       if (this.snapshot.history === history) this.publish({ ...this.snapshot, history: saved, error: false });
@@ -150,7 +210,7 @@ class AgentHistoryStore {
     }).catch(() => this.publish({ ...this.snapshot, error: true }));
   }
   save = (id: string, messages: UIMessage[]) => {
-    if (!this.snapshot.ready || !this.owner) return;
+    if (!this.snapshot.ready || !this.owner || this.snapshot.scopeChanged) return;
     const preference = this.preferences.get(id);
     const next = updateAgentConversation(this.snapshot.history, id, messages, Date.now(), preference?.value, preference?.updatedAt);
     if (next === this.snapshot.history) return;
@@ -159,32 +219,6 @@ class AgentHistoryStore {
       if (current) current.cloudVersion = this.cloudVersion(id);
     }
     this.persist(next);
-    if (this.serverTurns || !this.snapshot.scope) return;
-    const entry = next.conversations.find(c => c.id === id);
-    if (!entry) return;
-    clearTimeout(this.timers.get(id));
-    this.timers.set(id, setTimeout(() => {
-      this.timers.delete(id);
-      const text = cloudMessages(entry.messages);
-      if (!text.length || this.blocked.has(id)) return;
-      // Serialize writes. Each checkpoint uses the preceding server revision
-      // even when a slow response overlaps the next stream update.
-      this.uploads = this.uploads.then(async () => {
-        if (this.blocked.has(id)) return;
-        const version = this.versions.get(id) ?? 0;
-        const saved = await this.cloudPost({ action: "save", version,
-          conversation: { id, title: entry.title, updatedAt: entry.updatedAt, messages: text.slice(-200) } });
-        if (!saved.saved) {
-          this.blocked.add(id);
-          throw new Error("Concurrent edit");
-        }
-        const nextVersion = saved.version ?? version + 1;
-        this.versions.set(id, nextVersion);
-        const history = this.snapshot.history;
-        this.persist({ ...history, conversations: history.conversations.map(c =>
-          c.id === id ? { ...c, cloudVersion: nextVersion } : c) });
-      }).catch(() => this.publish({ ...this.snapshot, cloudError: true }));
-    }, 500));
   };
   setPreferences = (id: string, preferences: AgentConversationPreferences) => {
     const updatedAt = Date.now();
@@ -192,30 +226,152 @@ class AgentHistoryStore {
     const next = updateAgentConversationPreferences(this.snapshot.history, id, preferences, updatedAt);
     if (next !== this.snapshot.history) this.persist(next);
   };
-  select = (id: string) => {
-    if (!this.snapshot.history.conversations.some((entry) => entry.id === id)) return;
-    this.persist({ ...this.snapshot.history, activeId: id });
+  loadOlderThreads = async () => {
+    const { scope, olderCursor, loadingOlder } = this.snapshot;
+    if (!this.isCurrent() || !this.serverTurns || !scope || loadingOlder || olderCursor === null) return;
+    this.publish({ ...this.snapshot, loadingOlder: true, olderError: false });
+    try {
+      let cursor: string | null | undefined = olderCursor;
+      const cursors = new Set<string>();
+      const summaries = new Map(this.snapshot.olderThreads?.map(thread => [thread.id, thread]));
+      do {
+        const params = new URLSearchParams({ scope, limit: String(AGENT_HISTORY_LIMIT) });
+        if (cursor) params.set("cursor", cursor);
+        const response = await fetch("/api/agent/threads?" + params, { cache: "no-store", signal: this.signal(5000) });
+        if (!response.ok) throw new Error("thread page");
+        const page = parseAgentThreadPage((await response.json()).data);
+        if (!this.isCurrent()) return;
+        if (cursor) cursors.add(cursor);
+        if (page.nextCursor && cursors.has(page.nextCursor)) throw new Error("repeated thread cursor");
+        cursor = page.nextCursor;
+        const seen = new Set([...this.snapshot.history.conversations.map(thread => thread.id), ...summaries.keys()]);
+        const hasOlder = page.threads.some(thread => !seen.has(thread.id));
+        for (const thread of page.threads) summaries.set(thread.id, thread);
+        if (hasOlder || !cursor) {
+          this.publish({ ...this.snapshot, olderThreads: [...summaries.values()], olderCursor: cursor, loadingOlder: false });
+          return;
+        }
+      } while (cursor);
+    } catch {
+      this.publish({ ...this.snapshot, loadingOlder: false, olderError: true });
+    }
+  };
+  private async fetchThread(id: string, scope: string, minVersion = 1) {
+    const url = "/api/agent/threads/" + encodeURIComponent(id) + "?" + new URLSearchParams({ scope });
+    const response = await fetch(url, { cache: "no-store", signal: this.signal(8000) });
+    if (!response.ok) throw new Error("thread detail");
+    const entry = parseAgentThreadDetail((await response.json()).data);
+    if (entry?.id !== id || (entry.cloudVersion ?? 0) < Math.max(minVersion, this.cloudVersion(id) ?? 0)) {
+      throw new Error("invalid thread detail");
+    }
+    return entry;
+  }
+  private mergeThread(thread: AgentConversation, selected: boolean) {
+    const history = this.snapshot.history;
+    const entry = selected ? { ...thread, updatedAt: Math.max(Date.now(), thread.updatedAt) } : thread;
+    const cloud = { ...history, conversations: [entry] };
+    const merged = restoreCloudHistory(history, cloud, () => crypto.randomUUID(), true);
+    const local = merged.conversations.find(conversation => conversation.id === entry.id);
+    if (selected && local) {
+      // Keep a chat opened from an older page in the bounded local history.
+      local.updatedAt = entry.updatedAt;
+      merged.activeId = entry.id;
+    }
+    this.versions.set(thread.id, thread.cloudVersion ?? 0);
+    this.persist(merged, selected ? { activeLegacyId: undefined, loadingThreadId: undefined, openedCloudThread: local } : undefined);
+  }
+  select = async (id: string, running = false, forceCloud = false) => {
+    const { history, scope } = this.snapshot;
+    const saved = history.conversations.find(entry => entry.id === id);
+    if (!saved && !scope) return false;
+    const selection = ++this.selection;
+    if (saved && (!scope || running || (!forceCloud && saved.messages.length < 200))) {
+      this.persist({ ...history, activeId: id },
+        { activeLegacyId: undefined, openedCloudThread: undefined, loadingThreadId: undefined, threadError: undefined });
+      return true;
+    }
+    if (!scope) return false;
+    this.publish({ ...this.snapshot, loadingThreadId: id, threadError: undefined });
+    try {
+      const thread = await this.fetchThread(id, scope);
+      if (!this.isCurrent() || selection !== this.selection) return false;
+      this.mergeThread(thread, true);
+      return true;
+    } catch {
+      if (selection === this.selection) this.publish({ ...this.snapshot, loadingThreadId: undefined, threadError: id });
+      return false;
+    }
+  };
+  consumeCloudOpening = (messages: UIMessage[]) => {
+    if (!this.isCurrent() || this.snapshot.openedCloudThread?.messages !== messages) return false;
+    this.publish({ ...this.snapshot, openedCloudThread: undefined });
+    return true;
+  };
+  selectLegacy = (id: string) => {
+    if (!this.snapshot.legacy?.conversations.some(entry => entry.id === id)) return;
+    ++this.selection;
+    this.publish({ ...this.snapshot, activeLegacyId: id, openedCloudThread: undefined, loadingThreadId: undefined, threadError: undefined,
+      history: { ...this.snapshot.history, activeId: crypto.randomUUID() } });
+  };
+  importLegacy = async (id: string) => {
+    const { scope, legacy, legacyImports, expectedScope } = this.snapshot;
+    const entry = legacy?.conversations.find(conversation => conversation.id === id);
+    if (!this.isCurrent() || !scope || !entry || legacyImports?.[id]?.status === "pending" || legacyImports?.[id]?.status === "done") return;
+    const status = (value: ImportStatus, threadId?: string) => this.publish({ ...this.snapshot,
+      legacyImports: { ...this.snapshot.legacyImports, [id]: { status: value, threadId } } });
+    status("pending");
+    try {
+      const conversation = await projectLegacyAgentConversation(entry);
+      if (!this.isCurrent()) return;
+      if (!conversation) {
+        status("empty");
+        return;
+      }
+      const response = await fetch("/api/agent/threads/import-local", {
+        method: "POST", signal: this.signal(8000), headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ scope, conversation }),
+      });
+      if (!this.isCurrent()) return;
+      if (response.status === 409) {
+        status("conflict");
+        return;
+      }
+      if (!response.ok) throw new Error("import failed");
+      const { data } = await response.json();
+      if (!this.isCurrent() || expectedScope !== this.snapshot.expectedScope) return;
+      if (data?.id !== conversation.id || !Number.isSafeInteger(data.version) || data.version < 1) throw new Error("invalid import result");
+      const thread = await this.fetchThread(conversation.id, scope, data.version);
+      if (!this.isCurrent()) return;
+      this.mergeThread(thread, false);
+      status("done", thread.id);
+    } catch {
+      status("error");
+    }
   };
   startNew = () => {
+    if (!this.isCurrent()) return;
     if (!this.snapshot.ready) {
-      void this.load().then(() => this.startNew());
+      void this.load().then(() => { if (this.snapshot.ready) this.startNew(); });
       return;
     }
-    this.persist({ ...this.snapshot.history, activeId: crypto.randomUUID() });
+    ++this.selection;
+    this.persist({ ...this.snapshot.history, activeId: crypto.randomUUID() },
+      { activeLegacyId: undefined, openedCloudThread: undefined, loadingThreadId: undefined, threadError: undefined });
   };
   toggleExpanded = () => this.persist({ ...this.snapshot.history, expanded: !this.snapshot.history.expanded });
 }
 
-const stores = new Map<string | null, AgentHistoryStore>();
 function getStore(owner: string | null) {
+  const identity = readIdentity();
   let store = stores.get(owner);
-  if (!store) { store = new AgentHistoryStore(owner); stores.set(owner, store); }
+  if (!store) { store = new AgentHistoryStore(owner, identity.owner === owner ? identity.scopeKey : undefined); stores.set(owner, store); }
   return store;
 }
 
 export function useAgentHistory() {
   const { data, isPending } = useWebsiteSession();
   const owner = !isPending ? data?.user.id ?? null : null;
+  useSyncExternalStore(subscribeIdentity, readIdentity, serverIdentity);
   const store = getStore(owner);
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getServerSnapshot);
   useEffect(() => { void store.load(); }, [store]);

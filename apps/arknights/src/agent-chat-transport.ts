@@ -50,11 +50,12 @@ export async function agentChatFetch(input: RequestInfo | URL, init?: RequestIni
   throw new Error(message);
 }
 
-export function createAgentChatTransport(onAdmission?: (version: number) => void) {
+export function createAgentChatTransport(onAdmission?: (version: number) => void, localCheckpoint?: () => Promise<void>) {
   const fetch: typeof globalThis.fetch = async (input, init) => {
     const response = await agentChatFetch(input, init);
     const header = response.headers.get("X-Agent-Thread-Version");
     if (header && /^\d+$/.test(header)) onAdmission?.(Number(header));
+    else await localCheckpoint?.();
     return response;
   };
   return new DefaultChatTransport({ api: "/api/agent/chat", prepareSendMessagesRequest: prepareAgentRequest, fetch });
