@@ -3,6 +3,7 @@ import "@tanstack/react-start/server-only";
 import { randomUUID } from "node:crypto";
 
 import { and, desc, eq, sql } from "drizzle-orm";
+import type { PoolClient } from "pg";
 
 import { PRIVACY_VERSION, TERMS_VERSION } from "@riic/arknights-domain/legal-policy";
 import type { AccountDataConsentData, AccountDataConsentRequest } from "@riic/arknights-domain/types";
@@ -22,6 +23,25 @@ export function isCurrentAccountDataConsent(value: unknown): value is AccountDat
 
 function assertCloudAvailable(): void {
   if (!isAccountCloudSyncEnabled()) throw new PublicApiError("AIC-DATA-8002");
+}
+
+/** Call under the account advisory lock for writes. Reuse the caller's connection. */
+async function consentRow(tx: Pick<PoolClient, "query">, userId: string) {
+  const { rows: [row] } = await tx.query<{ current: boolean; generation: string }>(
+    `SELECT revoked_at IS NULL AS current,
+      concat_ws('/', id, extract(epoch FROM accepted_at), extract(epoch FROM revoked_at)) AS generation
+     FROM app.policy_consent WHERE user_id=$1 AND terms_version=$2 AND privacy_version=$3`,
+    [userId, TERMS_VERSION, PRIVACY_VERSION],
+  );
+  return row;
+}
+
+export async function accountDataConsentInTransaction(tx: Pick<PoolClient, "query">, userId: string) {
+  return isAccountCloudSyncEnabled() && (await consentRow(tx, userId))?.current === true;
+}
+
+export async function accountConsentGeneration(tx: Pick<PoolClient, "query">, userId: string) {
+  return (await consentRow(tx, userId))?.generation ?? "none";
 }
 
 export async function accountDataConsent(userId: string): Promise<AccountDataConsentData> {

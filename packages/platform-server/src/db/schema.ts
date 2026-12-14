@@ -588,6 +588,7 @@ export const agentRun = appSchema.table("agent_run", {
   rateVersion: text("rate_version").notNull(),
   filterVersion: text("filter_version").notNull(),
   modelSelection: jsonb("model_selection"),
+  planningSessionId: text("planning_session_id"),
   heldPaid: numeric("held_paid", { precision: 15, scale: 4, mode: "number" }).notNull().default(0),
   heldMonthly: numeric("held_monthly", { precision: 15, scale: 4, mode: "number" }).notNull().default(0),
   monthlyExpiresAt: timestamp("monthly_expires_at", { withTimezone: true }),
@@ -598,6 +599,7 @@ export const agentRun = appSchema.table("agent_run", {
   heartbeatAt: timestamp("heartbeat_at", { withTimezone: true }).notNull().defaultNow(),
   finishedAt: timestamp("finished_at", { withTimezone: true }),
 }, table => [uniqueIndex("agent_run_owner_idempotency").on(table.userId, table.idempotencyKey),
+  index("agent_run_planning_session").on(table.planningSessionId).where(sql`${table.planningSessionId} is not null`),
   index("agent_run_owner_created").on(table.userId, table.createdAt), index("agent_run_settlement_heartbeat").on(table.settlement, table.heartbeatAt),
   check("agent_run_nonnegative", sql`${table.heldPaid} >= 0 and ${table.heldMonthly} >= 0 and ${table.chargedPoints} >= 0 and ${table.toolPoints} >= 0`)]);
 
@@ -791,6 +793,19 @@ export const agentThread = appSchema.table("agent_thread", {
   index("agent_thread_recent").on(t.userId, t.gameId, t.serverId, t.roleId, t.updatedAt),
 ]);
 
+// One native LangGraph thread per planning session. Its ledger entries outlive
+// the checkpoint, so deleting the latter must not delete accounting evidence.
+export const agentPlanningSession = appSchema.table("agent_planning_session", {
+  id: text("id").primaryKey(),
+  ...agentScopeColumns(),
+  threadId: text("thread_id").notNull(),
+  budgetPoints: numeric("budget_points", { precision: 15, scale: 4, mode: "number" }).notNull(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+}, t => [
+  index("agent_planning_expiry").on(t.expiresAt),
+  index("agent_planning_owner").on(t.userId),
+]);
+
 export const agentMessage = appSchema.table("agent_message", {
   ...agentScopeColumns(),
   threadId: text("thread_id").notNull(),
@@ -824,16 +839,22 @@ export const agentUserMemory = appSchema.table("agent_user_memory", {
   ...agentScopeColumns(),
   key: text("key").notNull(),
   value: jsonb("value"),
+  source: text("source").notNull().default("explicit"),
+  confidence: numeric("confidence", { precision: 3, scale: 2, mode: "number" }).notNull().default(1),
+  sourceThreadId: text("source_thread_id"),
   revision: integer("revision").notNull().default(1),
   deletedAt: timestamp("deleted_at", { withTimezone: true }),
 }, t => [
   uniqueIndex("agent_memory_identity").on(t.userId, t.gameId, t.serverId, t.roleId, t.key),
+  check("agent_memory_source", sql`${t.source} in ('explicit','inferred')`),
+  check("agent_memory_confidence", sql`${t.confidence} between 0 and 1`),
 ]);
 
 const tsvector = customType<{ data: string }>({ dataType: () => "tsvector" });
 
 export const agentKnowledgeChunk = appSchema.table("agent_knowledge_chunk", {
-  ...agentScopeColumns(),
+  gameId: text("game_id").notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   policyId: text("policy_id").notNull().references(() => agentPolicyVersion.id, { onDelete:"cascade" }),
   ordinal: integer("ordinal").notNull(),
   path: text("path").notNull(),
@@ -845,6 +866,6 @@ export const agentKnowledgeChunk = appSchema.table("agent_knowledge_chunk", {
   embedding: text("embedding").notNull(),
   embeddingModel: text("embedding_model").notNull().default("legacy"),
 }, t => [
-  uniqueIndex("agent_knowledge_scope").on(t.userId,t.gameId,t.serverId,t.roleId,t.policyId,t.ordinal),
+  uniqueIndex("agent_knowledge_version").on(t.gameId, t.policyId, t.ordinal),
   index("agent_knowledge_lexemes").using("gin", t.lexemes),
 ]);
