@@ -1,10 +1,10 @@
 {
   "source": {
     "repository": "https://gitlab.com/arkntools/arknights-toolbox-data",
-    "commit": "ccf98d792bf18282743d7affc171656a01c29d8b"
+    "commit": "6f16a46db1630e8af1fb2d64ae76b50b00ce2d88"
   },
   "localInputs": {
-    "packages/arknights-domain/src/generated/arkntools/source.json": "a9b777fc14f2cf38c93366eb91841f224f8de2155ae565f829e8b6cb8270397f",
+    "packages/arknights-domain/src/generated/arkntools/source.json": "ea978df0a00ea786fa1037987b0421a1aeb19cd147b6fc744d887167dec67a5c",
     "packages/arknights-domain/src/generated/arkntools/operator-catalog.json": "b84658ce142c01052ebae9c71d2d268a08535740444d12bc4a3e6a59ac1cd195",
     "packages/arknights-domain/src/generated/arkntools/building-skill-catalog.json": "c075d49412335f8b594f74073237f2d480258a8bc1c44cc5f3fc952449ed2f0c",
     "apps/arknights/src/generated/item-name-catalog.json": "15619ddd58eb5b6eb8f0d4ded178a5b8734fafd3397d22ae77c4ec2ef11ad5ce",
