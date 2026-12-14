@@ -4,6 +4,9 @@ import { cloudMessages, taskReference } from "@riic/agent-core/memory/cloud-mess
 import type { Pool, PoolClient } from "pg";
 import type { AgentConversation } from "../../agent-history.ts";
 import type { UIMessage } from "ai";
+import { accountDataConsentInTransaction } from "@riic/platform-server/data-consent";
+import { allowedPreference, isUserPreference, preferenceCategory, preferenceKeys, type Preference, type PreferenceChange } from "@riic/agent-core/memory/preferences";
+import { PublicApiError } from "@riic/platform-server/api-contract";
 
 export type Scope = readonly [userId: string, gameId: string, serverId: string, roleId: string];
 export function scopeId(scope: Scope) {
@@ -12,6 +15,38 @@ export function scopeId(scope: Scope) {
 
 const match = "user_id=$1 AND game_id=$2 AND server_id=$3 AND role_id=$4";
 const identity = "user_id,game_id,server_id,role_id";
+const userScope = (scope: Scope): Scope => [scope[0], scope[1], "", ""];
+
+export async function lockConsent(tx: PoolClient, userId: string) {
+  await tx.query("SELECT pg_advisory_xact_lock(hashtext($1))", [userId]);
+  return accountDataConsentInTransaction(tx, userId);
+}
+
+export async function withCloudConsent<T>(pool: Pool, userId: string, operation: (tx: PoolClient) => Promise<T>) {
+  const tx = await pool.connect();
+  try {
+    await tx.query("BEGIN");
+    if (!await lockConsent(tx, userId)) throw new PublicApiError("AIC-DATA-8001");
+    const result = await operation(tx);
+    await tx.query("COMMIT");
+    return result;
+  } catch (error) {
+    await tx.query("ROLLBACK");
+    throw error;
+  } finally { tx.release(); }
+}
+
+function conversationMetadata(entry: AgentConversation) {
+  return { title: entry.title.slice(0, 160), ...(entry.selectedModel ? { modelId: entry.selectedModel } : {}) };
+}
+
+async function insertMessages(tx: PoolClient, args: string[], messages: UIMessage[], offset: number) {
+  await tx.query(`INSERT INTO app.agent_message (${identity},thread_id,position,payload)
+    SELECT $1,$2,$3,$4,$5,ordinality::int+$7,value FROM jsonb_array_elements($6::jsonb) WITH ORDINALITY`,
+  [...args, JSON.stringify(messages), offset]);
+}
+
+const clock = "floor(extract(epoch from clock_timestamp()) * 1000)::bigint";
 
 // The browser clock is not a concurrency token. A new client may start a
 // thread only at version zero. Losing a race must not remove any messages.
@@ -22,14 +57,14 @@ export async function saveConversation(pool: Pool, scope: Scope, entry: AgentCon
   const args = [...scope, entry.id];
   try {
     await client.query("BEGIN");
-    const metadata = { title: entry.title.slice(0, 160) };
-    const clock = "floor(extract(epoch from clock_timestamp()) * 1000)::bigint";
+    if (!await lockConsent(client, scope[0])) throw new PublicApiError("AIC-DATA-8001");
+    const metadata = conversationMetadata(entry);
     const saved = expected === 0
       ? await client.query(`INSERT INTO app.agent_thread (${identity},thread_id,revision,metadata,summary)
           VALUES ($1,$2,$3,$4,$5,${clock},$6,$7) ON CONFLICT DO NOTHING RETURNING version`,
         [...args, metadata, rollingSummary(messages)])
       : await client.query(`UPDATE app.agent_thread SET revision=greatest(revision+1,${clock}),version=version+1,
-          metadata=$6,summary=$7,updated_at=now() WHERE ${match} AND thread_id=$5 AND version=$8 RETURNING version`,
+          metadata=metadata || $6::jsonb,summary=$7,updated_at=now() WHERE ${match} AND thread_id=$5 AND version=$8 RETURNING version`,
         [...args, metadata, rollingSummary(messages), expected]);
     if (!saved.rowCount) {
       await client.query("ROLLBACK");
@@ -45,9 +80,7 @@ export async function saveConversation(pool: Pool, scope: Scope, entry: AgentCon
     }
     const offset = Number(existing.rows[0]?.position ?? 1) - 1;
     await client.query(`DELETE FROM app.agent_message WHERE ${match} AND thread_id=$5 AND position>$6`, [...args, offset]);
-    await client.query(`INSERT INTO app.agent_message (${identity},thread_id,position,payload)
-      SELECT $1,$2,$3,$4,$5,ordinality::int+$7,value FROM jsonb_array_elements($6::jsonb) WITH ORDINALITY`,
-    [...args, JSON.stringify(messages), offset]);
+    await insertMessages(client, args, messages, offset);
     await client.query("COMMIT");
     return Number(saved.rows[0].version);
   } catch (error) {
@@ -56,10 +89,41 @@ export async function saveConversation(pool: Pool, scope: Scope, entry: AgentCon
   } finally { client.release(); }
 }
 
+export async function importConversation(pool: Pool, scope: Scope, entry: AgentConversation) {
+  // Imported cards cannot claim an existing task, even when IDs are copied from another conversation.
+  const messages = cloudMessages(entry.messages.map(message => ({
+    ...message, parts: message.parts.filter(part => !taskReference(part)),
+  })));
+  if (!messages.length || new Set(messages.map(message => message.id)).size !== messages.length) {
+    throw new PublicApiError("AIC-REQ-1001");
+  }
+  const metadata = conversationMetadata(entry);
+  const importHash = createHash("sha256").update(JSON.stringify({ metadata, messages })).digest("hex");
+  const args = [...scope, entry.id];
+  return withCloudConsent(pool, scope[0], async tx => {
+    const { rows: [saved] } = await tx.query<{ version: number }>(`INSERT INTO app.agent_thread
+      (${identity},thread_id,revision,metadata,summary) VALUES ($1,$2,$3,$4,$5,${clock},$6,$7)
+      ON CONFLICT DO NOTHING RETURNING version`, [...args, { ...metadata, importHash }, rollingSummary(messages)]);
+    if (saved) {
+      await insertMessages(tx, args, messages, 0);
+      return { id: entry.id, version: saved.version };
+    }
+    const { rows: [existing] } = await tx.query<{ version: number }>(`SELECT version FROM app.agent_thread
+      WHERE ${match} AND thread_id=$5 AND metadata->>'importHash'=$6`, [...args, importHash]);
+    if (!existing) throw new PublicApiError("AIC-DATA-8005", { message: "该对话已存在且与导入内容不同。" });
+    return { id: entry.id, version: existing.version };
+  });
+}
+
 type StoredTask = {
   thread_id: string; task_id: string; kind: string; state: string;
-  proposal: Record<string, unknown>; result?: { artifactId?: string; option?: number };
+  proposal: Record<string, unknown>; artifact_id: string | null; selected: number | null; retryable: boolean;
 };
+
+const taskUnexpired = "r.created_at > now()-interval '7 days'";
+const retryableChoice = `r.kind='choice' AND r.state='completed' AND EXISTS (
+  SELECT 1 FROM app.agent_run a WHERE a.id=r.result->>'runId' AND a.user_id=r.user_id
+  AND NOT a.delivered AND a.settlement='settled' AND a.state IN ('failed','cancelled'))`;
 
 function taskCard(task: StoredTask): UIMessage["parts"][number] {
   const choice = task.kind === "choice";
@@ -67,30 +131,34 @@ function taskCard(task: StoredTask): UIMessage["parts"][number] {
     type: choice ? "tool-request_plan_choice" : "tool-solve_schedule",
     toolCallId: task.task_id, state: "output-available", input: {},
     output: {
-      taskId: task.task_id, confirmationRequired: true, restore: true,
+      taskId: task.task_id, taskState: task.state, confirmationRequired: true, restore: true,
       ...(choice
-        ? { question: task.proposal.question, options: task.proposal.options, selected: task.result?.option }
-        : { proposal: task.proposal }),
+        ? { question: task.proposal.question, options: task.proposal.options, basis: task.proposal.basis,
+          selected: task.selected ?? undefined, retryable: task.retryable }
+        : { proposal: task.proposal, ...(task.artifact_id ? { artifactId: task.artifact_id } : {}) }),
     },
   };
 }
 
-export async function recentConversations(pool: Pool, scope: Scope): Promise<AgentConversation[]> {
-  const { rows } = await pool.query<AgentConversation>(`SELECT thread_id AS id,metadata->>'title' AS title,
-    revision::float8 AS "updatedAt",version AS "cloudVersion",
-    (SELECT jsonb_agg(payload ORDER BY position) FROM (
-      SELECT payload,position FROM app.agent_message m WHERE ${match} AND m.thread_id=t.thread_id
-      ORDER BY position DESC LIMIT 200
-    ) recent) AS messages
-    FROM app.agent_thread t WHERE ${match} ORDER BY revision DESC LIMIT 5`, [...scope]);
-  if (!rows.length) return [];
-  const tasks = await pool.query<StoredTask>(`SELECT thread_id,task_id,kind,state,checkpoint->'proposal' AS proposal,result
-    FROM app.agent_task_run WHERE ${match} AND thread_id=ANY($5::text[])
-      AND created_at > now()-interval '7 days'
-      AND (state IN ('pending','running') OR (state='completed' AND (kind='choice' OR result ? 'artifactId')))
-    ORDER BY created_at DESC LIMIT 100`, [...scope, rows.map(row => row.id)]);
-  for (const thread of rows) {
-    const remaining = new Map(tasks.rows.filter(task => task.thread_id === thread.id).map(task => [task.task_id, task]));
+type CloudQuery = Pick<Pool, "query">;
+
+async function restoreThreadTasks(db: CloudQuery, scope: Scope, threads: Pick<AgentConversation, "id" | "messages">[]) {
+  if (!threads.length) return [];
+  const references = new Set(threads.flatMap(thread => (thread.messages ?? []).flatMap(message =>
+    message.parts.map(taskReference).filter(id => id !== undefined))));
+  const { rows } = await db.query<StoredTask>(`SELECT r.thread_id,r.task_id,r.kind,
+    CASE WHEN ${taskUnexpired} AND NOT (r.kind='schedule' AND r.state='completed'
+      AND a.id IS NULL AND (r.result ? 'artifactId') IS TRUE) THEN r.state ELSE 'unavailable' END AS state,
+    r.checkpoint->'proposal' AS proposal,CASE WHEN ${taskUnexpired} THEN a.id END AS artifact_id,
+    CASE WHEN r.kind='choice' THEN (r.result->>'option')::int END AS selected,
+    (${taskUnexpired} AND (${retryableChoice})) AS retryable
+    FROM app.agent_task_run r LEFT JOIN app.agent_plan_artifact a
+      ON r.kind='schedule' AND r.state='completed' AND a.id=r.result->>'artifactId' AND a.user_id=r.user_id AND a.expires_at>now()
+    WHERE (r.user_id,r.game_id,r.server_id,r.role_id)=($1,$2,$3,$4) AND r.thread_id=ANY($5::text[])
+      AND r.checkpoint->'proposal' IS NOT NULL AND (${taskUnexpired} OR r.task_id=ANY($6::text[]))
+    ORDER BY r.created_at ASC,r.task_id ASC`, [...scope, threads.map(thread => thread.id), [...references]]);
+  for (const thread of threads) {
+    const remaining = new Map(rows.filter(task => task.thread_id === thread.id).map(task => [task.task_id, task]));
     thread.messages = (thread.messages ?? []).map(message => ({
       ...message, parts: message.parts.flatMap(part => {
         const id = taskReference(part);
@@ -100,19 +168,111 @@ export async function recentConversations(pool: Pool, scope: Scope): Promise<Age
         return task ? [taskCard(task)] : [];
       }),
     })).filter(message => message.parts.length);
-    // If the client vanished before syncing a tool part, the checkpoint itself
-    // is sufficient to reconstruct the decision or completed card.
-    for (const task of [...remaining.values()].reverse()) {
-      if (task.kind === "choice" && task.state === "completed") continue;
+    // The server may have committed the checkpoint before the client received a tool part.
+    for (const task of remaining.values()) {
+      if (task.state !== "pending" && task.state !== "running" && !task.retryable && !task.artifact_id) continue;
       thread.messages.push({ id: "pending-" + task.task_id, role: "assistant", parts: [taskCard(task)] });
     }
   }
   return rows;
 }
 
-export async function memories(pool: Pool, scope: Scope) {
-  return (await pool.query(`SELECT key,value,revision,deleted_at IS NOT NULL AS deleted
-    FROM app.agent_user_memory WHERE ${match} ORDER BY key`, [...scope])).rows;
+export async function recentConversations(pool: CloudQuery, scope: Scope): Promise<AgentConversation[]> {
+  const { rows } = await pool.query<AgentConversation>(`SELECT thread_id AS id,metadata->>'title' AS title,
+    revision::float8 AS "updatedAt",version AS "cloudVersion",metadata->>'modelId' AS "selectedModel",
+    (SELECT jsonb_agg(payload ORDER BY position) FROM (
+      SELECT payload-'preferenceEvidence' AS payload,position FROM app.agent_message m WHERE ${match} AND m.thread_id=t.thread_id
+      ORDER BY position DESC LIMIT 200
+    ) recent) AS messages
+    FROM app.agent_thread t WHERE ${match} ORDER BY revision DESC LIMIT 5`, [...scope]);
+  await restoreThreadTasks(pool, scope, rows);
+  return rows;
+}
+
+const threadFields = `t.thread_id AS id,t.metadata->>'title' AS title,t.metadata->>'modelId' AS "modelId",
+  floor(extract(epoch FROM t.updated_at)*1000)::float8 AS "updatedAt"`;
+type ThreadSummary = { id: string; title: string; modelId: string | null; updatedAt: number; hasSuspendedTask: boolean };
+export type ThreadCursor = { time: string; id: string };
+
+export async function listThreads(db: CloudQuery, scope: Scope, limit: number, cursor?: ThreadCursor) {
+  const { rows } = await db.query<ThreadSummary & { cursor: string }>(`SELECT ${threadFields},
+    to_char(t.updated_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor,
+    EXISTS (SELECT 1 FROM app.agent_task_run r
+      WHERE (r.user_id,r.game_id,r.server_id,r.role_id,r.thread_id)=(t.user_id,t.game_id,t.server_id,t.role_id,t.thread_id)
+      AND ${taskUnexpired} AND (r.state='pending' OR (${retryableChoice}))) AS "hasSuspendedTask"
+    FROM app.agent_thread t WHERE ${match} AND ($5::timestamptz IS NULL OR (t.updated_at,t.thread_id)<($5,$6))
+    ORDER BY t.updated_at DESC,t.thread_id DESC LIMIT $7`, [...scope, cursor?.time ?? null, cursor?.id ?? null, limit + 1]);
+  const page = rows.slice(0, limit);
+  const last = page.at(-1);
+  return {
+    threads: page.map(({ id, title, modelId, updatedAt, hasSuspendedTask }) => ({ id, title, modelId, updatedAt, hasSuspendedTask })),
+    nextCursor: rows.length > limit && last ? { time: last.cursor, id: last.id } : undefined,
+  };
+}
+
+export async function readThread(db: CloudQuery, scope: Scope, thread: string) {
+  const { rows: [row] } = await db.query<Omit<ThreadSummary, "hasSuspendedTask"> & { messages: UIMessage[]; cloudVersion: number }>(
+    `SELECT ${threadFields}, t.version AS "cloudVersion",(SELECT jsonb_agg(payload-'preferenceEvidence' ORDER BY position)
+      FROM app.agent_message WHERE ${match} AND thread_id=$5) AS messages
+    FROM app.agent_thread t WHERE ${match} AND t.thread_id=$5`, [...scope, thread]);
+  if (!row) return undefined;
+  const tasks = await restoreThreadTasks(db, scope, [row]);
+  const suspendedTasks = tasks.filter(task => task.state === "pending" || task.state === "running" || task.retryable)
+    .map(task => ({ id: task.task_id, kind: task.kind, state: task.state, retryable: task.retryable }));
+  return { ...row, hasSuspendedTask: suspendedTasks.some(task => task.state === "pending" || task.retryable), suspendedTasks };
+}
+
+export async function memories(pool: Pick<Pool, "query">, scope: Scope): Promise<Preference[]> {
+  const { rows } = await pool.query<Preference>(`SELECT key,value,revision,deleted_at IS NOT NULL AS deleted,
+    CASE WHEN role_id='' THEN 'user' ELSE 'role' END AS scope,source,confidence::float8,
+    updated_at AS "updatedAt"
+    FROM app.agent_user_memory WHERE user_id=$1 AND game_id=$2 AND
+    ((server_id=$3 AND role_id=$4) OR (server_id='' AND role_id=''))
+    ORDER BY key,role_id=''`, [...scope]);
+  return [...new Map(rows.map(row => [row.key, { ...row, category: preferenceCategory(row.key) }])).values()];
+}
+
+function memoryId(scope: Scope, key: string) {
+  return `${scopeId(isUserPreference(key) ? userScope(scope) : scope)}:${key}`;
+}
+
+function publicMemory(scope: Scope, { key, value, revision, source, confidence, updatedAt }: Preference) {
+  return { id: memoryId(scope, key), key, value, version: revision, source, confidence, updatedAt,
+    scope: isUserPreference(key) ? "user" as const : "role" as const, category: preferenceCategory(key) };
+}
+
+export async function listL1Memory(db: CloudQuery, scope: Scope) {
+  const groups: Record<"user" | "role", Record<string, ReturnType<typeof publicMemory>[]>> = { user: {}, role: {} };
+  for (const row of await memories(db, scope)) {
+    if (row.deleted || !allowedPreference(row.key, row.value)) continue;
+    const entry = publicMemory(scope, row);
+    (groups[entry.scope][entry.category] ??= []).push(entry);
+  }
+  return groups;
+}
+
+type MemoryMutation = { key: string; value: string; expectedVersion: number } |
+  { id: string; value: string | null; expectedVersion?: number };
+
+export async function mutateL1Memory(pool: Pool, scope: Scope, input: MemoryMutation) {
+  const lookup = "key" in input ? input.key : preferenceKeys.find(key => memoryId(scope, key) === input.id);
+  if (!lookup) throw new PublicApiError("AIC-DATA-8004");
+  const { value, expectedVersion } = input;
+  if (value !== null && !allowedPreference(lookup, value)) throw new PublicApiError("AIC-REQ-1001");
+  return withCloudConsent(pool, scope[0], async tx => {
+    const entries = await memories(tx, scope);
+    const prior = entries.find(entry => entry.key === lookup);
+    if ("id" in input && (!prior || (prior.deleted && value === null))) throw new PublicApiError("AIC-DATA-8004");
+    if (expectedVersion !== undefined && expectedVersion !== (prior?.revision ?? 0)) {
+      throw new PublicApiError("AIC-DATA-8005", { message: "该偏好已更新，请刷新后重试。" });
+    }
+    if ("key" in input && prior && !prior.deleted) throw new PublicApiError("AIC-DATA-8005", { message: "该偏好已存在。" });
+    if (value !== null && entries.some(entry => entry.key === "memoryMode" && entry.value === "off")) {
+      throw new PublicApiError("AIC-DATA-8005", { message: "长期偏好记忆已关闭。" });
+    }
+    const saved = await writeMemory(tx, scope, { key: lookup, value }, prior, "explicit");
+    return { ...publicMemory(scope, { ...saved, key: lookup, value }), ...(value === null ? { deleted: true } : {}) };
+  });
 }
 
 // A deleted key can only be recreated by an explicit edit against its current revision.
@@ -120,11 +280,14 @@ export async function editMemory(pool: Pool, scope: Scope, key: string, value: s
   const tx = await pool.connect();
   try {
     await tx.query("BEGIN");
-    await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [scopeId(scope)]);
-    const { rows: [mode] } = await tx.query(`SELECT value,revision FROM app.agent_user_memory WHERE ${match} AND key='memoryMode'`, [...scope]);
+    if (!await lockConsent(tx, scope[0])) throw new PublicApiError("AIC-DATA-8001");
+    const entries = await memories(tx, scope);
+    const mode = entries.find(entry => entry.key === "memoryMode");
+    const prior = entries.find(entry => entry.key === key);
     const allowed = key === "memoryMode" ||
       ((mode?.revision ?? 0) === modeRevision && (value === null || mode?.value !== "off"));
-    const next = allowed ? await applyEdit(tx, scope, key, value, revision) : undefined;
+    const next = allowed && revision === (prior?.revision ?? 0)
+      ? (await writeMemory(tx, scope, { key, value }, prior, "explicit")).revision : undefined;
     await tx.query("COMMIT");
     return next;
   } catch (error) {
@@ -133,13 +296,28 @@ export async function editMemory(pool: Pool, scope: Scope, key: string, value: s
   } finally { tx.release(); }
 }
 
-async function applyEdit(pool: PoolClient, scope: Scope, key: string, value: string | null, revision: number) {
-  const result = revision === 0
-    ? await pool.query(`INSERT INTO app.agent_user_memory (${identity},key,value,deleted_at)
-        VALUES ($1,$2,$3,$4,$5,to_jsonb($6::text),CASE WHEN $6 IS NULL THEN now() END)
-        ON CONFLICT DO NOTHING RETURNING revision`, [...scope,key,value])
-    : await pool.query(`UPDATE app.agent_user_memory SET value=to_jsonb($6::text),
-        deleted_at=CASE WHEN $6 IS NULL THEN now() END,updated_at=now(),revision=revision+1
-        WHERE ${match} AND key=$5 AND revision=$7 RETURNING revision`, [...scope,key,value,revision]);
-  return result.rows[0]?.revision as number | undefined;
+export async function recordMemory(tx: PoolClient, scope: Scope, changes: PreferenceChange[],
+  source: "explicit" | "inferred", thread: string) {
+  if (!changes.length) return;
+  const entries = await memories(tx, scope);
+  if (entries.some(entry => entry.key === "memoryMode" && entry.value === "off")) return;
+  for (const change of changes) {
+    const prior = entries.find(entry => entry.key === change.key);
+    if (source === "inferred" && prior) continue;
+    await writeMemory(tx, scope, change, prior, source, thread);
+  }
+}
+
+async function writeMemory(tx: PoolClient, scope: Scope, { key, value }: { key: string; value: string | null },
+  prior: Preference | undefined, source: "explicit" | "inferred", thread?: string) {
+  const target = isUserPreference(key) ? userScope(scope) : scope;
+  const { rows } = await tx.query<Pick<Preference, "revision" | "source" | "confidence" | "updatedAt">>(`INSERT INTO app.agent_user_memory
+    (${identity},key,value,deleted_at,revision,source,confidence,source_thread_id)
+    VALUES ($1,$2,$3,$4,$5,to_jsonb($6::text),CASE WHEN $6 IS NULL THEN now() END,$7,$8,$9,$10)
+    ON CONFLICT (${identity},key) DO UPDATE SET value=excluded.value,deleted_at=excluded.deleted_at,
+      revision=excluded.revision,source=excluded.source,confidence=excluded.confidence,
+      source_thread_id=excluded.source_thread_id,updated_at=now()
+    RETURNING revision,source,confidence::float8,updated_at AS "updatedAt"`,
+  [...target,key,value,(prior?.revision ?? 0)+1,source,source === "explicit" ? 1 : 0.75,thread ?? null]);
+  return rows[0];
 }

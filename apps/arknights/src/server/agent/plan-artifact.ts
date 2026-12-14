@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import { scopeId, type Scope } from "./cloud-store.ts";
 import { and, eq } from "drizzle-orm";
+import { openSchedulePayload, sealSchedulePayload } from "./schedule-payload.ts";
 
 import { classifyStoredSavedPlanResult, toPublicPlanData } from "@riic/platform-server/public-plan";
 import { getDatabase } from "@riic/platform-server/db";
@@ -137,7 +138,7 @@ export async function saveAgentPlanArtifact(
   };
   await tx.query(
     "INSERT INTO app.agent_plan_artifact(id,user_id,plan,meta,expires_at) VALUES ($1,$2,$3,$4,$5)",
-    [id, scope[0], JSON.stringify(artifact), JSON.stringify(meta), new Date(Date.now() + ARTIFACT_TTL_MS)],
+    [id, scope[0], JSON.stringify(sealSchedulePayload(scope[0], id, artifact)), JSON.stringify(meta), new Date(Date.now() + ARTIFACT_TTL_MS)],
   );
   return id;
 }
@@ -156,7 +157,7 @@ export async function getAgentPlanArtifact(id: string, userId: string): Promise<
     await db.delete(agentPlanArtifact).where(eq(agentPlanArtifact.id, id)).catch(() => undefined);
     return null;
   }
-  const stored = row.plan as unknown;
+  const stored = openSchedulePayload<unknown>(userId, id, row.plan);
   let projection: AgentPlanProjection;
   let session: AgentPlanSession | null = null;
   let conversationId: string | null = null;

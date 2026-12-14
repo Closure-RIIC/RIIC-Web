@@ -1,10 +1,10 @@
 import { Command, entrypoint, interrupt, MemorySaver } from "@langchain/langgraph";
 
 export type Proposal = Record<string, unknown>;
-export type Checkpoint = { version: 1; taskId: string; proposal: Proposal; snapshot: string };
+export type Checkpoint = { taskId: string; proposal: Proposal } &
+  ({ version: 1; snapshot: string } | { version: 2 });
 
-// The graph contains no billing or solver effects. Only the database claim owner
-// can consume its decision. Keep the serialized graph server-side.
+// Reader for v1 approvals, already persisted before the native saver migration.
 function workflow(saver: MemorySaver) {
   return entrypoint({ name: "approve-action-v1", checkpointer: saver }, async (proposal: Proposal) => {
     const patch = interrupt<Proposal, Proposal>(proposal);
@@ -13,17 +13,13 @@ function workflow(saver: MemorySaver) {
 }
 
 export async function pause(taskId: string, proposal: Proposal): Promise<Checkpoint> {
-  const saver = new MemorySaver();
-  const result = await workflow(saver).invoke(proposal, { configurable: { thread_id: taskId } });
-  if (!result || !("__interrupt__" in result)) throw new Error("Action was not suspended");
-  const snapshot = JSON.stringify([saver.storage,saver.writes], function (key,value) {
-    const original = this[key];
-    return original instanceof Uint8Array ? { binary: Buffer.from(original).toString("base64") } : value;
-  });
-  return { version:1, taskId, proposal, snapshot };
+  // Authorization lives on the locked application task. Only multi-step plans
+  // carry a separate, native LangGraph cursor.
+  return { version: 2, taskId, proposal };
 }
 
 export async function resume(checkpoint: Checkpoint, patch: Proposal) {
+  if (checkpoint.version === 2) return { ...checkpoint.proposal, ...patch };
   if (checkpoint.version !== 1) throw new Error("Unknown checkpoint format");
   const saver = new MemorySaver();
   [saver.storage,saver.writes] = JSON.parse(checkpoint.snapshot, (_,value) =>

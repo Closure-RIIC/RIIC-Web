@@ -1,22 +1,12 @@
-import { assemblePrompt } from "@riic/agent-core/runtime/prompt";
-import { adaptiveSteps, waitingForApproval } from "@riic/agent-core/runtime/steps";
-import { scopeTools, requestedGroups } from "@riic/agent-tools-arknights";
-import { restoreAgentScheduleContext } from "@/server/agent/schedule-context-service";
-import { scheduleContextPrompt } from "@/server/agent/schedule-context";
-import { convertToModelMessages, createUIMessageStreamResponse, stepCountIs, streamText, type ToolSet, type UIMessage } from "ai";
+import type { UIMessage } from "ai";
+import { getWallet } from "@/server/billing/service";
 
 import { assertSameOrigin, createRequestId, enforceRateLimit, failureResponse, PublicApiError, readJsonBody, successResponse } from "@riic/platform-server/api-contract";
 import { requireFeatureSession } from "@/server/auth/feature-access";
-import { createAgentUsage, finalizeAgentUsage, getWallet } from "@/server/billing/service";
 import { agentLlmSettings, agentModelChoices } from "@/server/agent/config";
 import { getAgentModel } from "@/server/agent/llm";
-import { createAgentStreamPolicy } from "@/server/agent/stream-policy";
-import { buildAgentSystemPrompt } from "@/server/agent/persona";
 import { listBuiltinAgentPersonas, resolveAgentPersonaContent } from "@/server/agent/persona-catalog";
-import { buildAgentTools } from "@/server/agent/tools";
-import { calculateAgentTokenCost, sumAgentCacheWriteTokens } from "@/server/billing/pricing";
 import { findModelRate } from "@/server/billing/rate-policy";
-import { splitPoints } from "@/server/billing/points";
 import { agentGatewayEnabled, gatewaySettings } from "@/server/agent/gateway-runtime";
 import { gatewayChat } from "@/server/agent/gateway-chat";
 import { AgentAccountingError, activeAgentPolicies } from "@/server/billing/agent-accounting";
@@ -24,10 +14,9 @@ import { configuredAgentChoices } from "@/server/agent/model-catalog";
 import { isAgentModelId } from "@/agent-models";
 import { agentRequestBodyLimit } from "@/agent-image-limits";
 import { AgentFilterError } from "@/server/agent/filter-policy";
-import { AgentHistoryError, prepareAgentHistory } from "@/server/agent/message-history";
-import { withAgentAnswerBoundary } from "@/server/agent/answer-boundary";
+import { AgentHistoryError } from "@/server/agent/message-history";
 import { activeAgentResources } from "@/server/agent/resources";
-import { agentPageContextPrompt, normalizeAgentPageContext } from "@/agent-page-context";
+import { normalizeAgentPageContext } from "@/agent-page-context";
 
 
 
@@ -82,7 +71,31 @@ export async function POST(request: Request) {
     // Selection-specific counts and decoded sizes are checked by prepareAgentHistory.
     const policies = automatic ? await activeAgentPolicies() : undefined;
     const bodyLimit = Math.max(agentRequestBodyLimit(), ...(policies?.models.policy.models.filter(model => model.enabled).map(agentRequestBodyLimit) ?? []));
-    const body = (await readJsonBody(request, bodyLimit)) as { cloudVersion?: unknown; trigger?: unknown; cloudScope?: unknown; planChoice?: unknown; deepPlan?: unknown; model?: unknown; images?: unknown; planArtifactIds?: unknown; id?: unknown; conversationId?: unknown; attemptId?: unknown; messages?: UIMessage[]; pageContext?: unknown; persona?: { id?: unknown; kind?: unknown; name?: unknown; content?: unknown } };
+    type PersonaInput = { id?: unknown; kind?: unknown; name?: unknown; content?: unknown };
+    const body = (await readJsonBody(request, bodyLimit)) as {
+      expectedScope?: unknown; cloudVersion?: unknown; trigger?: unknown; cloudScope?: unknown; planChoice?: unknown;
+      deepPlan?: unknown; model?: unknown; images?: unknown; planArtifactIds?: unknown; id?: unknown; conversationId?: unknown;
+      attemptId?: unknown; messages?: UIMessage[]; pageContext?: unknown;
+      persona?: PersonaInput; threadId?: unknown; idempotencyKey?: unknown; mode?: unknown;
+      modelId?: unknown; personaSelection?: PersonaInput;
+      scope?: { gameId?: unknown; serverId?: unknown; roleId?: unknown };
+    };
+    if (!body || typeof body !== "object" || Array.isArray(body) ||
+        (body.mode !== undefined && body.mode !== "auto" && body.mode !== "deep")) throw new PublicApiError("AIC-REQ-1001");
+    body.conversationId ??= body.threadId;
+    body.attemptId ??= body.idempotencyKey;
+    if (body.model === undefined) body.model = body.modelId;
+    body.persona ??= body.personaSelection;
+    body.deepPlan ??= body.mode === "deep";
+    if (body.expectedScope !== undefined || body.scope !== undefined) {
+      const { agentScope } = await import("./cloud.ts");
+      const { scopeId } = await import("./cloud-store.ts");
+      const scope = await agentScope(session.user.id);
+      if ((body.expectedScope !== undefined && body.expectedScope !== scopeId(scope)) ||
+          (body.scope !== undefined && (body.scope?.gameId !== scope[1] || body.scope.serverId !== scope[2] || body.scope.roleId !== scope[3]))) {
+        throw new PublicApiError("AIC-DATA-8004");
+      }
+    }
     if (!Array.isArray(body.messages) || body.messages.length === 0) {
       const response = failureResponse(new Error("缺少对话消息。"), requestId, "/api/agent/chat", startedAt);
       return new Response(response.body, { status: 400, headers: response.headers });
@@ -117,142 +130,24 @@ export async function POST(request: Request) {
     const directPolicies = await activeAgentPolicies();
     const rates = directPolicies.rates;
     const rateProvider = `riic-${settings.provider}`;
-    const pricedAt = new Date();
     // Validate the configured model before any provider request or tool execution.
     try {
       findModelRate(rates.policy, rateProvider, settings.model);
     } catch {
       throw new AgentAccountingError("policy_unavailable", "当前模型的计费配置不可用，请联系管理员。");
     }
-    const messages = await prepareAgentHistory(body.messages, async () => {}, { images: body.images });
-    if (body.cloudVersion !== undefined || body.deepPlan === true || body.planChoice !== undefined || requestedGroups(messages).planning) {
-      const entry = directPolicies.models.policy.models.find(model => model.id === settings.provider);
-      if (!entry) throw new PublicApiError("AIC-REQ-1001");
-      return gatewayChat(request, session.user.id, requestId, {
-        ...body, messages: body.messages, pageContext, preferences,
-        conversationId: body.conversationId ?? body.id ?? requestId, attemptId: body.attemptId ?? requestId,
-      }, personaContent, resources ?? undefined, directPolicies, {
-        model: getAgentModel(settings), selection: { ...entry, model: settings.model, provider: rateProvider,
-          policyVersion: directPolicies.models.id, vision: false, protocol: "chat", maxImages: 0 },
-      });
-    }
+    const entry = directPolicies.models.policy.models.find(model => model.id === settings.provider);
+    if (!entry) throw new PublicApiError("AIC-REQ-1001");
     const conversationId = body.conversationId ?? body.id;
-    // Old direct clients omitted the conversation ID and cannot use a saved schedule.
+    // Legacy clients may omit a conversation, but cannot attach a saved plan without one.
     const noPlanReferences = body.planArtifactIds === undefined || (Array.isArray(body.planArtifactIds) && body.planArtifactIds.length === 0);
-    const scheduleContext = conversationId == null && noPlanReferences ? undefined
-      : restoreAgentScheduleContext(session.user.id, conversationId, body.planArtifactIds);
-    const tools: ToolSet = buildAgentTools({ request, scheduleContext, solvePoints: rates.policy.toolPoints, userId: session.user.id, resourceId: resources?.id, resources: resources?.policy });
-    const sessionTools = scopeTools(tools, messages, undefined, async () => (await import("./persona.ts")).toolGuidance(resources?.policy));
-    const streamPolicy = createAgentStreamPolicy(request.signal);
-    const result = streamText({
-      ...streamPolicy.options,
-      model: withAgentAnswerBoundary(getAgentModel(settings)),
-      system: assemblePrompt({
-        core: await buildAgentSystemPrompt(personaContent, resources?.policy),
-        context: [preferences, agentPageContextPrompt(pageContext), scheduleContext && await scheduleContextPrompt(scheduleContext)],
-        tools: [sessionTools.rules, await sessionTools.guidance()],
-      }),
-      messages: await convertToModelMessages(messages, { tools }),
-      tools, prepareStep: adaptiveSteps(sessionTools.prepareStep),
-      stopWhen: [stepCountIs(12), ({ steps }) => waitingForApproval(steps.at(-1))],
-      onFinish: async (event) => {
-        const usageIds = new Set<string>();
-        for (const candidate of event.toolResults ?? []) {
-          const output = (candidate as { output?: unknown }).output;
-          if (!output || typeof output !== "object") continue;
-          const billing = (output as { billing?: unknown }).billing;
-          if (!billing || typeof billing !== "object") continue;
-          const usageId = (billing as { usageId?: unknown }).usageId;
-          if (typeof usageId === "string") usageIds.add(usageId);
-        }
-        // A pure conversation has no tool fee, but its measured token usage is
-        // still billed as its own usage record.
-        if (usageIds.size === 0) {
-          usageIds.add(await createAgentUsage({
-            userId: session.user.id,
-            toolName: "agent_chat",
-            runId: requestId,
-            idempotencyKey: `agent_chat:${requestId}`,
-          }));
-        }
-        const usage = event.totalUsage;
-        const model = String(event.response.modelId ?? "unknown");
-        const usageIdList = [...usageIds];
-        let turnPricing: ReturnType<typeof calculateAgentTokenCost> | undefined;
-        let cacheWriteTokens: number | undefined;
-        try {
-          if (model !== settings.model || event.steps.length === 0 || event.steps.some(step => step.response.modelId !== settings.model)) {
-            throw new Error("Unexpected response model");
-          }
-          cacheWriteTokens = sumAgentCacheWriteTokens(event.steps.map(step => step.usage));
-          turnPricing = calculateAgentTokenCost(rates.policy, rateProvider, model, {
-            inputTokens: usage.inputTokens, outputTokens: usage.outputTokens, cachedInputTokens: usage.inputTokenDetails?.cacheReadTokens,
-            cacheWriteTokens,
-          }, pricedAt);
-        } catch {
-          // Preserve an unconfirmed usage record instead of inventing a zero charge.
-        }
-        const splitTokens = (total: number | undefined, index: number) => {
-          const normalized = Math.max(0, Math.floor(total ?? 0));
-          const count = Math.max(1, usageIdList.length);
-          return Math.floor(normalized / count) + (index < normalized % count ? 1 : 0);
-        };
-        for (const [index, usageId] of usageIdList.entries()) {
-          // Provider usage is reported at the model-step level. When one turn
-          // invokes multiple billable tools, split the step totals once so the
-          // same token usage is not charged repeatedly to every tool record.
-          const measuredWriteTokens = cacheWriteTokens === undefined ? undefined : splitTokens(cacheWriteTokens, index);
-          const outputTokens = splitTokens(usage.outputTokens, index);
-          const cachedInputTokens = splitTokens(usage.inputTokenDetails?.cacheReadTokens, index);
-          // Partition exclusive input buckets before splitting so every record
-          // preserves input >= cache read + cache write, including one-token shares.
-          const inputTokens = turnPricing
-            ? splitTokens(usage.inputTokens! - (usage.inputTokenDetails?.cacheReadTokens ?? 0) - (cacheWriteTokens ?? 0), index) + cachedInputTokens + (measuredWriteTokens ?? 0)
-            : splitTokens(usage.inputTokens, index);
-          const pricing = turnPricing ? calculateAgentTokenCost(rates.policy, rateProvider, model, {
-            inputTokens: usage.inputTokens === undefined ? undefined : inputTokens,
-            outputTokens: usage.outputTokens === undefined ? undefined : outputTokens,
-            cachedInputTokens: usage.inputTokenDetails?.cacheReadTokens === undefined ? undefined : cachedInputTokens,
-            cacheWriteTokens: measuredWriteTokens,
-          }, pricedAt) : undefined;
-          await finalizeAgentUsage({
-            usageId,
-            inputTokens: usage.inputTokens === undefined ? undefined : inputTokens,
-            outputTokens: usage.outputTokens === undefined ? undefined : outputTokens,
-            cachedInputTokens: usage.inputTokenDetails?.cacheReadTokens === undefined ? undefined : cachedInputTokens,
-            cacheWriteTokens: measuredWriteTokens,
-            upstreamCostRmbFen: pricing?.providerCostRmbFen,
-            chargedCostRmbFen: pricing?.chargedCostRmbFen,
-            chargedPoints: turnPricing ? splitPoints(turnPricing.chargedPoints, usageIdList.length, index) : undefined,
-            metadata: {
-              model,
-              finishReason: event.finishReason,
-              pricing,
-              rateVersion: rates.id,
-              ratePolicy: rates.policy,
-              pricedAt: pricedAt.toISOString(),
-              usageConfirmed: turnPricing !== undefined,
-            },
-          });
-        }
-      },
-    });
-    const stream = result.toUIMessageStream({
-      sendReasoning: false,
-      onError: (error) => {
-        const message = streamPolicy.errorText(error);
-        console.error(JSON.stringify({
-          level: "error",
-          event: "agent_stream_error",
-          requestId,
-          message,
-        }));
-        return message;
-      },
-    });
-    return createUIMessageStreamResponse({
-      headers: { "X-Request-Id": requestId, "X-Agent-Resource-Version": resources?.id ?? "configured" },
-      stream: stream.pipeThrough(streamPolicy.transform),
+    if (conversationId == null && !noPlanReferences) throw new PublicApiError("AIC-REQ-1001");
+    return await gatewayChat(request, session.user.id, requestId, {
+      ...body, messages: body.messages, pageContext, preferences,
+      conversationId: conversationId ?? requestId, attemptId: body.attemptId ?? requestId,
+    }, personaContent, resources ?? undefined, directPolicies, {
+      model: getAgentModel(settings), selection: { ...entry, model: settings.model, provider: rateProvider,
+        policyVersion: directPolicies.models.id, vision: false, protocol: "chat", maxImages: 0 },
     });
   } catch (error) {
     return failureResponse(error instanceof AgentFilterError || error instanceof AgentAccountingError || error instanceof AgentHistoryError

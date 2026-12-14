@@ -13,6 +13,8 @@ registerHooks({ resolve(specifier, context, next) { return specifier === "server
 const url = process.env.AUTH_INTEGRATION_DATABASE_URL;
 if (!url || !new URL(url).pathname.endsWith("_test")) throw new Error("Isolated *_test database required");
 process.env.DATABASE_URL = url;
+process.env.WORKSPACE_ACTIVE_KEY_VERSION = "integration";
+process.env.WORKSPACE_MASTER_KEYS = JSON.stringify({ integration: randomUUID().replaceAll("-", "") });
 const { getDatabasePool } = await import("@riic/platform-server/db");
 const accounting = await import("./agent-accounting.ts");
 const admin = await import("./admin.ts");

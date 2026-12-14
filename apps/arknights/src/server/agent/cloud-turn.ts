@@ -4,6 +4,11 @@ import { cloudMessages } from "@riic/agent-core/memory/cloud-messages";
 import { rollingSummary } from "@riic/agent-core/memory/history";
 import type { Scope } from "./cloud-store.ts";
 
+export function questionText(question: UIMessage) {
+  return question.parts.every(part => part.type === "text")
+    ? question.parts.map(part => part.text).join(" ").trim() : "";
+}
+
 const match = "user_id=$1 AND game_id=$2 AND server_id=$3 AND role_id=$4 AND thread_id=$5";
 const identity = "user_id,game_id,server_id,role_id,thread_id";
 const clock = "floor(extract(epoch from clock_timestamp()) * 1000)::bigint";
@@ -12,39 +17,42 @@ export type Turn = {
   thread: string;
   version: number;
   question: UIMessage;
+  modelId?: string;
   retry: boolean;
+  preferenceEvidence?: boolean;
 };
 
 /** Called in the same transaction as model admission. Only the latest raw
  * user text can enter storage. Decoded attachments and compacted model history
  * are never part of the write. The version identifies one accepted turn. */
 export async function beginTurn(tx: PoolClient, turn: Turn) {
-  const { thread, scope, question, version, retry } = turn;
+  const { thread, scope, question, version, retry, modelId } = turn;
   const args = [...scope, thread];
   if (question?.role !== "user" || typeof question.id !== "string" || !question.id || question.id.length > 200) return false;
   const [plain] = cloudMessages([question]);
   const text = plain?.parts.flatMap(p => p.type === "text" ? [p.text] : []).join(" ").trim();
   const message = plain ?? { id: question.id, role: "user", parts: [{ type: "text", text: "📎" }] };
+  const metadata = modelId ? { modelId } : {};
   const saved = version === 0
     ? await tx.query(`INSERT INTO app.agent_thread (${identity},revision,metadata)
         VALUES ($1,$2,$3,$4,$5,${clock},$6) ON CONFLICT DO NOTHING RETURNING version`,
-      [...args, { title: [...(text || "📎").replace(/\s+/g, " ")].slice(0, 40).join("") }])
+      [...args, { ...metadata, title: [...(text || "📎").replace(/\s+/g, " ")].slice(0, 40).join("") }])
     : await tx.query(`UPDATE app.agent_thread SET version=version+1,
-        updated_at=now(),revision=greatest(revision+1,${clock})
-        WHERE ${match} AND version=$6 RETURNING version`, [...args, version]);
+        updated_at=now(),revision=greatest(revision+1,${clock}),metadata=metadata || $7::jsonb
+        WHERE ${match} AND version=$6 RETURNING version`, [...args, version, metadata]);
   if (!saved.rowCount) return false;
   const { rows: [last] } = await tx.query(`SELECT position,payload->>'id' AS id FROM app.agent_message
     WHERE ${match} AND payload->>'role'='user' ORDER BY position DESC LIMIT 1`, args);
   if (last?.id === question.id) {
     // A retry may replace only the final answer, never rewrite a question.
     return retry && !!(await tx.query(`SELECT 1 FROM app.agent_message WHERE ${match} AND position=$6
-      AND payload=$7::jsonb`, [...args, last.position, message])).rowCount;
+      AND payload-'preferenceEvidence'=$7::jsonb`, [...args, last.position, message])).rowCount;
   }
   if ((retry && last) || (await tx.query(`SELECT 1 FROM app.agent_message WHERE ${match}
       AND payload->>'id'=$6 LIMIT 1`, [...args, question.id])).rowCount) return false;
   await tx.query(`INSERT INTO app.agent_message (${identity},position,payload)
     SELECT $1,$2,$3,$4,$5,coalesce(max(position),0)+1,$6 FROM app.agent_message WHERE ${match}`,
-  [...args, message]);
+  [...args, { ...message, ...(turn.preferenceEvidence ? { preferenceEvidence: true } : {}) }]);
   return true;
 }
 
@@ -53,13 +61,13 @@ export async function beginTurn(tx: PoolClient, turn: Turn) {
 export async function finishTurn(tx: PoolClient, turn: Turn, reply: UIMessage) {
   const args = [...turn.scope, turn.thread];
   const [message] = cloudMessages([reply]);
-  if (!message || message.role !== "assistant") return;
+  if (!message || message.role !== "assistant") return false;
   const owner = await tx.query(`SELECT 1 FROM app.agent_thread WHERE ${match} AND version=$6 FOR UPDATE`,
     [...args, turn.version + 1]);
-  if (!owner.rowCount) return;
+  if (!owner.rowCount) return false;
   const { rows: [last] } = await tx.query(`SELECT position,payload->>'id' AS id FROM app.agent_message
     WHERE ${match} AND payload->>'role'='user' ORDER BY position DESC LIMIT 1`, args);
-  if (last?.id !== turn.question.id) return;
+  if (last?.id !== turn.question.id) return false;
   await tx.query(`INSERT INTO app.agent_message (${identity},position,payload)
     VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (${identity},position) DO UPDATE
     SET payload=excluded.payload,updated_at=now()`, [...args, last.position + 1, message]);
@@ -70,6 +78,14 @@ export async function finishTurn(tx: PoolClient, turn: Turn, reply: UIMessage) {
   const summary = rollingSummary(rows.map(r => r.payload));
   await tx.query(`UPDATE app.agent_thread SET summary=$6,revision=greatest(revision+1,${clock}),
     updated_at=now() WHERE ${match}`, [...args, summary]);
+  return true;
+}
+
+export async function previousPreferenceEvidence(tx: PoolClient, scope: Scope, thread: string) {
+  const { rows } = await tx.query<{ payload: UIMessage }>(`SELECT payload FROM app.agent_message
+    WHERE user_id=$1 AND game_id=$2 AND server_id=$3 AND role_id=$4 AND thread_id<>$5
+      AND payload @> '{"role":"user","preferenceEvidence":true}' ORDER BY updated_at DESC LIMIT 30`, [...scope, thread]);
+  return rows.map(row => questionText(row.payload)).filter(Boolean);
 }
 
 export async function storedSummary(db: Pick<PoolClient, "query">, scope: Scope, thread: string, version: number) {

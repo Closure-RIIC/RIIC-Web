@@ -1,17 +1,22 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { register, registerHooks } from "node:module";
 import process from "node:process";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { URL } from "node:url";
+import { fileURLToPath, URL } from "node:url";
+import { promisify } from "node:util";
+import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 
 register("../../../../../scripts/ts-path-loader.mjs", import.meta.url);
 registerHooks({ resolve(id, ctx, next) {
   return id === "server-only" ? { shortCircuit: true, url: "data:text/javascript,export{}" } : next(id, ctx);
 } });
 const databaseUrl = process.env.AUTH_INTEGRATION_DATABASE_URL;
+process.env.WORKSPACE_ACTIVE_KEY_VERSION = "integration";
+process.env.WORKSPACE_MASTER_KEYS = JSON.stringify({ integration: randomUUID().replaceAll("-", "") });
 if (!databaseUrl || !new URL(databaseUrl).pathname.endsWith("_test")) throw Error("An isolated *_test database is required");
 for (const key of Object.keys(process.env)) if (/^(SKLAND_|AGENT_|BETTER_AUTH_)/.test(key)) delete process.env[key];
 Object.assign(process.env, {
@@ -26,6 +31,7 @@ const { defaultRatePolicy } = await import("../billing/rate-policy.ts");
 const { defaultModelPolicy } = await import("./model-policy.ts");
 const { readCloud } = await import("./cloud.ts");
 const { gatewayChat } = await import("./gateway-chat.ts");
+const { resumeTask } = await import("./resume-task.ts");
 
 const text = content => ({ id: randomUUID(), role: "user", parts: [{ type: "text", text: content }] });
 const reply = content => ({ delta: { content }, reason: "stop" });
@@ -55,6 +61,7 @@ test("HTTP gateway, SDK tools, server-owned turns and the ledger stay aligned", 
       const step = script.shift();
       if (!step) { res.writeHead(400).end(); return; }
       member = body.model === "group/riic-agent" ? "riic-deepseek/deepseek-v4.1-flash" : body.model;
+      if (step.member) member = step.member;
       const base = { id: randomUUID(), object: "chat.completion.chunk", created: 1, model: member };
       res.writeHead(200, { "content-type": "text/event-stream" });
       if (step.wait) await step.wait;
@@ -109,6 +116,14 @@ test("HTTP gateway, SDK tools, server-owned turns and the ledger stay aligned", 
     assert.equal(saved.messages.length, 2);
     const card = saved.messages[1].parts[0];
     assert.equal(card.output.proposal.layoutPreset, "243");
+    const event = stream.split("\n").filter(line => line.startsWith("data: {"))
+      .map(line => JSON.parse(line.slice(6))).find(chunk => chunk.type === "data-task-suspended");
+    assert.equal(event.data.taskRunId, card.output.taskId);
+    assert.equal(event.data.workflowKind, "schedule_confirm");
+    assert.equal(event.data.proposedConfig.layoutPreset, "243");
+    assert.equal(event.data.proposedConfig.gateway, undefined);
+    assert.equal(event.data.estimatedPoints, rates.toolPoints);
+    assert.ok(Date.parse(event.data.expiresAt) > Date.now());
     assert.equal(card.output.restore, true);
     assert.ok(stream.includes(saved.messages[1].id), "same SDK message id on another device");
     const charge = await billing(response);
@@ -118,9 +133,110 @@ test("HTTP gateway, SDK tools, server-owned turns and the ledger stay aligned", 
     assert.equal(charge.debits, 1);
     assert.equal(Number(charge.tool_points), 0);
     assert.equal((await pool.query("SELECT 1 FROM app.agent_tool_charge WHERE run_id=$1", [response.headers.get("X-Agent-Run-Id")])).rowCount, 0);
+    const cancel = { idempotencyKey: randomUUID(), decision: "cancel" };
+    const resume = (owner = userId, data = cancel) => resumeTask(new globalThis.Request("http://localhost/api/agent/runs"),
+      owner, card.output.taskId, data, randomUUID());
+    await assert.rejects(resume(randomUUID()), { code: "AIC-DATA-8004" });
+    await assert.rejects(resume(userId, { ...cancel, decision: "modify", patch: { points: 0 } }), { code: "AIC-REQ-1001" });
+    const race = await Promise.allSettled([resume(), resume()]);
+    assert.equal(race.filter(r => r.status === "fulfilled").length, 1);
+    assert.match(await race.find(r => r.status === "fulfilled").value.text(), /"state":"cancelled"/);
+    assert.equal(race.find(r => r.status === "rejected").reason.code, "AIC-DATA-8005");
+    await assert.rejects(resume(userId, { ...cancel, idempotencyKey: randomUUID() }), { code: "AIC-DATA-8005" });
+    assert.deepEqual(await billing(response), charge);
   }
 
   const thread = randomUUID();
+  for (const [provider, modelId] of [["deepseek", "deepseek-v4.1-flash"], ["glm", "glm-5.3-flash"]]) {
+    const directProvider = createOpenAICompatible({ name: "isolated-direct", baseURL: process.env.AGENT_GATEWAY_URL, apiKey: "isolated-loopback" });
+    const direct = { model: directProvider.chatModel(modelId), selection: {
+      ...models.models.find(row => row.id === provider), provider: "riic-" + provider, model: modelId,
+      policyVersion: policies.models.id, protocol: "chat", vision: false, maxImages: 0,
+    } };
+    const attemptId = randomUUID();
+    const body = { conversationId: randomUUID(), attemptId, model: provider, messages: [text("简单问题")] };
+    const sendDirect = (input = body) => gatewayChat(new globalThis.Request("http://localhost/api/agent/chat"),
+      userId, randomUUID(), input, null, undefined, policies, direct);
+    script.push(reply("直连已核验回复"));
+    const response = await sendDirect();
+    const chunks = (await response.text()).split("\n").filter(line => line.startsWith("data: {"))
+      .map(line => JSON.parse(line.slice(6)));
+    assert.equal(chunks.filter(chunk => chunk.type === "text-delta").map(chunk => chunk.delta).join(""), "直连已核验回复");
+    const charge = await billing(response);
+    assert.equal(charge.state, "completed");
+    assert.equal(charge.settlement, "settled");
+    assert.equal(charge.calls, 1);
+    assert.equal(charge.debits, 1);
+    const { rows: [measured] } = await pool.query("SELECT provider,model,status,input_tokens,output_tokens FROM app.agent_model_call WHERE run_id=$1", [response.headers.get("X-Agent-Run-Id")]);
+    assert.equal(measured.provider, "riic-" + provider);
+    assert.equal(measured.model, modelId);
+    assert.equal(measured.status, "measured");
+    assert.equal(measured.input_tokens, 2400);
+    assert.equal(measured.output_tokens, 100);
+    const beforeDuplicate = requests.length;
+    await assert.rejects(sendDirect());
+    assert.equal(requests.length, beforeDuplicate);
+    assert.equal((await billing(response)).debits, 1);
+
+    script.push({ ...reply("身份错误的回复不可交付"), member: "unexpected-model" });
+    const rejected = await sendDirect({ ...body, attemptId: randomUUID() });
+    const rejectedStream = await rejected.text();
+    assert.ok(!rejectedStream.includes("身份错误的回复不可交付"));
+    assert.doesNotMatch(rejectedStream, /"type":"text-delta"/);
+    assert.match(rejectedStream, /"type":"error"/);
+    const rejectedCharge = await billing(rejected);
+    assert.equal(rejectedCharge.state, "failed");
+    assert.equal(rejectedCharge.debits, 0);
+    assert.equal(rejectedCharge.calls, 1);
+    const { rows: [unconfirmed] } = await pool.query("SELECT status,input_tokens,output_tokens FROM app.agent_model_call WHERE run_id=$1", [rejected.headers.get("X-Agent-Run-Id")]);
+    assert.equal(unconfirmed.status, "missing");
+    assert.equal(unconfirmed.input_tokens, null);
+    assert.equal(unconfirmed.output_tokens, null);
+  }
+  await t.test("a plan resumes in another process with the pinned cursor, budget and tool groups", async () => {
+    const id = randomUUID(), start = requests.length;
+    const goal = "结合库存和三日报表评估是否换布局并给培养顺序";
+    const decision = { question: "侧重哪个目标？", options: ["培养优先", "产量优先"], basis: "培养与布局需要分阶段比较" };
+    script.push(tool("request_plan_choice", decision));
+    const response = await send(id, 0, [text(goal)]);
+    const stream = await response.text();
+    assert.match(stream, /confirmationRequired/);
+    assert.doesNotMatch(stream, /"type":"error"/);
+    assert.match(stream, /"workflowKind":"deep_planning_loop"/);
+    assert.equal(requests.length, start + 1);
+    const { rows: [saved] } = await pool.query(`SELECT t.task_id,t.checkpoint->'proposal'->'cursor' AS cursor,p.budget_points
+      FROM app.agent_task_run t JOIN app.agent_planning_session p ON p.id=t.checkpoint->'proposal'->'cursor'->>'sessionId'
+      JOIN app.checkpoints c ON c.thread_id=p.id AND c.checkpoint_id=t.checkpoint->'proposal'->'cursor'->>'checkpointId'
+      WHERE t.user_id=$1 AND t.thread_id=$2 AND t.state='pending' AND t.kind='choice'`, [userId,id]);
+    assert.ok(saved?.cursor);
+    assert.ok(Number(saved.budget_points) > 0);
+    assert.ok(saved.cursor.groups.includes("account-health"));
+    assert.ok(saved.cursor.groups.includes("schedule-workflow"));
+    assert.equal((await billing(response)).debits, 1);
+    const planChoice = { taskId: saved.task_id, option: 0 };
+    const body = { conversationId: id, attemptId: randomUUID(), messages: [text("第一项")], model: "deepseek",
+      cloudScope: scope, cloudVersion: 1, planChoice };
+    script.push(reply("不应公开的草稿"), reply("恢复完成"));
+    await promisify(execFile)(process.execPath, ["--experimental-transform-types",
+      fileURLToPath(new URL("./plan-resume.fixture.mjs",import.meta.url)), JSON.stringify({ userId, body, policies })],
+    { windowsHide: true, timeout: 30000 });
+    assert.equal(requests.length, start + 3);
+    assert.ok(requests[start + 1].tools.some(t => t.function.name === "analyze_daily_production"));
+    assert.ok(requests[start + 1].tools.some(t => t.function.name === "preview_solve_defaults"));
+    assert.ok(JSON.stringify(requests[start + 1].messages).includes(goal));
+    assert.ok(JSON.stringify(requests[start + 1].messages).includes(decision.basis));
+    assert.ok(JSON.stringify(requests[start + 1].messages).includes(decision.options[0]));
+    assert.doesNotMatch(JSON.stringify(requests[start + 2]), /不应公开的草稿/);
+    assert.doesNotMatch(JSON.stringify(await load(id)), /不应公开的草稿/);
+    await assert.rejects(send(id, 2, [text("重复确认")], { planChoice }));
+    assert.equal(requests.length, start + 3);
+    const { rows: [totals] } = await pool.query(`SELECT count(DISTINCT r.id)::int AS runs,
+      count(DISTINCT m.id)::int AS calls, count(DISTINCT l.reference_id)::int AS debits FROM app.agent_run r
+      LEFT JOIN app.agent_model_call m ON m.run_id=r.id
+      LEFT JOIN app.billing_ledger l ON l.reference_id=r.id AND l.kind='agent_settlement'
+      WHERE r.planning_session_id=$1`, [saved.cursor.sessionId]);
+    assert.deepEqual(totals, { runs: 2, calls: 3, debits: 2 });
+  });
   const question = text("简单问题");
   let unlock;
   script.push({ ...reply("已在云端回复"), wait: new Promise(resolve => { unlock = resolve; }) });
@@ -147,4 +263,68 @@ test("HTTP gateway, SDK tools, server-owned turns and the ledger stay aligned", 
   assert.equal((await load(thread)).messages.length, 4);
   assert.equal((await load(thread)).cloudVersion, 3);
   assert.equal(script.length, 0);
+
+  await t.test("resuming does not renew the initial wallet allowance or the 12-call limit", async () => {
+    const { beginAgentRun, beginModelCall, finishModelCall, settleAgentRun, billingTransaction } =
+      await import("../billing/agent-accounting.ts");
+    const { bindPlanningSession } = await import("./plan-choice.ts");
+    const { agentScope } = await import("./cloud.ts");
+    const owner = await agentScope(userId);
+    const thread = randomUUID();
+    const bind = (id, resumed) => billingTransaction(async tx => {
+      await tx.query("SELECT pg_advisory_xact_lock(hashtext($1))", [userId]);
+      const run = await beginAgentRun({ userId, conversationId: thread, idempotencyKey: randomUUID(),
+        requestHash: randomUUID(), rates: policies.rates, filterVersion: policies.filter.id }, tx);
+      await bindPlanningSession(tx, owner, thread, run, id, resumed);
+      return run;
+    });
+    const balance = async points => pool.query("UPDATE app.billing_wallet SET paid_points=$2 WHERE user_id=$1", [userId, points]);
+    const expiredAllowance = randomUUID();
+    await balance(0.01);
+    const earlier = await bind(expiredAllowance, false);
+    await settleAgentRun(earlier, "cancelled");
+    await balance(100);
+    const resumed = await bind(expiredAllowance, true);
+    await assert.rejects(beginModelCall(resumed, 0, 4000, 2048), { code: "insufficient_points" });
+    await settleAgentRun(resumed, "failed");
+    const session = randomUUID();
+    for (let phase=0; phase<2; phase++) {
+      const run = await bind(session, phase > 0);
+      for (let step=0; step<6; step++) {
+        const call = await beginModelCall(run, step, 1000, 100);
+        await finishModelCall({ id: call.id, provider: "riic-deepseek", model: "deepseek-v4.1-flash",
+          usage: { inputTokens: 50, cachedInputTokens: 0, outputTokens: 20 } });
+      }
+      await settleAgentRun(run, "cancelled");
+    }
+    const stopped = await bind(session, true);
+    await assert.rejects(beginModelCall(stopped, 0, 1000, 100), { code: "step_limit" });
+    await settleAgentRun(stopped, "failed");
+    const { rows: [wallet] } = await pool.query("SELECT held_paid_points,held_monthly_points FROM app.billing_wallet WHERE user_id=$1", [userId]);
+    assert.equal(Number(wallet.held_paid_points) + Number(wallet.held_monthly_points), 0);
+  });
+
+  await t.test("revocation clears the native graph, stale local choices and late consent writes", async () => {
+    const { revokeAccountDataConsentAndPurgeCloudData } = await import("@riic/platform-server/workspace");
+    const { accountConsentGeneration } = await import("@riic/platform-server/data-consent");
+    const { propose } = await import("./tasks.ts");
+    const { agentScope } = await import("./cloud.ts");
+    const before = await accountConsentGeneration(pool, userId);
+    const owner = await agentScope(userId);
+    const { rows: plans } = await pool.query("SELECT id FROM app.agent_planning_session WHERE user_id=$1",[userId]);
+    const ids = plans.map(p => p.id);
+    const count = async table => (await pool.query("SELECT 1 FROM app." + table + " WHERE thread_id=ANY($1::text[])", [ids])).rowCount;
+    assert.ok(await count("checkpoints"));
+    assert.ok(await count("checkpoint_blobs"));
+    assert.ok(await count("checkpoint_writes"));
+    await revokeAccountDataConsentAndPurgeCloudData(userId);
+    await acceptAccountDataConsent(userId, { termsAccepted: true, privacyAccepted: true,
+      termsVersion: TERMS_VERSION, privacyVersion: PRIVACY_VERSION });
+    assert.notEqual(await accountConsentGeneration(pool, userId), before);
+    await assert.rejects(propose(pool, owner, randomUUID(), { layoutPreset: "243" }, before), /authorization changed/);
+    for (const table of ["checkpoints", "checkpoint_blobs", "checkpoint_writes"]) assert.equal(await count(table), 0);
+    for (const table of ["agent_thread", "agent_message", "agent_task_run", "agent_planning_session", "agent_user_memory"]) {
+      assert.equal((await pool.query("SELECT 1 FROM app." + table + " WHERE user_id=$1", [userId])).rowCount, 0);
+    }
+  });
 });

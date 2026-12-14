@@ -9,7 +9,7 @@ import { budgetPoints, findModelRate, fitModelCallBudget, modelBudgetRoutes, par
 import { sumPoints, validPoints } from "./points.ts";
 import { AGENT_MAX_MODEL_STEPS, AGENT_MAX_OUTPUT_TOKENS } from "../agent/execution-limits.ts";
 
-type Run = { id: string; user_id: string; state: string; settlement: string; policy: RatePolicy; held_paid: number; held_monthly: number; tool_points: number; rate_version: string; delivered: boolean; monthly_expires_at: Date | null; monthly_expired?: boolean };
+type Run = { id: string; user_id: string; planning_session_id: string | null; state: string; settlement: string; policy: RatePolicy; held_paid: number; held_monthly: number; tool_points: number; rate_version: string; delivered: boolean; monthly_expires_at: Date | null; monthly_expired?: boolean };
 type Wallet = { user_id: string; paid_points: number; monthly_points: number; held_paid_points: number; held_monthly_points: number; monthly_expires_at: Date | null; monthly_expired?: boolean };
 export class AgentAccountingError extends Error {
   readonly code: string;
@@ -129,6 +129,24 @@ export async function beginModelCall(runId: string, step: number, request: numbe
       budget = typeof request === "number" ? budgetPoints(run.policy, request, typeof options === "number" ? options : AGENT_MAX_OUTPUT_TOKENS) : budgetPoints(run.policy, request);
     }
     const target = sumPoints(spent, budget);
+    if (run.planning_session_id) {
+      // The wallet is already locked. A resume may create a new run, never a
+      // new allowance. Include interrupted and waived attempts in the step cap.
+      const { rows: [plan] } = await client.query(
+        `SELECT p.budget_points,
+          (SELECT count(*) FROM app.agent_model_call c JOIN app.agent_run r ON r.id=c.run_id
+            WHERE r.planning_session_id=p.id) AS calls,
+          (SELECT coalesce(sum(r.charged_points),0) FROM app.agent_run r WHERE r.planning_session_id=p.id AND r.id<>$3) AS charged,
+          EXISTS (SELECT 1 FROM app.agent_run r WHERE r.planning_session_id=p.id AND r.id<>$3
+            AND r.settlement <> 'settled') AS pending
+         FROM app.agent_planning_session p WHERE p.id=$1 AND p.user_id=$2 AND p.expires_at>now()`,
+        [run.planning_session_id, run.user_id, runId]);
+      if (!plan || plan.pending) throw new AgentAccountingError("usage_pending", "规划已过期或前序用量尚未确认。");
+      if (Number(plan.calls) >= AGENT_MAX_MODEL_STEPS) throw new AgentAccountingError("step_limit", "本次规划已达总步数上限。");
+      if (sumPoints(Number(plan.charged), target) > Number(plan.budget_points)) {
+        throw new AgentAccountingError("insufficient_points", "本次规划的初始积分预算已用尽。");
+      }
+    }
     await ensureHold(client, run, wallet, target);
     const id = randomUUID();
     const details = typeof request === "number" ? {} : {

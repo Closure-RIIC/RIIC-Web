@@ -1,5 +1,12 @@
 import type { UIMessage } from "ai";
 
+const safeCardTypes = new Set([
+  "tool-resolve_operator", "tool-calculate_mastery", "tool-calculate_training", "tool-calculate_recruitment",
+  "tool-diagnose_account", "tool-diagnose_account_health", "tool-analyze_stock_and_training",
+  "tool-analyze_daily_production", "tool-preview_solve_defaults", "tool-read_schedule",
+  "tool-query_skills", "tool-load_agent_skill", "tool-kb_route", "tool-kb_read",
+]);
+
 export function taskReference(part: UIMessage["parts"][number]) {
   if (part.type !== "tool-solve_schedule" && part.type !== "tool-request_plan_choice") return;
   const output = "output" in part && part.output;
@@ -16,8 +23,17 @@ export function cloudMessages(messages: UIMessage[]): UIMessage[] {
     const content = parts.flatMap<UIMessage["parts"][number]>(p => {
       if (p.type === "text" && typeof p.text === "string" && p.text.trim()) return [{ type: "text", text: p.text }];
       const taskId = role === "assistant" && taskReference(p);
-      if (!taskId) return [];
-      return [{ type: p.type === "tool-request_plan_choice" ? "tool-request_plan_choice" : "tool-solve_schedule", toolCallId: taskId, input: {}, state: "output-available", output: { taskId } }];
+      if (taskId) return [{ type: p.type === "tool-request_plan_choice" ? "tool-request_plan_choice" : "tool-solve_schedule", toolCallId: taskId, input: {}, state: "output-available", output: { taskId } }];
+      if (role !== "assistant" || !safeCardTypes.has(p.type) || !("toolCallId" in p)
+        || typeof p.toolCallId !== "string" || !/^[-_a-zA-Z0-9]{1,160}$/.test(p.toolCallId)) return [];
+      const base = { type: p.type as `tool-${string}`, toolCallId: p.toolCallId, input: {} };
+      if (p.state === "output-available" && !(p.output && typeof p.output === "object" && "error" in p.output)) {
+        return [{ ...base, state: "output-available", output: {} }];
+      }
+      if (p.state === "output-error" || p.state === "output-available") {
+        return [{ ...base, state: "output-error", errorText: "" }];
+      }
+      return [];
     });
     return content.length ? [{ id, role, parts: content }] : [];
   });

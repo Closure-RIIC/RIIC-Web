@@ -1,13 +1,16 @@
 import type { UIMessage } from "ai";
 import type { PoolClient } from "pg";
-import { beginTurn, finishTurn, storedSummary } from "./cloud-turn.ts";
-import { allowedPreference, preferencePrompt } from "@riic/agent-core/memory/preferences";
+import { beginTurn, finishTurn, previousPreferenceEvidence, questionText, storedSummary } from "./cloud-turn.ts";
+import { allowedPreference, choices, explicitPreferences, inferredPreferences, preferencePrompt } from "@riic/agent-core/memory/preferences";
 import { z } from "zod";
 import { getDatabasePool } from "@riic/platform-server/db";
-import { accountDataConsent, requireAccountDataConsent } from "@riic/platform-server/data-consent";
+import { accountConsentGeneration, accountDataConsent, requireAccountDataConsent } from "@riic/platform-server/data-consent";
 import { activeSklandAccount, readSklandAccountStore } from "@riic/platform-server/skland/http";
 import { PublicApiError } from "@riic/platform-server/api-contract";
-import { scopeId, editMemory, memories, recentConversations, saveConversation, type Scope } from "./cloud-store.ts";
+import {
+  scopeId, editMemory, importConversation, listL1Memory, listThreads, lockConsent, memories, mutateL1Memory,
+  readThread, recentConversations, recordMemory, saveConversation, withCloudConsent, type Scope,
+} from "./cloud-store.ts";
 import { parseAgentHistory } from "../../agent-history.ts";
 
 export async function agentScope(userId: string): Promise<Scope> {
@@ -24,15 +27,121 @@ const common = z.object({ scope: z.string().length(64) });
 const update = z.discriminatedUnion("action", [
   common.extend({ action: z.literal("save"), version: z.number().int().nonnegative().default(0), conversation: z.record(z.string(),z.unknown()) }),
   common.extend({ action: z.literal("memory"), revision: z.number().int().nonnegative(),
-    modeRevision: z.number().int().nonnegative().default(0), key: z.enum(["verbosity","layout","rotation","memoryMode"]), value: z.string().max(32).nullable() }),
+    modeRevision: z.number().int().nonnegative().default(0), key: z.enum([...Object.keys(choices), "memoryMode"]), value: z.string().max(32).nullable() }),
 ]);
 
 export async function readCloud(userId: string) {
-  if (!(await accountDataConsent(userId)).current) return { enabled: false };
   const scope = await agentScope(userId);
-  const pool = getDatabasePool();
-  return { enabled: true, serverTurns: true, scope: scopeId(scope), conversations: await recentConversations(pool,scope),
-    preferences: await memories(pool,scope) };
+  const local = { enabled: false, localScope: scopeId(scope) };
+  if (!(await accountDataConsent(userId)).current) return local;
+  try {
+    return await withCloudConsent(getDatabasePool(), userId, async tx => ({ enabled: true, serverTurns: true,
+      scope: scopeId(scope), conversations: await recentConversations(tx,scope), preferences: await memories(tx,scope) }));
+  } catch (error) {
+    if (error instanceof PublicApiError && error.code === "AIC-DATA-8001") return local;
+    throw error;
+  }
+}
+
+function parsed<T>(schema: z.ZodType<T>, raw: unknown): T {
+  const result = schema.safeParse(raw);
+  if (!result.success) throw new PublicApiError("AIC-REQ-1001");
+  return result.data;
+}
+
+const threadId = z.string().regex(/^[\w:-]{1,128}$/);
+const gameId = z.literal("arknights").default("arknights");
+const roleId = z.string().min(1).max(128).optional();
+const limit = z.string().regex(/^[1-9]\d?$/).transform(Number).optional();
+const cursorSchema = z.object({ time: z.iso.datetime({ precision: 6 }), id: z.string().min(1).max(128) }).strict();
+
+function decodeCursor(cursor?: string) {
+  if (cursor === undefined) return undefined;
+  if (!/^[A-Za-z0-9_-]{1,1000}$/.test(cursor)) throw new PublicApiError("AIC-REQ-1001");
+  try {
+    return parsed(cursorSchema, JSON.parse(Buffer.from(cursor, "base64url").toString("utf8")));
+  } catch {
+    throw new PublicApiError("AIC-REQ-1001");
+  }
+}
+
+function checkRole(scope: Scope, expected?: string) {
+  if (expected !== undefined && expected !== scope[3]) throw new PublicApiError("AIC-DATA-8004");
+}
+
+export async function readThreadPage(userId: string, search: URLSearchParams) {
+  const input = parsed(z.object({ gameId, limit, cursor: z.string().optional(), scope: common.shape.scope.optional() }).strict(), Object.fromEntries(search));
+  const cursor = decodeCursor(input.cursor);
+  await requireAccountDataConsent(userId);
+  const scope = await agentScope(userId);
+  if (input.scope !== undefined && input.scope !== scopeId(scope)) throw new PublicApiError("AIC-DATA-8004");
+  const { threads, nextCursor } = await withCloudConsent(getDatabasePool(), userId,
+    tx => listThreads(tx, scope, input.limit ?? 20, cursor));
+  return { threads, nextCursor: nextCursor ? Buffer.from(JSON.stringify(nextCursor)).toString("base64url") : null };
+}
+
+export async function readThreadDetail(userId: string, id: string, expectedScope?: string) {
+  // Original cloud clients could store IDs outside the current chat ID format.
+  const key = parsed(z.string().min(1).max(128), id);
+  const expected = parsed(common.shape.scope.optional(), expectedScope);
+  await requireAccountDataConsent(userId);
+  const scope = await agentScope(userId);
+  if (expected !== undefined && expected !== scopeId(scope)) throw new PublicApiError("AIC-DATA-8004");
+  const thread = await withCloudConsent(getDatabasePool(), userId, tx => readThread(tx, scope, key));
+  if (!thread) throw new PublicApiError("AIC-DATA-8004");
+  return thread;
+}
+
+const importThreadSchema = common.extend({ conversation: z.record(z.string(), z.unknown()) }).strict();
+export async function importLocalThread(userId: string, raw: unknown) {
+  const input = parsed(importThreadSchema, raw);
+  const entry = parseConversation(input.conversation);
+  parsed(threadId, entry.id);
+  await requireAccountDataConsent(userId);
+  const scope = await agentScope(userId);
+  if (input.scope !== scopeId(scope)) throw new PublicApiError("AIC-REQ-1001");
+  return importConversation(getDatabasePool(), scope, entry);
+}
+
+export async function readMemoryGroups(userId: string, search: URLSearchParams) {
+  const input = parsed(z.object({ gameId, roleId }).strict(), Object.fromEntries(search));
+  await requireAccountDataConsent(userId);
+  const scope = await agentScope(userId);
+  checkRole(scope, input.roleId);
+  return withCloudConsent(getDatabasePool(), userId, tx => listL1Memory(tx, scope));
+}
+
+const memoryVersion = z.number().int().nonnegative().max(2147483647);
+const createMemory = z.object({ gameId, roleId, key: z.enum(Object.keys(choices)),
+  value: z.string().max(32), expectedVersion: memoryVersion.default(0) }).strict();
+const patchMemory = z.object({ value: z.string().max(32), expectedVersion: memoryVersion.positive() }).strict();
+
+export async function createL1Memory(userId: string, raw: unknown) {
+  const input = parsed(createMemory, raw);
+  await requireAccountDataConsent(userId);
+  const scope = await agentScope(userId);
+  checkRole(scope, input.roleId);
+  return mutateL1Memory(getDatabasePool(), scope, input);
+}
+
+export async function editL1Memory(userId: string, id: string, raw: unknown) {
+  const input = parsed(patchMemory, raw);
+  await requireAccountDataConsent(userId);
+  return mutateL1Memory(getDatabasePool(), await agentScope(userId), { id, ...input });
+}
+
+export async function deleteL1Memory(userId: string, id: string, search: URLSearchParams) {
+  const { expectedVersion } = parsed(z.object({ expectedVersion:
+    z.string().regex(/^[1-9]\d{0,9}$/).transform(Number).pipe(memoryVersion).optional() }).strict(), Object.fromEntries(search));
+  await requireAccountDataConsent(userId);
+  return mutateL1Memory(getDatabasePool(), await agentScope(userId), { id, value: null, expectedVersion });
+}
+
+function parseConversation(raw: unknown) {
+  const [entry] = parseAgentHistory({ version:1, conversations:[raw] }).conversations;
+  if (!entry || entry.id.length > 128 || !Number.isSafeInteger(entry.updatedAt) || entry.updatedAt > Date.now()+300000
+    || entry.messages.length > 200 || entry.messages.some(m => m.id.length > 200)) throw new PublicApiError("AIC-REQ-1001");
+  return entry;
 }
 
 export async function changeCloud(userId: string, body: unknown) {
@@ -45,14 +154,13 @@ export async function changeCloud(userId: string, body: unknown) {
   if (input.action === "memory") {
     if (input.key === "memoryMode"
       ? input.value !== "off" && input.value !== "on"
-      : input.value !== null && !allowedPreference(input.key, input.value)) throw new PublicApiError("AIC-REQ-1001");
+      : input.value !== null && !allowedPreference(input.key, input.value)) {
+      throw new PublicApiError("AIC-REQ-1001");
+    }
     const revision = await editMemory(pool,scope,input.key,input.value,input.revision,input.modeRevision);
     return { saved: Boolean(revision), revision };
   }
-  const [entry] = parseAgentHistory({ version:1, conversations:[input.conversation] }).conversations;
-  if (!entry || entry.id.length > 128 || !Number.isSafeInteger(entry.updatedAt) || entry.updatedAt > Date.now()+300000
-    || entry.messages.length > 200 || entry.messages.some(m => m.id.length > 200)) throw new PublicApiError("AIC-REQ-1001");
-  const version = await saveConversation(pool, scope, entry, input.version);
+  const version = await saveConversation(pool, scope, parseConversation(input.conversation), input.version);
   return { saved: Boolean(version), version };
 }
 
@@ -65,7 +173,7 @@ export async function preferenceContext(userId: string, expected: unknown) {
 }
 
 export async function prepareCloudTurn(userId: string, thread: string, question: UIMessage,
-  options: { cloudVersion?: unknown; cloudScope?: unknown; trigger?: unknown }) {
+  options: { cloudVersion?: unknown; cloudScope?: unknown; trigger?: unknown; modelId?: string }) {
   const { cloudVersion: version, cloudScope: expected } = options;
   if (typeof version !== "number" || !Number.isSafeInteger(version) || version < 0 || version >= 2147483647) {
     throw new PublicApiError("AIC-REQ-1001");
@@ -73,24 +181,34 @@ export async function prepareCloudTurn(userId: string, thread: string, question:
   const scope = await agentScope(userId);
   if (expected !== scopeId(scope)) throw new PublicApiError("AIC-REQ-1001");
   const pool = getDatabasePool();
-  const turn = { thread, version, scope, question, retry: options.trigger === "regenerate-message" };
+  const turn = { thread, version, scope, question, modelId: options.modelId, retry: options.trigger === "regenerate-message" };
+  const text = turn.retry ? "" : questionText(question);
+  let modeRevision: number | undefined;
+  let consentGeneration: string | undefined;
   return {
     scope, version: version + 1,
     summary: version && version >= 100 ? await storedSummary(pool, scope, thread, version) : undefined,
     async begin(tx: PoolClient) {
       // Serialize with consent revocation just like workspace writes.
-      await tx.query("SELECT pg_advisory_xact_lock(hashtext($1))", [userId]);
-      await requireAccountDataConsent(userId);
-      if (!await beginTurn(tx, turn)) {
+      if (!await lockConsent(tx, userId)) throw new PublicApiError("AIC-DATA-8001");
+      consentGeneration = await accountConsentGeneration(tx, userId);
+      if (text) {
+        const mode = (await memories(tx, scope)).find(entry => entry.key === "memoryMode");
+        if (mode?.value !== "off") modeRevision = mode?.revision ?? 0;
+      }
+      if (!await beginTurn(tx, { ...turn, preferenceEvidence: modeRevision !== undefined })) {
         throw new PublicApiError("AIC-REQ-1001", { message: "对话已在其他设备更新，请刷新后继续。" });
       }
+      if (text && modeRevision !== undefined) await recordMemory(tx, scope, explicitPreferences(text), "explicit", thread);
     },
     async finish(reply: UIMessage) {
       const { billingTransaction } = await import("../billing/agent-accounting.ts");
       await billingTransaction(async tx => {
-        await tx.query("SELECT pg_advisory_xact_lock(hashtext($1))", [userId]);
-        if (!(await accountDataConsent(userId)).current) return;
-        await finishTurn(tx, turn, reply);
+        if (!await lockConsent(tx, userId) || await accountConsentGeneration(tx, userId) !== consentGeneration) return;
+        if (!await finishTurn(tx, turn, reply) || !text || modeRevision === undefined) return;
+        const mode = (await memories(tx, scope)).find(entry => entry.key === "memoryMode");
+        if (mode?.value === "off" || (mode?.revision ?? 0) !== modeRevision) return;
+        await recordMemory(tx, scope, inferredPreferences(text, await previousPreferenceEvidence(tx, scope, thread)), "inferred", thread);
       });
     },
   };

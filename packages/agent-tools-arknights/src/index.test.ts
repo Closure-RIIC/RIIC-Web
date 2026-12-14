@@ -2,8 +2,17 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import type { ToolSet } from "ai";
 import { z } from "zod";
-import { definitions,groups,scopeTools } from "./index.ts";
+import { definitions,groups,requestedGroups,scopeTools } from "./index.ts";
 import { baseRules,groupRules } from "./rules.ts";
+
+test("inventory/report/layout trade-offs plan in isolation, single mastery stays on the calculator", () => {
+  const route = (text: string) => requestedGroups([{ id: "test", role: "user", parts: [{ type: "text", text }] }]);
+  for (const text of ["结合库存和三日报表评估是否换布局并给培养顺序", "帮我结合库存和三日报表评估要不要改布局并给出培养顺序"]) {
+    assert.deepEqual(route(text), { selected: ["calculators", "account-health", "schedule-workflow"], planning: true });
+  }
+  assert.deepEqual(route("帮我算专精方案"), { selected: ["calculators"], planning: false });
+  assert.deepEqual(route("帮我搓玉"), { selected: ["schedule-workflow"], planning: false });
+});
 
 test("15 abilities, request-local activation and model-directed escalation",async () => {
   const names = Object.values(groups).flat();

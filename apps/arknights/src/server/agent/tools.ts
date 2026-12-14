@@ -30,6 +30,7 @@ export interface AgentToolContext {
   solvePoints?: number;
   resourceId?: string;
   resources?: AgentResourcePolicy;
+  consentGeneration?: string;
 }
 
 function logToolCall(userId: string, name: string, input: unknown, startedAt: number, failed: boolean) {
@@ -355,7 +356,7 @@ export function buildAgentTools(ctx: AgentToolContext) {
           scene: input.scene ?? "balanced", rotation: input.rotation ?? DEFAULT_ROTATION,
           fiammettaEnable: input.fiammettaEnable ?? false, points: ctx.solvePoints ?? SOLVE_TOOL_POINTS,
           gateway: !!ctx.gatewayBilling,
-        });
+        }, ctx.consentGeneration);
       }),
     }),
 
@@ -374,12 +375,17 @@ export function buildAgentTools(ctx: AgentToolContext) {
     kb_route: tool({
       ...definitions.kb_route,
       execute: async (input) => guarded(ctx.userId, "kb_route", input, async () => {
+        if (!ctx.resourceId || !ctx.resources) {
+          if (process.env.AGENT_KB_VECTOR_ENABLED && process.env.AGENT_KB_VECTOR_ENABLED !== "0") {
+            const { knowledgeIndexUnavailable } = await import("./hybrid-search.ts");
+            throw knowledgeIndexUnavailable("arknights", ctx.resourceId);
+          }
+          return searchKnowledgeBase(input.question,ctx.resources);
+        }
         const exact = await searchKnowledgeBase(input.question,ctx.resources);
-        if (!ctx.resourceId || !ctx.resources) return exact;
         const { hybridSearch } = await import("./hybrid-search.ts");
         const { getDatabasePool } = await import("@riic/platform-server/db");
-        const { agentScope } = await import("./cloud.ts");
-        const passages = await hybridSearch(getDatabasePool(),await agentScope(ctx.userId),ctx.resourceId,
+        const passages = await hybridSearch(getDatabasePool(), "arknights",ctx.resourceId,
           ctx.resources.knowledge.files,exact.expandedQuery,exact.exactPaths);
         if (!passages.length) return exact;
         const matched = exact.matched.filter(m => exact.exactPaths.includes(m.path));

@@ -6,13 +6,17 @@ import type { Planner } from "@riic/agent-core/runtime/planner";
 import { adaptiveSteps } from "@riic/agent-core/runtime/steps";
 import { scopeTools } from "@riic/agent-tools-arknights";
 import "@tanstack/react-start/server-only";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { getDatabasePool } from "@riic/platform-server/db";
+import { accountConsentGeneration } from "@riic/platform-server/data-consent";
+import type { Scope } from "./cloud-store.ts";
 import { convertToModelMessages, createUIMessageStreamResponse, type ToolSet, type UIMessage } from "ai";
 import { PublicApiError } from "@riic/platform-server/api-contract";
 import { activeAgentPolicies, agentSessionId, beginAgentRun, recordFilterEvent, settleAgentRun, type ActiveAgentPolicies } from "../billing/agent-accounting.ts";
 import { AgentFilterError, compileFilterPolicy } from "./filter-policy.ts";
 import { createGatewayRun } from "./gateway-runtime.ts";
 import { gatewaySettings } from "./gateway-config.ts";
+import { suspendedTask } from "./suspended-task.ts";
 import { buildAgentSystemPrompt } from "./persona.ts";
 import { createGatewayAnswerStream } from "./gateway-answer-stream.ts";
 import { buildAgentTools } from "./tools.ts";
@@ -50,7 +54,7 @@ export async function gatewayChat(request: Request, userId: string, requestId: s
   await check(personaContent ?? "", "persona");
   const messages = await prepareAgentHistory(body.messages, check, { selection, images: body.images });
   const turn = body.cloudVersion === undefined ? undefined : await (await import("./cloud.ts"))
-    .prepareCloudTurn(userId, conversationId, body.messages.at(-1)!, body);
+    .prepareCloudTurn(userId, conversationId, body.messages.at(-1)!, { ...body, modelId: selection.id });
   if (turn?.summary) {
     const text = summaryPrefix + turn.summary;
     await check(text, "history");
@@ -59,28 +63,46 @@ export async function gatewayChat(request: Request, userId: string, requestId: s
     messages.unshift({ id: "older-messages", role: "user", parts: [{ type: "text", text }] });
   }
   const scheduleContext = restoreAgentScheduleContext(userId, conversationId, body.planArtifactIds);
-  const tools: ToolSet = buildAgentTools({ request, userId, gatewayBilling: !direct, solvePoints: policies.rates.policy.toolPoints, scheduleContext, resourceId: resources?.id, resources: resources?.policy });
-  const sessionTools = scopeTools(tools, messages, undefined, async () => (await import("./persona.ts")).toolGuidance(resources?.policy));
+  const pool = getDatabasePool();
+  const consentGeneration = await accountConsentGeneration(pool, userId);
+  const tools: ToolSet = buildAgentTools({ request, userId, consentGeneration, gatewayBilling: !direct, solvePoints: policies.rates.policy.toolPoints, scheduleContext, resourceId: resources?.id, resources: resources?.policy });
   const choice = body.planChoice === undefined ? undefined : await (async () => {
-    const { getDatabasePool } = await import("@riic/platform-server/db");
     const { agentScope } = await import("./cloud.ts");
     const { resumeChoice } = await import("./plan-choice.ts");
-    return resumeChoice(getDatabasePool(), await agentScope(userId), conversationId, body.planChoice);
+    const scope = turn?.scope ?? await agentScope(userId);
+    return { ...await resumeChoice(pool, scope, conversationId, body.planChoice), scope };
   })();
+  const sessionTools = scopeTools(tools, messages, undefined, async () => (await import("./persona.ts")).toolGuidance(resources?.policy),
+    choice?.cursor?.groups);
   let planner: Planner | undefined;
+  let planScope: Scope | undefined;
   if (body.deepPlan === true || sessionTools.planning || choice) {
-    const { choiceTool, saveChoice } = await import("./plan-choice.ts");
+    const { choiceTool, saveChoice, localGoalHash } = await import("./plan-choice.ts");
+    const original = body.messages.at(-1)?.parts.filter(p => p.type === "text").map(p => p.text).join(" ").trim().slice(0, 600);
+    const goalHash = choice?.goalHash ?? (!turn && !choice && original ? localGoalHash(conversationId, original) : undefined);
+    const { PostgresSaver } = await import("@langchain/langgraph-checkpoint-postgres");
+    const scope = choice?.scope ?? turn?.scope ?? await (await import("./cloud.ts")).agentScope(userId);
+    planScope = scope;
     const canChoose = (choice?.decisions.length ?? 0) < 5;
     if (canChoose) sessionTools.addChoice(choiceTool());
     planner = {
+      session: {
+        id: choice?.cursor?.sessionId ?? randomUUID(),
+        saver: new PostgresSaver(pool, undefined, { schema: "app" }),
+        // Only a consented, text-only cloud turn can supply the stored goal.
+        goal: turn && !choice ? original : "",
+        activeGroups: sessionTools.activeGroups,
+        resume: choice?.cursor ? { checkpointId: choice.cursor.checkpointId, option: choice.option, remainingMs: choice.cursor.remainingMs } : undefined,
+        checkContext: text => check(text, "history"),
+      },
+      remainingMs: choice?.cursor?.remainingMs,
       activeTools: () => sessionTools.prepareStep().activeTools,
       visible: name => name !== "load_agent_skill" && name !== "kb_read",
-      async publish(item, completed) {
+      async publish(item, completed, cursor) {
         if (item.toolName !== "request_plan_choice" || !canChoose ||
           !item.output || typeof item.output !== "object" || !("choose" in item.output)) return item.output;
-        const { getDatabasePool } = await import("@riic/platform-server/db");
-        const { agentScope } = await import("./cloud.ts");
-        return saveChoice(getDatabasePool(), await agentScope(userId), conversationId, item.input, completed, choice?.decisions ?? []);
+        if (!cursor) throw new Error("Missing durable planning cursor");
+        return saveChoice(pool, scope, conversationId, item.input, completed, choice?.decisions ?? [], cursor, consentGeneration, selection.id, goalHash);
       },
     };
   }
@@ -90,14 +112,20 @@ export async function gatewayChat(request: Request, userId: string, requestId: s
     tools: [sessionTools.rules, await sessionTools.guidance()],
   });
   await check(system, "system");
-  if (choice) await check(choice.context, "history");
+  if (choice && !choice.cursor) await check(choice.context, "history");
   const admission = { userId, conversationId, idempotencyKey: attemptId,
     requestHash: createHash("sha256").update(JSON.stringify({ messages, system, planning: !!planner, resources: resources?.id, selection, choice: choice?.decisions, images: body.images ?? "include", planArtifactIds: body.planArtifactIds ?? [] })).digest("hex"), rates: policies.rates, filterVersion: policies.filter.id, modelSelection: selection };
-  const runId = choice || turn
+  const runId = planner || turn
     ? await (await import("../billing/agent-accounting.ts")).billingTransaction(async tx => {
+        await tx.query("SELECT pg_advisory_xact_lock(hashtext($1))", [userId]);
+        if (await accountConsentGeneration(tx, userId) !== consentGeneration) throw new PublicApiError("AIC-DATA-8004");
         const id = await beginAgentRun(admission, tx);
         await turn?.begin(tx);
         await choice?.consume(tx, id);
+        if (planner?.session && planScope) {
+          const { bindPlanningSession } = await import("./plan-choice.ts");
+          await bindPlanningSession(tx, planScope, conversationId, id, planner.session.id, !!choice?.cursor);
+        }
         return id;
       })
     : await beginAgentRun(admission);
@@ -126,10 +154,10 @@ export async function gatewayChat(request: Request, userId: string, requestId: s
       };
     }
     const initial = await convertToModelMessages(messages, { tools });
-    if (choice) initial.push({ role: "user", content: choice.context });
+    if (choice && !choice.cursor) initial.push({ role: "user", content: choice.context });
     const stream = createGatewayAnswerStream({ signal: request.signal, planner,
       model: run.model, system, prepareStep: adaptiveSteps(sessionTools.prepareStep), messages: initial, tools,
-      deliver: () => run.deliver(), persist: turn?.finish,
+      deliver: () => run.deliver(), persist: turn?.finish, suspension: suspendedTask,
       replyModel: run.replyModel, finalize: run.finalize, enterContinuation: run.enterContinuation,
       outputFilter: { policy: filter, record: ruleIds => recordFilterEvent({ requestId, userId, version: policies.filter.id, stage: "output", ruleIds }) },
     });

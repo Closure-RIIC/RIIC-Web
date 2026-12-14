@@ -13,16 +13,28 @@ export interface TaskKey {
   id: string;
 }
 type Claim<E> = TaskKey & { owner: string; execution: E; remaining: number };
-type Status = { state: "pending" | "running" | "completed" | "failed" | "cancelled" | "unavailable"; result?: unknown };
+type Status = { state: "pending" | "running" | "completed" | "failed" | "cancelled" | "unavailable"; result?: unknown; proposal?: Proposal };
+type WithCancellation = (cancel: () => Promise<void>, jobId?: string) => Promise<void>;
+
+export class TaskRetryError extends Error {}
+export class TaskStateConflict extends Error {}
 
 // Preparation may read external account data. Only reserve and commit change
 // financial state, and both run under the same row lock as the task transition.
 export interface TaskRunner<P, E, O> {
   prepare(input: Proposal): Promise<P>;
   reserve(tx: PoolClient, prepared: P, key: TaskKey): Promise<E>;
-  run(execution: E, key: TaskKey, signal: AbortSignal, submitted: (jobId: string) => Promise<void>): Promise<O>;
+  run(execution: E, key: TaskKey, signal: AbortSignal, submitted: (jobId: string) => Promise<void>,
+    withCancellation: WithCancellation): Promise<O>;
+  cancel(jobId: string, key: TaskKey): Promise<void>;
   commit(tx: PoolClient, execution: E, output: O, key: TaskKey): Promise<unknown>;
   release(tx: PoolClient, execution: E): Promise<void>;
+  persist?(execution: E, key: TaskKey): unknown;
+  restore?(stored: unknown, key: TaskKey): E;
+}
+
+async function lockUser(tx: PoolClient, userId: string) {
+  await tx.query("SELECT pg_advisory_xact_lock(hashtext($1))", [userId]);
 }
 
 function params({ scope, thread, id }: TaskKey) {
@@ -44,47 +56,93 @@ async function transact<T>(pool: Pool, fn: (tx: PoolClient) => Promise<T>) {
   }
 }
 
-export async function propose(pool: Pool, scope: Scope, thread: string, input: Proposal) {
+export async function propose(pool: Pool, scope: Scope, thread: string, input: Proposal, expectedGeneration?: string) {
   const taskId = randomUUID();
   const checkpoint = await pause(taskId, input);
-  await pool.query(`INSERT INTO app.agent_task_run
+  const expiresAt = await transact(pool, async tx => {
+    await lockUser(tx, scope[0]);
+    if (expectedGeneration !== undefined) {
+      const { accountConsentGeneration } = await import("@riic/platform-server/data-consent");
+      if (await accountConsentGeneration(tx, scope[0]) !== expectedGeneration) {
+        throw new Error("Account data authorization changed. Please start a new request.");
+      }
+    }
+    const { rows: [task] } = await tx.query(`INSERT INTO app.agent_task_run
     (user_id,game_id,server_id,role_id,thread_id,task_id,state,checkpoint)
-    VALUES ($1,$2,$3,$4,$5,$6,'pending',$7)`, [...scope, thread, taskId, checkpoint]);
-  return { taskId, confirmationRequired: true, proposal: input };
+    VALUES ($1,$2,$3,$4,$5,$6,'pending',$7)
+    RETURNING created_at + interval '7 days' AS expiry`, [...scope, thread, taskId, checkpoint]);
+    return task.expiry.toISOString();
+  });
+  return { taskId, confirmationRequired: true, proposal: input, expiresAt };
 }
 
 export async function taskStatus(db: Pool | PoolClient, key: TaskKey): Promise<Status> {
-  const { rows: [task] } = await db.query<Status>(`SELECT state,result FROM app.agent_task_run
+  const { rows: [task] } = await db.query<Status>(`SELECT state,result,checkpoint->'proposal' AS proposal FROM app.agent_task_run
     WHERE ${match} AND created_at > ${lifetime}`, params(key));
   return task ?? { state: "unavailable" };
 }
 
 const clear = "lease_owner=NULL,lease_expires_at=NULL,execution=NULL,updated_at=now()";
+const revoked = "execution->>'revoked'='true'";
+const cancellationPending = `(state='cancelled' OR (state='running' AND ${revoked})) AND execution IS NOT NULL`;
 
 async function execute<P, E, O>(pool: Pool, task: Claim<E>, runner: TaskRunner<P, E, O>): Promise<Status> {
   const args = [...params(task), task.owner];
   const owned = `${match} AND state='running' AND lease_owner=$7`;
   const submitted = async (jobId: string) => {
-    const saved = await pool.query(`UPDATE app.agent_task_run
-      SET execution=jsonb_set(execution,'{jobId}',to_jsonb($8::text)),updated_at=now()
-      WHERE ${owned} AND (execution->>'jobId' IS NULL OR execution->>'jobId'=$8)`, [...args, jobId]);
-    if (!saved.rowCount) throw new Error("Task ownership or solver job changed");
+    const { rows: [saved] } = await pool.query<{ owned: boolean }>(`UPDATE app.agent_task_run
+      SET execution=coalesce(execution,'{}'::jsonb) || jsonb_build_object('jobId',$8::text),
+          lease_expires_at=coalesce(lease_expires_at,now()),updated_at=now()
+      WHERE ${match} AND (state='cancelled' OR (state='running' AND (lease_owner=$7 OR ${revoked})))
+        AND (execution->>'jobId' IS NULL OR execution->>'jobId'=$8)
+      RETURNING state='running' AND lease_owner=$7 AND lease_expires_at>now() AS owned`, [...args, jobId]);
+    if (!saved?.owned) throw new Error("Task ownership or solver job changed");
   };
+  // Hold the row lock through cancellation so recovery cannot adopt the same
+  // solver job between the ownership check and the DELETE.
+  const withCancellation: WithCancellation = (cancel, jobId) => transact(pool, async tx => {
+    const { rows: [current] } = await tx.query(`SELECT state,lease_owner,lease_expires_at>now() AS live,
+      execution->>'revoked' AS revoked, execution->>'jobId' AS job_id
+      FROM app.agent_task_run WHERE ${match} FOR UPDATE`, params(task));
+    if (current?.state === "running" && current.lease_owner === task.owner && current.live
+      && (!jobId || !current.job_id || current.job_id === jobId)) {
+      await cancel();
+    } else if (jobId && (!current || current.state === "cancelled" || current.revoked === "true")
+      && (!current?.job_id || current.job_id === jobId)) {
+      await cancel();
+    }
+  });
 
   let output: O | undefined;
   const timeout = Math.min(180_000, Math.max(0, Math.floor(task.remaining)));
   if (timeout > 0) {
-    const signal = AbortSignal.timeout(timeout);
+    const controller = new AbortController();
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(timeout)]);
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    // The database is authoritative across API/worker processes. Losing the
+    // lease or revoking data also cancels the solver through its AbortSignal.
+    const checkOwnership = async () => {
+      try {
+        const current = await pool.query(`SELECT 1 FROM app.agent_task_run WHERE ${owned}`, args);
+        if (!current.rowCount) controller.abort(new Error("Task ownership ended"));
+      } catch (error) { controller.abort(error); }
+      if (!stopped && !signal.aborted) timer = setTimeout(() => void checkOwnership(), 500);
+    };
     try {
-      output = await runner.run(task.execution, task, signal, submitted);
+      await checkOwnership();
+      signal.throwIfAborted();
+      output = await runner.run(task.execution, task, signal, submitted, withCancellation);
       if (signal.aborted) output = undefined;
-    } catch {
+    } catch (error) {
+      if (error instanceof TaskRetryError) throw error;
       // Missing/filtered/failed results are never billable. Commit errors below
       // are deliberately NOT caught here; a worker can reconcile the same job.
-    }
+    } finally { stopped = true; clearTimeout(timer); }
   }
 
   return transact(pool, async tx => {
+    await lockUser(tx, task.scope[0]);
     const { rows: [current] } = await tx.query(`SELECT started_at > now()-interval '10 minutes' AS live
       FROM app.agent_task_run WHERE ${owned} FOR UPDATE`, args);
     if (!current) return taskStatus(tx, task);
@@ -101,51 +159,105 @@ async function execute<P, E, O>(pool: Pool, task: Claim<E>, runner: TaskRunner<P
 }
 
 export async function decide<P, E, O>(pool: Pool, key: TaskKey, patch: Proposal | null,
-  runner: TaskRunner<P, E, O>): Promise<Status> {
+  runner: TaskRunner<P, E, O>, resumeKey?: string): Promise<Status> {
   const args = params(key);
+  const pending = `${match} AND state='pending' AND created_at > ${lifetime}`;
+  function stale(db: Pool | PoolClient) {
+    if (resumeKey) throw new TaskStateConflict();
+    return taskStatus(db, key);
+  }
   if (patch === null) {
     return transact(pool, async tx => {
+      await lockUser(tx, key.scope[0]);
       const { rows: [task] } = await tx.query(`SELECT execution FROM app.agent_task_run
-        WHERE ${match} AND state IN ('pending','running') FOR UPDATE`, args);
-      if (!task) return taskStatus(tx, key);
+        WHERE ${resumeKey ? pending : match + " AND state IN ('pending','running')"} FOR UPDATE`, args);
+      if (!task) return stale(tx);
       if (task.execution) await runner.release(tx, task.execution);
-      await tx.query(`UPDATE app.agent_task_run SET state='cancelled',${clear} WHERE ${match}`, args);
+      await tx.query(`UPDATE app.agent_task_run SET state='cancelled',lease_owner=NULL,updated_at=now(),
+        lease_expires_at=CASE WHEN execution->>'jobId' IS NOT NULL THEN now() END,
+        execution=CASE WHEN execution->>'jobId' IS NOT NULL THEN jsonb_build_object('jobId',execution->>'jobId') END,
+        checkpoint=checkpoint || $7::jsonb WHERE ${match}`, [...args, JSON.stringify({ resumeKey })]);
       return { state: "cancelled" };
     });
   }
 
-  const pending = `${match} AND state='pending' AND created_at > ${lifetime}`;
   const { rows: [row] } = await pool.query<{ checkpoint: Checkpoint }>(
     `SELECT checkpoint FROM app.agent_task_run WHERE ${pending}`, args);
-  if (!row) return taskStatus(pool, key);
+  if (!row) return stale(pool);
   if (row.checkpoint.taskId !== key.id) throw new Error("Invalid checkpoint");
-  const prepared = await runner.prepare(await resume(row.checkpoint, patch));
+  const approved = await resume(row.checkpoint, patch);
+  const prepared = await runner.prepare(approved);
   const owner = randomUUID();
   const claimed = await transact(pool, async tx => {
+    await lockUser(tx, key.scope[0]);
     const locked = await tx.query(`SELECT 1 FROM app.agent_task_run WHERE ${pending} FOR UPDATE`, args);
     if (!locked.rowCount) return null;
     const execution = await runner.reserve(tx, prepared, key);
     await tx.query(`UPDATE app.agent_task_run SET state='running',execution=$7,started_at=now(),
-      lease_owner=$8,lease_expires_at=${lease},updated_at=now() WHERE ${match}`, [...args, JSON.stringify(execution), owner]);
+      checkpoint=jsonb_set(checkpoint,'{proposal}',$9::jsonb) || $10::jsonb,
+      lease_owner=$8,lease_expires_at=${lease},updated_at=now() WHERE ${match}`, [...args,
+      JSON.stringify(runner.persist ? runner.persist(execution, key) : execution), owner, JSON.stringify(approved), JSON.stringify({ resumeKey })]);
     return { ...key, owner, execution, remaining: 600_000 };
   });
-  return claimed ? execute(pool, claimed, runner) : taskStatus(pool, key);
+  return claimed ? execute(pool, claimed, runner) : stale(pool);
 }
 
 // No new billing reservation, no changed Box and no new solver key on restart.
 export async function recoverTask<P, E, O>(pool: Pool, runner: TaskRunner<P, E, O>, key?: TaskKey) {
   const owner = randomUUID();
-  const { rows: [row] } = await pool.query(`WITH stale AS (
-    SELECT ctid FROM app.agent_task_run WHERE kind='schedule' AND state='running'
-      AND execution IS NOT NULL AND lease_expires_at<=now() ${key ? "AND " + match : ""}
-    ORDER BY lease_expires_at LIMIT 1 FOR UPDATE SKIP LOCKED
-  ) UPDATE app.agent_task_run SET lease_owner=$${key ? 7 : 1},lease_expires_at=${lease},updated_at=now()
-    WHERE ctid IN (SELECT ctid FROM stale) RETURNING user_id,game_id,server_id,role_id,thread_id,task_id,
-    execution,extract(epoch FROM started_at + interval '10 minutes' - now())*1000 AS remaining`,
-    [...(key ? params(key) : []), owner]);
-  if (!row) return null;
-  return execute(pool, {
-    scope: [row.user_id, row.game_id, row.server_id, row.role_id],
-    id: row.task_id, thread: row.thread_id, execution: row.execution, owner, remaining: Number(row.remaining),
-  }, runner);
+  const { rows: [candidate] } = await pool.query(`SELECT user_id,game_id,server_id,role_id,thread_id,task_id
+    FROM app.agent_task_run WHERE kind='schedule' AND state='running'
+      AND execution IS NOT NULL AND (${revoked}) IS NOT TRUE AND lease_expires_at<=now() ${key ? "AND " + match : ""}
+    ORDER BY lease_expires_at LIMIT 1`, key ? params(key) : []);
+  if (!candidate) return null;
+  const taskKey: TaskKey = {
+    scope: [candidate.user_id, candidate.game_id, candidate.server_id, candidate.role_id],
+    id: candidate.task_id, thread: candidate.thread_id,
+  };
+  const claimed = await transact(pool, async tx => {
+    await lockUser(tx, taskKey.scope[0]);
+    const { rows: [row] } = await tx.query(`SELECT execution,
+      extract(epoch FROM started_at + interval '10 minutes' - now())*1000 AS remaining
+      FROM app.agent_task_run WHERE ${match} AND state='running' AND (${revoked}) IS NOT TRUE
+        AND lease_expires_at<=now() FOR UPDATE`, params(taskKey));
+    if (!row) return null;
+    const execution = runner.restore ? runner.restore(row.execution, taskKey) : row.execution;
+    await tx.query(`UPDATE app.agent_task_run SET lease_owner=$7,lease_expires_at=${lease},updated_at=now()
+      WHERE ${match}`, [...params(taskKey), owner]);
+    return { ...taskKey, execution, owner, remaining: Number(row.remaining) };
+  });
+  return claimed ? execute(pool, claimed, runner) : null;
+}
+
+export async function recoverTaskCancellation<P, E, O>(pool: Pool, runner: TaskRunner<P, E, O>, key?: TaskKey) {
+  const owner = randomUUID();
+  const due = `${cancellationPending} AND lease_expires_at<=now()`;
+  const { rows: [task] } = await pool.query<TaskKey>(`SELECT
+    ARRAY[user_id,game_id,server_id,role_id] AS scope, thread_id AS thread, task_id AS id
+    FROM app.agent_task_run WHERE kind='schedule' AND ${due} ${key ? "AND " + match : ""}
+    ORDER BY lease_expires_at LIMIT 1`, key ? params(key) : []);
+  if (!task) return;
+  const args = params(task);
+  const claimed = await transact(pool, async tx => {
+    await lockUser(tx, task.scope[0]);
+    const { rows: [row] } = await tx.query<{ execution: E & { runId?: string; jobId?: string }; revoked: boolean }>(`
+      SELECT execution, (${revoked}) IS TRUE AS revoked FROM app.agent_task_run
+      WHERE ${match} AND ${due} FOR UPDATE`, args);
+    if (!row) return null;
+    if (row.execution.runId) await runner.release(tx, row.execution);
+    if (!row.execution.jobId) {
+      await tx.query(`DELETE FROM app.agent_task_run WHERE ${match}`, args);
+      return null;
+    }
+    // Release billing once and defer failed network cleanup so other tasks can proceed.
+    await tx.query(`UPDATE app.agent_task_run SET execution=execution-'runId',lease_owner=$7,
+      lease_expires_at=now()+interval '1 minute',updated_at=now() WHERE ${match}`, [...args, owner]);
+    return { jobId: row.execution.jobId, revoked: row.revoked };
+  });
+  if (!claimed) return;
+  await runner.cancel(claimed.jobId, task);
+  const owned = `${match} AND lease_owner=$7 AND ${cancellationPending}`;
+  await pool.query(claimed.revoked
+    ? `DELETE FROM app.agent_task_run WHERE ${owned}`
+    : `UPDATE app.agent_task_run SET ${clear} WHERE ${owned}`, [...args, owner]);
 }

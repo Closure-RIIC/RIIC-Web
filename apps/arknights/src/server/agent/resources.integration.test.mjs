@@ -15,10 +15,20 @@ process.env.DATABASE_URL = databaseUrl;
 const { getDatabasePool } = await import("@riic/platform-server/db");
 const { changeAgentPolicy } = await import("../billing/admin.ts");
 const { activeAgentResources } = await import("./resources.ts");
-const { hybridSearch } = await import("./hybrid-search.ts");
+const { hybridSearch, pruneKnowledgeIndexes } = await import("./hybrid-search.ts");
 const { searchKnowledgeBase } = await import("./knowledge.ts");
 
 function snapshot(text) {
+  const content = [
+    "# 条件",
+    "仅当设施三级时",
+    "背景说明。".repeat(100),
+    "执行前确认预留一个替补席位。",
+    "## 测试队",
+    "生产" + text,
+    "## 例外",
+    "临时取消时保留原班次。",
+  ].join("\n\n");
   return {
     schema: 1, systemPrompt: "rules", defaultPersona: "", personas: [], skills: [],
     knowledge: { version: text, policy: "Check the source.", files: [
@@ -26,7 +36,7 @@ function snapshot(text) {
       {path: "index/消歧字典.json", content: JSON.stringify({ combination_aliases: {
         小队: { canonical: "测试队", file: "docs/sample.md" },
       } })},
-      {path: "docs/sample.md", content: "# 条件\n仅当设施三级时\n## 测试队\n生产" + text},
+      {path: "docs/sample.md", content},
     ] },
   };
 }
@@ -34,13 +44,13 @@ function snapshot(text) {
 test("publication and rollback switch whole indexes, and a failed semantic build leaves the live policy untouched", async () => {
   const pool = getDatabasePool();
   const actor = randomUUID(), player = randomUUID();
-  const scope = [player, "arknights", "official", "123"];
   const old = await activeAgentResources();
   const original = { ...process.env };
   const action = async (action, params) => changeAgentPolicy(actor,
     { action, kind: "resources", reason: "isolated retrieval test", ...params });
   const stage = (value, expectedActive) => action("draft", { payload: snapshot(value), expectedActive });
-  const hits = async (policy, query) => hybridSearch(pool, scope, policy.id, policy.policy.knowledge.files, query);
+  const hits = async (policy, query, exactPaths) =>
+    hybridSearch(pool, "arknights", policy.id, policy.policy.knowledge.files, query, exactPaths);
   try {
     process.env.AGENT_KB_VECTOR_ENABLED = "0";
     for (const id of [actor, player]) {
@@ -53,7 +63,16 @@ test("publication and rollback switch whole indexes, and a failed semantic build
     const match = await searchKnowledgeBase("小队", first.policy);
     assert.deepEqual(match.exactPaths, ["docs/sample.md"]);
     assert.match(match.expandedQuery, /测试队/);
-    assert.equal((await hits(first, "赤金"))[0].parent, "仅当设施三级时");
+    const [passage] = await hits(first, "赤金");
+    assert.equal(passage.body, "生产赤金");
+    assert.match(passage.parent, /仅当设施三级时/);
+    assert.match(passage.parent, /执行前确认预留一个替补席位。/);
+    assert.match(passage.parent, /临时取消时保留原班次。/);
+    assert.equal((await hits(first, "zzzz-unmatched", match.exactPaths))[0].path, "docs/sample.md");
+    const rows = async id => (await pool.query("SELECT ordinal FROM app.agent_knowledge_chunk WHERE policy_id=$1", [id])).rowCount;
+    assert.equal(await rows(first.id), 4);
+    await Promise.all(Array.from({ length: 12 }, () => hits(first, "赤金")));
+    assert.equal(await rows(first.id), 4);
     const next = await stage("经验", first.id);
     process.env.AGENT_KB_VECTOR_ENABLED = "1";
     process.env.AGENT_KB_EMBEDDING_URL = "https://example.invalid";
@@ -72,6 +91,16 @@ test("publication and rollback switch whole indexes, and a failed semantic build
     assert.notEqual(rollback.id, first.id);
     assert.equal((await hits(rollback, "赤金"))[0].body, "生产赤金");
     assert.deepEqual(await hits(rollback, "经验"), []);
+    await pruneKnowledgeIndexes(pool);
+    assert.equal(await rows(first.id), 4);
+    await pool.query("UPDATE app.agent_policy_version SET published_at=now()-interval '9 days' WHERE id=$1", [first.id]);
+    await pool.query("UPDATE app.agent_policy_version SET published_at=now()-interval '8 days' WHERE id=$1", [second.id]);
+    await pruneKnowledgeIndexes(pool);
+    assert.equal(await rows(first.id), 0);
+    assert.equal(await rows(second.id), 4);
+    assert.equal(await rows(rollback.id), 4);
+    await action("rollback", { id: first.id, expectedActive: rollback.id });
+    assert.equal((await hits(await activeAgentResources(), "赤金"))[0].body, "生产赤金");
   } finally {
     process.env = original;
     await pool.query("DELETE FROM app.agent_policy_version WHERE kind='resources' AND author_id=$1", [actor]);

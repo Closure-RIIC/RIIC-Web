@@ -14,9 +14,9 @@ export const groups = {
 
 export type Group = keyof typeof groups;
 const hints: [Group, RegExp][] = [
-  ["calculators", /专精|專精|招募|公招|训练|訓練|养成|養成|精[一二12]|mastery|recruit|training/i],
-  ["account-health", /库存|庫存|仓库|倉庫|体检|體檢|账号|帳號|干员池|幹員池|日产|日產|inventory|account|production/i],
-  ["schedule-workflow", /排班|换班|換班|搓玉|方案|布局|佈局|schedule|rotation|shift/i],
+  ["calculators", /专精|專精|招募|公招|训练|訓練|养成|養成|培养|培養|精[一二12]|mastery|recruit|training|training order/i],
+  ["account-health", /库存|庫存|仓库|倉庫|体检|體檢|账号|帳號|干员池|幹員池|日产|日產|报表|報表|inventory|account|production|reports?/i],
+  ["schedule-workflow", /排班|换班|換班|搓玉|布局|佈局|schedule|layout|rotation|shift/i],
   ["knowledge-rag", /机制|機制|技能|攻略|知识|知識|原文|skill|mechanic/i],
 ];
 
@@ -27,15 +27,16 @@ export function requestedGroups(messages: UIMessage[]) {
   const query = last?.parts.filter(p => p.type === "text").map(p => p.text).join(" ") ?? "";
   const selected = hints.filter(([, hint]) => hint.test(query)).map(([group]) => group);
   const planning = /综合规划|綜合規劃|多步规划|多步規劃|全面规划|全面規劃|综合分析|綜合分析|comprehensive plan|multi[- ]step/i.test(query) ||
-    (selected.length >= 2 && /规划|規劃|对比|比較|比较|搭配|然后|然後|并且|同時|同时|最优|最優|优先级|優先級|方案|compare|plan|prioriti[sz]e|then/i.test(query));
+    (selected.length >= 2 && /规划|規劃|对比|對比|比較|比较|搭配|然后|然後|并且|同時|同时|最优|最優|优先级|優先級|顺序|順序|评估|評估|结合|結合|方案|compare|plan|prioriti[sz]e|evaluate|then/i.test(query));
   return { selected, planning };
 }
 
 /** One closure per request. A model can expand the shortlist even when the initial hint misses. */
 export function scopeTools(tools: ToolSet, messages: UIMessage[], rules: Partial<Record<Group, string>> = groupRules,
-  guidance?: () => Promise<string>) {
+  guidance?: () => Promise<string>, previousGroups: readonly string[] = []) {
   const { selected, planning } = requestedGroups(messages);
   const active = new Set<Group>(["core-lookup", ...selected]);
+  for (const key of Object.keys(groups) as Group[]) if (previousGroups.includes(key)) active.add(key);
   const loader = tools.load_agent_skill;
   const execute = loader?.execute;
   if (execute) {
@@ -73,6 +74,7 @@ export function scopeTools(tools: ToolSet, messages: UIMessage[], rules: Partial
   for (const name of Object.keys(tools)) protect(name);
   return {
     planning,
+    activeGroups: () => [...active],
     addChoice(tool: ToolSet[string]) {
       tools.request_plan_choice = tool;
       protect("request_plan_choice");

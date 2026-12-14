@@ -31,6 +31,8 @@ test("gateway replies and accounting use verified stream member identity instead
   let returned = { provider: "riic-glm", model: "glm-5.3-flash" };
   let scenario: { member?: string | null; headers?: "missing"; end?: "complete" | "cancel"; idOnlyPrefix?: boolean; tool?: boolean; usageOnly?: boolean } = {};
   const mocks: Array<[URL, Record<string, unknown>]> = [
+    [new URL("../../../../../packages/platform-server/src/db/index.ts", import.meta.url), { getDatabasePool: () => ({}) }],
+    [new URL("../../../../../packages/platform-server/src/data-consent.ts", import.meta.url), { accountConsentGeneration: async () => "test" }],
     [new URL("../../../../../packages/platform-server/src/api-contract.ts", import.meta.url), { PublicApiError: class extends Error {} }],
     [new URL("./persona.ts", import.meta.url), { buildAgentSystemPrompt: async () => "You are a helpful assistant." }],
     [new URL("./tools.ts", import.meta.url), { buildAgentTools: () => ({}) }],

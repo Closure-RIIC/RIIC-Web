@@ -2,7 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import type { UIMessage } from "ai";
 import { compactHistory, rollingSummary } from "./history.ts";
-import { explicitPreferences, preferencePrompt } from "./preferences.ts";
+import { explicitPreferences, inferredPreferences, preferenceKeys, preferencePrompt } from "./preferences.ts";
+import { cloudMessages } from "./cloud-messages.ts";
 
 test("only unambiguous, explicit preferences in supported languages are actionable", () => {
   for (const text of ["记住我用 243 布局", "以後預設用 243 佈局", "Remember I use layout 243."]) {
@@ -11,12 +12,42 @@ test("only unambiguous, explicit preferences in supported languages are actionab
   assert.deepEqual(explicitPreferences("以后请简短回答，用主备轮换"), [
     { key: "verbosity", value: "concise" }, { key: "rotation", value: "main_backup_12_12" },
   ]);
-  assert.deepEqual(explicitPreferences("忘记我的布局偏好"), [{ key: "layout", value: null }]);
-  assert.deepEqual(explicitPreferences("Forget my preferences").length, 3);
+  assert.deepEqual(explicitPreferences("忘记我的布局偏好"), [{ key: "layout", value: null }, { key: "allow_two_power_plant", value: null }]);
+  assert.deepEqual(explicitPreferences("Forget my preferences").length, preferenceKeys.length);
   for (const text of ["我有 243 位精二干员", "记住我的库存有243份材料", "以后不用 243 布局",
     "请比较 243 和 252 布局", "记住我喜欢 243 或者 252 布局", "翻译“记住我用 243 布局”", "Remember I use layout 252?"]) {
     assert.deepEqual(explicitPreferences(text), []);
   }
+});
+
+test("scenario D stores both game preferences and distinguishes repeated choices from hard facts", () => {
+  assert.deepEqual(explicitPreferences("平时每天最多上线两次，不接受两发电布局"), [
+    { key: "daily_login_frequency", value: "2" }, { key: "allow_two_power_plant", value: "no" },
+  ]);
+  assert.deepEqual(explicitPreferences("例如平时每天最多上线两次，不接受两发电布局"), []);
+  assert.deepEqual(explicitPreferences("平时库存有 243 份材料，今天练了两个干员"), []);
+  const choose = "我这次想用 243 布局";
+  assert.deepEqual(inferredPreferences(choose, [choose]), []);
+  assert.deepEqual(inferredPreferences(choose, [choose, "这次我选243佈局"]), [{key: "layout", value: "243"}]);
+  assert.deepEqual(inferredPreferences(choose, [choose, choose, "我这次用252"]), []);
+  assert.deepEqual(inferredPreferences("我仓库有 243 份材料", [choose, choose]), []);
+});
+
+test("cloud stores only allowlisted tool card states and scoped task references", () => {
+  const id = "22345678-1234-1234-abcd-123456789012";
+  const message: UIMessage = { id: "result", role: "assistant", parts: [
+    { type: "tool-read_schedule", toolCallId: "known", input: { box: "secret" }, state: "output-available", output: { inventory: "secret" } },
+    { type: "tool-diagnose_account", toolCallId: "failed", input: { key: "secret" }, state: "output-error", errorText: "secret" },
+    { type: "tool-unknown", toolCallId: "unknown", input: {}, state: "output-available", output: {} },
+    { type: "tool-solve_schedule", toolCallId: "task", input: { box: "secret" }, state: "output-available", output: { taskId: id, proposal: { box: "secret" } } },
+  ] };
+  const [cloud] = cloudMessages([message]);
+  assert.deepEqual(cloud.parts, [
+    { type: "tool-read_schedule", toolCallId: "known", input: {}, state: "output-available", output: {} },
+    { type: "tool-diagnose_account", toolCallId: "failed", input: {}, state: "output-error", errorText: "" },
+    { type: "tool-solve_schedule", toolCallId: id, input: {}, state: "output-available", output: { taskId: id } },
+  ]);
+  assert.deepEqual(cloudMessages([cloud]), [cloud]);
 });
 
 test("unknown facts, deleted preferences and paused memory never enter the prompt", () => {

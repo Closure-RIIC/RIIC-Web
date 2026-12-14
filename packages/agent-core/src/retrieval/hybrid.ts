@@ -4,8 +4,12 @@ export type Hit = { ordinal:number; path:string; heading:string; body:string; pa
 export function terms(text:string) {
   const tokens:string[] = [];
   for (const [word] of text.normalize("NFKC").toLowerCase().matchAll(/\p{Script=Han}+|[a-z0-9]+/gu)) {
-    if (!/\p{Script=Han}/u.test(word) || word.length < 2) tokens.push(word.slice(0,100));
-    else for (let i=1;i<word.length;i++) tokens.push(word.slice(i-1,i+1));
+    if (!/\p{Script=Han}/u.test(word)) tokens.push(word.slice(0,100));
+    else {
+      const chars = [...word];
+      if (chars.length < 2) tokens.push(word);
+      else for (let i=1;i<chars.length;i++) tokens.push(chars[i-1] + chars[i]);
+    }
   }
   return tokens;
 }
@@ -16,46 +20,106 @@ export type Encoder = {
 };
 
 export function vectorLiteral(vector: number[]) {
-  if (vector.length !== 512 || !vector.every(Number.isFinite) || !vector.some(value => value !== 0)) {
+  if (!Array.isArray(vector) || vector.length !== 512 || !vector.every(Number.isFinite)) {
     throw new Error("Invalid semantic vector");
   }
-  return JSON.stringify(vector.map(Math.fround));
+  const rounded = vector.map(Math.fround);
+  if (!rounded.every(Number.isFinite) || !rounded.some(value => value !== 0)) throw new Error("Invalid semantic vector");
+  return JSON.stringify(rounded);
+}
+
+type Section = {
+  level: number;
+  title: string;
+  heading: string;
+  text: string;
+  parent?: Section;
+  children: Section[];
+};
+
+function markdownSections(file: Document) {
+  const first: Section = { level: 0, title: "", heading: file.path, text: "", children: [] };
+  const sections = [first];
+  const stack: Section[] = [];
+  let buffer: string[] = [];
+  let fence = "";
+  const flush = () => {
+    (stack.at(-1) ?? first).text = buffer.join("\n").trim();
+    buffer = [];
+  };
+  const markdown = file.content.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, "");
+  for (const line of markdown.split(/\r?\n/)) {
+    const marker = /^\s*(```|~~~)/.exec(line)?.[1];
+    if (marker) fence = fence ? (marker === fence ? "" : fence) : marker;
+    const title = !fence && /^(#{1,6})\s+(.+)$/.exec(line);
+    if (!title) { buffer.push(line); continue; }
+    flush();
+    const level = title[1].length;
+    while (stack.length && stack[stack.length-1].level >= level) stack.pop();
+    const parent = stack.at(-1);
+    const heading = parent ? parent.heading + " / " + title[2] : title[2];
+    const section: Section = { level, title: title[2], heading, text: "", parent, children: [] };
+    parent?.children.push(section);
+    stack.push(section);
+    sections.push(section);
+  }
+  flush();
+  return sections;
+}
+
+const PARENT_CHARS = 1200;
+const OMITTED = "\n[…]\n";
+const QUALIFIER_HEADING = /^(?:适用(?:前提|条件|范围)?|前提|限制|例外|注意(?:事项)?|条件)(?=$|[\s：:（(])/u;
+
+function parentExcerpt(section: Section) {
+  const parts: string[] = [];
+  for (let ancestor = section.parent; ancestor; ancestor = ancestor.parent) {
+    if (ancestor.text) parts.unshift(ancestor.text);
+  }
+  const qualifiers = [...(section.parent?.children ?? []), ...section.children]
+    .filter(child => child !== section && child.text && QUALIFIER_HEADING.test(child.title))
+    .slice(0, 4);
+  for (const child of qualifiers) parts.push("#".repeat(child.level) + " " + child.title + "\n" + child.text);
+  if (parts.join("\n").length <= PARENT_CHARS) return parts.join("\n");
+  const perSection = Math.floor((PARENT_CHARS - parts.length + 1) / parts.length);
+  return parts.map(text => {
+    if (text.length <= perSection) return text;
+    const start = Math.ceil((perSection - OMITTED.length) / 2);
+    const end = perSection - OMITTED.length - start;
+    return text.slice(0, start).trimEnd() + OMITTED + text.slice(-end).trimStart();
+  }).join("\n");
 }
 
 export function chunks(files:Document[]) {
   const rows:Hit[] = [];
   for (const file of files) {
     if (!file.path.startsWith("docs/") || !file.path.endsWith(".md")) continue;
-    const stack:{ level:number; title:string; intro:string }[] = [];
-    let buffer:string[] = [];
-    let fence = "";
-    const flush = () => {
-      const text = buffer.join("\n").trim();
-      buffer = [];
-      if (!text) return;
-      const current = stack.at(-1);
-      if (current) current.intro = text.slice(0,400);
-      const parent = stack.slice(0,-1).map(s=>s.intro).filter(Boolean).join("\n").slice(-700);
-      const heading = stack.map(s=>s.title).join(" / ") || file.path;
-      for (let i=0;i<text.length;i+=320) {
-        rows.push({ordinal:rows.length,path:file.path,heading,body:text.slice(i,i+380),parent});
-        if (i+380 >= text.length) break;
+    for (const section of markdownSections(file)) {
+      if (!section.text) continue;
+      const parent = parentExcerpt(section);
+      for (let i=0;i<section.text.length;i+=320) {
+        rows.push({ordinal:rows.length,path:file.path,heading:section.heading,body:section.text.slice(i,i+380),parent});
+        if (i+380 >= section.text.length) break;
       }
-    };
-    const markdown = file.content.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, "");
-    for (const line of markdown.split(/\r?\n/)) {
-      const marker = /^\s*(```|~~~)/.exec(line)?.[1];
-      if (marker) fence = fence ? (marker === fence ? "" : fence) : marker;
-      const title = !fence && /^(#{1,6})\s+(.+)$/.exec(line);
-      if (!title) { buffer.push(line); continue; }
-      flush();
-      const level=title[1].length;
-      while (stack.length && stack[stack.length-1].level >= level) stack.pop();
-      stack.push({level,title:title[2],intro:""});
     }
-    flush();
   }
   return rows;
+}
+
+// Resolve retained index snippets against the exact resource snapshot.
+// Heading/body boundaries remain compatible with already published indexes.
+export function expandParentPassages(files: Document[], hits: Hit[]) {
+  const docs = new Map(files.map(file => [file.path, file]));
+  return hits.map(hit => {
+    const file = docs.get(hit.path);
+    if (!file) throw new Error("Passage missing from the resource snapshot");
+    const matching = markdownSections(file).filter(section => section.heading === hit.heading && section.text.includes(hit.body));
+    if (!matching.length) throw new Error("Passage does not match the resource snapshot");
+    const contexts = new Set(matching.map(parentExcerpt));
+    // Equal headings and snippets can occur in separate branches. In that
+    // case the existing indexed context was recorded at the original offset.
+    return contexts.size === 1 ? { ...hit, parent: [...contexts][0] } : hit;
+  });
 }
 
 export function fuse(...lists:Hit[][]) {

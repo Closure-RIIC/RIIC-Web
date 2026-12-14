@@ -34,10 +34,11 @@ export function createGatewayAnswerStream(input: {
   replyModel: () => unknown;
   finalize: (state: Outcome) => Promise<void>;
   persist?: (message: UIMessage) => Promise<void>;
+  suspension?: (output: unknown) => Record<string, unknown> | undefined;
   outputFilter?: { policy: CompiledFilter; record: (ids: string[]) => Promise<void> };
 }) {
   const policy = createAgentStreamPolicy(input.signal);
-  const deadline = performance.now() + AGENT_STREAM_TIMEOUT.totalMs;
+  const deadline = performance.now() + Math.min(AGENT_STREAM_TIMEOUT.totalMs, input.planner?.remainingMs ?? Infinity);
   const boundary = createContinuableAgentAnswerBoundary(input.model);
   const stream = createUIMessageStream({
     onError: policy.errorText,
@@ -61,6 +62,10 @@ export function createGatewayAnswerStream(input: {
           && !(typeof chunk.output === "object" && ("error" in chunk.output || ("ok" in chunk.output && chunk.output.ok === false)));
         // Mark only content released by the last filter, not buffered or hidden text.
         writer.write(chunk);
+        if (chunk.type === "tool-output-available" && !chunk.preliminary && input.suspension) {
+          const data = input.suspension(chunk.output);
+          if (data) writer.write({ type: "data-task-suspended", data, transient: true });
+        }
         if (toolResult || (visibleText && !delivered)) {
           await input.deliver?.(toolResult ? chunk.toolCallId : undefined);
           delivered = true;

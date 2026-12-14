@@ -3,9 +3,10 @@ import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import process from "node:process";
 import { URL } from "node:url";
+import { PRIVACY_VERSION, TERMS_VERSION } from "@riic/arknights-domain/legal-policy";
 import { schedulePreview } from "@riic/agent-tools-arknights/schedule";
 import { activeAgentPolicies } from "../billing/agent-accounting.ts";
-import { propose, decide, recoverTask, taskStatus } from "./tasks.ts";
+import { propose, decide, recoverTask, recoverTaskCancellation, taskStatus } from "./tasks.ts";
 import { scheduleRunner } from "./schedule-runner.ts";
 
 export async function simulation() {
@@ -37,6 +38,8 @@ export async function verifyScheduleClaims({ pool, userId, getWallet }) {
   const { saveChoice, resumeChoice } = await import("./plan-choice.ts");
   const { billingTransaction } = await import("../billing/agent-accounting.ts");
   const runner = await simulation();
+  const cancellations = [];
+  runner.cancel = async (jobId, key) => { cancellations.push([jobId, key]); };
   const scope = [userId, "arknights", "official", "001"];
   const thread = randomUUID();
   const points = (await activeAgentPolicies()).rates.policy.toolPoints;
@@ -46,6 +49,8 @@ export async function verifyScheduleClaims({ pool, userId, getWallet }) {
   };
   const expire = key => pool.query(
     "UPDATE app.agent_task_run SET lease_expires_at=now()-interval '1 minute' WHERE task_id=$1", [key.id]);
+  const taskRow = async key => (await pool.query(
+    "SELECT execution, checkpoint, lease_owner FROM app.agent_task_run WHERE task_id=$1", [key.id])).rows[0];
   const before = (await getWallet(userId)).totalPoints;
   const choice = await saveChoice(pool, scope, thread,
     {question:"选择目标", options:["经验","赤金"]}, ["diagnose_account"], []);
@@ -90,9 +95,15 @@ export async function verifyScheduleClaims({ pool, userId, getWallet }) {
     await decide(getDatabasePool(), JSON.parse(process.argv[1]), {rotation:"main_backup_12_12"}, runner);
     throw Error("Expected exit after job submission");
   `;
-  execFileSync(process.execPath, ["--experimental-transform-types", "--input-type=module", "-e", child, JSON.stringify(crash)],
+  const submitAndExit = key => execFileSync(process.execPath,
+    ["--experimental-transform-types", "--input-type=module", "-e", child, JSON.stringify(key)],
     { cwd: new URL(".", import.meta.url), encoding: "utf8" });
+  submitAndExit(crash);
   assert.equal((await taskStatus(pool, crash)).state, "running");
+  const storedExecution = (await pool.query("SELECT execution FROM app.agent_task_run WHERE task_id=$1", [crash.id])).rows[0].execution;
+  assert.equal(storedExecution.input.encryptedSchedule, 1);
+  assert.equal(storedExecution.input.operbox, undefined);
+  assert.equal((await taskStatus(pool, crash)).proposal.rotation, "main_backup_12_12");
   assert.equal((await getWallet(userId)).reservedPoints, points);
   assert.equal(await recoverTask(pool, runner, crash), null);
   await expire(crash);
@@ -101,6 +112,17 @@ export async function verifyScheduleClaims({ pool, userId, getWallet }) {
   const replay = await decide(pool, crash, {}, runner);
   assert.equal(replay.result.defaultsApplied.rotation, "main_backup_12_12");
   assert.equal((await getWallet(userId)).totalPoints, before - 2 * points);
+
+  const cancelledAfterCrash = await create();
+  submitAndExit(cancelledAfterCrash);
+  assert.equal((await decide(pool, cancelledAfterCrash, null, runner)).state, "cancelled");
+  assert.equal((await getWallet(userId)).reservedPoints, 0);
+  assert.deepEqual((await taskRow(cancelledAfterCrash)).execution, { jobId: "job-" + cancelledAfterCrash.id });
+  await assert.rejects(recoverTaskCancellation(pool, {
+    ...runner, cancel: async () => { throw new Error("solver temporarily offline"); },
+  }, cancelledAfterCrash), /solver temporarily offline/);
+  await recoverTaskCancellation(pool, runner, cancelledAfterCrash);
+  assert.equal(cancellations.length, 0);
 
   // Roll back after artifact + settlement, then recover. Neither is visible
   // before the successful retry, and neither can be duplicated.
@@ -119,6 +141,11 @@ export async function verifyScheduleClaims({ pool, userId, getWallet }) {
   assert.equal(pending.totalPoints + pending.reservedPoints, before - 2 * points);
   await expire(rollback);
   assert.equal((await recoverTask(pool, runner, rollback)).state, "completed");
+  await expire(cancelledAfterCrash);
+  await recoverTaskCancellation(pool, runner, cancelledAfterCrash);
+  assert.deepEqual(cancellations.shift(), ["job-" + cancelledAfterCrash.id, cancelledAfterCrash]);
+  assert.equal((await taskRow(cancelledAfterCrash)).execution, null);
+  assert.equal((await decide(pool, cancelledAfterCrash, {}, runner)).state, "cancelled");
 
   const late = await create();
   const started = Promise.withResolvers();
@@ -135,6 +162,61 @@ export async function verifyScheduleClaims({ pool, userId, getWallet }) {
   assert.equal((await decide(pool, late, null, runner)).state, "cancelled");
   finish.resolve();
   assert.equal((await inFlight).state, "cancelled");
+  await recoverTaskCancellation(pool, runner, late);
+
+  const aborting = await create();
+  const solverStarted = Promise.withResolvers();
+  let aborts = 0;
+  const interrupted = decide(pool, aborting, {}, {
+    ...runner, run: async (_, key, signal, submitted) => {
+      await submitted("job-" + key.id);
+      solverStarted.resolve();
+      await new Promise((_, reject) => {
+        const abort = () => { aborts++; reject(signal.reason); };
+        if (signal.aborted) abort();
+        else signal.addEventListener("abort", abort, { once: true });
+      });
+      throw new Error("Cancelled solver must not return a result");
+    },
+  });
+  await solverStarted.promise;
+  await decide(pool, aborting, null, runner);
+  assert.equal((await interrupted).state, "cancelled");
+  assert.equal(aborts, 1);
+  assert.equal((await decide(pool, aborting, {}, runner)).state, "cancelled");
+  await recoverTaskCancellation(pool, runner, aborting);
+
+  const inherited = await create();
+  const oldOwnerReady = Promise.withResolvers();
+  const newOwnerReady = Promise.withResolvers();
+  const releaseNewOwner = Promise.withResolvers();
+  let oldSubmissionError;
+  let oldCancellationRan = false;
+  const oldClaim = decide(pool, inherited, {}, {
+    ...runner, run: async (_, key, _signal, submitted, withCancellation) => {
+      await submitted("job-" + key.id);
+      oldOwnerReady.resolve();
+      await newOwnerReady.promise;
+      await submitted("job-" + key.id).catch(error => { oldSubmissionError = error; });
+      await withCancellation(async () => { oldCancellationRan = true; }, "job-" + key.id);
+    },
+  });
+  await Promise.race([oldOwnerReady.promise, oldClaim.then(() => assert.fail("old claim never started"))]);
+  await expire(inherited);
+  const newClaim = recoverTask(pool, {
+    ...runner, run: async (_, key, _signal, submitted) => {
+      await submitted("job-" + key.id);
+      newOwnerReady.resolve();
+      await releaseNewOwner.promise;
+    },
+  }, inherited);
+  await Promise.race([newOwnerReady.promise, newClaim.then(() => assert.fail("new claim never started"))]);
+  const oldStatus = await oldClaim;
+  releaseNewOwner.resolve();
+  assert.equal((await newClaim).state, "failed");
+  assert.equal(oldStatus.state, "running");
+  assert.match(oldSubmissionError?.message, /Task ownership/);
+  assert.equal(oldCancellationRan, false);
   const failed = await create();
   assert.equal((await decide(pool, failed, {}, {
     ...runner, run: async () => { throw new Error("solver unavailable"); },
@@ -142,6 +224,34 @@ export async function verifyScheduleClaims({ pool, userId, getWallet }) {
   assert.equal(await artifacts(), 3);
   assert.equal((await getWallet(userId)).totalPoints, before - 3 * points);
   assert.equal((await getWallet(userId)).reservedPoints, 0);
+  const storedArtifact = (await pool.query("SELECT plan FROM app.agent_plan_artifact WHERE user_id=$1 LIMIT 1", [userId])).rows[0].plan;
+  assert.equal(storedArtifact.encryptedSchedule, 1);
+  assert.equal(storedArtifact.session, undefined);
+
+  const revoked = await create();
+  submitAndExit(revoked);
+  const runId = (await taskRow(revoked)).execution.runId;
+  const { acceptAccountDataConsent } = await import("@riic/platform-server/data-consent");
+  const { revokeAccountDataConsentAndPurgeCloudData } = await import("@riic/platform-server/workspace");
+  process.env.BETA_BUSINESS_DB_ENABLED = "1";
+  process.env.ACCOUNT_CLOUD_SYNC_ENABLED = "1";
+  await acceptAccountDataConsent(userId, { termsAccepted: true, privacyAccepted: true,
+    termsVersion: TERMS_VERSION, privacyVersion: PRIVACY_VERSION });
+  await revokeAccountDataConsentAndPurgeCloudData(userId);
+  const retained = await taskRow(revoked);
+  assert.deepEqual(retained.checkpoint, {});
+  assert.deepEqual(retained.execution, { runId, jobId: "job-" + revoked.id, revoked: true });
+  assert.equal(retained.lease_owner, null);
+  assert.equal(await recoverTask(pool, runner, revoked), null);
+  await assert.rejects(recoverTaskCancellation(pool, {
+    ...runner, cancel: async () => { throw new Error("solver temporarily offline"); },
+  }, revoked), /solver temporarily offline/);
+  assert.equal((await getWallet(userId)).reservedPoints, 0);
+  assert.deepEqual((await taskRow(revoked)).execution, { jobId: "job-" + revoked.id, revoked: true });
+  await expire(revoked);
+  await recoverTaskCancellation(pool, runner, revoked);
+  assert.deepEqual(cancellations.pop(), ["job-" + revoked.id, revoked]);
+  assert.equal((await taskStatus(pool, revoked)).state, "unavailable");
   assert.equal((await pool.query(
     "SELECT task_id FROM app.agent_task_run WHERE user_id=$1 AND (execution IS NOT NULL OR lease_owner IS NOT NULL)",
     [userId])).rowCount, 0);

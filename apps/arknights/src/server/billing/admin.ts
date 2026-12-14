@@ -377,9 +377,7 @@ export async function changeAgentPolicy(actor: string, input: unknown) {
       if (kind === "resources") {
         const files = parseResourcePolicy(payload).knowledge.files;
         if (!prepared || prepared.fingerprint !== knowledgeFingerprint(files)) throw new BillingAdminError("资源版本已变更，未发布。");
-        const { rows: [source] } = await client.query("SELECT author_id FROM app.agent_policy_version WHERE id=$1", [id]);
-        if (!source?.author_id) throw new BillingAdminError("缺少资源版本作者，请另存为新草稿。");
-        await storeKnowledgeIndex(client, [source.author_id, "arknights", "published", id], id, prepared);
+        await storeKnowledgeIndex(client, "arknights", id, prepared);
       }
       await client.query("UPDATE app.agent_policy_version SET status='retired' WHERE kind=$1 AND status='active'", [kind]);
       await client.query("UPDATE app.agent_policy_version SET status='active',published_at=now() WHERE id=$1", [id]);

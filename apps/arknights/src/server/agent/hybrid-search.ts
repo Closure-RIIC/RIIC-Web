@@ -1,14 +1,14 @@
 import { createHash } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
-import { chunks, distinctPassages, passageText, terms, vectorLiteral,
+import { chunks, distinctPassages, expandParentPassages, passageText, terms, vectorLiteral,
   type Document, type Encoder, type Hit } from "@riic/agent-core/retrieval/hybrid";
-import type { Scope } from "./cloud-store.ts";
-import { knowledgeEncoder } from "./knowledge-embedding.ts";
+import { EmbeddingServiceUnavailable, knowledgeEncoder } from "./knowledge-embedding.ts";
 
-const match = "user_id=$1 AND game_id=$2 AND server_id=$3 AND role_id=$4 AND policy_id=$5";
+const match = "game_id=$1 AND policy_id=$2";
 const fields = "ordinal,path,heading,body,parent";
-const columns = `user_id,game_id,server_id,role_id,policy_id,${fields},terms,embedding,embedding_model`;
+const columns = `game_id,policy_id,${fields},terms,embedding,embedding_model`;
 const keywordOnly = "fts:v2";
+const semanticModel = /^bge512:v1:[a-f0-9]{64}$/;
 
 type Indexed = Hit & { terms: string; embedding: string };
 export type PreparedIndex = { model: string; fingerprint: string; rows: Indexed[] };
@@ -18,12 +18,15 @@ export function knowledgeFingerprint(files: Document[]) {
 }
 
 async function configuredEncoder(db: Pool | PoolClient) {
-  const encoder = await knowledgeEncoder();
-  if (encoder) {
-    const extension = await db.query("SELECT to_regtype('vector') IS NOT NULL AND to_regclass('app.agent_knowledge_semantic') IS NOT NULL AS available");
+  if (process.env.AGENT_KB_VECTOR_ENABLED === "1") {
+    const extension = await db.query(`SELECT to_regtype('vector') IS NOT NULL AND EXISTS (
+      SELECT 1 FROM pg_attribute WHERE attrelid=to_regclass('app.agent_knowledge_chunk')
+        AND attname='semantic' AND NOT attisdropped AND attgenerated='s'
+    ) AND EXISTS (SELECT 1 FROM pg_index WHERE indexrelid=to_regclass('app.agent_knowledge_semantic')
+      AND indrelid=to_regclass('app.agent_knowledge_chunk') AND indisvalid) AS available`);
     if (!extension.rows[0].available) throw new Error("pgvector is required for semantic retrieval");
   }
-  return encoder;
+  return knowledgeEncoder();
 }
 
 // This expensive step runs before taking the publication lock. No index row
@@ -47,67 +50,91 @@ export async function preparePublication(pool: Pool, files: Document[]) {
   const encoder = await configuredEncoder(pool);
   const index = await prepareKnowledgeIndex(files, encoder);
   if (!index.rows.length) throw new Error("Empty knowledge index");
-  if (encoder && (await configuredEncoder(pool))?.id !== encoder.id) throw new Error("Embedding model changed during indexing");
+  if (encoder && (await knowledgeEncoder())?.id !== encoder.id) throw new Error("Embedding model changed during indexing");
   return index;
 }
 
-export async function storeKnowledgeIndex(db: Pool | PoolClient, scope: Scope, id: string, index: PreparedIndex) {
+async function readIndexState(db: Pool | PoolClient, gameId: string, id: string) {
+  const { rows } = await db.query<{ model: string; size: number; complete: boolean; embedded: boolean }>(
+    `SELECT embedding_model AS model,count(*)::int AS size,
+      min(ordinal)=0 AND max(ordinal)::bigint+1=count(*) AS complete,
+      bool_and(embedding<>'') AS embedded
+    FROM app.agent_knowledge_chunk WHERE ${match} GROUP BY embedding_model`, [gameId, id]);
+  if (rows.length !== 0 && (rows.length !== 1 || !rows[0].complete
+      || (semanticModel.test(rows[0].model) && !rows[0].embedded))) {
+    throw new Error("Incomplete knowledge index. Republish resources.");
+  }
+  return rows[0];
+}
+
+export async function storeKnowledgeIndex(db: Pool | PoolClient, gameId: string, id: string, index: PreparedIndex) {
   if (!index.rows.length) return;
   // A single statement is also atomic on the lazy bootstrap path for old
   // installations. Concurrent readers can never observe a partial batch.
   await db.query(`INSERT INTO app.agent_knowledge_chunk (${columns})
-    SELECT $1,$2,$3,$4,$5,${fields},terms,embedding,$6 FROM jsonb_to_recordset($7::jsonb)
+    SELECT $1,$2,${fields},terms,embedding,$3 FROM jsonb_to_recordset($4::jsonb)
       AS x(ordinal int,path text,heading text,body text,parent text,terms text,embedding text)
-    ON CONFLICT (user_id,game_id,server_id,role_id,policy_id,ordinal) DO UPDATE
+    ON CONFLICT (game_id,policy_id,ordinal) DO UPDATE
       SET embedding=excluded.embedding,embedding_model=excluded.embedding_model,terms=excluded.terms,
         path=excluded.path,heading=excluded.heading,body=excluded.body,parent=excluded.parent,updated_at=now()
-      WHERE agent_knowledge_chunk.embedding_model='legacy'`, [...scope, id, index.model, JSON.stringify(index.rows)]);
+      WHERE agent_knowledge_chunk.embedding_model='legacy'`, [gameId, id, index.model, JSON.stringify(index.rows)]);
+  const stored = await readIndexState(db, gameId, id);
+  if (stored?.model !== index.model || stored.size !== index.rows.length) {
+    throw new Error("Conflicting knowledge index. Republish resources.");
+  }
 }
 
-async function ensureIndex(pool: Pool, scope: Scope, id: string, files: Document[], encoder?: Encoder) {
-  const values = [...scope, id];
-  const model = encoder?.id ?? keywordOnly;
-  const existing = await pool.query(`SELECT embedding_model FROM app.agent_knowledge_chunk
-    WHERE ${match} AND ordinal=0`, values);
-  if (existing.rows[0]?.embedding_model === model) return;
-  if (existing.rowCount && existing.rows[0].embedding_model !== "legacy") {
+async function ensureIndex(pool: Pool, gameId: string, id: string, files: Document[], model: string) {
+  const existing = await readIndexState(pool, gameId, id);
+  if (existing?.model === model) return;
+  if (existing && existing.model !== "legacy") {
     throw new Error("Knowledge index model mismatch. Republish the resource version.");
   }
-  // Only immutable public articles from the pinned publisher snapshot can be
-  // copied. The actual search below always binds all four user dimensions.
-  const copied = await pool.query(`INSERT INTO app.agent_knowledge_chunk (${columns})
-    SELECT $1,$2,$3,$4,$5,c.ordinal,c.path,c.heading,c.body,c.parent,c.terms,c.embedding,c.embedding_model
-    FROM app.agent_knowledge_chunk c JOIN app.agent_policy_version p ON p.id=c.policy_id
-    WHERE c.policy_id=$5 AND p.kind='resources' AND p.status IN ('active','retired') AND c.user_id=p.author_id
-      AND c.game_id=$2 AND c.server_id='published' AND c.role_id=$5 AND c.embedding_model=$6
-    ON CONFLICT DO NOTHING`, [...values, model]);
-  if (copied.rowCount) return;
-  if (encoder) {
-    // Do not run a many-minute re-embedding job in a user's request.
-    const ready = await pool.query(`SELECT 1 FROM app.agent_knowledge_chunk WHERE ${match}
-      AND ordinal=0 AND embedding_model=$6`, [...values, model]);
-    if (!ready.rowCount) throw new Error("Semantic resource index unavailable. Republish resources.");
-    return;
-  }
-  if (!files.length) return;
-  await storeKnowledgeIndex(pool, scope, id, await prepareKnowledgeIndex(files));
+  if (model !== keywordOnly) throw new Error("Semantic resource index unavailable. Republish resources.");
+  if (files.length) await storeKnowledgeIndex(pool, gameId, id, await prepareKnowledgeIndex(files));
 }
 
-export async function retrieveKnowledge(pool: Pool, scope: Scope, policyId: string,
-  query: string, encoder?: Encoder, exactPaths: string[] = []) {
+function warnDegraded(gameId: string, policyId: string, stage: "discovery" | "query") {
+  console.warn(JSON.stringify({ event: "agent_knowledge_lexical_fallback", gameId, policyId, stage }));
+}
+
+export function knowledgeIndexUnavailable(gameId: string, policyId: string | undefined) {
+  console.error(JSON.stringify({ event: "agent_knowledge_index_unavailable", gameId, policyId }));
+  return new Error("知识库索引暂不可用，请检查资源版本和向量服务。");
+}
+
+async function searchIndex(pool: Pool, gameId: string, policyId: string, query: string,
+  model: string, encoder: Encoder | undefined, exactPaths: string[], onEmbeddingUnavailable?: () => void) {
   const tokens = [...new Set(terms(query))].slice(0, 64);
-  if (!tokens.length) return [];
-  const values = [...scope, policyId, encoder?.id ?? keywordOnly];
-  const target = `${match} AND embedding_model=$6`;
-  const lexical = pool.query<Hit>(`SELECT ${fields} FROM app.agent_knowledge_chunk,
-    to_tsquery('simple',$7) q WHERE ${target} AND lexemes @@ q
-    ORDER BY ts_rank_cd(lexemes,q,32) DESC,ordinal LIMIT 40`, [...values, tokens.join(" | ")]);
+  if (!tokens.length && !exactPaths.length) return [];
+  const values = [gameId, policyId, model];
+  const target = `${match} AND embedding_model=$3`;
+  const lexical = pool.query<Hit>(`WITH best_passage AS (
+    SELECT DISTINCT ON (path) ${fields},path=ANY($5::text[]) AS exact,ts_rank_cd(lexemes,q,32) AS score
+    FROM app.agent_knowledge_chunk CROSS JOIN (SELECT to_tsquery('simple',$4) AS q) query
+    WHERE ${target} AND (lexemes @@ q OR path=ANY($5::text[]))
+    ORDER BY path,score DESC NULLS LAST,ordinal
+  ) SELECT ${fields} FROM best_passage ORDER BY exact DESC,score DESC NULLS LAST,ordinal LIMIT 40`,
+    [...values, tokens.join(" | ") || null, exactPaths]);
   const semantic = async () => {
-    if (!encoder) return [];
-    const [vector] = await encoder.encode([query], "query");
-    return (await pool.query<Hit>(`SELECT ${fields} FROM app.agent_knowledge_chunk
-      WHERE ${target} AND semantic IS NOT NULL
-      ORDER BY semantic <=> $7::vector(512) LIMIT 40`, [...values, vectorLiteral(vector)])).rows;
+    if (!encoder || !tokens.length) return [];
+    let literal: string;
+    try {
+      const [vector] = await encoder.encode([query], "query");
+      literal = vectorLiteral(vector);
+    } catch (error) {
+      if (!(error instanceof EmbeddingServiceUnavailable) || !onEmbeddingUnavailable) throw error;
+      onEmbeddingUnavailable();
+      return [];
+    }
+    // Restrict candidates before ranking so retained versions cannot exhaust
+    // the approximate index's search beam. This corpus is a few thousand rows.
+    return (await pool.query<Hit>(`WITH candidates AS MATERIALIZED (
+      SELECT ordinal,semantic FROM app.agent_knowledge_chunk WHERE ${target} AND semantic IS NOT NULL
+    ), top_hits AS (
+      SELECT ordinal,semantic <=> $4::vector(512) AS distance FROM candidates ORDER BY distance,ordinal LIMIT 40
+    ) SELECT ${fields} FROM top_hits JOIN app.agent_knowledge_chunk USING (ordinal)
+      WHERE ${target} ORDER BY distance,ordinal`, [...values, literal])).rows;
   };
   const [lex, sem] = await Promise.all([lexical, semantic()]);
   const ranked = distinctPassages([lex.rows, sem], 10);
@@ -115,13 +142,44 @@ export async function retrieveKnowledge(pool: Pool, scope: Scope, policyId: stri
   return ranked.sort((a, b) => Number(explicit.has(b.path)) - Number(explicit.has(a.path))).slice(0, 5);
 }
 
-export async function hybridSearch(pool: Pool, scope: Scope, policyId: string, files: Document[], query: string, exactPaths?: string[]) {
+export async function retrieveKnowledge(pool: Pool, gameId: string, policyId: string,
+  query: string, encoder?: Encoder, exactPaths: string[] = []) {
+  return searchIndex(pool, gameId, policyId, query, encoder?.id ?? keywordOnly, encoder, exactPaths);
+}
+
+export async function hybridSearch(pool: Pool, gameId: string, policyId: string, files: Document[],
+  query: string, exactPaths: string[] = [], options: { requireSemantic?: boolean } = {}) {
   try {
-    const encoder = await configuredEncoder(pool);
-    await ensureIndex(pool, scope, policyId, files, encoder);
-    return await retrieveKnowledge(pool, scope, policyId, query, encoder, exactPaths);
+    let encoder: Encoder | undefined;
+    let model: string;
+    try {
+      encoder = await configuredEncoder(pool);
+      if (options.requireSemantic && !encoder) throw new Error("Semantic retrieval is required");
+      model = encoder?.id ?? keywordOnly;
+      await ensureIndex(pool, gameId, policyId, files, model);
+    } catch (error) {
+      if (options.requireSemantic || !(error instanceof EmbeddingServiceUnavailable)) throw error;
+      const existing = await readIndexState(pool, gameId, policyId);
+      if (!existing || !semanticModel.test(existing.model)) {
+        throw new Error("Semantic resource index unavailable", { cause: error });
+      }
+      model = existing.model;
+      warnDegraded(gameId, policyId, "discovery");
+    }
+    const hits = await searchIndex(pool, gameId, policyId, query, model, encoder, exactPaths,
+      options.requireSemantic ? undefined : () => warnDegraded(gameId, policyId, "query"));
+    return files.length ? expandParentPassages(files, hits) : hits;
   } catch {
-    console.error(JSON.stringify({ event: "agent_knowledge_index_unavailable", policyId }));
-    throw new Error("知识库索引暂不可用，请检查资源版本和向量服务。");
+    throw knowledgeIndexUnavailable(gameId, policyId);
   }
+}
+
+export async function pruneKnowledgeIndexes(pool: Pool) {
+  // The successor's publication records when the old snapshot was retired.
+  // Its immutable payload remains available for rebuilding on rollback.
+  return pool.query(`DELETE FROM app.agent_knowledge_chunk c USING app.agent_policy_version p
+    WHERE c.policy_id=p.id AND p.kind='resources' AND p.status='retired'
+      AND EXISTS (SELECT 1 FROM app.agent_policy_version successor
+        WHERE successor.kind='resources' AND successor.published_at > p.published_at
+          AND successor.published_at < now()-interval '7 days')`);
 }

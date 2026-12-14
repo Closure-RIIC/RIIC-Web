@@ -1994,6 +1994,7 @@ export async function runPlan(
     signal?: AbortSignal;
     onJobSubmitted?: (jobId: string) => void | Promise<void>;
     onIdentityMismatch?: (jobId: string) => void;
+    withCancellation?: (cancel: () => Promise<void>, jobId?: string) => Promise<void>;
   } = {},
 ): Promise<PlanApiResponse> {
   let runDir = "";
@@ -2137,6 +2138,7 @@ export async function runPlan(
           signal: options.signal,
           onSubmitted: (job) => options.onJobSubmitted?.(job.job_id),
           onIdentityMismatch: options.onIdentityMismatch,
+          withCancellation: options.withCancellation,
         });
         solveResponse = jobResult.response;
         httpElapsedMs = jobResult.elapsedMs;

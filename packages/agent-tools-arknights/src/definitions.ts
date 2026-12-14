@@ -8,14 +8,14 @@ export const definitions = {
   }),
   preview_solve_defaults: ({
     description:
-        "排班配置预览：返回简化指令下 solve_schedule 将自动采用的默认配置（布局预设及推断来源、干员来源、换班节奏、菲亚梅塔、按场景的制造配方与贸易订单）。用户说「帮我排个班」「帮我搓玉」「纯产钱」这类没说全布局/换班/菲亚梅塔/产物的请求时，先调用本工具，把配置报给博士确认，确认后再调 solve_schedule。scene 选 orundum（搓玉）或 money（产钱）可预览对应场景默认配方。本工具只读配置，不占求解器算力。",
+        "只读排班配置预览，返回布局、干员来源、换班节奏和场景产物。仅在用户询问默认配置时使用。用户要求排班、搓玉或产钱时直接调用 solve_schedule 生成可调整的确认卡，由卡片完成确认。",
     inputSchema: z.object({
         scene: z.enum(["balanced", "orundum", "money"]).optional().describe("场景：balanced=常规（默认配方）、orundum=搓玉（仅 243/333/342 默认配齐碎片线+贸易线；153/252 无搓玉默认）、money=纯产钱（全龙门商法+全赤金）。省略为 balanced"),
       }).strict()
   }),
   solve_schedule: ({
     description:
-        "创建排班确认卡片。仅用户在卡片中确认后才会执行和收取求解积分。收到 confirmationRequired 后停止调用工具。用户已给全配置、或已通过 preview_solve_defaults 报默认配置并经博士确认后调用；省略的参数服务端自动兜底（布局从游戏内基建/历史排班推断，干员按森空岛→MAA 上传→示例 Box 三级降级）。搓玉请求用 scene=orundum（仅 243/333/342 布局默认配齐碎片线＋贸易线；153/252 无搓玉默认配置，沿用布局默认配方，需搓玉时必须显式传 manufactureRecipes/tradeOrders），纯产钱用 scene=money（全龙门商法+全赤金），其余情况无需手写 manufactureRecipes/tradeOrders。计算耗时通常 2-3 秒。本工具只做计算，不做知识检索；机制解释类问题用 kb_route。",
+        "用户要求排班时直接调用一次，生成可调整的确认卡。仅在卡片确认后执行并收取求解积分。省略参数由服务端推断并展示，无需先预览或口头追问默认配置。收到 confirmationRequired 后停止调用工具。搓玉用 scene=orundum，纯产钱用 scene=money。153/252 沿用预设产物，可在卡片调整制造配方和贸易订单。机制解释用 kb_route。",
     inputSchema: z.object({
         layoutPreset: z.enum(["243", "153", "333", "252", "342"]).optional().describe("布局预设：贸易/制造/发电站数量。省略则自动推断（游戏内布局 → 最近排班 → 默认 243）"),
         boxSource: z.enum(["skland", "maa", "sample"]).optional().describe("干员数据来源：skland=用户森空岛同步，maa=最近上传的 MAA 文件，sample=243 全精二示例。省略则按森空岛 → MAA → 示例 Box 三级降级"),

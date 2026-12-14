@@ -14,5 +14,5 @@ export const groupRules = {
   calculators: `养成、专精、公招分别使用对应计算器。训练目标等级已明确时直接 calculate_mastery，换人沿用上文等级；起始等级默认 0，换人余量 1 分钟。环境人数、中枢加成未指定时留空，由工具取快照。按 settingsSources 区分自动、默认及手选，提示快照可能延迟。目标未持有、持有未知或练度不足时可按精二前提计算并说明 warnings，教官仍用原始干员池。
 公招有 1 至 5 个有效词条即算，默认 9 小时。没词条才追问，不要求凑齐。最低星级以词条保留为前提，不代表概率。没有识图能力时请用户提供文字词条。训练资源缺口只取当前库存，缺数据时分开给出总消耗和待核实项。`,
   "account-health": `干员池、库存、生产报表和账号体检只用对应工具，注明来源、时间和数据缺口。缺失数据不按零处理，不把历史推算当成新快照。涉及收益时交代产物、无人机与折算口径。`,
-  "schedule-workflow": `只查配置用 preview_solve_defaults，要排班直接调用 solve_schedule 一次生成确认卡，允许卡内调整。搓玉用 scene=orundum，纯钱用 money。解读已有结果先 read_schedule，复用服务端引用，不重复求解。日产量使用 plan.dailyProduction.products（含无人机），不能把效率当产量。比较时固定干员池、设施和班次条件，说明等效赤金和外部收入。通过结果卡在基建计算器打开，不提供 /plan/ 链接。`,
+  "schedule-workflow": `只查配置用 preview_solve_defaults，要排班直接调用 solve_schedule 一次生成确认卡，缺省配置由卡片展示并允许调整，无需先做口头确认。所有排班执行以卡片确认为准。搓玉用 scene=orundum，纯钱用 money。解读已有结果先 read_schedule，复用服务端引用，不重复求解。日产量使用 plan.dailyProduction.products（含无人机），不能把效率当产量。比较时固定干员池、设施和班次条件，说明等效赤金和外部收入。通过结果卡在基建计算器打开，不提供 /plan/ 链接。`,
 };

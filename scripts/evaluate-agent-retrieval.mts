@@ -4,6 +4,7 @@ import { registerHooks } from "node:module";
 import path from "node:path";
 import { Pool } from "pg";
 import { hybridSearch, preparePublication, storeKnowledgeIndex } from "../apps/arknights/src/server/agent/hybrid-search.ts";
+import type { AgentResourcePolicy } from "../apps/arknights/src/server/agent/resource-policy.ts";
 
 const url = process.env.AUTH_INTEGRATION_DATABASE_URL;
 const root = process.env.AGENT_KB_DIR;
@@ -74,25 +75,52 @@ const holdout = [
 const files = await Promise.all((await readdir(root, { recursive: true })).map(p => p.replaceAll("\\", "/"))
   .filter(p => p.startsWith("docs/") && p.endsWith(".md")).sort()
   .map(async p => ({ path: p, content: await readFile(path.join(root, p), "utf8") })));
+const indexes = await Promise.all(["index/标题清单.md", "index/消歧字典.json"]
+  .map(async p => ({ path: p, content: await readFile(path.join(root, p), "utf8") })));
+const corpus: AgentResourcePolicy = {
+  schema: 1, systemPrompt: "Check the source.", defaultPersona: "", personas: [], skills: [],
+  knowledge: { version: "benchmark", policy: "", files: [...files, ...indexes] },
+};
 for (const [label] of [...cases, ...holdout]) {
   if (!files.some(f => f.path.endsWith("/" + label + ".md"))) throw new Error("Missing evaluation target " + label);
 }
+
+// Synthetic prose tests citation fidelity independently of the external corpus.
+// The parent prerequisite lies beyond the old first-400-character excerpt.
+const context: AgentResourcePolicy = {
+  ...corpus,
+  knowledge: { version: "context", policy: "", files: [
+    { path: "index/标题清单.md", content: "- `docs/轮换细则.md` 轮换细则\n- `docs/槽位.md` 槽位" },
+    { path: "index/消歧字典.json", content: JSON.stringify({ combination_aliases: {
+      定班: { canonical: "固定轮换", file: "docs/轮换细则.md" },
+    } }) },
+    { path: "docs/轮换细则.md", content: [
+      "# 固定轮换", "此流程只适用于固定轮换安排。", "背景说明。".repeat(100), "执行前必须预留一个接替席位。",
+      "## 交接时机", "仅在上一班完成复核后执行交接。", "## 例外", "临时取消时保留原班次。",
+    ].join("\n\n") },
+    { path: "docs/槽位.md", content: "# 槽位\n接替席位必须处于启用状态。" },
+  ] },
+};
+
 const pool = new Pool({ connectionString: url });
 const id = randomUUID();
-const scope = [id, "arknights", "benchmark", id] as const;
+const contextId = randomUUID();
+const options = { requireSemantic: true };
 try {
-  const index = await preparePublication(pool, files);
-  await pool.query('INSERT INTO public."user" (id,name,email) VALUES ($1,$1,$2)', [id, id + "@example.test"]);
-  await pool.query("INSERT INTO app.agent_policy_version(id,kind,version,payload) VALUES ($1,'resources',$2,'{}')",
-    [id, -1 - Math.floor(Math.random() * 1_000_000_000)]);
-  await storeKnowledgeIndex(pool, scope, id, index);
+  const index = await preparePublication(pool, corpus.knowledge.files);
+  const contextIndex = await preparePublication(pool, context.knowledge.files);
+  const version = -1 - Math.floor(Math.random() * 1_000_000_000);
+  await pool.query("INSERT INTO app.agent_policy_version(id,kind,version,payload) VALUES ($1,'resources',$2,$3),($4,'resources',$5,$6)",
+    [id, version, JSON.stringify(corpus), contextId, version - 1, JSON.stringify(context)]);
+  await storeKnowledgeIndex(pool, "arknights", id, index);
+  await storeKnowledgeIndex(pool, "arknights", contextId, contextIndex);
   for (const [sample, set] of [["initial", cases], ["holdout", holdout]] as const) {
     const measurements: number[] = [];
     let titleHits = 0, hybridHits = 0;
     for (const [name, query] of set) {
-      const prior = await searchKnowledgeBase(query);
+      const prior = await searchKnowledgeBase(query, corpus);
       const start = performance.now();
-      const results = await hybridSearch(pool, scope, id, files, prior.expandedQuery, prior.exactPaths);
+      const results = await hybridSearch(pool, "arknights", id, corpus.knowledge.files, prior.expandedQuery, prior.exactPaths, options);
       measurements.push(performance.now() - start);
       const match = (hit: { path: string }) => hit.path.endsWith("/" + name + ".md");
       const title = prior.matched.slice(0, 5).some(match);
@@ -106,8 +134,16 @@ try {
       documents: files.length, chunks: index.rows.length, p95Ms: Math.round(measurements[Math.ceil(.95 * measurements.length) - 1]) }));
     if (hybridHits <= titleHits) process.exitCode = 1;
   }
+
+  const prior = await searchKnowledgeBase("定班交接复核完毕之后何时执行？", context);
+  const [first] = await hybridSearch(pool, "arknights", contextId, context.knowledge.files, prior.expandedQuery, prior.exactPaths, options);
+  const parentPrerequisite = first?.parent.includes("执行前必须预留一个接替席位。") ?? false;
+  const parentException = first?.parent.includes("临时取消时保留原班次。") ?? false;
+  const body = first?.body.includes("仅在上一班完成复核后执行交接。") ?? false;
+  const alias = first?.path === prior.exactPaths[0] && first?.path === "docs/轮换细则.md";
+  console.log(JSON.stringify({ sample: "context", parentPrerequisite, parentException, body, alias }));
+  if (!parentPrerequisite || !parentException || !body || !alias) process.exitCode = 1;
 } finally {
-  await pool.query("DELETE FROM app.agent_policy_version WHERE id=$1", [id]);
-  await pool.query('DELETE FROM public."user" WHERE id=$1', [id]);
+  await pool.query("DELETE FROM app.agent_policy_version WHERE id=ANY($1::text[])", [[id, contextId]]);
   await pool.end();
 }

@@ -18,7 +18,7 @@ const decision = z.object({
   patch: inputSchema.nullable().optional(),
 }).strict();
 
-export async function confirmSchedule(request: Request, userId: string, body: unknown) {
+export async function confirmSchedule(request: Request, userId: string, body: unknown, resumeKey?: string) {
   const parsed = decision.safeParse(body);
   if (!parsed.success) throw new PublicApiError("AIC-REQ-1001");
   const { thread, taskId: id, patch } = parsed.data;
@@ -39,7 +39,8 @@ export async function confirmSchedule(request: Request, userId: string, body: un
   try {
     const status = patch === undefined
       ? await recoverTask(pool, runner, key) ?? await taskStatus(pool, key)
-      : await decide(pool, key, patch, runner);
+      : await decide(pool, key, patch && (patch.layoutPreset !== undefined || patch.scene !== undefined)
+        ? { ...patch, manufactureRecipes: patch.manufactureRecipes, tradeOrders: patch.tradeOrders } : patch, runner, resumeKey);
     if (status.state !== "completed") return status;
     const result = status.result as { artifactId: string };
     const artifact = await getAgentPlanArtifact(result.artifactId, userId);

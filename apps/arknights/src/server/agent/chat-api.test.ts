@@ -2,8 +2,6 @@ import assert from "node:assert/strict";
 import { register, registerHooks } from "node:module";
 import test from "node:test";
 import { defaultRatePolicy } from "../billing/rate-policy.ts";
-import { calculateAgentTokenCost, sumAgentCacheWriteTokens } from "../billing/pricing.ts";
-import { splitPoints } from "../billing/points.ts";
 import { defaultModelPolicy } from "./model-policy.ts";
 import { agentRequestBodyLimit } from "../../agent-image-limits.ts";
 
@@ -25,8 +23,7 @@ test("chat API validates model selection while preserving the authenticated gate
   let bodyReadLimit = 0;
   let policyReads = 0;
   let rates = { id: "rates:test-1", policy: defaultRatePolicy("1.5") };
-  let finish: (event: Record<string, unknown>) => Promise<void>;
-  const settled: Array<Record<string, unknown>> = [];
+  const admissions: Array<{ body: Record<string, unknown>; rates: typeof rates; direct: { model: string; selection: Record<string, unknown> } | undefined }> = [];
   const calls: string[] = [];
   class PublicApiError extends Error {
     code: string;
@@ -36,18 +33,9 @@ test("chat API validates model selection while preserving the authenticated gate
     }
   }
   const mocks: Array<[string | URL, Record<string, unknown>]> = [
+    [new URL("./cloud.ts", import.meta.url), { agentScope: async () => ["user", "arknights", "official", "role"] }],
+    [new URL("./cloud-store.ts", import.meta.url), { scopeId: () => "current-scope" }],
     ["node:fs/promises", { appendFile: async () => {} }],
-    ["ai", {
-      tool: (definition: unknown) => definition,
-      convertToModelMessages: async (messages: unknown) => messages,
-      stepCountIs: () => () => false,
-      streamText: ({ model, onFinish }: { model: string; onFinish: typeof finish }) => {
-        calls.push(`direct:${model}`);
-        finish = onFinish;
-        return { toUIMessageStream: () => new ReadableStream({ start(controller) { controller.close(); } }) };
-      },
-      createUIMessageStreamResponse: () => Response.json({ mode: "direct" }),
-    }],
     [new URL("../../../../../packages/platform-server/src/api-contract.ts", import.meta.url), {
       PublicApiError,
       createRequestId: () => "chat-model-test",
@@ -70,8 +58,6 @@ test("chat API validates model selection while preserving the authenticated gate
     }],
     [new URL("../billing/service.ts", import.meta.url), {
       getWallet: async () => ({ totalPoints: balance }),
-      createAgentUsage: async () => "test-usage",
-      finalizeAgentUsage: async (input: Record<string, unknown>) => { settled.push(input); },
     }],
     [new URL("./gateway-runtime.ts", import.meta.url), {
       agentGatewayEnabled: () => automatic,
@@ -84,8 +70,10 @@ test("chat API validates model selection while preserving the authenticated gate
       gatewayChat: async (_request: Request, userId: string, ...args: unknown[]) => {
         assert.equal(userId, "test-admin");
         assert.equal((args[4] as { models: unknown }).models, models, "admission passes its policy snapshot through to the gateway");
-        calls.push("gateway");
-        return Response.json({ mode: "gateway" });
+        const direct = args[5] as (typeof admissions)[number]["direct"];
+        admissions.push({ body: args[1] as Record<string, unknown>, rates: (args[4] as { rates: typeof rates }).rates, direct });
+        calls.push(direct ? `direct:${direct.model}` : "gateway");
+        return Response.json({ mode: direct ? "direct" : "gateway" });
       },
     }],
     [new URL("./llm.ts", import.meta.url), { getAgentModel: (settings: { provider: string }) => settings.provider }],
@@ -98,8 +86,6 @@ test("chat API validates model selection while preserving the authenticated gate
     }],
     [new URL("./plan-artifact.ts", import.meta.url), { getAgentPlanArtifact: async () => { throw new Error("Unexpected schedule lookup"); } }],
     [new URL("./tools.ts", import.meta.url), { buildAgentTools: () => ({}) }],
-    [new URL("../billing/pricing.ts", import.meta.url), { calculateAgentTokenCost, sumAgentCacheWriteTokens }],
-    [new URL("../billing/points.ts", import.meta.url), { splitPoints }],
     [new URL("../billing/agent-accounting.ts", import.meta.url), {
       AgentAccountingError: class extends Error {},
       activeAgentPolicies: async () => { policyReads++; if (!configuredRates) throw new Error("Pricing not configured"); return { rates: structuredClone(rates), models }; },
@@ -170,6 +156,28 @@ test("chat API validates model selection while preserving the authenticated gate
     assert.equal((await post("deepseek", {images:"forged"})).status,400);
   });
 
+  await t.test("local and cloud clients cannot submit a stale account or role to the model", async () => {
+    calls.length = 0;
+    assert.equal((await post("deepseek", { expectedScope: "old-scope" })).status, 400);
+    assert.equal((await post("deepseek", { scope: { gameId: "arknights", serverId: "official", roleId: "other" } })).status, 400);
+    assert.ok(!calls.includes("gateway"));
+    assert.equal((await post("deepseek", { expectedScope: "current-scope" })).status, 200);
+  });
+
+  await t.test("the public thread, model, attempt and deep mode map to the same gateway admission", async () => {
+    const response = await post(undefined, {
+      conversationId: undefined, attemptId: undefined, threadId: "contract-thread",
+      idempotencyKey: "contract-attempt-0001", modelId: "glm", mode: "deep",
+    });
+    assert.equal(response.status, 200);
+    const { body } = admissions.at(-1)!;
+    assert.equal(body.conversationId, "contract-thread");
+    assert.equal(body.attemptId, "contract-attempt-0001");
+    assert.equal(body.model, "glm");
+    assert.equal(body.deepPlan, true);
+    assert.equal((await post("deepseek", { mode: "unknown" })).status, 400);
+  });
+
   await t.test("gateway requests still require access, credit, origin and valid messages", async () => {
     calls.length = 0;
     allowed = false;
@@ -226,24 +234,40 @@ test("chat API validates model selection while preserving the authenticated gate
     assert.deepEqual(calls, ["rate"]);
   });
 
-  const responseEvent = (model = "deepseek-v4.1-flash", usage: Record<string, unknown> = { inputTokens: 1000, outputTokens: 100, inputTokenDetails: { cacheReadTokens: 100 } }) => ({
-    model: { modelId: "deepseek-v4.1-flash" }, response: { modelId: model }, totalUsage: usage,
-    toolResults: [] as Array<{ output: { billing: { usageId: string } } }>, steps: [{ response: { modelId: model }, usage }], finishReason: "stop",
+  await t.test("direct admission freezes the published rates before provider execution", async () => {
+    const first = rates;
+    assert.equal((await post("deepseek")).status, 200);
+    const admitted = admissions.at(-1)!;
+    rates = { id: "rates:test-2", policy: { ...rates.policy, markup: "2" } };
+    assert.equal(admitted.rates.id, first.id);
+    assert.equal(admitted.rates.policy.markup, "1.5");
+    assert.equal((await post("deepseek")).status, 200);
+    assert.equal(admissions.at(-1)!.rates.id, rates.id);
+    assert.equal(admissions.at(-1)!.rates.policy.markup, "2");
   });
 
-  await t.test("direct billing uses the published multiplier and keeps its snapshot across a publication", async () => {
-    for (const row of rates.policy.models) delete row.peak;
-    settled.length = 0;
-    assert.equal((await post("deepseek")).status, 200);
-    const originalFinish = finish;
-    rates = { id: "rates:test-2", policy: { ...rates.policy, markup: "2" } };
-    await originalFinish(responseEvent());
-    assert.equal(settled[0].chargedPoints, 0.0195);
-    assert.equal((settled[0].metadata as Record<string, unknown>).rateVersion, "rates:test-1");
-    assert.equal((await post("deepseek")).status, 200);
-    await finish(responseEvent());
-    assert.equal(settled[1].chargedPoints, 0.026);
-    assert.equal((settled[1].metadata as Record<string, unknown>).rateVersion, "rates:test-2");
+  await t.test("direct ordinary, cloud and planning requests share the guarded gateway", async () => {
+    for (const extra of [{}, { cloudVersion: 0 }, { deepPlan: true }, { planChoice: "choice:test" }]) {
+      assert.equal((await post("glm", extra)).status, 200);
+      const { body, direct } = admissions.at(-1)!;
+      assert.equal(body.conversationId, "test-conversation");
+      assert.equal(body.attemptId, "test-attempt-0001");
+      assert.equal(direct!.model, "glm");
+      assert.equal(direct!.selection.model, "glm-5.3-flash");
+      assert.equal(direct!.selection.provider, "riic-glm");
+      assert.equal(direct!.selection.vision, false);
+      assert.equal(direct!.selection.maxImages, 0);
+      for (const [key, value] of Object.entries(extra)) assert.equal(body[key], value);
+    }
+  });
+
+  await t.test("legacy direct admission synthesizes only missing request identifiers", async () => {
+    assert.equal((await post("deepseek", { conversationId: undefined, attemptId: undefined })).status, 200);
+    assert.equal(admissions.at(-1)!.body.conversationId, "chat-model-test");
+    assert.equal(admissions.at(-1)!.body.attemptId, "chat-model-test");
+    assert.equal((await post("deepseek", { conversationId: undefined, id: "old-conversation" })).status, 200);
+    assert.equal(admissions.at(-1)!.body.conversationId, "old-conversation");
+    assert.equal(admissions.at(-1)!.body.attemptId, "test-attempt-0001");
   });
 
   await t.test("missing policy and an unpriced model stop before the upstream request", async () => {
@@ -255,81 +279,5 @@ test("chat API validates model selection while preserving the authenticated gate
     assert.notEqual((await post("deepseek")).status, 200);
     process.env.AGENT_LLM_DEEPSEEK_MODEL = "deepseek-v4.1-flash";
     assert.ok(!calls.some(call => call.startsWith("direct:")));
-  });
-
-  await t.test("unknown returned model and missing usage remain unconfirmed", async () => {
-    const mixedModels = responseEvent();
-    mixedModels.steps.unshift({ response: { modelId: "unexpected-model" }, usage: {} });
-    const missingModel = responseEvent();
-    missingModel.steps = [];
-    for (const event of [responseEvent("unexpected-model"), mixedModels, missingModel, responseEvent("deepseek-v4.1-flash", { outputTokens: 10 })]) {
-      settled.length = 0;
-      assert.equal((await post("deepseek")).status, 200);
-      await finish(event);
-      assert.equal(settled[0].chargedPoints, undefined);
-      assert.equal((settled[0].metadata as Record<string, unknown>).usageConfirmed, false);
-    }
-    assert.equal(settled[0].inputTokens, undefined);
-  });
-
-  await t.test("direct cache-write pricing admits valid configurations and settles explicit counters for both providers", async () => {
-    const originalRates = rates;
-    rates = { id: "rates:write", policy: defaultRatePolicy("1.2") };
-    for (const rate of rates.policy.models) { delete rate.peak; rate.cacheWrite = "3"; }
-    try {
-      for (const [provider, model] of [["deepseek", "deepseek-v4.1-flash"], ["glm", "glm-5.3-flash"]]) {
-        for (const count of [0, 200]) {
-          settled.length = 0;
-          assert.equal((await post(provider)).status, 200);
-          const usage = { inputTokens: 1000, outputTokens: 100, inputTokenDetails: { cacheReadTokens: 100, cacheWriteTokens: count } };
-          await finish(responseEvent(model, usage));
-          assert.equal(settled[0].cacheWriteTokens, count);
-          assert.equal((settled[0].metadata as Record<string, unknown>).usageConfirmed, true);
-          assert.equal(settled[0].chargedPoints, calculateAgentTokenCost(rates.policy, `riic-${provider}`, model,
-            { inputTokens: 1000, outputTokens: 100, cachedInputTokens: 100, cacheWriteTokens: count }).chargedPoints);
-        }
-      }
-    } finally { rates = originalRates; }
-  });
-
-  await t.test("missing or invalid per-step cache writes cannot become a measured aggregate", async () => {
-    const originalRates = rates;
-    rates = { id: "rates:write", policy: defaultRatePolicy("1.2") };
-    rates.policy.models[0].cacheWrite = "3"; rates.policy.models[0].peak!.cacheWrite = "6";
-    try {
-      const known = { inputTokens: 100, outputTokens: 10, inputTokenDetails: { cacheReadTokens: 0, cacheWriteTokens: 10 } };
-      const partial = responseEvent("deepseek-v4.1-flash", { inputTokens: 200, outputTokens: 20, inputTokenDetails: { cacheReadTokens: 0, cacheWriteTokens: 10 } });
-      partial.steps = [responseEvent("deepseek-v4.1-flash", known).steps[0], responseEvent().steps[0]];
-      const synthesizedZero = responseEvent("deepseek-v4.1-flash", { inputTokens: 100, outputTokens: 10,
-        inputTokenDetails: { cacheReadTokens: 0, cacheWriteTokens: 0 }, raw: { input_tokens: 100, output_tokens: 10 } });
-      for (const event of [responseEvent(), partial, synthesizedZero, responseEvent("deepseek-v4.1-flash", { ...known, inputTokenDetails: { cacheWriteTokens: -1 } })]) {
-        settled.length = 0;
-        assert.equal((await post("deepseek")).status, 200);
-        await finish(event);
-        assert.equal(settled[0].chargedPoints, undefined);
-        assert.equal(settled[0].cacheWriteTokens, undefined);
-        assert.equal((settled[0].metadata as Record<string, unknown>).usageConfirmed, false);
-      }
-    } finally { rates = originalRates; }
-  });
-
-  await t.test("multiple direct tool records preserve exclusive cache buckets and charge the turn once", async () => {
-    const originalRates = rates;
-    rates = { id: "rates:write", policy: defaultRatePolicy("1.2") };
-    rates.policy.models[0].cacheWrite = "3"; rates.policy.models[0].peak!.cacheWrite = "6";
-    try {
-      settled.length = 0;
-      assert.equal((await post("deepseek")).status, 200);
-      const event = responseEvent("deepseek-v4.1-flash", { inputTokens: 2, outputTokens: 10, inputTokenDetails: { cacheReadTokens: 1, cacheWriteTokens: 1 } });
-      event.toolResults = ["tool-a", "tool-b"].map(usageId => ({ output: { billing: { usageId } } }));
-      await finish(event);
-      assert.equal(settled.length, 2);
-      for (const row of settled) assert.ok(Number(row.inputTokens) >= Number(row.cachedInputTokens) + Number(row.cacheWriteTokens));
-      for (const [field, expected] of [["inputTokens", 2], ["cachedInputTokens", 1], ["cacheWriteTokens", 1], ["outputTokens", 10]] as const) {
-        assert.equal(settled.reduce((sum, row) => sum + Number(row[field]), 0), expected);
-      }
-      const expected = calculateAgentTokenCost(rates.policy, "riic-deepseek", "deepseek-v4.1-flash", { inputTokens: 2, outputTokens: 10, cachedInputTokens: 1, cacheWriteTokens: 1 }).chargedPoints;
-      assert.equal(settled.reduce((sum, row) => sum + Number(row.chargedPoints), 0), expected);
-    } finally { rates = originalRates; }
   });
 });

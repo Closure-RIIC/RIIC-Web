@@ -4,12 +4,21 @@ async function main() {
   const { maintainAgentGateway, recordGatewayMaintenanceFailure } = await import("../apps/arknights/src/server/agent/gateway-maintenance.ts");
   const { getDatabasePool } = await import("@riic/platform-server/db");
   const { recoverScheduleTasks } = await import("../apps/arknights/src/server/agent/schedule-runner.ts");
+  const { pruneKnowledgeIndexes } = await import("../apps/arknights/src/server/agent/hybrid-search.ts");
   const { recoverAgentRuns } = await import("../apps/arknights/src/server/billing/agent-accounting.ts");
   const { reconcileAfdianPayments } = await import("../apps/arknights/src/server/billing/reconciliation.ts");
   let stopped = false;
   process.once("SIGTERM", () => { stopped = true; }); process.once("SIGINT", () => { stopped = true; });
   let recovery: Promise<void> | undefined;
+  let nextPrune = 0;
   while (!stopped) {
+    if (Date.now() >= nextPrune) {
+      nextPrune = Date.now() + 3_600_000;
+      await pruneKnowledgeIndexes(getDatabasePool()).catch(() =>
+        console.error(JSON.stringify({ event: "agent_knowledge_prune_failed" })));
+      await getDatabasePool().query("DELETE FROM app.agent_planning_session WHERE expires_at <= now()")
+        .catch(() => console.error(JSON.stringify({ event: "agent_planning_prune_failed" })));
+    }
     // Do not block model usage or payment reconciliation while the solver runs.
     recovery ??= recoverScheduleTasks().then(() => {}, () => {
       console.error(JSON.stringify({ event: "agent_schedule_recovery_failed" }));
