@@ -137,9 +137,7 @@ async function searchIndex(pool: Pool, gameId: string, policyId: string, query: 
       WHERE ${target} ORDER BY distance,ordinal`, [...values, literal])).rows;
   };
   const [lex, sem] = await Promise.all([lexical, semantic()]);
-  const ranked = distinctPassages([lex.rows, sem], 10);
-  const explicit = new Set(exactPaths);
-  return ranked.sort((a, b) => Number(explicit.has(b.path)) - Number(explicit.has(a.path))).slice(0, 5);
+  return distinctPassages([lex.rows, sem], 5, exactPaths);
 }
 
 export async function retrieveKnowledge(pool: Pool, gameId: string, policyId: string,

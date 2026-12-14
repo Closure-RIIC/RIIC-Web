@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import type { Pool } from "pg";
-import { chunks, vectorLiteral } from "@riic/agent-core/retrieval/hybrid";
+import { chunks, distinctPassages, vectorLiteral } from "@riic/agent-core/retrieval/hybrid";
 import { hybridSearch, preparePublication } from "./hybrid-search.ts";
 
 const source = [{
@@ -20,6 +20,17 @@ const source = [{
 const passage = chunks(source).find(row => row.heading.endsWith("调整班次"))!;
 const model = "bge512:v1:" + "a".repeat(64);
 const encoded = Array.from({ length: 512 }, (_, index) => index === 0 ? 1 : 0);
+
+test("document fusion keeps exact aliases and each source's top document under competing weak matches", () => {
+  const hit = (ordinal: number) => ({ ...passage, ordinal, path: "docs/" + ordinal + ".md" });
+  const lexical = hit(0), meaning = hit(1), alias = hit(2);
+  const common = Array.from({ length: 12 }, (_, i) => hit(i + 3));
+  const lists = [[lexical, ...common, alias], [meaning, ...common, { ...meaning, ordinal: 20 }]];
+  const paths = (limit: number) => distinctPassages(lists, limit, [alias.path]).map(row => row.path);
+  assert.deepEqual(paths(5), [alias, common[0], common[1], lexical, meaning].map(row => row.path));
+  assert.deepEqual(paths(1), [alias.path]);
+  assert.deepEqual(distinctPassages([[], [meaning, ...common]], 2), [meaning, common[0]]);
+});
 
 function fixture(options: { stored?: string; available?: boolean; incomplete?: boolean } = {}) {
   const requests: [string, unknown[] | undefined][] = [];

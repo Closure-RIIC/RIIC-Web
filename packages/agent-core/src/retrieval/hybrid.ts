@@ -139,12 +139,25 @@ export function passageText(hit: Hit) {
   return (subject + " " + hit.heading + "\n" + hit.body).slice(0, 480);
 }
 
-export function distinctPassages(lists: Hit[][], limit = 5) {
+export function distinctPassages(lists: Hit[][], limit = 5, exactPaths: string[] = []) {
   const best = fuse(...lists);
   const documents = new Map<string, Hit>();
   for (const hit of best) if (!documents.has(hit.path)) documents.set(hit.path, hit);
   // Collapse repeated chunks per ranker before fusing document ranks. A long
   // article gets one vote per source, while the snippet is its strongest hit.
   const ranked = lists.map(list => [...new Set(list.map(hit => hit.path))].map(path => documents.get(path)!));
-  return fuse(...ranked).slice(0, limit);
+  const exact = new Set(exactPaths);
+  const ordered = fuse(...ranked).sort((a, b) => Number(exact.has(b.path)) - Number(exact.has(a.path)));
+  // Weak matches in both lists can otherwise crowd out even the strongest
+  // single-source result. Reserve slots without reordering the RRF consensus.
+  const leaders = new Set(ranked.flatMap(list => list.slice(0, 1)));
+  const selected = new Set<Hit>();
+  for (const hit of ordered) {
+    if (selected.size < limit && (exact.has(hit.path) || leaders.has(hit))) selected.add(hit);
+  }
+  for (const hit of ordered) {
+    if (selected.size >= limit) break;
+    selected.add(hit);
+  }
+  return ordered.filter(hit => selected.has(hit));
 }
