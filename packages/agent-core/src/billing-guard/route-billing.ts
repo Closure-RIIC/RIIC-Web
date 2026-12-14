@@ -4,10 +4,11 @@ import { estimateModelCall, type ModelCallEstimate } from "../gateway/call-estim
 import { normalizeModelUsage, type NormalizedModelUsage } from "../gateway/gateway-usage.ts";
 import type { ModelRouteRef, ResolvedAgentModel } from "../gateway/model-registry.ts";
 import { createRouteVerifier } from "../gateway/route-verification.ts";
+import { continuationCall } from "./continuation.ts";
 
 export type ModelCallFailure = "setup_failed" | "identity_failed" | "stream_failed" | "missing_finish" | "cancelled" | "invalid_usage";
 
-export interface ModelCallStart { step: number; model: ResolvedAgentModel; estimate: ModelCallEstimate }
+export interface ModelCallStart { step: number; model: ResolvedAgentModel; estimate: ModelCallEstimate; continuation: boolean }
 export interface ModelCallTicket {
   callId: string;
   /** Host may lower the output cap to what the user's balance can cover. */
@@ -69,7 +70,8 @@ export function createGatewayRouteAndBilling(options: {
     wrapStream: async ({ model: upstream, params }) => {
       if (closed) throw new AgentBillingError("run_closed", "Agent run is already closing");
       const estimate = estimateModelCall(model, params);
-      const ticket = await billing.beginCall({ step: step++, model, estimate });
+      const continuation = continuationCall in params && params[continuationCall] === true;
+      const ticket = await billing.beginCall({ step: step++, model, estimate, continuation });
       const startedAt = now();
       let release!: () => void;
       const completion = new Promise<void>(resolve => { release = resolve; });
@@ -88,7 +90,9 @@ export function createGatewayRouteAndBilling(options: {
       let response: Awaited<ReturnType<typeof upstream.doStream>>;
       try {
         const maxOutputTokens = Math.min(ticket.maxOutputTokens ?? estimate.maxOutputTokens, estimate.maxOutputTokens);
-        response = await upstream.doStream({ ...params, maxOutputTokens });
+        const upstreamParams = { ...params, maxOutputTokens };
+        if (continuationCall in upstreamParams) delete upstreamParams[continuationCall];
+        response = await upstream.doStream(upstreamParams);
       } catch (error) {
         await settle({ error: "setup_failed" });
         throw error;

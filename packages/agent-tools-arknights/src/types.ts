@@ -37,6 +37,7 @@ export type ArknightsToolName =
 
 export interface ToolConfirmationDescription {
   summary: string;
+  previews?: Record<string, string[]>;
   proposedConfig: Record<string, unknown>;
   editableFields: string[];
   estimatedPoints?: number;
@@ -53,7 +54,7 @@ export interface ToolConfirmationSpec<TInput = any> {
   reason?: string;
   when?: (input: TInput, ctx?: ArknightsToolContext) => boolean | Promise<boolean>;
   describe: (input: TInput, ctx?: ArknightsToolContext) => ToolConfirmationDescription | Promise<ToolConfirmationDescription>;
-  applyPatch?: (input: TInput, confirmedConfig: Record<string, unknown>) => TInput;
+  applyPatch?: (input: TInput, confirmedConfig: Record<string, unknown>, proposed?: Record<string, unknown>) => TInput;
   ttlMs?: number;
 }
 
@@ -113,6 +114,8 @@ export type ScheduleConfirmationDecision =
  */
 export interface ArknightsToolContext {
   userId: string;
+  userRequest?: string;
+  approvedCall?: { toolCallId: string; toolName: string; input: unknown; modified: boolean };
   /** Server conversation/thread id; binds plan artifacts to the conversation (read_schedule isolation). */
   threadId?: string;
   /** Plan artifact ids that the current conversation is allowed to reference (see `agentPlanReferences`). */
@@ -145,7 +148,7 @@ export type MasteryEnvironmentObservation = {
   controlBonus: boolean;
 } & Record<string, unknown>;
 
-export type MasteryPlanLike = { totalSeconds: number } & Record<string, unknown>;
+export type MasteryPlanLike = { totalSeconds: number; totalTime: string; instructions: unknown };
 
 export interface MasteryPort {
   /** MASTERY_ENVIRONMENTS: key -> { label, max? } — drives the tool input schema. */
@@ -155,9 +158,7 @@ export interface MasteryPort {
   calculate(input: {
     operbox: OperBoxEntry[]; targetId: string; current: 0 | 1 | 2; target: 1 | 2 | 3;
     controlBonus: boolean; bufferMinutes: number; environment: Record<string, number>;
-  }): { simple: MasteryPlanLike; fast: MasteryPlanLike };
-  /** formatMasteryTime + masteryInstructions(plan, "zh-CN"), after loading the zh-CN catalog. */
-  present(plan: MasteryPlanLike): Promise<{ totalTime: string; instructions: unknown }>;
+  }): Promise<{ simple: MasteryPlanLike; fast: MasteryPlanLike }>;
   observeEnvironment(snapshot: Pick<SklandStatusSnapshot, "infrastructure" | "operbox">): MasteryEnvironmentObservation;
 }
 
@@ -171,6 +172,7 @@ export interface RecruitmentPort {
 }
 
 export interface TrainingGoalLike {
+  operatorId: string;
   currentElite: number; currentLevel: number; currentSkillLevel: number;
   currentMasteries: Record<string, number>; currentModules: Record<string, number>;
   targetElite: number; targetLevel: number; targetSkillLevel: number;
@@ -179,8 +181,8 @@ export interface TrainingGoalLike {
 
 export interface TrainingDataLike {
   operators: Record<string, {
-    skills: Array<{ id: string; masteries: unknown[] }>;
-    modules: Array<{ id: string; name: string; unlockLevel: number; costs: Record<string, unknown> }>;
+    skills: Array<{ id: string; masteries: Array<Array<{ id: string; count: number }>> }>;
+    modules: Array<{ id: string; name: string; unlockLevel: number; costs: Record<string, Array<{ id: string; count: number }>> }>;
     skillLevels: unknown[];
   }>;
   items: Record<string, { name: string } | undefined>;
@@ -227,19 +229,18 @@ export interface CatalogPort {
   ): boolean;
 }
 
-export type HealthOperatorItem = OperBoxEntry | SklandOperatorStatus | { id: string; [key: string]: unknown };
+export type HealthOperatorItem = OperBoxEntry | SklandOperatorStatus;
 
 export interface HealthPort {
   /** extractAccountHealthInput */
-  extractInput(input: {
+  evaluate(input: {
     inventory?: { items: Array<{ id: string; count: number }>; fetchedAt?: string };
     operators?: { items: HealthOperatorItem[]; source: OperatorPoolSource };
     report?: { days: unknown[]; source: "game-report" };
     demand?: Record<string, unknown>;
-  }): { inventory: unknown; training: unknown; production: unknown };
-  /** buildHealthAdvice(health, holdsDurin, "zh-CN") after registering the zh-CN advice catalog. */
-  buildAdvice(health: unknown, holdsDurin: boolean): {
-    summary: unknown; stock: unknown; production: unknown; recommendation: unknown; notes: unknown;
+  }, holdsDurin: boolean): {
+    health: { inventory: unknown; training: unknown; production: unknown };
+    advice: { summary: unknown; stock: unknown; production: unknown; recommendation: unknown; notes: unknown };
   };
   holdsDurinGroup(items: HealthOperatorItem[] | undefined, source: OperatorPoolSource | undefined): boolean;
 }
@@ -283,31 +284,27 @@ export interface SolverRunInput {
   dataOwnerTag: string | null;
 }
 
-export interface AgentPlanProjectionLike { diagnosticId: string; [key: string]: unknown }
+export interface AgentPlanProjectionLike { diagnosticId: string }
 
 export interface SolverPort {
-  runPlan(input: SolverRunInput): Promise<unknown>;
-  /** toPublicPlanData(runResult, { layoutLabel, sourceName, layout }, createRequestId()). */
-  toPublicPlan(runResult: unknown, meta: { layoutLabel: string; sourceName: string; layout: BaseBlueprint }): unknown;
-  /** projectPlanResult(publicResult, layout) incl. drone daily production presentation. */
-  projectPlan(publicResult: unknown, layout: BaseBlueprint): AgentPlanProjectionLike;
+  runPlan(input: SolverRunInput, layoutLabel: string): Promise<{
+    publicResult: unknown; projected: AgentPlanProjectionLike;
+    save: (userId: string, meta: { layoutPreset: string; boxSource: string; factoryRecipes: string[]; tradeOrders: string[]; operatorCount: number },
+      session: { presetLabel: string; layout: BaseBlueprint; operbox: OperBoxEntry[]; sourceName: string; boxSource: string;
+        rotationProfile: string; fiammettaEnabled: boolean; result: unknown; activeShift: number }, conversationId?: string) => Promise<string>;
+  }>;
 }
 
 export interface AgentPlanArtifactLike {
   id: string;
   plan: AgentPlanProjectionLike;
   session: { result?: unknown } | null;
-  meta: { layoutPreset: string } & Record<string, unknown>;
+  meta: { layoutPreset: string };
   createdAt: Date;
   conversationId: string | null;
 }
 
 export interface ArtifactPort {
-  save(
-    userId: string, plan: AgentPlanProjectionLike,
-    meta: { layoutPreset: string; boxSource: string; factoryRecipes: string[]; tradeOrders: string[]; operatorCount: number },
-    session: Record<string, unknown>, conversationId?: string,
-  ): Promise<string>;
   load(id: string, userId: string): Promise<AgentPlanArtifactLike | null>;
 }
 

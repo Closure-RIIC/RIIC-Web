@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { tool } from "ai";
 import { z } from "zod";
 import {
-  PRESETS, buildBlueprint, factoryRecipeFor, tradeOrderFor, updateFactoryRecipe, updateRoomLevel, updateTradeOrder,
+  PRESETS, buildBlueprint, factoryRecipeFor, productLabel, roomKindLabel, tradeOrderFor, updateFactoryRecipe, updateRoomLevel, updateTradeOrder,
 } from "@riic/arknights-domain/blueprint";
 import type { TradeOrder } from "@riic/arknights-domain/blueprint";
 import type { FactoryRecipe } from "@riic/arknights-domain/factory-recipes";
@@ -62,7 +63,7 @@ export function isScheduleConfirmationRequired(output: unknown): output is Sched
 
 const solveInputSchema = z.object({
   layoutPreset: z.enum(LAYOUT_PRESETS).optional().describe("布局预设：贸易/制造/发电站数量。省略则自动推断（游戏内布局 → 最近排班 → 默认 243）"),
-  boxSource: z.enum(BOX_SOURCES).optional().describe("干员数据来源：skland=用户森空岛同步，maa=最近上传的 MAA 文件，sample=243 全精二示例。省略则按森空岛 → MAA → 示例 Box 三级降级"),
+  boxSource: z.enum(BOX_SOURCES).optional().describe("干员数据来源：skland=用户森空岛同步，maa=最近上传的 MAA 文件，sample=全精二示例。省略则按森空岛 → MAA → 示例 Box 三级降级"),
   scene: z.enum(SOLVE_SCENES).optional().describe("场景默认配方：balanced=常规（沿用布局默认配方）、orundum=搓玉（仅 243/333/342 默认配齐碎片线+贸易线两条；153/252 无搓玉默认，沿用布局默认配方且不含碎片线）、money=纯产钱（全贸易站龙门商法+全制造站赤金）。用户提到搓玉/合成玉必选 orundum；提到纯产钱/产龙门币必选 money。省略为 balanced"),
   rotation: z.enum(ROTATION_OPTIONS).optional().describe(
     "换班节奏：single_24=单班不换（单班 24 小时）、abc_12_12_12=一天两换（三班 12/12/12 小时，默认）、abc_12_6_6=一天三换（三班 12/6/6 小时）、main_backup_12_12=主备轮换（两班 12/12 小时）。省略为 abc_12_12_12",
@@ -110,7 +111,7 @@ const LAYOUT_SOURCE_LABELS: Record<SolveDefaults["layoutSource"], string> = {
 function boxSourceNote(boxSource: BoxSource): string {
   if (boxSource === "skland") return "干员数据来自森空岛同步";
   if (boxSource === "maa") return "干员数据来自最近一次上传的 MAA 文件（云端工作区）";
-  return "森空岛未绑定、MAA 未上传，将自动改用 243 全精二示例 Box；如需真实干员池请先绑定森空岛或在工作台上传 MAA 文件";
+  return "森空岛未绑定、MAA 未上传，将自动改用 全精二示例 Box；如需真实干员池请先绑定森空岛或在工作台上传 MAA 文件";
 }
 
 function withTimeout<T>(promise: Promise<T>, ms: number, message: string, signal?: AbortSignal): Promise<T> {
@@ -211,7 +212,7 @@ export function applyScenario(
 const BOX_LABELS: Record<BoxSource, string> = {
   skland: "森空岛真实干员池",
   maa: "最近上传的 MAA 干员池",
-  sample: "243 全精二示例干员池（非个人真实数据）",
+  sample: "全精二示例干员池（非个人真实数据）",
 };
 const ROTATION_LABELS: Record<(typeof ROTATION_OPTIONS)[number], string> = {
   single_24: "单班不换（24 小时）",
@@ -232,6 +233,71 @@ export function assumedSolveFields(input: SolveInput): AssumedField[] {
   if (!input.rotation) assumed.push("rotation");
   if (!input.scene) assumed.push("recipe");
   return assumed;
+}
+
+/** Only an unambiguous, complete user instruction can bypass a card. Never trust model defaults. */
+function explicitSolve(input: SolveInput, request = "") {
+  if (!input.layoutPreset || !input.rotation || !input.scene || !input.boxSource || input.boxSource === "sample"
+    || input.fiammettaEnable || input.manufactureRecipes?.length || input.tradeOrders?.length || request.length > 160) return false;
+  const rotation = {
+    single_24: /single_24|单班不换|单班24小时/i,
+    abc_12_12_12: /abc_12_12_12|(?:三班)?12\/12\/12|一天两换/i,
+    abc_12_6_6: /abc_12_6_6|(?:三班)?12\/6\/6|一天三换/i,
+    main_backup_12_12: /main_backup_12_12|主备两班(?:轮换)?|两班主备(?:轮换)?|主备轮换/i,
+  }[input.rotation];
+  const scene = { balanced: /balanced|常规|均衡/i, orundum: /orundum|搓玉|合成玉/i, money: /money|纯产钱|产钱/i }[input.scene];
+  const source = input.boxSource === "skland" ? /森空岛|skland/i : /maa/i;
+  let remaining = request.normalize("NFKC").replace(/\s+/g, "");
+  if (!/(?:排班|排个班|求解)/.test(remaining)) return false;
+  for (const token of [input.layoutPreset, source, rotation, scene]) {
+    const next = remaining.replace(token, "");
+    if (remaining === next) return false;
+    remaining = next;
+  }
+  return !remaining.replace(/请|帮我|给我|用|按|使用|布局|干员池|换班|排班|排个班|求解|生成|进行|[、,。.!]/g, "");
+}
+
+function materializeLayout(preset: (typeof PRESETS)[number], input: SolveInput) {
+  const presetLabel = preset.label;
+  let layout: BaseBlueprint = buildBlueprint(preset);
+  const scenario = input.scene ?? "balanced";
+  const applied = applyScenario(layout, presetLabel, scenario);
+  layout = applied.layout;
+  if (input.manufactureRecipes?.length) {
+    const factoryRooms = layout.rooms.filter((room) => room.kind === "factory");
+    for (const [index, recipe] of input.manufactureRecipes.entries()) {
+      const room = factoryRooms[index];
+      if (room) layout = updateFactoryRecipe(layout, room.id, recipe as FactoryRecipe);
+    }
+  }
+  if (input.tradeOrders?.length) {
+    const tradeRooms = layout.rooms.filter((room) => room.kind === "trade_post");
+    for (const [index, order] of input.tradeOrders.entries()) {
+      const room = tradeRooms[index];
+      if (room) layout = updateTradeOrder(layout, room.id, order as TradeOrder);
+    }
+  }
+  return { layout, scenario, applied };
+}
+
+function confirmationLayouts(input: SolveInput, proposed: SolveConfig) {
+  const layouts: Record<string, string[]> = {};
+  for (const label of LAYOUT_PRESETS) {
+    const preset = PRESETS.find(item => item.label === label);
+    if (!preset) continue;
+    for (const scene of SOLVE_SCENES) {
+      const original = proposed.layout === label && proposed.recipe === scene;
+      const { layout } = materializeLayout(preset, original ? { ...input, scene } : { scene });
+      const counts = new Map<string, number>();
+      for (const room of layout.rooms) {
+        const product = productLabel(room);
+        const line = [roomKindLabel(room.kind), `Lv.${room.level}`, product].filter(Boolean).join(" ");
+        counts.set(line, (counts.get(line) ?? 0) + 1);
+      }
+      layouts[`${label}/${scene}`] = [...counts].map(([line, n]) => n > 1 ? `${line} ×${n}` : line);
+    }
+  }
+  return layouts;
 }
 
 export function buildScheduleConfirmation(args: {
@@ -275,8 +341,8 @@ export function createSolveScheduleConfirmationSpec(deps: ArknightsToolDependenc
   return {
     workflowKind: "schedule_confirm",
     reason: "confirm_solve_defaults",
-    ttlMs: deps.confirmationTtlMs,
-    when: (input) => assumedSolveFields(input).length > 0,
+    ttlMs: deps.confirmationTtlMs ?? DEFAULT_CONFIRMATION_TTL_MS,
+    when: (input, ctx) => !explicitSolve(input, ctx?.userRequest),
     describe: async (input, ctx) => {
       if (!ctx) throw new Error("solve_schedule confirmation requires the per-run tool context as the 2nd argument.");
       const runtime = runtimeFor(deps, ctx);
@@ -289,16 +355,19 @@ export function createSolveScheduleConfirmationSpec(deps: ArknightsToolDependenc
       });
       return {
         summary: payload.summary,
+        previews: confirmationLayouts(input, payload.proposedConfig),
         proposedConfig: payload.proposedConfig,
         editableFields: payload.editableFields,
         estimatedPoints: payload.estimatedPoints,
         assumedFields: payload.assumedFields,
       };
     },
-    applyPatch: (input, confirmed) => {
+    applyPatch: (input, confirmed, proposed) => {
       const config = scheduleConfirmationPatchSchema.parse(confirmed);
       return {
         ...input,
+        ...(proposed && (proposed.layout !== config.layout || proposed.recipe !== config.recipe)
+          ? { manufactureRecipes: undefined, tradeOrders: undefined } : {}),
         ...(config.layout !== undefined && { layoutPreset: config.layout }),
         ...(config.rotation !== undefined && { rotation: config.rotation }),
         ...(config.boxSource !== undefined && { boxSource: config.boxSource }),
@@ -378,14 +447,19 @@ export function createScheduleWorkflowTools(deps: ArknightsToolDependencies, ctx
       description:
         "排班求解：向站内求解器提交一次真正的排班计算，返回三班（或所选节奏）排班表、日产出与练卡建议。用户已给全配置、或已通过 preview_solve_defaults 报默认配置并经博士确认后调用；布局/来源/换班/场景有省略时，运行时会先暂停并让博士在确认卡上确认或修改（返回 status=confirmation_required 时不要重复调用）。省略的参数服务端自动兜底（布局从游戏内基建/历史排班推断，干员按森空岛→MAA 上传→示例 Box 三级降级）。搓玉请求用 scene=orundum（仅 243/333/342 布局默认配齐碎片线＋贸易线；153/252 无搓玉默认配置，沿用布局默认配方，需搓玉时必须显式传 manufactureRecipes/tradeOrders），纯产钱用 scene=money（全龙门商法+全赤金），其余情况无需手写 manufactureRecipes/tradeOrders。计算耗时通常 2-3 秒。本工具只做计算，不做知识检索；机制解释类问题用 kb_route。",
       inputSchema: solveInputSchema,
-      execute: async (rawInput) => runtime.guard("solve_schedule", rawInput, async () => {
+      execute: async (rawInput, options) => runtime.guard("solve_schedule", rawInput, async () => {
         const defaults = await resolveSolveDefaults(runtime);
         let input: SolveInput = rawInput;
         let confirmationStatus: "not_required" | "confirmed" | "modified" = "not_required";
 
         // ── Human-in-the-loop gate: nothing below this block may run (or be charged) before the user agreed. ──
         const assumed = assumedSolveFields(input);
-        if (assumed.length > 0) {
+        const approval = ctx.approvedCall;
+        if (approval && approval.toolName === "solve_schedule" && approval.toolCallId === options.toolCallId
+          && isDeepStrictEqual(solveInputSchema.parse(approval.input), input)) {
+          delete ctx.approvedCall;
+          confirmationStatus = approval.modified ? "modified" : "confirmed";
+        } else if (!explicitSolve(input, ctx.userRequest)) {
           const proposed = proposeSolveConfig(input, defaults);
           const payload = buildScheduleConfirmation({
             config: proposed, assumed, estimatedPoints: deps.solvePoints ?? 1, now: now(), ttlMs: deps.confirmationTtlMs ?? DEFAULT_CONFIRMATION_TTL_MS,
@@ -419,24 +493,7 @@ export function createScheduleWorkflowTools(deps: ArknightsToolDependencies, ctx
         const presetLabel = input.layoutPreset ?? defaults.layoutPreset;
         const preset = PRESETS.find((candidate) => candidate.label === presetLabel);
         if (!preset) return { error: `未知布局预设：${presetLabel}` };
-        let layout: BaseBlueprint = buildBlueprint(preset);
-        const scenario = input.scene ?? "balanced";
-        const applied = applyScenario(layout, presetLabel, scenario);
-        layout = applied.layout;
-        if (input.manufactureRecipes?.length) {
-          const factoryRooms = layout.rooms.filter((room) => room.kind === "factory");
-          for (const [index, recipe] of input.manufactureRecipes.entries()) {
-            const room = factoryRooms[index];
-            if (room) layout = updateFactoryRecipe(layout, room.id, recipe as FactoryRecipe);
-          }
-        }
-        if (input.tradeOrders?.length) {
-          const tradeRooms = layout.rooms.filter((room) => room.kind === "trade_post");
-          for (const [index, order] of input.tradeOrders.entries()) {
-            const room = tradeRooms[index];
-            if (room) layout = updateTradeOrder(layout, room.id, order as TradeOrder);
-          }
-        }
+        const { layout, scenario, applied } = materializeLayout(preset, input);
         const recipes = layout.rooms.filter((room) => room.kind === "factory").map((room) => factoryRecipeFor(room));
         const tradeOrders = layout.rooms.filter((room) => room.kind === "trade_post").map((room) => tradeOrderFor(room));
         const boxSource = input.boxSource ?? defaults.boxSource;
@@ -468,13 +525,12 @@ export function createScheduleWorkflowTools(deps: ArknightsToolDependencies, ctx
         try {
           const rotation = input.rotation ?? DEFAULT_ROTATION;
           const runResult = await withTimeout(
-            deps.solver.runPlan({ layout, operbox, sourceName, rotation, fiammettaEnable: input.fiammettaEnable ?? false, dataOwnerTag }),
+            deps.solver.runPlan({ layout, operbox, sourceName, rotation, fiammettaEnable: input.fiammettaEnable ?? false, dataOwnerTag }, preset.label),
             solveTimeoutMs,
             `求解超时（${solveTimeoutMs / 1000} 秒），请稍后重试或改用示例 Box。`,
             ctx.signal ?? ctx.abortSignal,
           );
-          const publicResult = deps.solver.toPublicPlan(runResult, { layoutLabel: preset.label, sourceName, layout });
-          const projected = deps.solver.projectPlan(publicResult, layout);
+          const { publicResult, projected } = runResult;
           const workbenchSession = {
             presetLabel: preset.label,
             layout,
@@ -487,7 +543,7 @@ export function createScheduleWorkflowTools(deps: ArknightsToolDependencies, ctx
             activeShift: 0,
           };
           const scheduleContext = runtime.scheduleContext();
-          const artifactId = await deps.artifacts.save(ctx.userId, projected, {
+          const artifactId = await runResult.save(ctx.userId, {
             layoutPreset: preset.label, boxSource, factoryRecipes: recipes, tradeOrders, operatorCount: operbox.length,
           }, workbenchSession, scheduleContext?.conversationId);
           scheduleContext?.remember(artifactId);
@@ -533,7 +589,7 @@ export function createScheduleWorkflowToolset(deps: ArknightsToolDependencies): 
     rulePrompt: SCHEDULE_WORKFLOW_RULES,
     requiresConfirmation: true,
     activation: {
-      keywords: ["排班", "排个班", "搓玉", "合成玉", "求解", "换班", "轮换", "产钱", "搞钱", "布局", "菲亚梅塔", "赤金", "基建方案"],
+      keywords: ["排班", "排个班", "打灰", "搓玉", "合成玉", "求解", "换班", "轮换", "产钱", "搞钱", "布局", "菲亚梅塔", "赤金", "基建方案"],
       pages: ["calculator", "manual"],
     },
     confirmations: { solve_schedule: createSolveScheduleConfirmationSpec(deps) },

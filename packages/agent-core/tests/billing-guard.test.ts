@@ -111,6 +111,7 @@ test("filtered tool-call input is rejected before any tool executes", async () =
   });
   await collect(result.toUIMessageStream({ onError: () => "x" }));
   assert.equal(executed, false);
+  assert.deepEqual(g.events, [{ stage: "tool_input", ruleIds: ["secret-word"] }]);
   await g.settled();
   assert.equal(billing.calls.length, 1);
 });

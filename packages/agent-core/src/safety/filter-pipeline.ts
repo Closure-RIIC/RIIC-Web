@@ -72,7 +72,11 @@ export function agentFilterMiddleware(options: { filter: CompiledFilter; onHit?:
             return;
           }
           case "tool-call":
-            filter.assert(part.input, "tool_input");
+            try { filter.assert(part.input, "tool_input"); }
+            catch (error) {
+              if (error instanceof AgentFilterError) await onHit?.({ stage: "tool_input", ruleIds: error.ruleIds });
+              throw error;
+            }
             for (const held of toolParts.get(part.toolCallId) ?? []) output.enqueue(held);
             toolParts.delete(part.toolCallId);
             output.enqueue(part);

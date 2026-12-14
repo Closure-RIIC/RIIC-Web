@@ -14,7 +14,7 @@ export function getAgentCheckpointer(): Promise<BaseCheckpointSaver> {
   if (checkpointerPromise) return checkpointerPromise;
   const hasDatabase = Boolean(process.env.DATABASE_URL?.trim());
   const pending = hasDatabase
-    ? createAgentCheckpointer({ kind: "postgres", pool: getDatabasePool(), schema: AGENT_CHECKPOINT_SCHEMA })
+    ? createAgentCheckpointer({ kind: "postgres", pool: getDatabasePool(), schema: AGENT_CHECKPOINT_SCHEMA, setup: false })
     : createAgentCheckpointer({ kind: "memory" });
   checkpointerPromise = pending.catch(error => {
     // Allow subsequent requests to retry if the initial DB connection failed.

@@ -600,6 +600,25 @@ export const agentRun = appSchema.table("agent_run", {
   index("agent_run_owner_created").on(table.userId, table.createdAt), index("agent_run_settlement_heartbeat").on(table.settlement, table.heartbeatAt),
   check("agent_run_nonnegative", sql`${table.heldPaid} >= 0 and ${table.heldMonthly} >= 0 and ${table.chargedPoints} >= 0 and ${table.toolPoints} >= 0`)]);
 
+/** A user decision is separate from a model call and from the wallet reservation. */
+export const agentTaskRun = appSchema.table("agent_task_run", {
+  id: text("id").primaryKey(),
+  userId: text("user_id").notNull().references(() => user.id, { onDelete: "cascade" }),
+  conversationId: text("conversation_id").notNull(),
+  gateway: boolean("gateway").notNull(),
+  modelId: text("model_id").notNull(),
+  planArtifactIds: jsonb("plan_artifact_ids").notNull(),
+  actionId: text("action_id").notNull(),
+  status: text("status").notNull(),
+  decisions: jsonb("decisions").notNull().default([]),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+}, table => [
+  check("agent_task_run_status", sql`${table.status} in ('suspended','running','completed','failed','cancelled')`),
+  index("agent_task_expiry").on(table.status, table.expiresAt),
+  index("agent_task_owner").on(table.userId, table.conversationId),
+]);
+
 export const agentModelCall = appSchema.table("agent_model_call", {
   id: text("id").primaryKey(),
   runId: text("run_id").notNull().references(() => agentRun.id),

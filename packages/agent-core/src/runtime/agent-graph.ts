@@ -2,7 +2,7 @@ import { Annotation, END, interrupt, START, StateGraph, type BaseCheckpointSaver
 import { stepCountIs, streamText, type ModelMessage, type ToolSet, type UIMessageChunk } from "ai";
 import type { LanguageModelV4 } from "@ai-sdk/provider";
 import type { AgentChatMode, AgentPageContext, AgentResumeDecision, AgentSuspendedPayload, ToolsetId } from "@riic/contracts/agent";
-import { agentErrorText } from "../errors.ts";
+import { AGENT_CONTENT_REJECTED, AGENT_INTERRUPTED_ERROR, AGENT_STEP_LIMIT, AGENT_TOOL_FAILURE_LIMIT, agentErrorText } from "../errors.ts";
 import { assembleAgentPrompt, type PromptStats } from "../prompts/assembler.ts";
 import type { AgentFilterPipeline } from "../safety/filter-pipeline.ts";
 import { activatedToolsets, applyConfirmation, confirmedConfiguration, type AgentToolContext, type ToolsetRegistry } from "../toolsets/registry.ts";
@@ -33,6 +33,9 @@ export const AgentState = Annotation.Root({
   pageContext: Annotation<AgentPageContext | null>({ reducer: (_, right) => right, default: () => null }),
   activeToolsets: Annotation<ToolsetId[]>({ reducer: (_, right) => right, default: () => [] }),
   system: Annotation<string>({ reducer: (_, right) => right, default: () => "" }),
+  persona: Annotation<string | null>({ reducer: (_, right) => right, default: () => null }),
+  dynamicContext: Annotation<string[]>({ reducer: (_, right) => right, default: () => [] }),
+  consecutiveFailures: Annotation<number>({ reducer: (_, right) => right, default: () => 0 }),
   promptStats: Annotation<PromptStats | null>({ reducer: (_, right) => right, default: () => null }),
   pending: Annotation<PendingConfirmation | null>({ reducer: (_, right) => right, default: () => null }),
   status: Annotation<AgentRunStatus>({ reducer: (_, right) => right, default: () => "running" }),
@@ -132,8 +135,8 @@ export function buildAgentGraph<TContext extends AgentToolContext>(deps: AgentGr
     }
     return built;
   };
-  const assemble = (active: readonly ToolsetId[]) => assembleAgentPrompt({
-    persona: deps.persona, dynamicContext: deps.dynamicContext, coreRules: deps.coreRules,
+  const assemble = (state: AgentGraphState, active: readonly ToolsetId[]) => assembleAgentPrompt({
+    persona: state.persona, dynamicContext: state.dynamicContext, coreRules: deps.coreRules,
     toolsets: registry.list(), active,
   });
 
@@ -145,17 +148,22 @@ export function buildAgentGraph<TContext extends AgentToolContext>(deps: AgentGr
   }
 
   async function assemblePrompt(state: AgentGraphState) {
-    const prompt = assemble(state.activeToolsets);
+    const prompt = assemble(state, state.activeToolsets);
     await deps.filter?.check(prompt.system, "system");
     return { system: prompt.system, promptStats: prompt.stats };
   }
 
   async function runModel(state: AgentGraphState, config: LangGraphRunnableConfig) {
+    ctx.userRequest = lastUserText(state.messages);
+    ctx.pageContext = state.pageContext;
     const write = (chunk: UIMessageChunk) => config.writer?.(chunk);
     const { tools: toolSet } = tools();
     let active = registry.normalize(state.activeToolsets);
     let system = state.system;
-    const remainingSteps = Math.max(1, maxSteps - state.modelSteps);
+    const remainingSteps = maxSteps - state.modelSteps;
+    if (remainingSteps <= 0) throw new Error(AGENT_STEP_LIMIT);
+    let failures = state.consecutiveFailures;
+    let failureLimit = false;
     let sawError = false;
 
     const result = streamText({
@@ -165,7 +173,15 @@ export function buildAgentGraph<TContext extends AgentToolContext>(deps: AgentGr
       tools: toolSet,
       activeTools: registry.activeToolNames(tools(), active),
       toolApproval: registry.toolApproval(ctx),
-      stopWhen: stepCountIs(remainingSteps),
+      stopWhen: [stepCountIs(remainingSteps), () => failureLimit],
+      onStepFinish: ({ content }) => {
+        for (const part of content) {
+          if (part.type !== "tool-error" && part.type !== "tool-result") continue;
+          const failed = part.type === "tool-error" || (part.output && typeof part.output === "object" && "error" in part.output);
+          failures = failed ? failures + 1 : 0;
+          if (failures >= 3) { failureLimit = true; break; }
+        }
+      },
       maxOutputTokens: deps.maxOutputTokens,
       maxRetries: 0,
       abortSignal: deps.signal,
@@ -175,12 +191,12 @@ export function buildAgentGraph<TContext extends AgentToolContext>(deps: AgentGr
         const next = registry.normalize([...active, ...activatedToolsets(steps)]);
         if (next.length !== active.length) {
           active = next;
-          const prompt = assemble(active);
+          const prompt = assemble(state, active);
           await deps.filter?.check(prompt.system, "system");
           system = prompt.system;
           return { activeTools: registry.activeToolNames(tools(), active), instructions: system };
         }
-        return { activeTools: registry.activeToolNames(tools(), active) };
+        return { activeTools: registry.activeToolNames(tools(), active), instructions: system };
       },
       onError: () => {},
     });
@@ -201,6 +217,15 @@ export function buildAgentGraph<TContext extends AgentToolContext>(deps: AgentGr
 
     const approvals = (steps.at(-1)?.content ?? []).flatMap(part =>
       part.type === "tool-approval-request" && !part.isAutomatic ? [part] : []);
+    const exhausted = steps.length >= remainingSteps && (approvals.length || finishReason === "tool-calls");
+    if (!sawError && !deps.signal?.aborted && !["stop", "length", "tool-calls"].includes(finishReason)) {
+      sawError = true;
+      write({ type: "error", errorText: finishReason === "content-filter" ? AGENT_CONTENT_REJECTED : AGENT_INTERRUPTED_ERROR });
+    }
+    if (!sawError && (failureLimit || exhausted)) {
+      sawError = true;
+      write({ type: "error", errorText: failureLimit ? AGENT_TOOL_FAILURE_LIMIT : AGENT_STEP_LIMIT });
+    }
     let pending: PendingConfirmation | null = null;
     const extra: ModelMessage[] = [];
     if (approvals.length && !sawError) {
@@ -220,6 +245,7 @@ export function buildAgentGraph<TContext extends AgentToolContext>(deps: AgentGr
           toolName: first.toolCall.toolName,
           toolCallId: first.toolCall.toolCallId,
           summary: description.summary,
+          previews: description.previews,
           proposedConfig: description.proposedConfig,
           editableFields: description.editableFields,
           ...(description.assumedFields ? { assumedFields: description.assumedFields } : {}),
@@ -246,10 +272,11 @@ export function buildAgentGraph<TContext extends AgentToolContext>(deps: AgentGr
       status,
       finishReason,
       modelSteps: state.modelSteps + steps.length,
+      consecutiveFailures: failures,
     };
   }
 
-  async function confirmAction(state: AgentGraphState) {
+  async function confirmAction(state: AgentGraphState, config: LangGraphRunnableConfig) {
     const pending = state.pending;
     if (!pending) return {};
     // Native LangGraph HITL: the graph suspends here; `Command({ resume })` returns the decision.
@@ -263,7 +290,10 @@ export function buildAgentGraph<TContext extends AgentToolContext>(deps: AgentGr
         const spec = registry.confirmationFor(pending.toolName);
         if (!spec) throw new Error(`No confirmation spec for ${pending.toolName}`);
         const confirmed = confirmedConfiguration(pending.payload.proposedConfig, resume.decision === "modify" ? resume.patch : undefined, pending.payload.editableFields);
-        messages = withToolCallInput(messages, pending.toolCallId, applyConfirmation(spec, pending.input, confirmed));
+        const input = applyConfirmation(spec, pending.input, confirmed, pending.payload.proposedConfig);
+        ctx.approvedCall = { toolCallId: pending.toolCallId, toolName: pending.toolName, input, modified: resume.decision === "modify" };
+        messages = withToolCallInput(messages, pending.toolCallId, input);
+        config.writer?.({ type: "tool-input-available", toolCallId: pending.toolCallId, toolName: pending.toolName, input } satisfies UIMessageChunk);
       } catch {
         approved = false;
         reason = "The confirmed configuration was invalid.";
@@ -276,7 +306,7 @@ export function buildAgentGraph<TContext extends AgentToolContext>(deps: AgentGr
     return {
       messages: { replace: [...messages, response] },
       pending: null,
-      status: "running" as const,
+      status: (approved ? "running" : "cancelled") as AgentRunStatus,
       decisions: [{ toolCallId: pending.toolCallId, decision: resume.decision, approved, at: new Date(now()).toISOString() }],
     };
   }
@@ -290,7 +320,7 @@ export function buildAgentGraph<TContext extends AgentToolContext>(deps: AgentGr
     .addEdge("selectToolsets", "assemblePrompt")
     .addEdge("assemblePrompt", "runModel")
     .addConditionalEdges("runModel", state => state.pending ? "confirmAction" : END, ["confirmAction", END])
-    .addEdge("confirmAction", "runModel")
+    .addConditionalEdges("confirmAction", state => state.status === "cancelled" ? END : "runModel", ["runModel", END])
     .compile({ checkpointer: deps.checkpointer });
 }
 export type AgentGraph = ReturnType<typeof buildAgentGraph>;

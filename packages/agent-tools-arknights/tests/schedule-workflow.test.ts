@@ -49,12 +49,20 @@ test("preview_solve_defaults falls back to 243 and the MAA pool when Skland is u
 
 // ───────── solve_schedule: human-in-the-loop gate ─────────
 
-test("solve_schedule with a fully specified configuration solves immediately, charges once and binds the artifact to the thread", async () => {
+test("a model that supplies a complete sample configuration still needs consent", async () => {
   const { deps, rec } = createFakes({ withBilling: true });
-  const tools = createScheduleWorkflowTools(deps, baseCtx({ threadId: "thread-1" }));
+  const result = await run(createScheduleWorkflowTools(deps, baseCtx()), "solve_schedule", FULL);
+  assert.equal(result.status, "confirmation_required");
+  assert.equal(rec.solverRuns.length, 0);
+  assert.equal(rec.charges.length, 0);
+});
+
+test("solve_schedule with user confirmation charges once and binds the artifact to the thread", async () => {
+  const { deps, rec } = createFakes({ withBilling: true });
+  const tools = createScheduleWorkflowTools(deps, baseCtx({ threadId: "thread-1", confirmation: { decision: "confirm" } }));
   const result = await run(tools, "solve_schedule", FULL);
   assert.equal(result.solved, true);
-  assert.equal(result.confirmation.status, "not_required");
+  assert.equal(result.confirmation.status, "confirmed");
   assert.equal(result.artifactId, "11111111-1111-4111-8111-111111111111");
   assert.equal(rec.solverRuns.length, 1);
   assert.deepEqual(rec.charges.map((charge) => charge.userId), ["user-1"]);
@@ -157,14 +165,14 @@ test("control-flow errors from the confirm hook (LangGraph GraphInterrupt) are r
 
 test("gateway billing skips the per-call charge; the result marks token settlement as pending", async () => {
   const { deps, rec } = createFakes({ withBilling: true });
-  const result = await run(createScheduleWorkflowTools(deps, baseCtx({ gatewayBilling: true })), "solve_schedule", FULL);
+  const result = await run(createScheduleWorkflowTools(deps, baseCtx({ gatewayBilling: true, confirmation: { decision: "confirm" } })), "solve_schedule", FULL);
   assert.deepEqual(rec.charges, []);
   assert.deepEqual(result.billing, { pendingSettlement: true });
 });
 
 test("a failing solver refunds the charge and surfaces a tool error", async () => {
   const { deps, rec } = createFakes({ withBilling: true, solverFails: true });
-  const result = await run(createScheduleWorkflowTools(deps, baseCtx()), "solve_schedule", FULL);
+  const result = await run(createScheduleWorkflowTools(deps, baseCtx({ confirmation: { decision: "confirm" } })), "solve_schedule", FULL);
   assert.deepEqual(result, { error: "solver exploded" });
   assert.deepEqual(rec.refunds, ["usage-1"]);
   assert.deepEqual(rec.saved, []);
@@ -172,21 +180,21 @@ test("a failing solver refunds the charge and surfaces a tool error", async () =
 
 test("a solver timeout refunds the charge", async () => {
   const { deps, rec } = createFakes({ withBilling: true, solverDelayMs: 200 });
-  const result = await run(createScheduleWorkflowTools(deps, baseCtx()), "solve_schedule", FULL);
+  const result = await run(createScheduleWorkflowTools(deps, baseCtx({ confirmation: { decision: "confirm" } })), "solve_schedule", FULL);
   assert.ok(result.error.startsWith("求解超时"));
   assert.deepEqual(rec.refunds, ["usage-1"]);
 });
 
 test("unavailable MAA source is rejected before billing", async () => {
   const { deps, rec } = createFakes({ withBilling: true });
-  const result = await run(createScheduleWorkflowTools(deps, baseCtx()), "solve_schedule", { ...FULL, boxSource: "maa" });
+  const result = await run(createScheduleWorkflowTools(deps, baseCtx({ confirmation: { decision: "confirm" } })), "solve_schedule", { ...FULL, boxSource: "maa" });
   assert.ok(result.error.includes("没有可用的 MAA 上传数据"));
   assert.deepEqual([rec.charges.length, rec.solverRuns.length], [0, 0]);
 });
 
 test("explicit recipe and order overrides win over the scene defaults", async () => {
   const { deps, rec } = createFakes();
-  const result = await run(createScheduleWorkflowTools(deps, baseCtx()), "solve_schedule", {
+  const result = await run(createScheduleWorkflowTools(deps, baseCtx({ confirmation: { decision: "confirm" } })), "solve_schedule", {
     ...FULL, scene: "orundum", manufactureRecipes: ["originium"], tradeOrders: ["originium"],
   });
   assert.equal(result.factoryRecipes[0], "originium");
@@ -196,7 +204,7 @@ test("explicit recipe and order overrides win over the scene defaults", async ()
 
 test("solve_schedule hides the workbench session from the model but keeps it in the tool output", async () => {
   const { deps } = createFakes();
-  const tools = createScheduleWorkflowTools(deps, baseCtx()) as unknown as {
+  const tools = createScheduleWorkflowTools(deps, baseCtx({ confirmation: { decision: "confirm" } })) as unknown as {
     solve_schedule: { toModelOutput: (arg: { output: unknown }) => { type: string; value: string } };
   };
   const output = await run(tools, "solve_schedule", FULL);
@@ -210,7 +218,7 @@ test("solve_schedule hides the workbench session from the model but keeps it in 
 test("the schedule-workflow toolset requires confirmation, and read_schedule sees what solve_schedule saved in the same request", async () => {
   const { deps } = createFakes();
   const toolsets = createArknightsToolsets(deps);
-  const ctx = baseCtx({ threadId: "thread-1" });
+  const ctx = baseCtx({ threadId: "thread-1", confirmation: { decision: "confirm" } });
   const byId = Object.fromEntries(toolsets.map((toolset) => [toolset.id, toolset]));
   assert.equal(byId["schedule-workflow"]!.requiresConfirmation, true);
   const solved = await run(byId["schedule-workflow"]!.createTools(ctx), "solve_schedule", FULL);

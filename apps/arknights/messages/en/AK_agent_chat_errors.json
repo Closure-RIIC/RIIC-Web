@@ -5,6 +5,7 @@
   "answerIncomplete": "Incomplete reply.",
   "insufficientPointsForReply": "Not enough available credits to continue generating.",
   "usagePending": "Generation stopped because usage for the previous step is unconfirmed.",
+  "toolFailureLimit": "Stopped after three consecutive tool failures.",
   "stepLimit": "This reply reached its maximum number of model steps.",
   "contentRejected": "The reply did not pass the content check and was stopped."
 }

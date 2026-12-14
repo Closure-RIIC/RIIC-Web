@@ -76,7 +76,8 @@ export class AgentScheduleContext implements AgentScheduleContextLike {
     this.userId = userId; this.conversationId = conversationId; this.allowed = new Set(references);
     this.activeId = references.at(-1); this.load = load;
   }
-  remember(id: string) { this.allowed.add(id); this.activeId = id; }
+  remember(id: string) { this.allowed.delete(id); this.allowed.add(id); this.activeId = id; }
+  references() { return [...this.allowed].slice(-AGENT_PLAN_REFERENCE_LIMIT); }
   async read(id = this.activeId): Promise<Record<string, unknown>> {
     if (!id || !this.allowed.has(id)) return { available: false as const, error: "当前对话没有这份排班的可验证引用，请重新生成排班后再问。" };
     const artifact = await this.load(id, this.userId);

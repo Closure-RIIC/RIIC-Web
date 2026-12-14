@@ -1,5 +1,5 @@
 import { DefaultChatTransport, readUIMessageStream, type PrepareSendMessagesRequest, type UIMessage } from "ai";
-import type { AgentResumeRequest } from "@riic/contracts/agent";
+import type { AgentResumeDecision, AgentResumeRequest, AgentSuspendedPayload } from "@riic/contracts/agent";
 import { agentPlanReferences } from "./agent-plan-reference.ts";
 import { createInlineThinkingFilter, INTERNAL_ANSWER_MARKERS } from "./agent-answer.ts";
 import { AGENT_UNAVAILABLE_ERROR } from "./agent-chat-errors.ts";
@@ -32,6 +32,11 @@ export const prepareAgentRequest: PrepareSendMessagesRequest<UIMessage> = ({ id,
 });
 
 /** Public API envelopes are structured errors, not text to print verbatim in chat. */
+export class AgentChatHttpError extends Error {
+  readonly status: number;
+  constructor(message: string, status: number) { super(message); this.status = status; }
+}
+
 export async function agentChatFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const response = await fetch(input, init);
   if (response.ok) return response;
@@ -47,11 +52,31 @@ export async function agentChatFetch(input: RequestInfo | URL, init?: RequestIni
       }
     }
   } catch { /* HTML proxy failures and malformed bodies retain the safe generic message. */ }
-  throw new Error(message);
+  throw new AgentChatHttpError(message, response.status);
 }
 
 export function createAgentChatTransport() {
   return new DefaultChatTransport({ api: "/api/agent/chat", prepareSendMessagesRequest: prepareAgentRequest, fetch: agentChatFetch });
+}
+
+export interface AgentRunStatusSnapshot {
+  status: "suspended" | "running" | "completed" | "cancelled" | "failed" | "expired";
+  actionId: string;
+  decisions: { actionId: string; decision: AgentResumeDecision; patch?: Record<string, unknown> }[];
+  outputs: { toolCallId: string; output: Record<string, unknown> }[];
+  suspended?: AgentSuspendedPayload;
+}
+
+export async function readAgentRunStatus(runId: string, signal: AbortSignal): Promise<AgentRunStatusSnapshot> {
+  const response = await agentChatFetch(`/api/agent/runs/${encodeURIComponent(runId)}`, { signal, cache: "no-store" });
+  const body = await response.json();
+  const snapshot = body?.success === true ? body.data : body;
+  if (!snapshot || !["suspended", "running", "completed", "cancelled", "failed", "expired"].includes(snapshot.status)
+    || typeof snapshot.actionId !== "string" || !Array.isArray(snapshot.decisions) || !Array.isArray(snapshot.outputs)
+    || (snapshot.status === "suspended" && (snapshot.suspended?.toolCallId !== snapshot.actionId || snapshot.suspended?.taskRunId !== runId))) {
+    throw new Error(AGENT_UNAVAILABLE_ERROR);
+  }
+  return snapshot;
 }
 
 /**
@@ -61,6 +86,7 @@ export function createAgentChatTransport() {
 export async function* resumeAgentTaskStream(input: {
   runId: string;
   request: AgentResumeRequest;
+  message?: UIMessage;
   signal?: AbortSignal;
 }): AsyncIterable<UIMessage> {
   const transport = new DefaultChatTransport({
@@ -75,7 +101,9 @@ export async function* resumeAgentTaskStream(input: {
     messages: [],
     abortSignal: input.signal,
   });
-  for await (const message of readUIMessageStream({ stream: chunkStream, terminateOnError: true })) {
+  // The server uses the run ID for resumed messages. Seed under the same ID to preserve prior parts.
+  const seed = input.message && { ...input.message, id: input.runId };
+  for await (const message of readUIMessageStream({ message: seed, stream: chunkStream, terminateOnError: true })) {
     yield message;
   }
 }

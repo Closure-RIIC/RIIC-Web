@@ -5,11 +5,13 @@ import {
   configuredAgentChoices,
   defaultModelPolicy,
   parseModelPolicy,
+  reservedInputTokens,
+  canAcceptImages,
   selectAgentModel,
 } from "./model-policy.ts";
 import { defaultRatePolicy } from "./rate-policy.ts";
 
-test("defaultModelPolicy and parseModelPolicy support 3 models, configurable maxOutputTokens, and strip legacy image budget fields", () => {
+test("model policies preserve per-image reservations and normalize historical shared limits", () => {
   const policy = defaultModelPolicy();
   assert.equal(policy.defaultModel, "deepseek");
   assert.deepEqual(policy.models.map(m => m.id), ["deepseek", "glm", "gpt"]);
@@ -19,10 +21,20 @@ test("defaultModelPolicy and parseModelPolicy support 3 models, configurable max
 
   // Legacy DB rows with imageTokensPerImage / imageBudgetMode normalize cleanly on read
   const legacySnapshot = structuredClone(policy) as Record<string, unknown>;
-  (legacySnapshot.models as Array<Record<string, unknown>>)[2].imageTokensPerImage = 8192;
+  (legacySnapshot.models as Array<Record<string, unknown>>)[2].imageTokensPerImage = 12000;
   (legacySnapshot.models as Array<Record<string, unknown>>)[2].imageBudgetMode = "per-image";
   const parsed = parseModelPolicy(legacySnapshot);
-  assert.equal("imageTokensPerImage" in parsed.models[2], false);
+  assert.equal(parsed.models[2].imageTokensPerImage, 12000);
+  assert.equal(reservedInputTokens(parsed.models[2], 100, 2), 100 + 8192 + 24000);
+  (legacySnapshot.models as Array<Record<string, unknown>>)[2].imageBudgetMode = "shared-input-limit";
+  assert.equal(parseModelPolicy(legacySnapshot).models[2].imageTokensPerImage, 8192);
+  assert.equal(reservedInputTokens(policy.models[2], 100, 2), 100 + 8192 * 3);
+  for (const disabled of [{ maxImages: 0 }, { imageTokensPerImage: 0 }]) {
+    const entry = { ...policy.models[2], ...disabled };
+    assert.equal(canAcceptImages(entry), false);
+    assert.throws(() => reservedInputTokens(entry, 0, 1));
+    assert.equal(reservedInputTokens(entry, 1, 0), 8193);
+  }
   assert.equal("imageBudgetMode" in parsed.models[2], false);
   assert.equal(parsed.models[2].maxOutputTokens, 16384);
 

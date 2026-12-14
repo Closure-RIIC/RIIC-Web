@@ -75,8 +75,11 @@ export interface AgentSuspendedPayload {
   /** Tool awaiting confirmation and its pending call id. */
   toolName: string;
   toolCallId: string;
+  /** Saved with the local UI part after the server accepts a decision. */
+  resolvedDecision?: AgentResumeDecision;
   estimatedPoints?: number;
   summary: string;
+  previews?: Record<string, string[]>;
   proposedConfig: Record<string, unknown>;
   editableFields: string[];
   /** Fields the server would otherwise have assumed. */
@@ -92,6 +95,7 @@ export type AgentUIDataParts = { "task-suspended": AgentSuspendedPayload };
 export type AgentResumeDecision = "confirm" | "modify" | "cancel";
 export interface AgentResumeRequest {
   idempotencyKey: string;
+  toolCallId?: string;
   decision: AgentResumeDecision;
   patch?: Record<string, unknown>;
 }
@@ -105,6 +109,7 @@ export function parseAgentResumeRequest(value: unknown): AgentResumeRequest {
   if (typeof input.idempotencyKey !== "string" || !/^[\w:-]{8,128}$/.test(input.idempotencyKey)) throw new Error("Invalid idempotency key");
   if (!RESUME_DECISIONS.includes(input.decision as AgentResumeDecision)) throw new Error("Invalid resume decision");
   const decision = input.decision as AgentResumeDecision;
+  if (input.toolCallId !== undefined && (typeof input.toolCallId !== "string" || !input.toolCallId || input.toolCallId.length > 512)) throw new Error("Invalid approval target");
   let patch: Record<string, unknown> | undefined;
   if (input.patch !== undefined && input.patch !== null) {
     if (typeof input.patch !== "object" || Array.isArray(input.patch)) throw new Error("Invalid resume patch");
@@ -113,7 +118,7 @@ export function parseAgentResumeRequest(value: unknown): AgentResumeRequest {
   }
   if (decision === "modify" && (!patch || !Object.keys(patch).length)) throw new Error("Modify requires a patch");
   if (decision !== "modify" && patch && Object.keys(patch).length) throw new Error("Only modify accepts a patch");
-  return { idempotencyKey: input.idempotencyKey, decision, ...(decision === "modify" ? { patch } : {}) };
+  return { idempotencyKey: input.idempotencyKey, decision, ...(input.toolCallId ? { toolCallId: input.toolCallId } : {}), ...(decision === "modify" ? { patch } : {}) };
 }
 
 // ---------------------------------------------------------------------------

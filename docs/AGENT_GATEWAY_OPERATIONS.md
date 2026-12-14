@@ -2,7 +2,7 @@
 
 ## 范围与边界
 
-应用在 `AGENT_GATEWAY_ENABLED=1` 时仅请求 `group/riic-agent`，由 Magpie 按顺序选择转发 DeepSeek / GLM；配置官网兜底后，最后尝试官网 `riic-deepseek-official/deepseek-flash`。所有调用继续经过网关计量和过滤。`AGENT_GATEWAY_ENABLED=0` 保留原模型选择和旧结算，供受控回滚使用。
+应用在 `AGENT_GATEWAY_ENABLED=1` 时读取已发布的模型目录和费率。DeepSeek 请求 `group/riic-agent`，由 Magpie 按顺序选择 DeepSeek、GLM 和可选的官网兜底。单独选择 GLM 或 GPT 时请求对应成员。启用某个模型需要同时配置 `AGENT_GATEWAY_MODELS`、模型目录和全部候选路由的费率。所有调用继续经过网关计量和过滤。`AGENT_GATEWAY_ENABLED=0` 仅用于受控的直连开发模式。
 
 `/admin/billing` 提供用量、成本、钱包、流水、爱发电订单、费率、对账、兑换码和操作审计；`/admin/agent` 提供网关同步状态、版本化过滤规则与命中记录。两个入口与 API 均要求管理员，reviewer 无权访问。普通 `/billing` 不增加管理入口。
 
@@ -71,11 +71,19 @@
 
 1. 同源校验、权限、请求体大小、用户速率限制；同一用户最多两个运行，同一对话最多一个。
 2. 加载版本化费率和过滤策略。检查用户文本、人格卡、文本附件和历史工具结果；客户端不能提交系统角色或可执行工具状态。
-3. 为每步模型请求按有界输入和最大输出预留余额；不足时不请求上游。固定最多 12 步、单步最大 2048 输出 token、整个运行 10 分钟。优先预留有效月卡，再使用永久积分。
+3. 为每次模型请求按输入估算和该模型的输出上限预留余额。优先预留有效月卡，再使用永久积分。每轮最多 24 次模型调用，包含恢复前的调用和续写。每次进入模型工具循环限时 10 分钟，连续三次工具失败即停止。长正文被截断且确有进展时禁用工具继续生成，首次续写冻结积分上限，后续按剩余额度收紧输出上限。每次实际调用单独记录用量，跨段过滤持续生效。
 4. Magpie word-guard 做二次输入检查；RIIC 过滤包括规范化、零宽字符和跨 chunk 缓冲。工具参数在校验通过前不转发，工具结果也先检查。仅成功的求解工具计费。
-5. 从响应头读取实际 provider/model，按精确匹配的费率计费。每步保存独立用量与费率版本，缓存输入只计算一次。Token 费用按上游价格 × 1.2，按 1 积分 = 0.1 元折算；同一轮各模型步骤的精确金额先汇总，再四舍五入到 4 位小数积分。成功求解每次另扣 1 积分，失败不扣工具费。预算向上保留 4 位小数，结算后释放多余预留。
+5. 从流中 `response-metadata` 核实实际回答成员，身份不符时在转发正文和调用工具前拦截。每步按运行开始时的费率快照记录用量，缓存读写与普通输入分开计价。费率包含写入单价而上游未上报写入量时保留空值并标记 `cache_write_usage_missing`。同一轮各模型步骤的精确金额先汇总，再四舍五入到 4 位小数积分。成功求解每次另扣 1 积分，失败不扣工具费。预算向上保留 4 位小数，结算后释放多余预留。
 6. 完成/取消/异常时幂等结算已确认部分并释放剩余预留。没有有效输出的平台错误不向用户收 token 费。缺失用量、未知模型和预算差异进入对账，不把缺失成本记为零。
-7. 工作进程每 30 秒同步策略、导入用量并恢复超过 15 分钟的运行；即使网关不可用也尝试恢复预留。管理员调账始终写审计，不能直接覆盖余额。
+7. 工作进程每 30 秒同步策略、导入用量并回收心跳过期 15 分钟的执行中任务。等待确认的任务独立按卡片到期时间回收。即使网关不可用也尝试回收预留，终态断点清理失败可在下一轮重试。管理员调账始终写审计。
+
+### 图片预留与确认恢复
+
+GPT 图片默认每张预留 8192 token，另有请求级的输入估算余量。历史 `imageTokensPerImage` 继续生效，旧 `shared-input-limit` 按默认逐图值处理。图片数量上限或逐图额度为零时关闭图片，文字仍可用。预留用于调用前的余额检查，最终按上游可验证用量结算。
+
+迁移时运行 `npm run db:migrate`，同时提供迁移和运行连接。迁移账号创建 `app.agent_task_run` 与 LangGraph 断点表，并向运行角色授予所需读写权限。运行角色无需建表权限。确认卡出现前，任务先持久化并退还超过已计量费用的预留。排班确认有效期为 24 小时，同一会话先完成或取消旧卡片。
+
+`GET /api/agent/runs/:runId` 仅允许当前用户查询自己的决定、挂起卡和仍在有效期内的排班产物。`POST /api/agent/runs/:runId/resume` 校验修改值后，在同一事务领取动作、登记幂等键和预留工具费。配置无效及余额不足保留原卡，重复或过期确认返回 409。客户端断线后只查询状态，避免重发求解。浏览器历史可恢复卡片与结果，尚未收到的自然语言正文不从断点重放。
 
 基础词库仅含过滤探针和少量明确内容词，管理员可维护最多 500 条词语/有界模式、200 条允许词组。模式只有 `?` 单字符匹配，不开放任意正则。允许词组需要应用层按匹配片段处理；启用允许词时网关二次词表为空，由应用层完整执行。图片语义、意图识别和复杂隐喻不在基础词语过滤的覆盖范围。
 
@@ -114,4 +122,16 @@ Magpie 合同测试 `scripts/test-magpie-contract.mjs` 使用固定 binary/Bun/p
 
 赤金净收支按求解器价值域计算：`(production.pure_gold + (production.equivalent_gold ?? 0) + drone_production.pure_gold - production.lmd - drone_production.lmd) / 500`。单位为枚/24 小时，未计日常赠送，不代表仓库库存；特殊贸易的等效赤金是补偿项，不是实物制造产量。缺少任一必需指标则明确不可计算。
 
-验证：`npm run test:agent-transport` 包括 SDK 模拟模型的“剩多少赤金”追问；`npm run test:agent-plan-context:integration` 要求本地 PostgreSQL，自动创建隔离测试库，验证持久化、刷新恢复、跨账号/对话及过期隔离。两者均无真实模型调用或费用。
+### 本地回归
+
+在独立测试目录使用 Node 22，确保没有业务环境文件或真实网关凭据。单元测试使用以下命令。设置 `AGENT_CORE_TEST_DATABASE_URL` 为可创建临时 schema 的专用测试连接，才能覆盖 PostgreSQL 断点测试。
+
+```sh
+node --experimental-transform-types --experimental-test-module-mocks --import ./scripts/register-hooks.mjs --test "apps/arknights/src/**/*.test.ts" "packages/agent-core/tests/*.test.ts" "packages/agent-tools-arknights/tests/*.test.ts"
+```
+
+宿主集成测试需要**可丢弃的专用数据库**。先核实实例和数据目录，执行完整迁移，再为该库设置自定义参数 `riic.agent_test_marker`。将相同的随机标记赋给 `AGENT_RUNTIME_TEST_MARKER`，将无建库、建表权限的运行连接赋给 `AGENT_RUNTIME_TEST_DATABASE_URL`。指定本地求解器 `INFRA_CLI_PATH`、`ARKNIGHTS_INFRA_DATA_DIR` 和隔离的 `BETA_STORAGE_DIR`。测试会写入合成账号、钱包和排班并运行回收逻辑。网关使用本机模拟响应，求解器使用真实 HTTP 服务。需要浏览器验收时先构建 standalone 并设置 `AGENT_RUNTIME_TEST_BROWSER=1`。
+
+```sh
+node --experimental-transform-types --import ./scripts/register-hooks.mjs scripts/agent-runtime-integration.mts
+```

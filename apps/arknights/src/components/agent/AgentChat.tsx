@@ -16,7 +16,7 @@ import { INTERNAL_ANSWER_MARKERS } from "@/agent-answer";
 import { WorkbenchPageHeading } from "@/components/workbench/WorkbenchPageHeading";
 import { WorkbenchCard } from "@/components/workbench/WorkbenchCard";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
 import { Chat, useChat } from "@ai-sdk/react";
 import { convertFileListToFileUIParts, type FileUIPart, type UIMessage } from "ai";
@@ -47,17 +47,18 @@ import { useAgentAppearance } from "./agent-appearance-store";
 import { parsePersonaAvatar } from "@/agent-persona-avatar";
 import { builtinAgentPersona, type AgentPersona, type BuiltinAgentPersona, type UploadedAgentPersona } from "@/agent-personas";
 import { MAX_PERSONA_LENGTH, removeLocalPersona, saveLocalPersona, setAgentPersonaSelection, updateLocalPersonaAvatar, useAgentPersona } from "./agent-persona-store";
-import type { AgentResumeDecision } from "@riic/contracts/agent";
 import { buildAgentDisplayTurns, hasActiveAgentContent, hasIncompleteAgentAnswer, isTaskSuspendedPart, readAgentReplyModel, readAgentReplyPersona, snapshotAgentReplyPersona } from "@/agent-response-layout";
-import { agentRequestMessages, createAgentChatTransport, resumeAgentTaskStream } from "@/agent-chat-transport";
+import { agentRequestMessages, createAgentChatTransport } from "@/agent-chat-transport";
+import { confirmationFinalStatus } from "@/agent-run-recovery";
+import type { AgentConfirmSubmit } from "@/agent-runtime";
 import { AGENT_INCOMPLETE_ANSWER, agentChatErrorMessage } from "@/agent-chat-errors";
-import { AgentConfirmCard, type AgentConfirmSubmit } from "./AgentConfirmCard";
+import { AgentConfirmCard } from "./AgentConfirmCard";
 import { useAgentRuntime } from "./AgentRuntimeProvider";
 import { useAgentHistory } from "@/hooks/use-agent-history";
 import { useAgentViewport } from "@/hooks/use-agent-viewport";
 import { useAgentScroll } from "@/hooks/use-agent-scroll";
 import { useIsMobile } from "@/hooks/use-mobile";
-import { AGENT_BROADCAST_CHANNEL, agentArtifactFromOutput, requestAgentArtifactOpen } from "@/agent-artifact-bridge";
+import { agentArtifactFromOutput, requestAgentArtifactOpen } from "@/agent-artifact-bridge";
 import type { AgentPlanProjection } from "@/server/agent/plan-artifact";
 import type { AgentPageContext } from "@/agent-page-context";
 import type { AgentModelChoice, AgentModelId } from "@/agent-models";
@@ -372,14 +373,27 @@ export function AgentChat({ conversationId, initialMessages, userName, userId, b
   const runtime = useAgentRuntime();
   const [runtimeConversation] = useState(() => runtime.getConversation(userId ?? "anonymous", conversationId, initialMessages, historyStore.save,
     () => new Chat({ id: conversationId, messages: initialMessages, transport: createAgentChatTransport() })));
-  const { messages, setMessages, sendMessage, status, error, stop, clearError, regenerate } = useChat({
+  useSyncExternalStore(runtime.subscribe, runtime.getSnapshot, runtime.getServerSnapshot);
+  const { messages, sendMessage, status, error, clearError, regenerate } = useChat({
     chat: runtimeConversation.chat,
     throttle: 50,
   });
-  const [resumingRunId, setResumingRunId] = useState<string | null>(null);
-  const [resolvedConfirmations, setResolvedConfirmations] = useState<Record<string, AgentResumeDecision>>({});
-  const [confirmErrors, setConfirmErrors] = useState<Record<string, string | null>>({});
-  const busy = status === "submitted" || status === "streaming" || resumingRunId !== null;
+  const [expiredThrough, setExpiredThrough] = useState(() => Date.now());
+  const waitingUntil = useMemo(() => messages.flatMap(message => message.parts.filter(isTaskSuspendedPart))
+    .reduce((last, part) => part.data.resolvedDecision || confirmationFinalStatus(part.data) ? last : Math.max(last, Date.parse(part.data.expiresAt) || 0), 0), [messages]);
+  const awaitingConfirmation = waitingUntil > expiredThrough;
+  useEffect(() => {
+    if (!awaitingConfirmation) return;
+    const timer = window.setTimeout(() => setExpiredThrough(Date.now()), Math.max(0, waitingUntil - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [awaitingConfirmation, waitingUntil]);
+  const busy = status === "submitted" || status === "streaming" || runtimeConversation.running;
+  useEffect(() => {
+    const recover = () => { void runtime.recover(runtimeConversation); };
+    recover();
+    window.addEventListener("online", recover);
+    return () => window.removeEventListener("online", recover);
+  }, [runtime, runtimeConversation]);
   const personaName = pureMode ? appearanceText("glowName") : activePersona ? personaPresentation(activePersona, en).name : uiText.text(en, "closure");
   const personaTheme = pureMode ? billingStyles.monthly : activePersona?.kind === "builtin" ? BUILTIN_PERSONA_THEMES[activePersona.theme] : !activePersona ? personaStyles.closure : "";
   const personaUnavailable = activePersona?.kind === "builtin" && !builtinPersonas.some(persona => persona.id === activePersona.id);
@@ -493,37 +507,9 @@ export function AgentChat({ conversationId, initialMessages, userName, userId, b
     };
   }, [runtimeConversation, creditRevision, historyStore, conversationId]);
 
-  // 求解完成时通知同浏览器内已打开的工作台标签页（幂等，每个工具结果只广播一次）。
-  // Restoring history must not re-announce old solver results to other pages.
-  const broadcastRef = useRef<Set<string>>(new Set(initialMessages.flatMap((message) => message.parts.map((_, index) => `${message.id}:${index}`))));
-  const channelRef = useRef<BroadcastChannel | null>(null);
-  useEffect(() => {
-    if (typeof window === "undefined" || typeof BroadcastChannel === "undefined") return;
-    channelRef.current ??= new BroadcastChannel(AGENT_BROADCAST_CHANNEL);
-    for (const message of messages) {
-      message.parts.forEach((part, partIndex) => {
-        if (!isToolPart(part) || part.type !== "tool-solve_schedule" || part.state !== "output-available") return;
-        const handoff = agentArtifactFromOutput(part.output);
-        if (!handoff) return;
-        const key = `${message.id}:${partIndex}`;
-        if (broadcastRef.current.has(key)) return;
-        broadcastRef.current.add(key);
-        channelRef.current?.postMessage({
-          type: "plan-ready",
-          ...handoff,
-        });
-      });
-    }
-  }, [messages]);
-
-  useEffect(() => () => {
-    channelRef.current?.close();
-    channelRef.current = null;
-  }, []);
-
   const submit = async (text: string, files = attachments) => {
     const trimmed = text.trim();
-    if (!personaHydrated || personaUnavailable || (!trimmed && files.length === 0) || busy || runtimeConversation.running || agentStatus !== "ready") return;
+    if (awaitingConfirmation || !personaHydrated || personaUnavailable || (!trimmed && files.length === 0) || busy || runtimeConversation.running || agentStatus !== "ready") return;
     if (currentModel?.available === false) { setUploadError(modelAvailabilityText(currentModel, en)); return; }
     if (files.some(isImagePart) && !currentModel?.vision) { setUploadError(uiText.text(en, "newImagesNeedVision")); return; }
     if (historyNeedsDecision && selectedModel) { setPendingModel(selectedModel); return; }
@@ -549,51 +535,20 @@ export function AgentChat({ conversationId, initialMessages, userName, userId, b
       ...(pureMode ? { persona: { kind: "none" } } : activePersona ? { persona: activePersona.kind === "builtin" ? { id: activePersona.id, kind: "builtin" } : { id: activePersona.id, name: activePersona.name, content: activePersona.content } } : {}),
       pageContext: compact && sharePageContext ? pageContext ?? null : null,
     } });
-    await runtime.run(runtimeConversation, () => sendMessage(
+    await runtime.send(runtimeConversation, () => sendMessage(
       { text: trimmed, files, metadata: { replyPersona: snapshotAgentReplyPersona(activePersona, pureMode ? "pure" : undefined) } },
       runtimeConversation.requestOptions,
     ));
   };
 
   const handleConfirmSubmit = async (submission: AgentConfirmSubmit) => {
-    if (busy || runtimeConversation.running) return;
-    setResumingRunId(submission.runId);
-    setConfirmErrors(prev => ({ ...prev, [submission.runId]: null }));
+    if (busy) return;
     followLatest();
-    const resumedMessageId = `resumed-${submission.runId}-${crypto.randomUUID()}`;
-    try {
-      await runtime.run(runtimeConversation, async () => {
-        for await (const snapshot of resumeAgentTaskStream({
-          runId: submission.runId,
-          request: {
-            idempotencyKey: submission.idempotencyKey,
-            decision: submission.decision,
-            ...(submission.decision === "modify" ? { patch: submission.patch } : {}),
-          },
-        })) {
-          const message: UIMessage = { ...snapshot, id: snapshot.id || resumedMessageId };
-          setMessages(prev => {
-            const index = prev.findIndex(item => item.id === message.id);
-            if (index >= 0) {
-              const next = [...prev];
-              next[index] = message;
-              return next;
-            }
-            return [...prev, message];
-          });
-        }
-      });
-      setResolvedConfirmations(prev => ({ ...prev, [submission.runId]: submission.decision }));
-    } catch (resumeError) {
-      const text = resumeError instanceof Error ? agentChatErrorMessage(resumeError.message, en) : uiText.text(en, "modelUnavailable");
-      setConfirmErrors(prev => ({ ...prev, [submission.runId]: text }));
-    } finally {
-      setResumingRunId(null);
-    }
+    await runtime.resume(runtimeConversation, submission);
   };
 
   const retryAnswer = async () => {
-    if (busy || runtimeConversation.running) return;
+    if (awaitingConfirmation || busy || runtimeConversation.running) return;
     const question = [...messages].reverse().find((message) => message.role === "user");
     if (!question) return;
     if (currentModel?.available === false) { setUploadError(modelAvailabilityText(currentModel, en)); return; }
@@ -609,7 +564,7 @@ export function AgentChat({ conversationId, initialMessages, userName, userId, b
       attemptId: crypto.randomUUID(),
       pageContext: compact && sharePageContext ? pageContext ?? null : null,
     } });
-    await runtime.run(runtimeConversation, () => regenerate({ messageId: question.id, ...runtimeConversation.requestOptions }));
+    await runtime.send(runtimeConversation, () => regenerate({ messageId: question.id, ...runtimeConversation.requestOptions }));
   };
 
   const addFiles = async (fileList: FileList | null) => {
@@ -747,15 +702,16 @@ export function AgentChat({ conversationId, initialMessages, userName, userId, b
           </Button> : null}
           <PromptBar
             busy={busy}
-            disabled={!personaHydrated || personaUnavailable || currentModel?.available === false || newImagesNeedVision || (!draft.trim() && attachments.length === 0)}
+            disabled={awaitingConfirmation || !personaHydrated || personaUnavailable || currentModel?.available === false || newImagesNeedVision || (!draft.trim() && attachments.length === 0)}
             sendLabel={uiText.text(en, "sendMessage")}
             stopLabel={uiText.text(en, "stopGenerating")}
             onSend={() => void submit(draft)}
-            onStop={() => stop()}
+            onStop={() => runtime.stop(runtimeConversation)}
             onDrop={(event) => { event.preventDefault(); void addFiles(event.dataTransfer.files); }}
             input={{
               "aria-label": uiText.text(en, "message", { value1: personaName }),
-              placeholder: isMobile ? (uiText.text(en, "askYourAssistant")) : (uiText.text(en, "askAboutYourBaseOperatorsOrNextUpgrade")),
+              disabled: awaitingConfirmation,
+              placeholder: awaitingConfirmation ? uiText.text(en, "confirmCardTitle") : isMobile ? (uiText.text(en, "askYourAssistant")) : (uiText.text(en, "askAboutYourBaseOperatorsOrNextUpgrade")),
               rows: 1,
               value: draft,
               onChange: (event) => setDraft(event.target.value),
@@ -851,13 +807,17 @@ export function AgentChat({ conversationId, initialMessages, userName, userId, b
                 if (part.type === "reasoning") return part.text.trim() || (active && part.state === "streaming") ? <div key={key} className={dialogueStyles.activity}><ThinkingState label={uiText.text(en, "thinking")} activeLabel={uiText.text(en, "thinking2")} running={active && part.state === "streaming"} animate={animate}>{part.text}</ThinkingState></div> : null;
                 if (isTaskSuspendedPart(part)) {
                   const payload = part.data;
+                  const confirmError = runtimeConversation.confirmationErrors.get(payload.taskRunId);
                   return (
                     <div key={key} className={dialogueStyles.activity}>
                       <AgentConfirmCard
                         payload={payload}
-                        disabled={busy && resumingRunId !== payload.taskRunId}
-                        resolvedDecision={resolvedConfirmations[payload.taskRunId]}
-                        error={confirmErrors[payload.taskRunId]}
+                        disabled={busy}
+                        submitting={runtimeConversation.resume?.runId === payload.taskRunId || runtimeConversation.checking?.runId === payload.taskRunId}
+                        resolvedDecision={payload.resolvedDecision}
+                        finalStatus={confirmationFinalStatus(payload)}
+                        error={confirmError ? agentChatErrorMessage(confirmError, en) : undefined}
+                        onRefreshStatus={runtimeConversation.unverifiedRuns.has(payload.taskRunId) ? () => runtime.recover(runtimeConversation, payload.taskRunId) : undefined}
                         onSubmit={handleConfirmSubmit}
                       />
                     </div>

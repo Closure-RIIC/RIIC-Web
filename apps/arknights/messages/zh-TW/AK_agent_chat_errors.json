@@ -5,6 +5,7 @@
   "answerIncomplete": "回答未完成。",
   "insufficientPointsForReply": "可用積分不足，無法繼續生成。",
   "usagePending": "上一步用量尚未確認，已停止生成。",
+  "toolFailureLimit": "工具連續三次執行失敗，已停止本輪處理。",
   "stepLimit": "本則回答已達模型呼叫次數上限。",
   "contentRejected": "回答未通過內容檢查，已停止生成。"
 }

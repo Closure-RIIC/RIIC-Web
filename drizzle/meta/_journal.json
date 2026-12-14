@@ -239,6 +239,13 @@
       "when": 1797257386907,
       "tag": "0033_agent_model_settings",
       "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1797271217766,
+      "tag": "0034_agent_task_run",
+      "breakpoints": true
     }
   ]
 }

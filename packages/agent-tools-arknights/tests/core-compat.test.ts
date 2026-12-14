@@ -25,7 +25,7 @@ test("the five toolsets are accepted by @riic/agent-core's real ToolsetRegistry 
   // Native approval wiring: assumption-bearing calls require approval, explicit ones do not.
   const approval = registry.toolApproval(ctx) as unknown as Record<string, (input: unknown) => Promise<string>>;
   assert.equal(await approval.solve_schedule!({}), "user-approval");
-  assert.equal(await approval.solve_schedule!({ layoutPreset: "243", boxSource: "sample", rotation: "abc_12_12_12", scene: "balanced" }), "not-applicable");
+  assert.equal(await approval.solve_schedule!({ layoutPreset: "243", boxSource: "sample", rotation: "abc_12_12_12", scene: "balanced" }), "user-approval");
   const spec = registry.confirmationFor("solve_schedule")!;
   const description = await spec.describe({ scene: "orundum" }, ctx);
   assert.equal(description.proposedConfig.layout, "342");

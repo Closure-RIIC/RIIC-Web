@@ -5,6 +5,23 @@ import { MAX_MODEL_CALL_OUTPUT_TOKENS, SUPPLEMENTAL_MODEL_ID, SUPPLEMENTAL_MODEL
 
 export type { AgentModelEntry, AgentModelPolicy, AgentModelRoute, AgentModelSelection };
 
+const DEFAULT_IMAGE_TOKEN_RESERVATION = 8_192;
+
+export function imageReservation(entry: Pick<AgentModelEntry, "id" | "imageTokensPerImage">) {
+  return entry.imageTokensPerImage ?? (AGENT_MODELS[entry.id].vision ? DEFAULT_IMAGE_TOKEN_RESERVATION : 0);
+}
+
+export function canAcceptImages(entry: AgentModelEntry) {
+  return AGENT_MODELS[entry.id].vision && entry.maxImages > 0 && imageReservation(entry) > 0;
+}
+
+export function reservedInputTokens(entry: AgentModelEntry, promptBytes: number, imageCount: number) {
+  if (imageCount && (!canAcceptImages(entry) || imageCount > entry.maxImages)) throw new Error("Image budget is not configured");
+  const tokens = promptBytes + 8_192 + imageCount * imageReservation(entry);
+  if (!Number.isSafeInteger(tokens)) throw new Error("Invalid model token reservation");
+  return tokens;
+}
+
 export function configuredModelName(id: AgentModelId): string {
   const prefix = `AGENT_LLM_${id.toUpperCase()}_`;
   const configuredDefault = process.env.AGENT_LLM_PROVIDER?.trim().toLowerCase() === "glm" ? "glm" : "deepseek";
@@ -50,10 +67,17 @@ export function parseModelPolicy(value: unknown): AgentModelPolicy {
     ) {
       throw new Error("Invalid model entry");
     }
-    // Strip legacy per-image token reservation fields from historical snapshots on read.
-    const legacy = row as AgentModelEntry & { imageTokensPerImage?: unknown; imageBudgetMode?: unknown };
-    delete legacy.imageTokensPerImage;
+    // A historical shared limit was never a per-image reservation.
+    const legacy = row as AgentModelEntry & { imageBudgetMode?: unknown };
+    if (legacy.imageBudgetMode === "shared-input-limit" && AGENT_MODELS[row.id].vision) {
+      row.imageTokensPerImage = DEFAULT_IMAGE_TOKEN_RESERVATION;
+    } else if (legacy.imageBudgetMode !== undefined && legacy.imageBudgetMode !== "per-image") {
+      throw new Error("Invalid image budget mode");
+    }
     delete legacy.imageBudgetMode;
+    if (row.imageTokensPerImage !== undefined && (!Number.isSafeInteger(row.imageTokensPerImage) || row.imageTokensPerImage < 0)) {
+      throw new Error("Invalid image token reservation");
+    }
 
     if (row.maxOutputTokens !== undefined) {
       if (!Number.isSafeInteger(row.maxOutputTokens) || row.maxOutputTokens < 256 || row.maxOutputTokens > MAX_MODEL_CALL_OUTPUT_TOKENS) {
@@ -68,10 +92,11 @@ export function parseModelPolicy(value: unknown): AgentModelPolicy {
         throw new Error("Invalid attachment limits");
       }
     }
-    if (!AGENT_MODELS[row.id].vision && row.maxImages !== 0) {
+    if (!AGENT_MODELS[row.id].vision && (row.maxImages !== 0 || imageReservation(row) !== 0)) {
       throw new Error("Text model cannot accept images");
     }
     agentRequestBodyLimit(row);
+    if (canAcceptImages(row)) reservedInputTokens(row, 0, row.maxImages);
   }
   if (!p.models.find(row => row.id === p.defaultModel)?.enabled) {
     throw new Error("Default model must be enabled");
@@ -109,11 +134,11 @@ export function configuredAgentChoices(policy: AgentModelPolicy, rates: RatePoli
     return {
       id: entry.id,
       label: entry.label,
-      vision: definition.vision,
+      vision: canAcceptImages(entry),
       available: !reason,
       maxOutputTokens: entry.maxOutputTokens ?? definition.defaultMaxOutputTokens,
       ...(reason ? { reason } : {}),
-      ...(definition.vision ? {
+      ...(canAcceptImages(entry) ? {
         imageLimits: {
           maxImages: entry.maxImages,
           maxImageBytes: entry.maxImageBytes,
@@ -142,7 +167,7 @@ export function selectAgentModel(
     maxOutputTokens: entry.maxOutputTokens ?? definition.defaultMaxOutputTokens,
     provider: definition.provider,
     model: modelName,
-    vision: definition.vision,
+    vision: canAcceptImages(entry),
     protocol: definition.protocol,
     policyVersion: catalog.id,
     routes: configuredAgentRoutes(id),

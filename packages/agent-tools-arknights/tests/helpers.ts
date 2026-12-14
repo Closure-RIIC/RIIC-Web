@@ -119,11 +119,11 @@ export function createFakes(options: FakeOptions = {}) {
       environments: { sami: { label: "萨米人数", max: 5 }, knights: { label: "骑士人数", max: 3 } },
       isSupportedTarget: () => true,
       normalizeBox: (box) => box,
-      calculate: (input) => {
+      calculate: async (input) => {
         rec.masteryCalls.push(input as unknown as Record<string, unknown>);
-        return { simple: { totalSeconds: 7200, label: "simple" }, fast: { totalSeconds: 3600, label: "fast" } };
+        return { simple: { totalSeconds: 7200, totalTime: "2h", instructions: ["plan:simple"] },
+          fast: { totalSeconds: 3600, totalTime: "1h", instructions: ["plan:fast"] } };
       },
-      present: async (plan) => ({ totalTime: `${plan.totalSeconds / 3600}h`, instructions: [`plan:${String(plan.label)}`] }),
       observeEnvironment: () => ({ environment: { sami: 2 }, controlBonus: false, warning: "可能存在误差" }),
     },
     recruitment: {
@@ -142,11 +142,11 @@ export function createFakes(options: FakeOptions = {}) {
     },
     catalog: realCatalogPort,
     health: {
-      extractInput: (input) => {
+      evaluate: (input, holdsDurin) => {
         rec.healthExtractCalls.push(input as unknown as Record<string, unknown>);
-        return { inventory: { ok: Boolean(input.inventory) }, training: { n: input.operators?.items.length ?? 0 }, production: { days: input.report?.days.length ?? 0 } };
+        const health = { inventory: { ok: Boolean(input.inventory) }, training: { n: input.operators?.items.length ?? 0 }, production: { days: input.report?.days.length ?? 0 } };
+        return { health, advice: { summary: { holdsDurin }, stock: "stock", production: "production", recommendation: "rec", notes: [] } };
       },
-      buildAdvice: (_health, holdsDurin) => ({ summary: { holdsDurin }, stock: "stock", production: "production", recommendation: "rec", notes: [] }),
       holdsDurinGroup: () => false,
     },
   };
@@ -176,23 +176,22 @@ export function createFakes(options: FakeOptions = {}) {
         rec.solverRuns.push(input);
         if (options.solverDelayMs) await new Promise((resolve) => setTimeout(resolve, options.solverDelayMs));
         if (options.solverFails) throw new Error("solver exploded");
-        return { raw: true };
+        return {
+          publicResult: { schedule: { daily: { production: { pure_gold: 5000, lmd: 2500, equivalent_gold: 500 }, drone_production: { pure_gold: 500, lmd: 0 } } } },
+          projected: { diagnosticId: "diag-1", plans: [] },
+          save: async (userId, meta, session, conversationId) => {
+            rec.saved.push({ userId, meta, session, conversationId });
+            const id = "11111111-1111-4111-8111-111111111111";
+            store[id] = {
+              id, conversationId: conversationId ?? null, createdAt: new Date("2026-12-14T00:00:00Z"),
+              plan: { diagnosticId: "diag-saved" }, meta: { layoutPreset: meta.layoutPreset }, session: { result: session.result },
+            };
+            return id;
+          },
+        };
       },
-      toPublicPlan: () => ({
-        schedule: { daily: { production: { pure_gold: 5000, lmd: 2500, equivalent_gold: 500 }, drone_production: { pure_gold: 500, lmd: 0 } } },
-      }),
-      projectPlan: () => ({ diagnosticId: "diag-1", plans: [] }),
     },
     artifacts: {
-      save: async (userId, _plan, meta, session, conversationId) => {
-        rec.saved.push({ userId, meta, session, conversationId });
-        const id = "11111111-1111-4111-8111-111111111111";
-        store[id] = {
-          id, conversationId: conversationId ?? null, createdAt: new Date("2026-12-14T00:00:00Z"),
-          plan: { diagnosticId: "diag-saved" }, meta: { layoutPreset: meta.layoutPreset }, session: { result: session.result },
-        };
-        return id;
-      },
       load: async (id) => store[id] ?? null,
     },
     knowledge: { forContext: () => options.knowledge ?? memoryKnowledge() },

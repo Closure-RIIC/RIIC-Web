@@ -9,6 +9,8 @@ export type AgentModelEntry = {
   maxImages: number;
   maxImageBytes: number;
   maxImagePixels: number;
+  /** Per-image reservation in input tokens. Absence uses the catalog default. */
+  imageTokensPerImage?: number;
 };
 
 export type AgentModelPolicy = {

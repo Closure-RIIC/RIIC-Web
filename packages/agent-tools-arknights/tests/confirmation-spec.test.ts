@@ -19,12 +19,16 @@ test("schedule-workflow declares a native-approval confirmation spec for solve_s
   }
 });
 
-test("when(): approval only for calls that would silently assume layout / source / rotation / scene", async () => {
+test("when(): only explicit instructions using a real pool may skip confirmation", async () => {
   const { spec } = scheduleToolset();
   assert.equal(await spec.when!({}), true);
   assert.equal(await spec.when!({ scene: "orundum" }), true);
   assert.equal(await spec.when!({ layoutPreset: "243", boxSource: "sample", rotation: "abc_12_12_12" }), true, "scene omitted is still an assumption");
-  assert.equal(await spec.when!({ layoutPreset: "243", boxSource: "sample", rotation: "abc_12_12_12", scene: "balanced" }), false);
+  assert.equal(await spec.when!({ layoutPreset: "243", boxSource: "sample", rotation: "abc_12_12_12", scene: "balanced" }), true);
+  const real = { layoutPreset: "243", boxSource: "skland", rotation: "abc_12_12_12", scene: "balanced" };
+  assert.equal(await spec.when!(real, baseCtx({ userRequest: "帮我排个班" })), true);
+  assert.equal(await spec.when!(real, baseCtx({ userRequest: "按243 森空岛 一天两换 常规排班" })), false);
+  assert.equal(await spec.when!(real, baseCtx({ userRequest: "不要按243 森空岛 一天两换 常规排班" })), true);
 });
 
 test("describe(): resolves user-specific defaults from the per-run context and never charges or solves", async () => {
@@ -45,10 +49,10 @@ test("applyPatch(): the core's {...proposedConfig, ...patch} becomes explicit to
   const proposed = (await spec.describe(original, baseCtx())).proposedConfig;
   const patched = spec.applyPatch!(original, { ...proposed, rotation: "abc_12_6_6", layout: "333" });
   assert.deepEqual(patched, { scene: "orundum", layoutPreset: "333", rotation: "abc_12_6_6", boxSource: "sample", fiammettaEnable: false });
-  assert.equal(await spec.when!(patched), false, "nothing is assumed any more");
-  const result = await run(createScheduleWorkflowTools(deps, baseCtx()), "solve_schedule", patched);
+  assert.equal(await spec.when!(patched), true, "explicit arguments alone are not authorization");
+  const result = await run(createScheduleWorkflowTools(deps, baseCtx({ approvedCall: {toolCallId: "call-solve_schedule", toolName: "solve_schedule", input: patched, modified: true} })), "solve_schedule", patched);
   assert.equal(result.solved, true);
-  assert.equal(result.confirmation.status, "not_required");
+  assert.equal(result.confirmation.status, "modified");
   assert.equal(rec.solverRuns[0]!.rotation, "abc_12_6_6");
   assert.equal(result.defaultsApplied.layoutPreset, "333");
   assert.throws(() => spec.applyPatch!(original, { layout: "999" }), "invalid patch values are rejected");
@@ -66,7 +70,7 @@ test("the core's abortSignal alias cancels a running solve", async () => {
   const { deps } = createFakes({ solverDelayMs: 500 });
   deps.solveTimeoutMs = 10_000;
   const controller = new AbortController();
-  const pending = run(createScheduleWorkflowTools(deps, baseCtx({ abortSignal: controller.signal })), "solve_schedule", {
+  const pending = run(createScheduleWorkflowTools(deps, baseCtx({ confirmation: { decision: "confirm" }, abortSignal: controller.signal })), "solve_schedule", {
     layoutPreset: "243", boxSource: "sample", rotation: "abc_12_12_12", scene: "balanced",
   });
   setTimeout(() => controller.abort(new Error("用户取消")), 20);

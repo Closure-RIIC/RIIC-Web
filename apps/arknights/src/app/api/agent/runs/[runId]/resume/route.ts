@@ -4,7 +4,6 @@ import { AgentFilterError } from "@riic/agent-core/safety";
 
 import { requireFeatureSession } from "@/server/auth/feature-access";
 import { AgentAccountingError } from "@/server/billing/agent-accounting";
-import { getWallet } from "@/server/billing/service";
 import { agentGatewayEnabled } from "@/server/agent/gateway-config";
 import { resumeHostAgentRun } from "@/server/agent/host-runtime";
 
@@ -14,10 +13,6 @@ export async function POST(request: Request, context: { params: Promise<{ runId:
   try {
     assertSameOrigin(request);
     const session = await requireFeatureSession(request, "agent");
-    const wallet = await getWallet(session.user.id);
-    if (wallet.totalPoints <= 0) {
-      throw new PublicApiError("AIC-BILLING-4101", { message: "可用积分不足，请先充值。对话按实际 Token 用量计费，成功求解另扣 1 积分。" });
-    }
     if (agentGatewayEnabled()) enforceRateLimit("agent-resume", session.user.id, 20, 60_000);
     const { runId } = await context.params;
     const rawBody = await readJsonBody(request, 64 * 1024);

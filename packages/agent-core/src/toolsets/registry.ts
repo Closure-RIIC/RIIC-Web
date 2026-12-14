@@ -10,10 +10,14 @@ export interface AgentToolContext {
   scope?: AgentScope;
   pageContext?: AgentPageContext | null;
   signal?: AbortSignal;
+  userRequest?: string;
+  /** Private per-run authorization. Never supplied as a model argument. */
+  approvedCall?: { toolCallId: string; toolName: string; input: unknown; modified: boolean };
 }
 
 export interface ToolConfirmationDescription {
   summary: string;
+  previews?: Record<string, string[]>;
   proposedConfig: Record<string, unknown>;
   editableFields: string[];
   /** Fields the server would otherwise assume (shown to the user). */
@@ -33,7 +37,7 @@ export interface ToolConfirmationSpec<TInput = unknown, TContext extends AgentTo
    * Pin the confirmed configuration into the tool input (`{...proposedConfig, ...userPatch}`;
    * user patch keys are already validated against `editableFields`). Default: shallow merge.
    */
-  applyPatch?(input: TInput, confirmedConfig: Record<string, unknown>): TInput;
+  applyPatch?(input: TInput, confirmedConfig: Record<string, unknown>, proposed?: Record<string, unknown>): TInput;
   /** Suspension lifetime (default 30 minutes). */
   ttlMs?: number;
 }
@@ -196,6 +200,6 @@ export function confirmedConfiguration(proposedConfig: Record<string, unknown>, 
 }
 
 /** Pin the confirmed configuration into a tool input via the spec (default shallow merge). */
-export function applyConfirmation<T>(spec: ToolConfirmationSpec<T, AgentToolContext>, input: T, confirmed: Record<string, unknown>): T {
-  return spec.applyPatch ? spec.applyPatch(structuredClone(input), confirmed) : { ...(input as Record<string, unknown>), ...confirmed } as T;
+export function applyConfirmation<T>(spec: ToolConfirmationSpec<T, AgentToolContext>, input: T, confirmed: Record<string, unknown>, proposed?: Record<string, unknown>): T {
+  return spec.applyPatch ? spec.applyPatch(structuredClone(input), confirmed, proposed) : { ...(input as Record<string, unknown>), ...confirmed } as T;
 }

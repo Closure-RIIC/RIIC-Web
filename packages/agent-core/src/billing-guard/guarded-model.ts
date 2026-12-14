@@ -7,6 +7,7 @@ import { agentFilterMiddleware, type FilterEventRecorder } from "../safety/filte
 import type { CompiledFilter } from "../safety/filter-policy.ts";
 import { createGatewayRouteAndBilling, type AgentBillingHooks } from "./route-billing.ts";
 import { agentModelTimeoutMiddleware, type AgentModelTimeouts } from "./timeout.ts";
+import { continuationMiddleware } from "./continuation.ts";
 
 /** Single-layer wrappers (contract names); prefer `createGuardedAgentModel` which composes all four. */
 export function withGatewayRouteAndBilling(model: LanguageModelV4, options: Parameters<typeof createGatewayRouteAndBilling>[0]) {
@@ -31,6 +32,8 @@ export interface GuardedAgentModelOptions {
   answerBoundary?: Omit<AnswerBoundaryOptions, "onDelivered">;
   /** Used to label a verified fallback route in `replyModel`. */
   registry?: ModelRegistry;
+  /** Remaining physical calls in this turn, including continuations. */
+  maxSteps?: number;
 }
 
 export interface GuardedAgentModel {
@@ -58,6 +61,7 @@ export function createGuardedAgentModel(options: GuardedAgentModelOptions): Guar
   const middleware: LanguageModelV4Middleware[] = [
     agentAnswerBoundaryMiddleware({ ...options.answerBoundary, onDelivered: options.onDelivered }),
     agentFilterMiddleware({ filter: options.filter.filter, onHit: options.filter.record }),
+    continuationMiddleware(options.filter.filter, options.maxSteps ?? 12),
     billing.middleware,
     agentModelTimeoutMiddleware(options.timeouts),
   ];

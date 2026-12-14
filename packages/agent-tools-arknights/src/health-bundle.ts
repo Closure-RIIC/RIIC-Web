@@ -32,8 +32,8 @@ export type HealthDataSources = {
 };
 
 export type HealthBundle = {
-  health: ReturnType<HealthPort["extractInput"]>;
-  advice: ReturnType<HealthPort["buildAdvice"]>;
+  health: ReturnType<HealthPort["evaluate"]>["health"];
+  advice: ReturnType<HealthPort["evaluate"]>["advice"];
   dataSources: HealthDataSources;
 };
 
@@ -44,14 +44,13 @@ export function buildHealthBundle(health: HealthPort, input: {
   report?: LoadedReport;
   demand?: Record<string, unknown>;
 }): HealthBundle {
-  const extracted = health.extractInput({
+  const holdsDurin = health.holdsDurinGroup(input.operators?.items, input.operators?.source);
+  const { health: extracted, advice } = health.evaluate({
     inventory: input.inventory?.ok ? { items: input.inventory.items, fetchedAt: input.inventory.fetchedAt ?? undefined } : undefined,
     operators: input.operators?.items.length ? { items: input.operators.items, source: input.operators.source } : undefined,
     report: input.report ? { days: input.report.days, source: "game-report" } : undefined,
     demand: input.demand,
-  });
-  const holdsDurin = health.holdsDurinGroup(input.operators?.items, input.operators?.source);
-  const advice = health.buildAdvice(extracted, holdsDurin);
+  }, holdsDurin);
   return {
     health: extracted, advice,
     dataSources: {

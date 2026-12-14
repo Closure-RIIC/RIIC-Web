@@ -37,16 +37,19 @@ const toolsets = createArknightsToolsets(deps); // ArknightsToolsetDefinition[] 
 
 Primary path = AI SDK 7 native tool approval driven by `@riic/agent-core`: the `schedule-workflow` toolset exposes
 `confirmations.solve_schedule` (`when` / `describe` / `applyPatch`, see `createSolveScheduleConfirmationSpec`).
-`when` is true while layout / boxSource / rotation / scene would be server-assumed; `describe(input, ctx)` returns the
-resolved proposal (needs the per-run ctx as 2nd arg); `applyPatch` turns the confirmed config into explicit tool input,
-so the approved call solves directly.
+`when` checks the user's request as well as the proposed layout, roster, rotation and scene. A sample roster
+always requires approval. `describe(input, ctx)` resolves the proposal and shows the actual room levels,
+products and counts for each layout and scene. The preview and solver share the same layout calculation.
+`applyPatch` validates edits before the checkpoint advances. A layout or scene change clears overrides
+from the previous configuration. Layouts without an orundum preset retain their own default production lines.
 
 Defense in depth inside the tool (never solves or charges while something is assumed), first match wins:
 
-1. `ctx.confirmation` — a resume value already given (`scheduleConfirmationDecisionSchema`:
+1. `ctx.approvedCall` binds a native approval to the exact tool name, call ID and validated input.
+2. `ctx.confirmation` — a resume value already given (`scheduleConfirmationDecisionSchema`:
    `{decision:"confirm"} | {decision:"modify", patch} | {decision:"cancel"}`).
-2. `ctx.confirm(payload)` — inline hook; control-flow errors (`GraphInterrupt`, …) are re-thrown.
-3. Otherwise `{ solved:false, status:"confirmation_required", confirmation }` (`isScheduleConfirmationRequired`).
+3. `ctx.confirm(payload)` — inline hook. Control-flow errors (`GraphInterrupt`, …) are re-thrown.
+4. Otherwise `{ solved:false, status:"confirmation_required", confirmation }` (`isScheduleConfirmationRequired`).
 
 After confirmation the solver runs exactly the confirmed/edited config.
 

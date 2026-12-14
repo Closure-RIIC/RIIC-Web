@@ -10,6 +10,8 @@ import { getMaaOperboxSnapshot, listSavedPlans } from "@riic/platform-server/wor
 import { registerMessages } from "@riic/arknights-domain/i18n/localize";
 import englishNames from "@riic/arknights-domain/generated/operator-english-names.json" with { type: "json" };
 import pinyinNames from "@riic/arknights-domain/generated/arkntools/operator-pinyin.json" with { type: "json" };
+import { reportDaySchema } from "@riic/agent-tools-arknights";
+import type { OperBoxEntry } from "@riic/arknights-domain/types";
 import type { ArknightsToolDependencies } from "@riic/agent-tools-arknights";
 
 import healthAdviceMessages from "../../../messages/zh-CN/AK_account_health_advice.json" with { type: "json" };
@@ -43,17 +45,20 @@ async function activeAccount(userId: string) {
  * and nowhere else. Token billing is settled by the gateway run, so there is no per-call solve charge.
  */
 export function createArknightsDependencies(options: { resources?: AgentResourcePolicy }): ArknightsToolDependencies {
+  const trainingData = trainingPlannerDataJson as unknown as TrainingPlannerData;
   return {
     domain: {
       mastery: {
         environments: MASTERY_ENVIRONMENTS,
         isSupportedTarget: isSupportedMasteryTarget,
         normalizeBox: normalizeMasteryBox,
-        calculate: input => calculateMastery(input) as never,
-        async present(plan) {
-          // Agent tool output uses canonical Chinese independently of page requests.
+        async calculate(input) {
+          const { simple, fast } = calculateMastery(input);
           await loadMessages("zh-CN", ["mastery_presentation"]);
-          return { totalTime: formatMasteryTime(plan.totalSeconds), instructions: masteryInstructions(plan as never, "zh-CN") };
+          const present = (plan: typeof simple) => ({
+            ...plan, totalTime: formatMasteryTime(plan.totalSeconds), instructions: masteryInstructions(plan, "zh-CN"),
+          });
+          return { simple: present(simple), fast: present(fast) };
         },
         observeEnvironment: observeMasteryEnvironment,
       },
@@ -68,21 +73,26 @@ export function createArknightsDependencies(options: { resources?: AgentResource
           })),
       },
       training: {
-        data: trainingPlannerDataJson as unknown as TrainingPlannerData as never,
-        defaultGoal: defaultTrainingGoal as never,
-        calculate: calculateTrainingPlan as never,
+        data: trainingData,
+        defaultGoal: defaultTrainingGoal,
+        calculate: input => calculateTrainingPlan({ ...input, data: trainingData }),
       },
       catalog: {
         operators: OPERATOR_CATALOG,
         buildingSkillCatalog: BUILDING_SKILL_CATALOG,
         operatorBuildingSkillList,
         operatorMatchesQuery: (name, skillIds, needle, skillById, english, pinyin) =>
-          operatorMatchesQuery(name, skillIds, needle, skillById as never, english, pinyin),
+          operatorMatchesQuery(name, skillIds, needle, skillById, english, pinyin),
       },
       health: {
-        extractInput: extractAccountHealthInput as never,
-        buildAdvice: (health, holdsDurin) => buildHealthAdvice(health as never, holdsDurin, "zh-CN") as never,
-        holdsDurinGroup: holdsDurinGroup as never,
+        evaluate(input, holdsDurin) {
+          const health = extractAccountHealthInput({
+            ...input,
+            report: input.report && { source: input.report.source, days: input.report.days.map(day => reportDaySchema.extend({ orderCount: reportDaySchema.shape.lmd }).strip().parse(day)) },
+          });
+          return { health, advice: buildHealthAdvice(health, holdsDurin, "zh-CN") };
+        },
+        holdsDurinGroup: holdsDurinGroup,
       },
     },
     skland: {
@@ -103,23 +113,32 @@ export function createArknightsDependencies(options: { resources?: AgentResource
       getMaaOperbox: getMaaOperboxSnapshot,
       getSampleOperbox: async () => {
         const sample = await getSampleOperbox();
-        return { operbox: sample.operbox, sourceName: sample.sourceName } as never;
+        if (!Array.isArray(sample.operbox) || !sample.operbox.every((item): item is OperBoxEntry =>
+          item && typeof item.id === "string" && typeof item.name === "string" && Number.isInteger(item.elite)
+          && Number.isInteger(item.level) && typeof item.own === "boolean" && Number.isInteger(item.rarity))) {
+          throw new Error("示例干员数据格式无效。");
+        }
+        return { operbox: sample.operbox, sourceName: sample.sourceName };
       },
-      listSavedPlans: async userId => ({ plans: (await listSavedPlans(userId)).plans as never }),
+      listSavedPlans: async userId => ({ plans: (await listSavedPlans(userId)).plans }),
       latestGameReport: async userId => {
         const record = await latestGameReport(userId);
         return record ? { days: record.days, createdAt: record.createdAt } : null;
       },
     },
     solver: {
-      runPlan: input => runPlan(input as never),
-      toPublicPlan: (runResult, meta) => toPublicPlanData(runResult as never, meta, createRequestId()),
-      projectPlan: (publicResult, layout) => projectPlanResult(publicResult as never, layout) as never,
+      async runPlan(input, layoutLabel) {
+        const result = await runPlan(input);
+        const publicResult = toPublicPlanData(result, { layoutLabel, sourceName: input.sourceName, layout: input.layout }, createRequestId());
+        const projected = projectPlanResult(publicResult, input.layout);
+        return {
+          publicResult, projected,
+          save: (userId, meta, session, conversationId) => saveAgentPlanArtifact(userId, projected, meta, session, conversationId),
+        };
+      },
     },
     artifacts: {
-      save: (userId, plan, meta, session, conversationId) =>
-        saveAgentPlanArtifact(userId, plan as never, meta, session as never, conversationId),
-      load: (id, userId) => getAgentPlanArtifact(id, userId) as never,
+      load: getAgentPlanArtifact,
     },
     knowledge: agentKnowledgePort(options.resources),
     billing: {
@@ -136,8 +155,6 @@ export function createArknightsDependencies(options: { resources?: AgentResource
       refund: usageId => refundFailedAgentTool(usageId),
     },
     solvePoints: SOLVE_TOOL_POINTS,
-    // Expire suspended confirmation cards before `recoverAgentRuns` (15m) sweeps reserved runs.
-    confirmationTtlMs: 10 * 60_000,
   };
 }
 

@@ -338,11 +338,22 @@ export async function main(): Promise<void> {
     );
     await migrate(drizzle({ client }), { migrationsFolder: "drizzle" });
     await ensureOnlinePlanTaskIndexes(client);
+    // LangGraph has its own versioned schema. Only the migration role runs its DDL.
+    const { PostgresSaver } = await import("@langchain/langgraph-checkpoint-postgres");
+    const { AGENT_CHECKPOINT_SCHEMA } = await import("../packages/agent-core/src/runtime/checkpointer.ts");
+    const checkpointPool = new Pool({ connectionString: url, max: 1 });
+    try {
+      await new PostgresSaver(checkpointPool, undefined, { schema: AGENT_CHECKPOINT_SCHEMA }).setup();
+    } finally {
+      await checkpointPool.end();
+    }
     const runtimeUrl = process.env.DATABASE_URL?.trim();
     if (runtimeUrl) {
       const runtimeRole = decodeURIComponent(new URL(runtimeUrl).username);
       if (!runtimeRole) throw new Error("DATABASE_URL must include the runtime role name.");
       const role = `"${runtimeRole.replaceAll('"', '""')}"`;
+      await client.query(`GRANT USAGE ON SCHEMA agent_langgraph TO ${role}`);
+      await client.query(`GRANT SELECT, INSERT, UPDATE, DELETE ON agent_langgraph.checkpoints, agent_langgraph.checkpoint_blobs, agent_langgraph.checkpoint_writes TO ${role}`);
       await client.query(`GRANT USAGE ON SCHEMA app TO ${role}`);
       await client.query(`GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA app TO ${role}`);
       await client.query(`GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA app TO ${role}`);

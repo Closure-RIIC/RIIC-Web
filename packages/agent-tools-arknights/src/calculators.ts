@@ -51,8 +51,7 @@ export function createCalculatorTools(deps: ArknightsToolDependencies, ctx: Arkn
           controlBonus: input.controlBonus ?? pool.masteryEnvironment?.controlBonus ?? true, bufferMinutes: input.bufferMinutes ?? 1,
           environment: Object.fromEntries(keys.map((key) => [key, input.environment?.[key] ?? pool.masteryEnvironment?.environment[key] ?? 0])) as Record<string, number>,
         };
-        const result = mastery.calculate({ operbox: pool.operbox, targetId: target.id, ...settings });
-        const project = async (plan: typeof result.simple) => ({ ...plan, ...await mastery.present(plan) });
+        const result = await mastery.calculate({ operbox: pool.operbox, targetId: target.id, ...settings });
         return {
           source: pool.source, sourceName: pool.sourceName, isSample: pool.source === "sample",
           targetOperator: { id: target.id, name: target.name }, settings,
@@ -63,7 +62,7 @@ export function createCalculatorTools(deps: ArknightsToolDependencies, ctx: Arkn
             controlBonus: input.controlBonus !== undefined ? "手动指定" : pool.masteryEnvironment ? "森空岛自动读取" : "默认值",
             environment: Object.fromEntries(keys.map((key) => [key, input.environment?.[key] !== undefined ? "手动指定" : pool.masteryEnvironment?.environment[key] !== undefined ? "森空岛自动读取" : "默认值"])),
           },
-          simple: await project(result.simple), fast: await project(result.fast),
+          simple: result.simple, fast: result.fast,
           savedSeconds: Math.max(0, result.simple.totalSeconds - result.fast.totalSeconds),
           assumptions: "按目标干员已获得且达到精二、教官心情充足、材料齐备、训练室等级满足要求计算；教官持有与练度采用所标明来源的原始干员池。环境加成需全程保持；暂不计算休息、武道秒专一和基建产能影响。",
         };

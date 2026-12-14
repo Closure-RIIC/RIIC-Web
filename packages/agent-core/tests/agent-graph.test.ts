@@ -86,16 +86,16 @@ test("schedule confirmation: native interrupt() persists across a simulated rest
   await assert.rejects(resumeAgentRun(second.deps, { threadId: "run-1", resume: { idempotencyKey: "resume-0002", decision: "confirm" } }), (error: unknown) => error instanceof AgentRunStateError && error.code === "not_suspended");
 });
 
-test("cancel → native execution-denied; the tool never runs and the model answers", async () => {
+test("cancel ends the task without a tool charge or another model call", async () => {
   const saver = new MemorySaver();
   const first = setup("run-2", [toolTurn("solve_schedule", {}, "call-c")], saver);
   await collect(streamAgentRun(first.deps, { threadId: "run-2", messages: USER }, first.hooks));
   const second = setup("run-2", [textTurn(["好的，已取消。"])], restartFrom(saver));
   const chunks = await collect(await resumeAgentRun(second.deps, { threadId: "run-2", resume: { idempotencyKey: "cancel-0001", decision: "cancel" } }, second.hooks)) as Chunk[];
   assert.deepEqual(second.ctx.executed, []);
-  assert.ok(chunks.some(chunk => chunk.type === "tool-output-denied"));
-  assert.equal(visibleText(chunks as never), "好的，已取消。");
-  assert.ok(JSON.stringify(second.script.calls[0].prompt).includes("execution-denied"));
+  assert.ok(chunks.some(chunk => chunk.type === "abort"));
+  assert.equal(second.outcomes[0].status, "cancelled");
+  assert.equal(second.script.calls.length, 0);
 });
 
 test("resume validation: missing run, invalid patch and expiry", async () => {
@@ -154,8 +154,18 @@ test("keyword/page pre-selection activates toolsets before the first model call"
   assert.ok(!names.includes("solve_schedule"));
 });
 
-test("length-truncated answers end as incomplete (no hidden continuation loop)", async () => {
-  const run = setup("run-7", [textTurn(["很长的回答"], { finish: "length" })], new MemorySaver());
+test("length continues under the same filter without tools and bills each physical call", async () => {
+  const run = setup("run-7", [textTurn(["很长的回答机密"], { finish: "length" }), textTurn(["代号结束"], { id: "next" })], new MemorySaver());
+  const chunks = await collect(streamAgentRun(run.deps, { threadId: "run-7", messages: USER }, run.hooks)) as Chunk[];
+  assert.equal(visibleText(chunks), "很长的回答***结束");
+  assert.equal(finishOf(chunks)?.messageMetadata?.answerStatus, "complete");
+  assert.equal(run.script.calls[1].tools, undefined);
+  assert.equal(run.billing.calls.length, 2);
+  assert.equal(chunks.filter(c => c.type === "text-start").length, 1);
+});
+
+test("no continuation after length with no visible progress", async () => {
+  const run = setup("run-7", [textTurn([" "], { finish: "length" })], new MemorySaver());
   const chunks = await collect(streamAgentRun(run.deps, { threadId: "run-7", messages: [{ role: "user", content: "详细解释" }] }, run.hooks)) as Chunk[];
   assert.equal(finishOf(chunks)?.messageMetadata?.answerStatus, "incomplete");
   assert.equal(run.outcomes[0].status, "incomplete");
@@ -169,6 +179,60 @@ test("a filtered system prompt fails the run before any model call", async () =>
   assert.ok(chunks.some(chunk => chunk.type === "error"));
   assert.equal(run.script.calls.length, 0);
   assert.equal(run.outcomes[0].status, "failed");
+});
+
+test("a provider cannot execute a tool during continuation, and its actual usage is still settled", async () => {
+  const run = setup("continue-tool", [textTurn(["正文"], { finish: "length" }), toolTurn("solve_schedule", {})], new MemorySaver());
+  const chunks = await collect(streamAgentRun(run.deps, { threadId: run.ctx.threadId, messages: USER }, run.hooks));
+  assert.equal(run.ctx.executed.length, 0);
+  assert.equal(run.billing.calls.length, 2);
+  assert.equal(run.billing.calls[1].usage?.outputTokens, 20);
+  assert(!chunks.some(chunk => chunk.type === "data-task-suspended"));
+  assert.equal(run.outcomes[0].status, "failed");
+});
+
+for (const finish of ["error", "content-filter"] as const) {
+  test("a continuation ending with " + finish + " is not completed", async () => {
+    const run = setup("bad-finish", [textTurn(["正文"], { finish: "length" }), textTurn(["后半段"], { finish })], new MemorySaver());
+    const chunks = await collect(streamAgentRun(run.deps, { threadId: run.ctx.threadId, messages: USER }, run.hooks));
+    assert(chunks.some(chunk => chunk.type === "error"));
+    assert.equal(run.outcomes[0].status, "failed");
+    assert.equal(run.billing.calls.length, 2);
+  });
+}
+
+test("no payable approval is offered on the last available model step", async () => {
+  const run = setup("max-steps", [toolTurn("solve_schedule", {})], new MemorySaver());
+  run.deps.maxSteps = 1;
+  const chunks = await collect(streamAgentRun(run.deps, { threadId: run.ctx.threadId, messages: USER }, run.hooks));
+  assert(chunks.some(chunk => chunk.type === "error" && chunk.errorText === "AGENT_STEP_LIMIT"));
+  assert(!chunks.some(chunk => chunk.type === "data-task-suspended"));
+  assert.equal(run.ctx.executed.length, 0);
+  assert.equal(run.script.calls.length, 1);
+});
+
+test("three consecutive failed tool results stop a loop before the next model step", async () => {
+  const run = setup("count-failures", Array.from({ length: 4 }, (_, i) =>
+    toolTurn("read_schedule", {}, "read-" + i)), new MemorySaver());
+  run.deps.wrapTools = tools => ({
+    ...tools, read_schedule: { ...tools.read_schedule, execute: async () => ({ error: "没有可用排班" }) },
+  });
+  const chunks = await collect(streamAgentRun(run.deps, { threadId: run.ctx.threadId, messages: USER }, run.hooks));
+  assert(chunks.some(chunk => chunk.type === "error" && chunk.errorText === "AGENT_TOOL_FAILURE_LIMIT"));
+  assert.equal(run.script.calls.length, 3);
+});
+
+test("activating another toolset after a restart keeps the original persona and page context", async () => {
+  const saver = new MemorySaver();
+  const threadId = "activate-again";
+  const first = setup(threadId, [toolTurn("solve_schedule", {})], saver);
+  first.deps.persona = "persona-preserved";
+  first.deps.dynamicContext = ["context-preserved"];
+  await collect(streamAgentRun(first.deps, { threadId, messages: USER }, first.hooks));
+  const next = setup(threadId, [toolTurn("activate_toolsets", { toolsets: ["calculators"] }, "activate"), textTurn(["好了"])], restartFrom(saver));
+  await collect(await resumeAgentRun(next.deps, { threadId, resume: { decision: "confirm", idempotencyKey: "fresh-context" } }, next.hooks));
+  const prompt = JSON.stringify(next.script.calls[1].prompt[0]);
+  for (const expected of ["persona-preserved", "context-preserved", "目标干员与等级明确时"]) assert(prompt.includes(expected));
 });
 
 const PG_URL = process.env.AGENT_CORE_TEST_DATABASE_URL;

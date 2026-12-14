@@ -16,6 +16,7 @@ export function agentChatErrorMessage(message: string, en: AppLocale): string {
   if (message === AGENT_INSUFFICIENT_POINTS) return uiText.text(en, "insufficientPointsForReply");
   if (message === AGENT_USAGE_PENDING) return uiText.text(en, "usagePending");
   if (message === AGENT_STEP_LIMIT) return uiText.text(en, "stepLimit");
+  if (message === "AGENT_TOOL_FAILURE_LIMIT") return uiText.text(en, "toolFailureLimit");
   if (message === AGENT_CONTENT_REJECTED) return uiText.text(en, "contentRejected");
   if (message === AGENT_TIMEOUT_ERROR) {
     return uiText.text(en, "theModelResponseTimedOutYouCanRetry");

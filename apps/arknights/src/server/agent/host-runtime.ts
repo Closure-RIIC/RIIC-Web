@@ -11,6 +11,7 @@ import {
 } from "@riic/agent-core/billing-guard";
 import {
   createGatewayLanguageModel,
+  BUILTIN_AGENT_MODELS,
   ModelRegistry,
   type AgentModelDefinition as CoreModelDefinition,
   type ResolvedAgentModel,
@@ -26,7 +27,6 @@ import { AgentFilterError, compileFilterPolicy, createFilterPipeline } from "@ri
 import { ToolsetRegistry, type AgentToolContext } from "@riic/agent-core/toolsets";
 import {
   createArknightsToolsets,
-  isScheduleConfirmationRequired,
   scheduleContextPrompt,
   type ArknightsToolContext,
   type ArknightsToolsetDefinition,
@@ -41,6 +41,7 @@ import {
   activeAgentPolicies,
   agentSessionId,
   beginAgentRun,
+  billingTransaction,
   beginModelCall,
   beginToolCharge,
   finishModelCall,
@@ -50,9 +51,10 @@ import {
   settleAgentRun,
   type ActiveAgentPolicies,
 } from "../billing/agent-accounting.ts";
-import { configuredAgentRoutes, configuredModelName, selectAgentModel } from "../billing/model-policy.ts";
+import { canAcceptImages, configuredAgentRoutes, configuredModelName, reservedInputTokens, selectAgentModel } from "../billing/model-policy.ts";
 import { findModelRate, MAX_AGENT_MODEL_STEPS, MAX_MODEL_CALL_OUTPUT_TOKENS, type RatePolicy } from "../billing/rate-policy.ts";
 import { createArknightsDependencies } from "./arknights-dependencies.ts";
+import { claimTask, finishDirectTask, readPendingTask, recordTaskOutput, suspendTask, type TaskOwner } from "./task-run.ts";
 import { getAgentCheckpointer } from "./checkpointer.ts";
 import { agentLlmSettings } from "./config.ts";
 import { agentGatewayEnabled, gatewaySettings } from "./gateway-config.ts";
@@ -95,25 +97,11 @@ export interface ResumeHostRunInput {
   resume: AgentResumeRequest;
 }
 
-interface DirectRunContext {
-  userId: string;
-  conversationId: string;
-  modelId: AgentModelId;
-  persona: string | null;
-  resourceVersion?: string;
-  planArtifactIds: string[];
-  createdAt: number;
-}
-
-const DIRECT_RUN_TTL_MS = 30 * 60_000;
-const RESUME_KEY_TTL_MS = 30 * 60_000;
-const directRuns = new Map<string, DirectRunContext>();
-const activeResumes = new Set<string>();
-const consumedResumeKeys = new Map<string, number>();
-
-function pruneMaps(now = Date.now()) {
-  for (const [id, entry] of directRuns) if (now - entry.createdAt > DIRECT_RUN_TTL_MS) directRuns.delete(id);
-  for (const [key, at] of consumedResumeKeys) if (now - at > RESUME_KEY_TTL_MS) consumedResumeKeys.delete(key);
+function taskOwner(input: StartHostChatInput, conversationId: string, modelId: AgentModelId, gateway: boolean): TaskOwner {
+  return {
+    userId: input.userId, conversationId, modelId, gateway,
+    planArtifactIds: Array.isArray(input.planArtifactIds) ? input.planArtifactIds.filter((id): id is string => typeof id === "string") : [],
+  };
 }
 
 function toCorePageContext(pageContext: AgentPageContext | null): CorePageContext | null {
@@ -128,6 +116,8 @@ function normalizeChatMode(value: unknown): AgentChatMode {
 function toCoreModelDefinition(policy: AgentModelPolicy, id: AgentModelId): CoreModelDefinition {
   const entry = policy.models.find(item => item.id === id);
   const base = AGENT_MODELS[id];
+  const builtin = BUILTIN_AGENT_MODELS.find(model => model.id === id)!;
+  const vision = entry ? canAcceptImages(entry) : base.vision;
   const primaryModel = configuredModelName(id);
   const routes = configuredAgentRoutes(id);
   const fallbacks = routes.filter(route => !(route.provider === base.provider && route.model === primaryModel));
@@ -137,9 +127,11 @@ function toCoreModelDefinition(policy: AgentModelPolicy, id: AgentModelId): Core
     provider: base.provider,
     model: primaryModel,
     protocol: base.protocol,
-    capabilities: { vision: base.vision, reasoning: id === "gpt", longContext: id === "gpt" },
+    capabilities: { ...builtin.capabilities, vision },
+    contextWindow: builtin.contextWindow,
+    reasoningEffort: builtin.reasoningEffort,
     maxOutputTokens: Math.min(entry?.maxOutputTokens ?? base.defaultMaxOutputTokens, MAX_MODEL_CALL_OUTPUT_TOKENS),
-    ...(base.vision ? { maxImages: entry?.maxImages ?? DEFAULT_AGENT_IMAGE_LIMITS.maxImages } : {}),
+    ...(vision ? { maxImages: entry?.maxImages ?? DEFAULT_AGENT_IMAGE_LIMITS.maxImages } : {}),
     ...(fallbacks.length ? { fallbacks } : {}),
     gatewayModel: id === "deepseek" ? "group/riic-agent" : `${base.provider}/${primaryModel}`,
   };
@@ -167,7 +159,7 @@ async function buildArknightsRegistry(resources?: AgentResourcePolicy): Promise<
       ? { ...def, rulePrompt: `${def.rulePrompt}\n\n${extraKnowledgeRules}` }
       : def
   ));
-  return new ToolsetRegistry<HostToolContext>(toolsets as never);
+  return new ToolsetRegistry<HostToolContext>(toolsets);
 }
 
 async function resolvePersonaText(personaContent: string | null | undefined, resources?: AgentResourcePolicy): Promise<string | null> {
@@ -176,7 +168,7 @@ async function resolvePersonaText(personaContent: string | null | undefined, res
   return resources?.defaultPersona?.trim() || await loadPersonaBody();
 }
 
-function wrapGatewaySolveBilling(runId: string): (tools: ToolSet) => ToolSet {
+function wrapScheduleDelivery(runId: string, gateway = true): (tools: ToolSet) => ToolSet {
   return (tools: ToolSet) => {
     const solve = tools.solve_schedule;
     if (!solve?.execute) return tools;
@@ -186,14 +178,16 @@ function wrapGatewaySolveBilling(runId: string): (tools: ToolSet) => ToolSet {
       solve_schedule: {
         ...solve,
         execute: async (input, options) => {
-          const chargeId = await beginToolCharge(runId, options.toolCallId, "solve_schedule");
+          const chargeId = gateway ? await beginToolCharge(runId, options.toolCallId, "solve_schedule") : null;
           try {
             const output = await execute(input, options);
-            const failed = isScheduleConfirmationRequired(output) || (Boolean(output) && typeof output === "object" && "error" in output);
-            await finishToolCharge(chargeId, !failed);
+            const success = Boolean(output && typeof output === "object" && "solved" in output && output.solved === true);
+            const persist = (client: import("pg").PoolClient) => recordTaskOutput(client, runId, options.toolCallId, output);
+            if (chargeId) await finishToolCharge(chargeId, success, persist);
+            else if (success) await billingTransaction(persist);
             return output;
           } catch (error) {
-            await finishToolCharge(chargeId, false);
+            if (chargeId) await finishToolCharge(chargeId, false);
             throw error;
           }
         },
@@ -204,6 +198,7 @@ function wrapGatewaySolveBilling(runId: string): (tools: ToolSet) => ToolSet {
 
 function createGatewayBillingHooks(input: {
   runId: string;
+  selection: AgentModelSelection;
   sessionId: string;
   ratePolicy: RatePolicy;
   stepOffset?: number;
@@ -211,8 +206,8 @@ function createGatewayBillingHooks(input: {
   const stepOffset = input.stepOffset ?? 0;
   let activePolicy = input.ratePolicy;
   return {
-    async beginCall({ step, model, estimate }) {
-      const inputTokens = estimate.promptBytes + 8_192 + estimate.imageCount * 8_192;
+    async beginCall({ step, model, estimate, continuation }) {
+      const inputTokens = reservedInputTokens(input.selection, estimate.promptBytes, estimate.imageCount);
       const maxOutputTokens = Math.min(estimate.maxOutputTokens, MAX_MODEL_CALL_OUTPUT_TOKENS);
       const reservation = await beginModelCall(input.runId, stepOffset + step, {
         provider: model.provider,
@@ -220,9 +215,9 @@ function createGatewayBillingHooks(input: {
         routes: model.routes,
         inputTokens,
         maxOutputTokens,
-      });
+      }, { continuation });
       activePolicy = reservation.policy;
-      return { callId: reservation.id, maxOutputTokens };
+      return { callId: reservation.id, maxOutputTokens: reservation.outputTokenOverride ?? maxOutputTokens };
     },
     acceptRoute(route) {
       findModelRate(activePolicy, route.provider, route.model);
@@ -274,9 +269,11 @@ function createGatewayRuntimeBundle(input: {
   const guarded = createGuardedAgentModel({
     model: createGatewayLanguageModel(resolvedModel, { baseURL: gw.baseURL, apiKey: gw.apiKey, sessionId }),
     selection: resolvedModel,
+    maxSteps: MAX_AGENT_MODEL_STEPS - (input.stepOffset ?? 0),
     registry,
     billing: createGatewayBillingHooks({
       runId: input.runId,
+      selection: input.selection,
       sessionId,
       ratePolicy: input.policies.rates.policy,
       stepOffset: input.stepOffset,
@@ -316,7 +313,6 @@ function createStreamResponse(input: {
  * Supports both production gateway billing mode and local direct-LLM development mode.
  */
 export async function startHostAgentChat(input: StartHostChatInput): Promise<Response> {
-  pruneMaps();
   const automatic = agentGatewayEnabled();
   const mode = normalizeChatMode(input.mode);
   const persona = await resolvePersonaText(input.personaContent, input.resources?.policy);
@@ -394,7 +390,7 @@ export async function startHostAgentChat(input: StartHostChatInput): Promise<Res
         persona,
         dynamicContext,
         filter: bundle.filterPipeline,
-        wrapTools: wrapGatewaySolveBilling(runId),
+        wrapTools: wrapScheduleDelivery(runId),
         signal: input.request.signal,
       };
       const stream = streamAgentRun(deps, {
@@ -405,13 +401,14 @@ export async function startHostAgentChat(input: StartHostChatInput): Promise<Res
       }, {
         messageMetadata: () => ({ replyModel: bundle.guarded.replyModel() }),
         onFinish: async outcome => {
-          if (outcome.status === "suspended") {
-            await bundle.guarded.settled();
-            await getDatabasePool().query("UPDATE app.agent_run SET heartbeat_at=now() WHERE id=$1", [runId]).catch(() => {});
+          await bundle.guarded.close();
+          if (outcome.suspended) {
+            try { await suspendTask({ ...taskOwner(input, conversationId, selection.id, true), planArtifactIds: scheduleContext.references() }, outcome.suspended); }
+            catch (error) { await settleAgentRun(runId, "failed"); throw error; }
             return;
           }
-          await bundle.guarded.close();
           await settleAgentRun(runId, settlementState(outcome.status));
+          await checkpointer.deleteThread(runId);
         },
       });
       return createStreamResponse({ stream, requestId: input.requestId, runId, resourceVersion: input.resources?.id });
@@ -449,15 +446,6 @@ export async function startHostAgentChat(input: StartHostChatInput): Promise<Res
   ].map(section => section.trim()).filter(Boolean);
 
   const runId = randomUUID();
-  directRuns.set(runId, {
-    userId: input.userId,
-    conversationId,
-    modelId: settings.provider,
-    persona,
-    resourceVersion: input.resources?.id,
-    planArtifactIds: Array.isArray(input.planArtifactIds) ? input.planArtifactIds.filter((id): id is string => typeof id === "string") : [],
-    createdAt: Date.now(),
-  });
 
   const [toolsetRegistry, checkpointer, modelMessages] = await Promise.all([
     buildArknightsRegistry(input.resources?.policy),
@@ -491,8 +479,9 @@ export async function startHostAgentChat(input: StartHostChatInput): Promise<Res
     pageContext: corePageContext,
   }, {
     messageMetadata: () => ({ replyModel }),
-    onFinish: outcome => {
-      if (outcome.status !== "suspended") directRuns.delete(runId);
+    onFinish: async outcome => {
+      if (outcome.suspended) await suspendTask({ ...taskOwner(input, conversationId, settings.provider, false), planArtifactIds: scheduleContext?.references() ?? [] }, outcome.suspended);
+      else await checkpointer.deleteThread(runId);
     },
   });
   return createStreamResponse({ stream, requestId: input.requestId, runId, resourceVersion: input.resources?.id });
@@ -513,145 +502,125 @@ function mapRunStateError(error: unknown): never {
  * Enforces ownership, idempotencyKey deduplication, and single-flight concurrency per run.
  */
 export async function resumeHostAgentRun(input: ResumeHostRunInput): Promise<Response> {
-  pruneMaps();
   const { runId, userId, requestId, resume, request } = input;
   if (!/^[\w:-]{8,128}$/.test(runId)) {
     throw new PublicApiError("AIC-REQ-1001", { message: "任务编号无效。" });
   }
-  const resumeKey = `${userId}:${runId}:${resume.idempotencyKey}`;
-  if (consumedResumeKeys.has(resumeKey) || activeResumes.has(runId)) {
-    throw new PublicApiError("AIC-PLAN-3005", { message: "确认操作正在处理或已提交，请勿重复点击。" });
-  }
-  activeResumes.add(runId);
-  let releaseInStream = false;
-  const release = () => { activeResumes.delete(runId); };
+  const automatic = agentGatewayEnabled();
+  const task = await readPendingTask(runId, userId, automatic);
+  const beforeResume = (pending: { payload: import("@riic/contracts/agent").AgentSuspendedPayload }) => claimTask(runId, task, resume, pending.payload);
+  const resources = await activeAgentResources();
+  const checkpointer = await getAgentCheckpointer();
 
-  try {
-    const automatic = agentGatewayEnabled();
-    const resources = await activeAgentResources();
-    const checkpointer = await getAgentCheckpointer();
-
-    if (automatic) {
-      const pool = getDatabasePool();
-      const { rows: [row] } = await pool.query<{
-        id: string;
-        user_id: string | null;
-        conversation_id: string;
-        settlement: string;
-        model_selection: AgentModelSelection | null;
-      }>(
-        "SELECT id, user_id, conversation_id, settlement, model_selection FROM app.agent_run WHERE id=$1",
-        [runId],
-      );
-      if (!row || row.user_id !== userId) {
-        throw new PublicApiError("AIC-DATA-8004", { message: "未找到对应的待确认任务。" });
-      }
-      if (row.settlement !== "reserved") {
-        throw new PublicApiError("AIC-PLAN-3005", { message: "该任务已结束或已结算，无法继续确认。" });
-      }
-      const { rows: [stepRow] } = await pool.query<{ next_step: number }>(
-        "SELECT coalesce(max(step) + 1, 0)::int AS next_step FROM app.agent_model_call WHERE run_id=$1",
-        [runId],
-      );
-      const policies = await activeAgentPolicies();
-      const selection = row.model_selection
-        ? row.model_selection
-        : selectAgentModel(undefined, policies.models, policies.rates.policy);
-      const bundle = createGatewayRuntimeBundle({
-        runId,
-        userId,
-        requestId,
-        conversationId: row.conversation_id,
-        selection,
-        policies,
-        stepOffset: Number(stepRow?.next_step ?? 0),
-      });
-      const scheduleContext = restoreAgentScheduleContext(userId, row.conversation_id, []);
-      const toolsetRegistry = await buildArknightsRegistry(resources?.policy);
-      const toolContext: HostToolContext = {
-        userId,
-        threadId: runId,
-        scheduleContext,
-        gatewayBilling: true,
-        signal: request.signal,
-      };
-      const stream = await resumeAgentRun({
-        registry: toolsetRegistry,
-        toolContext,
-        model: bundle.guarded.model,
-        maxOutputTokens: bundle.resolvedModel.maxOutputTokens,
-        maxSteps: MAX_AGENT_MODEL_STEPS,
-        checkpointer,
-        persona: await resolvePersonaText(undefined, resources?.policy),
-        filter: bundle.filterPipeline,
-        wrapTools: wrapGatewaySolveBilling(runId),
-        signal: request.signal,
-      }, { threadId: runId, resume }, {
-        messageMetadata: () => ({ replyModel: bundle.guarded.replyModel() }),
-        onFinish: async outcome => {
-          try {
-            if (outcome.status === "suspended") {
-              await bundle.guarded.settled();
-              await pool.query("UPDATE app.agent_run SET heartbeat_at=now() WHERE id=$1", [runId]).catch(() => {});
-              return;
-            }
-            await bundle.guarded.close();
-            await settleAgentRun(runId, settlementState(outcome.status));
-          } finally {
-            release();
-          }
-        },
-      }).catch(mapRunStateError);
-      consumedResumeKeys.set(resumeKey, Date.now());
-      releaseInStream = true;
-      return createStreamResponse({ stream, requestId, runId, resourceVersion: resources?.id });
-    }
-
-    // Direct-LLM dev mode resume
-    const ctx = directRuns.get(runId);
-    if (!ctx || ctx.userId !== userId) {
+  if (automatic) {
+    const pool = getDatabasePool();
+    const { rows: [row] } = await pool.query<{
+      id: string;
+      user_id: string | null;
+      conversation_id: string;
+      settlement: string;
+      model_selection: AgentModelSelection | null;
+    }>(
+      "SELECT id, user_id, conversation_id, settlement, model_selection FROM app.agent_run WHERE id=$1",
+      [runId],
+    );
+    if (!row || row.user_id !== userId) {
       throw new PublicApiError("AIC-DATA-8004", { message: "未找到对应的待确认任务。" });
     }
-    const settings = agentLlmSettings(ctx.modelId);
-    if (!settings.configured) {
-      throw new PublicApiError("AIC-PLAN-3001", { message: "当前开发模型未配置，无法恢复任务。" });
+    if (row.settlement !== "reserved") {
+      throw new PublicApiError("AIC-PLAN-3005", { message: "该任务已结束或已结算，无法继续确认。" });
     }
-    const modelDef = AGENT_MODELS[settings.provider];
-    const scheduleContext = restoreAgentScheduleContext(userId, ctx.conversationId, ctx.planArtifactIds);
+    const { rows: [stepRow] } = await pool.query<{ next_step: number }>(
+      "SELECT coalesce(max(step) + 1, 0)::int AS next_step FROM app.agent_model_call WHERE run_id=$1",
+      [runId],
+    );
+    const policies = await activeAgentPolicies();
+    const selection = row.model_selection
+      ? row.model_selection
+      : selectAgentModel(undefined, policies.models, policies.rates.policy);
+    const bundle = createGatewayRuntimeBundle({
+      runId,
+      userId,
+      requestId,
+      conversationId: row.conversation_id,
+      selection,
+      policies,
+      stepOffset: Number(stepRow?.next_step ?? 0),
+    });
+    const scheduleContext = restoreAgentScheduleContext(userId, row.conversation_id, task.planArtifactIds);
     const toolsetRegistry = await buildArknightsRegistry(resources?.policy);
     const toolContext: HostToolContext = {
       userId,
       threadId: runId,
       scheduleContext,
-      gatewayBilling: false,
+      gatewayBilling: true,
       signal: request.signal,
     };
-    const replyModel = { id: settings.provider, label: modelDef.label || settings.model };
     const stream = await resumeAgentRun({
       registry: toolsetRegistry,
       toolContext,
-      model: withAgentAnswerBoundary(getAgentModel(settings)),
-      maxOutputTokens: modelDef.defaultMaxOutputTokens,
+      model: bundle.guarded.model,
+      maxOutputTokens: bundle.resolvedModel.maxOutputTokens,
       maxSteps: MAX_AGENT_MODEL_STEPS,
       checkpointer,
-      persona: ctx.persona,
+
+      filter: bundle.filterPipeline,
+      wrapTools: wrapScheduleDelivery(runId),
       signal: request.signal,
     }, { threadId: runId, resume }, {
-      messageMetadata: () => ({ replyModel }),
-      onFinish: outcome => {
-        try {
-          if (outcome.status !== "suspended") directRuns.delete(runId);
-        } finally {
-          release();
+      messageMetadata: () => ({ replyModel: bundle.guarded.replyModel() }),
+      beforeResume,
+      onFinish: async outcome => {
+        await bundle.guarded.close();
+        if (outcome.suspended) {
+          try { await suspendTask({ ...task, planArtifactIds: scheduleContext.references() }, outcome.suspended); }
+          catch (error) { await settleAgentRun(runId, "failed"); throw error; }
+        } else {
+          await settleAgentRun(runId, settlementState(outcome.status));
+          await checkpointer.deleteThread(runId);
         }
       },
     }).catch(mapRunStateError);
-    consumedResumeKeys.set(resumeKey, Date.now());
-    releaseInStream = true;
-    return createStreamResponse({ stream, requestId, runId, resourceVersion: resources?.id ?? ctx.resourceVersion });
-  } finally {
-    if (!releaseInStream) release();
+    return createStreamResponse({ stream, requestId, runId, resourceVersion: resources?.id });
   }
+
+  // Direct-LLM dev mode resume
+  const settings = agentLlmSettings(task.modelId);
+  if (!settings.configured) {
+    throw new PublicApiError("AIC-PLAN-3001", { message: "当前开发模型未配置，无法恢复任务。" });
+  }
+  const modelDef = AGENT_MODELS[settings.provider];
+  const scheduleContext = restoreAgentScheduleContext(userId, task.conversationId, task.planArtifactIds);
+  const toolsetRegistry = await buildArknightsRegistry(resources?.policy);
+  const toolContext: HostToolContext = {
+    userId,
+    threadId: runId,
+    scheduleContext,
+    gatewayBilling: false,
+    signal: request.signal,
+  };
+  const replyModel = { id: settings.provider, label: modelDef.label || settings.model };
+  const stream = await resumeAgentRun({
+    registry: toolsetRegistry,
+    toolContext,
+    model: withAgentAnswerBoundary(getAgentModel(settings)),
+    maxOutputTokens: modelDef.defaultMaxOutputTokens,
+    maxSteps: MAX_AGENT_MODEL_STEPS,
+    checkpointer,
+    wrapTools: wrapScheduleDelivery(runId, false),
+    signal: request.signal,
+  }, { threadId: runId, resume }, {
+    messageMetadata: () => ({ replyModel }),
+    beforeResume,
+    onFinish: async outcome => {
+      if (outcome.suspended) await suspendTask({ ...task, planArtifactIds: scheduleContext.references() }, outcome.suspended);
+      else {
+        await finishDirectTask(runId, settlementState(outcome.status));
+        await checkpointer.deleteThread(runId);
+      }
+    },
+  }).catch(mapRunStateError);
+  return createStreamResponse({ stream, requestId, runId, resourceVersion: resources?.id });
 }
 
 export type { ToolsetId };

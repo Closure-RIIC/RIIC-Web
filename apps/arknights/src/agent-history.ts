@@ -52,7 +52,8 @@ export function restoreAgentMessages(messages: UIMessage[]): UIMessage[] {
         return [part];
       }),
     };
-  }).filter((message) => message.parts.length > 0 || hasIncompleteAgentAnswer(message));
+  }).filter((message) => message.parts.length > 0 || hasIncompleteAgentAnswer(message) ||
+    (message.role === "assistant" && typeof (message.metadata as { taskRunId?: unknown } | undefined)?.taskRunId === "string"));
 }
 
 export function updateAgentConversation(history: AgentHistory, id: string, messages: UIMessage[], now = Date.now(), preferences?: AgentConversationPreferences, preferencesUpdatedAt = now): AgentHistory {

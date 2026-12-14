@@ -22,7 +22,7 @@ export function usage(input = 100, output = 20, extra: Partial<LanguageModelV4Us
   };
 }
 
-export function textTurn(deltas: string[], options: { member?: string | null; finish?: "stop" | "length"; id?: string } = {}): LanguageModelV4StreamPart[] {
+export function textTurn(deltas: string[], options: { member?: string | null; finish?: "stop" | "length" | "content-filter" | "error"; id?: string } = {}): LanguageModelV4StreamPart[] {
   const id = options.id ?? "t1";
   return [
     { type: "stream-start", warnings: [] },
