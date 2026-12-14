@@ -746,7 +746,11 @@ export class SolverHttpClient {
       try {
         submitted = await this.submitJob(
           { client_job_key: input.clientJobKey, request: input.request },
-          { timeoutMs: Math.min(this.defaultTimeoutMs, 15_000, remainingBeforeSubmit), signal: input.signal },
+          // A leased task may be revoked just after the remote service accepts
+          // the POST. Keep its bounded receipt so cancellation needs no replay
+          // of private input. The ownership callback runs before any polling.
+          { timeoutMs: Math.min(this.defaultTimeoutMs, 15_000, remainingBeforeSubmit),
+            signal: input.withCancellation ? undefined : input.signal },
         );
         break;
       } catch (error) {

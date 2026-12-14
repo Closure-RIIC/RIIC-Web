@@ -11,6 +11,32 @@ const identity = {
 };
 const request: SolveRequest = { contract_version: SOLVER_HTTP_CONTRACT_VERSION, layout: { rooms: [] }, operbox: [] };
 
+test("revocation during submit keeps the receipt and cancels without resending the private request", async () => {
+  const controller = new AbortController();
+  const methods: string[] = [];
+  const solver = new SolverHttpClient({
+    baseUrl: "https://solver.example.test",
+    fetchImpl: async (_url, init) => {
+      methods.push(init!.method!);
+      if (init?.method === "POST") {
+        controller.abort();
+        init.signal?.throwIfAborted();
+        return Response.json({ ...identity, status: "queued" });
+      }
+      if (init?.method === "GET") return Response.json({ ...identity, status: "running" });
+      return Response.json({ ...identity, status: "cancelled" });
+    },
+  });
+  const received: string[] = [];
+  await assert.rejects(solver.runJobAndWait({
+    request, clientJobKey: identity.client_job_key, signal: controller.signal,
+    onSubmitted: job => { received.push(job.job_id); throw new Error("revoked"); },
+    withCancellation: async (cancel, id) => { if (id === identity.job_id) await cancel(); },
+  }), /revoked/);
+  assert.deepEqual(received, [identity.job_id]);
+  assert.deepEqual(methods, ["POST", "GET", "DELETE"]);
+});
+
 for (const scenario of ["cancellation allowed", "job identity changed", "lease transferred"] as const) {
   test(`solver submission callback fails with ${scenario}`, async () => {
     const methods: Array<string | undefined> = [];

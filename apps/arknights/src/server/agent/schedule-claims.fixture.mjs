@@ -252,6 +252,37 @@ export async function verifyScheduleClaims({ pool, userId, getWallet }) {
   await recoverTaskCancellation(pool, runner, revoked);
   assert.deepEqual(cancellations.pop(), ["job-" + revoked.id, revoked]);
   assert.equal((await taskStatus(pool, revoked)).state, "unavailable");
+
+  await acceptAccountDataConsent(userId, { termsAccepted: true, privacyAccepted: true,
+    termsVersion: TERMS_VERSION, privacyVersion: PRIVACY_VERSION });
+  const delayed = await create();
+  const accepting = Promise.withResolvers();
+  const receipt = Promise.withResolvers();
+  let lateReceiptRejected = false;
+  const submitting = decide(pool, delayed, {}, {
+    ...runner, run: async (_, key, _signal, submitted) => {
+      accepting.resolve();
+      await receipt.promise;
+      try { await submitted("job-" + key.id); }
+      catch (error) { lateReceiptRejected = true; throw error; }
+      throw new Error("A revoked job must not be adopted");
+    },
+  });
+  await accepting.promise;
+  try {
+    await revokeAccountDataConsentAndPurgeCloudData(userId);
+    await recoverTaskCancellation(pool, runner, delayed);
+    assert.equal((await getWallet(userId)).reservedPoints, 0);
+    assert.deepEqual((await taskRow(delayed)).execution, { revoked: true });
+    assert.equal((await taskStatus(pool, delayed)).state, "unavailable");
+  } finally { receipt.resolve(); }
+  assert.equal((await submitting).state, "unavailable");
+  assert.equal(lateReceiptRejected, true);
+  assert.deepEqual((await taskRow(delayed)).execution, { revoked: true, jobId: "job-" + delayed.id });
+  await expire(delayed);
+  await recoverTaskCancellation(pool, runner, delayed);
+  assert.deepEqual(cancellations.pop(), ["job-" + delayed.id, delayed]);
+  assert.equal((await taskStatus(pool, delayed)).state, "unavailable");
   assert.equal((await pool.query(
     "SELECT task_id FROM app.agent_task_run WHERE user_id=$1 AND (execution IS NOT NULL OR lease_owner IS NOT NULL)",
     [userId])).rowCount, 0);

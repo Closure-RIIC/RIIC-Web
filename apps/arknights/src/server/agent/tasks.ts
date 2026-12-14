@@ -78,7 +78,7 @@ export async function propose(pool: Pool, scope: Scope, thread: string, input: P
 
 export async function taskStatus(db: Pool | PoolClient, key: TaskKey): Promise<Status> {
   const { rows: [task] } = await db.query<Status>(`SELECT state,result,checkpoint->'proposal' AS proposal FROM app.agent_task_run
-    WHERE ${match} AND created_at > ${lifetime}`, params(key));
+    WHERE ${match} AND (${revoked}) IS NOT TRUE AND created_at > ${lifetime}`, params(key));
   return task ?? { state: "unavailable" };
 }
 
@@ -170,7 +170,7 @@ export async function decide<P, E, O>(pool: Pool, key: TaskKey, patch: Proposal 
     return transact(pool, async tx => {
       await lockUser(tx, key.scope[0]);
       const { rows: [task] } = await tx.query(`SELECT execution FROM app.agent_task_run
-        WHERE ${resumeKey ? pending : match + " AND state IN ('pending','running')"} FOR UPDATE`, args);
+        WHERE ${resumeKey ? pending : match + " AND state IN ('pending','running')"} AND (${revoked}) IS NOT TRUE FOR UPDATE`, args);
       if (!task) return stale(tx);
       if (task.execution) await runner.release(tx, task.execution);
       await tx.query(`UPDATE app.agent_task_run SET state='cancelled',lease_owner=NULL,updated_at=now(),
@@ -246,7 +246,14 @@ export async function recoverTaskCancellation<P, E, O>(pool: Pool, runner: TaskR
     if (!row) return null;
     if (row.execution.runId) await runner.release(tx, row.execution);
     if (!row.execution.jobId) {
-      await tx.query(`DELETE FROM app.agent_task_run WHERE ${match}`, args);
+      // The POST can still return a verified job id for up to 15 seconds.
+      // Release the wallet now and keep only an empty cancellation marker.
+      if (row.revoked && row.execution.runId) {
+        await tx.query(`UPDATE app.agent_task_run SET state='cancelled',execution='{"revoked":true}'::jsonb,
+          lease_owner=NULL,lease_expires_at=now()+interval '20 seconds',updated_at=now() WHERE ${match}`, args);
+      } else {
+        await tx.query(`DELETE FROM app.agent_task_run WHERE ${match}`, args);
+      }
       return null;
     }
     // Release billing once and defer failed network cleanup so other tasks can proceed.
