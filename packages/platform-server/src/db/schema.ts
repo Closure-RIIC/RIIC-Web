@@ -572,7 +572,7 @@ export const agentPolicyVersion = appSchema.table("agent_policy_version", {
   publishedAt: timestamp("published_at", { withTimezone: true }),
 }, table => [uniqueIndex("agent_policy_version_kind_version").on(table.kind, table.version),
   uniqueIndex("agent_policy_one_active").on(table.kind).where(sql`${table.status} = 'active'`),
-  check("agent_policy_kind", sql`${table.kind} in ('rates','filter','resources')`),
+  check("agent_policy_kind", sql`${table.kind} in ('rates','filter','resources','models','model-settings')`),
   check("agent_policy_status", sql`${table.status} in ('draft','active','retired')`)]);
 
 export const agentRun = appSchema.table("agent_run", {
@@ -586,6 +586,7 @@ export const agentRun = appSchema.table("agent_run", {
   policy: jsonb("policy").notNull(),
   rateVersion: text("rate_version").notNull(),
   filterVersion: text("filter_version").notNull(),
+  modelSelection: jsonb("model_selection"),
   heldPaid: numeric("held_paid", { precision: 15, scale: 4, mode: "number" }).notNull().default(0),
   heldMonthly: numeric("held_monthly", { precision: 15, scale: 4, mode: "number" }).notNull().default(0),
   monthlyExpiresAt: timestamp("monthly_expires_at", { withTimezone: true }),
@@ -606,6 +607,7 @@ export const agentModelCall = appSchema.table("agent_model_call", {
   provider: text("provider"), model: text("model"), gatewayRequestId: text("gateway_request_id"),
   status: text("status").notNull().default("started"),
   inputTokens: integer("input_tokens"), outputTokens: integer("output_tokens"), cachedInputTokens: integer("cached_input_tokens"),
+  cacheWriteTokens: integer("cache_write_tokens"),
   upstreamRmb: numeric("upstream_rmb", { precision: 24, scale: 12 }),
   chargedRmb: numeric("charged_rmb", { precision: 24, scale: 12 }),
   budgetPoints: numeric("budget_points", { precision: 15, scale: 4, mode: "number" }).notNull(),
@@ -731,6 +733,7 @@ export const agentUsage = appSchema.table("agent_usage", {
   inputTokens: integer("input_tokens"),
   outputTokens: integer("output_tokens"),
   cachedInputTokens: integer("cached_input_tokens"),
+  cacheWriteTokens: integer("cache_write_tokens"),
   upstreamCostRmbFen: numeric("upstream_cost_rmb_fen", { precision: 24, scale: 10, mode: "number" }),
   chargedCostRmbFen: numeric("charged_cost_rmb_fen", { precision: 24, scale: 10, mode: "number" }),
   idempotencyKey: text("idempotency_key").notNull(),
@@ -763,4 +766,71 @@ export const billingCdk = appSchema.table("billing_cdk", {
   uniqueIndex("billing_cdk_code_hash_uidx").on(table.codeHash),
   index("billing_cdk_issuer_created_idx").on(table.issuerUserId, table.createdAt),
   index("billing_cdk_batch_idx").on(table.batchId),
+]);
+
+function agentScopeColumns() {
+  return {
+    userId: text("user_id").notNull().references(() => user.id, { onDelete: "cascade" }),
+    gameId: text("game_id").notNull(),
+    serverId: text("server_id").notNull(),
+    roleId: text("role_id").notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  };
+}
+
+export const agentThread = appSchema.table("agent_thread", {
+  ...agentScopeColumns(),
+  threadId: text("thread_id").notNull(),
+  revision: bigint("revision", { mode: "number" }).notNull(),
+  metadata: jsonb("metadata").notNull(),
+  summary: text("summary").notNull().default(""),
+}, t => [
+  uniqueIndex("agent_thread_identity").on(t.userId, t.gameId, t.serverId, t.roleId, t.threadId),
+  index("agent_thread_recent").on(t.userId, t.gameId, t.serverId, t.roleId, t.updatedAt),
+]);
+
+export const agentMessage = appSchema.table("agent_message", {
+  ...agentScopeColumns(),
+  threadId: text("thread_id").notNull(),
+  position: integer("position").notNull(),
+  payload: jsonb("payload").notNull(),
+}, t => [
+  uniqueIndex("agent_message_position").on(t.userId, t.gameId, t.serverId, t.roleId, t.threadId, t.position),
+]);
+
+export const agentTaskRun = appSchema.table("agent_task_run", {
+  ...agentScopeColumns(),
+  taskId: text("task_id").notNull(),
+  threadId: text("thread_id").notNull(),
+  state: text("state").notNull(),
+  checkpoint: jsonb("checkpoint").notNull(),
+  result: jsonb("result"),
+}, t => [
+  uniqueIndex("agent_task_identity").on(t.userId, t.gameId, t.serverId, t.roleId, t.taskId),
+  check("agent_task_state", sql`${t.state} in ('pending','running','completed','cancelled','failed')`),
+]);
+
+export const agentUserMemory = appSchema.table("agent_user_memory", {
+  ...agentScopeColumns(),
+  key: text("key").notNull(),
+  value: jsonb("value"),
+  revision: integer("revision").notNull().default(1),
+  deletedAt: timestamp("deleted_at", { withTimezone: true }),
+}, t => [
+  uniqueIndex("agent_memory_identity").on(t.userId, t.gameId, t.serverId, t.roleId, t.key),
+]);
+
+export const agentKnowledgeChunk = appSchema.table("agent_knowledge_chunk", {
+  ...agentScopeColumns(),
+  policyId: text("policy_id").notNull().references(() => agentPolicyVersion.id, { onDelete:"cascade" }),
+  ordinal: integer("ordinal").notNull(),
+  path: text("path").notNull(),
+  heading: text("heading").notNull(),
+  body: text("body").notNull(),
+  parent: text("parent").notNull(),
+  terms: text("terms").notNull(),
+  embedding: text("embedding").notNull(),
+}, t => [
+  uniqueIndex("agent_knowledge_scope").on(t.userId,t.gameId,t.serverId,t.roleId,t.policyId,t.ordinal),
+  index("agent_knowledge_terms").using("gin",sql`to_tsvector('simple', ${t.terms})`),
 ]);

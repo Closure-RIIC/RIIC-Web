@@ -232,6 +232,27 @@
       "when": 1796252864858,
       "tag": "0032_lean_siren",
       "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1797260609341,
+      "tag": "0033_agent_model_billing",
+      "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1797261554647,
+      "tag": "0034_agent_scoped_state",
+      "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "7",
+      "when": 1797262216235,
+      "tag": "0035_agent_knowledge_chunks",
+      "breakpoints": true
     }
   ]
 }

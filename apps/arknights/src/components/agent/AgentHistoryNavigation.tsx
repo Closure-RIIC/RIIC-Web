@@ -15,7 +15,7 @@ import { SidebarMenuAction, SidebarMenuSub, SidebarMenuSubButton, SidebarMenuSub
 
 export function AgentHistoryNavigation({ active }: { active: boolean }) {
   const en = useLocale();
-  const { ready, owner, history, store, error } = useAgentHistory();
+  const { ready, owner, history, store, scope, preferences, cloudError, error } = useAgentHistory();
   const runningIds = useAgentRunningConversations(owner);
   const { state, isMobile, setOpenMobile } = useSidebar();
   const contentId = useId();
@@ -38,7 +38,21 @@ export function AgentHistoryNavigation({ active }: { active: boolean }) {
           </SidebarMenuSubButton>
         </SidebarMenuSubItem>)}
       </SidebarMenuSub>
-      <p className="px-4 py-1 text-[10px] leading-4 text-muted-foreground">{error ? (uiText.text(en, "historyCouldNotBeSavedKeepThisPage")) : history.conversations.length ? (uiText.text(en, "thisBrowserLatest5Chats")) : (uiText.text(en, "yourChatsWillAppearHere"))}</p>
+      {scope && <details className="px-4 py-1 text-xs">
+        <summary className="cursor-pointer">{uiText.text(en,"memory")}</summary>
+        {([
+          ["verbosity", uiText.text(en,"verbosity"), [["concise",uiText.text(en,"concise")],["detailed",uiText.text(en,"detailed")]]],
+          ["layout", uiText.text(en,"layout"), [["243","243"],["252","252"],["153","153"]]],
+        ] as const).map(([key,label,options]) => <label key={key} className="my-2 flex items-center justify-between gap-1">
+          {label}
+          <select className="max-w-28 rounded border bg-background px-1 py-1" value={preferences?.find(p => p.key === key)?.value ?? ""}
+            onChange={event => void store.editPreference(key,event.target.value || null)}>
+            <option value="">{uiText.text(en,"unset")}</option>
+            {options.map(([value,text]) => <option key={value} value={value}>{text}</option>)}
+          </select>
+        </label>)}
+      </details>}
+      <p className="px-4 py-1 text-[10px] leading-4 text-muted-foreground">{cloudError ? uiText.text(en,"cloudError") : error ? (uiText.text(en, "historyCouldNotBeSavedKeepThisPage")) : scope ? uiText.text(en,"cloudText") : history.conversations.length ? (uiText.text(en, "thisBrowserLatest5Chats")) : (uiText.text(en, "yourChatsWillAppearHere"))}</p>
     </div>
   </>;
 }

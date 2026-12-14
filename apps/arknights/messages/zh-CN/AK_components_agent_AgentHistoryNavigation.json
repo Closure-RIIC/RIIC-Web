@@ -4,5 +4,13 @@
   "generatingReply": "正在生成回复",
   "historyCouldNotBeSavedKeepThisPage": "历史记录未能保存，请暂勿关闭页面。",
   "thisBrowserLatest5Chats": "此浏览器 · 保留最近 5 个对话",
-  "yourChatsWillAppearHere": "开始对话后会自动保存"
+  "yourChatsWillAppearHere": "开始对话后会自动保存",
+  "memory": "长期偏好",
+  "verbosity": "回答长度",
+  "concise": "简短",
+  "detailed": "详细",
+  "layout": "布局",
+  "unset": "不记忆",
+  "cloudText": "最近 5 个对话 · 正文跨设备同步，附件仅保存在本机",
+  "cloudError": "同步失败，请刷新重试。"
 }

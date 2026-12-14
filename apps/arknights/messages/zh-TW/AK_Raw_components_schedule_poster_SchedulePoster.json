@@ -36,12 +36,10 @@
   "goldSources": "其中製造 +{natural} · 無人機 +{drones}",
   "externalGold": "基建外與隱含赤金 +{count}",
   "level": "等級 {level}",
-  "specialOrder": "{label}：訂單倍率 = 特殊訂單 {special}/一般訂單 {regular} = {multiplier}；特殊訂單 {daily}/日{goldNote}",
   "totalEfficiency": "總效率 = 基礎 {base}% + 紙面技能 {skill}% + 跨設施 {global}% = {total}%",
   "finalEfficiency": "最終效率 = 總效率 × 訂單倍率 {multiplier} = {final}%",
   "tradeEquivalent": "等效效率 = 最終效率 - 基礎效率 - 跨設施效率 = {value}%",
   "goldEquivalent": "赤金等效 = {efficiency}%（{daily}/日）",
-  "goldAnchor": "，赤金基準 {daily}/日",
   "nextDay": "次日",
   "dayNumber": "第 {day} 日",
   "specialOrderDaily": "特殊訂單（日產 {daily}）"

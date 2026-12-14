@@ -1,18 +1,22 @@
 import { DefaultChatTransport, type PrepareSendMessagesRequest, type UIMessage } from "ai";
 import { agentPlanReferences } from "./agent-plan-reference.ts";
-import { INTERNAL_ANSWER_MARKERS } from "./agent-answer.ts";
+import { createInlineThinkingFilter, INTERNAL_ANSWER_MARKERS } from "./agent-answer.ts";
 import { AGENT_UNAVAILABLE_ERROR } from "./agent-chat-errors.ts";
 
 /** Mirror the server's history allowlist before serialization; never mutate the local chat. */
 export function agentRequestMessages(messages: readonly UIMessage[], excludeImages = false): UIMessage[] {
-  return messages.flatMap((message) => {
+  return messages.flatMap(message => {
     const lastTool = message.role === "assistant" ? message.parts.reduce((last, part, index) =>
       part.type.startsWith("tool-") || part.type === "dynamic-tool" ? index : last, -1) : -1;
     const parts: UIMessage["parts"] = [];
+    let stripThinking = createInlineThinkingFilter();
     for (const [index, part] of message.parts.entries()) {
+      if (part.type === "step-start" || part.type.startsWith("tool-") || part.type === "dynamic-tool") stripThinking = createInlineThinkingFilter();
       if (part.type === "text") {
-        if (message.role === "assistant" && (index <= lastTool || !part.text.trim() || INTERNAL_ANSWER_MARKERS.test(part.text))) continue;
-        parts.push({ type: "text", text: part.text });
+        if (message.role === "assistant" && index <= lastTool) continue;
+        const text = message.role === "assistant" ? stripThinking(part.text) : part.text;
+        if (message.role === "assistant" && (!text.trim() || INTERNAL_ANSWER_MARKERS.test(text))) continue;
+        parts.push({ type: "text", text });
       } else if (message.role === "user" && part.type === "file") {
         if (excludeImages && part.mediaType.startsWith("image/")) continue;
         parts.push({ type: "file", mediaType: part.mediaType, url: part.url, ...(part.filename ? { filename: part.filename } : {}) });

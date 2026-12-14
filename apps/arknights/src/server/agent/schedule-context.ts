@@ -1,7 +1,7 @@
+import { definitions } from "@riic/agent-tools-arknights";
 import type { AgentPlanArtifactRecord } from "./plan-artifact.ts";
 import { AGENT_PLAN_ID, AGENT_PLAN_REFERENCE_LIMIT } from "../../agent-plan-reference.ts";
 import { tool } from "ai";
-import { z } from "zod";
 
 type ArtifactLoader = (id: string, userId: string) => Promise<AgentPlanArtifactRecord | null>;
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
@@ -74,8 +74,7 @@ export async function scheduleContextPrompt(context: AgentScheduleContext) {
 
 export function buildScheduleContextTools(context?: AgentScheduleContext) {
   return { read_schedule: tool({
-    description: "读取当前对话已验证的服务端排班，并计算24小时赤金产出与贸易消耗后的净收支。追问‘按我的排班剩多少赤金’时使用。本工具不重新求解、不收费；不代表当前仓库库存。",
-    inputSchema: z.object({ artifactId: z.string().regex(AGENT_PLAN_ID).optional().describe("通常省略，读取当前对话最后一份排班；只允许本对话已携带的结果引用。") }),
+    ...definitions.read_schedule(AGENT_PLAN_ID),
     execute: async ({ artifactId }) => context ? context.read(artifactId) : { available: false as const, error: "当前对话没有可验证的排班引用，请重新生成后再问。" },
   }) };
 }

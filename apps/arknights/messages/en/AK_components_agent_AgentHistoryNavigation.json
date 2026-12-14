@@ -4,5 +4,13 @@
   "generatingReply": "Generating reply",
   "historyCouldNotBeSavedKeepThisPage": "History could not be saved. Keep this page open.",
   "thisBrowserLatest5Chats": "This browser · latest 5 chats",
-  "yourChatsWillAppearHere": "Your chats will appear here."
+  "yourChatsWillAppearHere": "Your chats will appear here.",
+  "memory": "Saved preferences",
+  "verbosity": "Replies",
+  "concise": "Concise",
+  "detailed": "Detailed",
+  "layout": "Layout",
+  "unset": "No preference",
+  "cloudText": "Latest 5 chats · Text syncs across devices. Attachments stay local.",
+  "cloudError": "Sync failed. Refresh to retry."
 }

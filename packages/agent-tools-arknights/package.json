@@ -1,0 +1,11 @@
+{
+  "name": "@riic/agent-tools-arknights",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": "./src/index.ts",
+  "dependencies": {
+    "ai": "^7.0.149",
+    "zod": "^4.6.7"
+  }
+}
