@@ -1,35 +1,11 @@
 import { tool } from "ai";
 import { z } from "zod";
-import { calculateMastery, formatMasteryTime, MASTERY_ENVIRONMENTS } from "../../mastery.ts";
-import { inspectMasteryTarget, resolveAgentOperator } from "./operator-tools.ts";
-import { masteryInstructions } from "../../mastery-presentation.ts";
-import { loadMessages } from "../../i18n/messages.ts";
-import { calculateRecruitment, RECRUITMENT_TAGS, RECRUITMENT_SOURCE } from "../../recruitment.ts";
-import type { MasteryEnvironmentObservation } from "./mastery-environment.ts";
-import type { OperBoxEntry, SklandInventoryItem, SklandOperatorStatus } from "@riic/arknights-domain/types";
-import { OPERATOR_CATALOG } from "../../operatorPortraits.ts";
 import { manualLevelFor, maxEliteForRarity } from "@riic/arknights-domain/manual-operbox";
-import { calculateTrainingPlan, defaultTrainingGoal, type TrainingPlannerData } from "../../training-planner.ts";
-import trainingPlannerDataJson from "../../generated/training-planner-data.json" with { type: "json" };
 
-export interface AgentOperatorPool {
-  operbox: OperBoxEntry[];
-  source: "skland" | "maa" | "sample";
-  sourceName: string;
-  masteryEnvironment?: MasteryEnvironmentObservation;
-}
+import { inspectMasteryTarget, resolveAgentOperator } from "./operators.ts";
+import { runtimeFor } from "./runtime.ts";
+import type { ArknightsToolContext, ArknightsToolDependencies, ArknightsToolsetDefinition } from "./types.ts";
 
-type Guard = <T>(name: string, input: unknown, run: () => Promise<T>) => Promise<T | { error: string }>;
-
-export interface AgentTrainingResources {
-  operators: SklandOperatorStatus[];
-  inventory: SklandInventoryItem[];
-  sourceName: string;
-  fetchedAt: string;
-}
-
-const TRAINING_DATA = trainingPlannerDataJson as TrainingPlannerData;
-const TRAINING_OPERATOR_BY_ID = new Map(OPERATOR_CATALOG.map((operator) => [operator.id, operator]));
 const EXPERIENCE_BOOKS = [
   { id: "2001", name: "初级作战记录", experience: 200 },
   { id: "2002", name: "中级作战记录", experience: 400 },
@@ -37,17 +13,23 @@ const EXPERIENCE_BOOKS = [
   { id: "2004", name: "特级作战记录", experience: 2_000 },
 ] as const;
 
-export function buildCalculatorTools(
-  loadPool: () => Promise<AgentOperatorPool>,
-  guard: Guard,
-  loadTrainingResources?: () => Promise<AgentTrainingResources>,
-) {
+export const CALCULATORS_RULES = `- 专精与公招直接调用对应计算工具，不需要先排班、诊断账号、检索知识库或套用排班配置确认流程。
+- calculate_mastery：目标干员与目标等级明确就先调用，不要先确认默认参数；等级尚不明确时先 resolve_operator。当前/目标等级优先继承上下文（“那维娜呢”沿用 current/target，仅替换目标）；用户说“从专X开始”则 current=X；上下文也未给起始等级时 current=0。换人余量默认 1 分钟，用户指定值优先。中枢加成与六类环境人数由工具自动读取森空岛快照，模型不要自行填默认值覆盖；仅目标干员或目标等级无法确定时追问。目标未持有/持有未知/未精二时工具返回可计算警告，继续按精二前提计算并按 warnings 说明；教官使用原始干员池，示例池不得说成用户真实持有。
+- 专精回复：先给方案、耗时和关键换人操作（保留减半启动/换人步骤），再按 settingsSources 简短汇报计算条件（起止专精、中枢加成、环境参数、换人余量、干员池来源）；默认参数是计算假设，不能说成读取到的基建状态；有自动读取时提示可能存在误差或延迟；收尾自然提醒“环境加成变化时可以重新计算”。后续调整只改用户指定项并重新计算。
+- calculate_recruitment：用户给出一至五个词条就立即计算（有几个算几个，不先确认默认九小时）；完全没有词条时追问；词条无法识别或超过五个时澄清。最低星级以词条保留为前提，不代表概率；示例池的拥有状态未知，不据此推断缺失。当前没有截图 OCR 工具，只有截图时请用户提供文字词条。
+- calculate_training：用户明确给出干员、目标精英阶段与等级时直接调用，不先查账号体检或库存分析；技能等级/专精/模组目标一并传入。森空岛数据不可用时说明原因并请用户先绑定，不把未知库存当成零；目标低于当前练度时说明森空岛当前值并按新目标重算。`;
+
+export function createCalculatorTools(deps: ArknightsToolDependencies, ctx: ArknightsToolContext) {
+  const runtime = runtimeFor(deps, ctx);
+  const { mastery, recruitment, training } = deps.domain;
+  const masteryEnvironmentShape = Object.fromEntries(Object.entries(mastery.environments).map(([key, config]) => [
+    key, z.number().int().min(0).max(config.max ?? 10000).optional().describe(config.label),
+  ]));
+  const recruitmentTags = recruitment.tags.map((tag) => tag.zh) as [string, ...string[]];
+  const trainingData = training.data;
+  const experienceBooks = EXPERIENCE_BOOKS;
+
   return {
-    resolve_operator: tool({
-      description: "轻量查询站内干员身份和专精资格，复用目录、干员别名及当前干员池，不查询技能机制。目标等级尚不明确时先用它核实身份；等级已明确可直接 calculate_mastery。歧义返回候选供用户选择，示例池不代表个人持有。",
-      inputSchema: z.object({ query: z.string().trim().min(1) }).strict(),
-      execute: async (input) => guard("resolve_operator", input, async () => inspectMasteryTarget(await loadPool(), input.query)),
-    }),
     calculate_mastery: tool({
       description: "专精训练计算：按当前账号干员池生成简单、快速两套教官与换人时间线，无需基建排班。干员池自动按森空岛→MAA→全精二示例兜底。targetOperator 可传用户给出的名称、简称或 ID，由工具查站内目录和现有别名；目标未持有、持有未知或未精二时仍按已获得且精二的前提计算，成功结果附带警告；教官按原始干员池的持有与练度筛选。歧义时返回候选供用户选择。未指定中枢与环境参数时自动读取森空岛快照；无快照中枢默认 +5%、环境默认 0，换人余量默认 1 分钟；环境值为实际进驻人数或对应点数。",
       inputSchema: z.object({
@@ -56,26 +38,21 @@ export function buildCalculatorTools(
         target: z.union([z.literal(1), z.literal(2), z.literal(3)]).describe("目标专精等级，必须高于当前等级"),
         controlBonus: z.boolean().optional().describe("用户明确指定的中枢加成；省略自动读取，无快照默认开启"),
         bufferMinutes: z.number().min(0).max(1440).optional().describe("减半教官换人操作余量（分钟），默认 1"),
-        environment: z.object(Object.fromEntries(Object.entries(MASTERY_ENVIRONMENTS).map(([key, config]) => [
-          key, z.number().int().min(0).max(config.max ?? 10000).optional().describe(config.label),
-        ]))).strict().optional().describe("仅传用户明确指定的环境参数；其余自动读取，未支持或无快照时为 0"),
+        environment: z.object(masteryEnvironmentShape).strict().optional().describe("仅传用户明确指定的环境参数；其余自动读取，未支持或无快照时为 0"),
       }).strict(),
-      execute: async (input) => guard("calculate_mastery", input, async () => {
-        const pool = await loadPool();
-        const identity = await inspectMasteryTarget(pool, input.targetOperator);
+      execute: async (input) => runtime.guard("calculate_mastery", input, async () => {
+        const pool = await runtime.loadOperatorPool();
+        const identity = await inspectMasteryTarget(runtime, pool, input.targetOperator);
         if ("error" in identity) return identity;
         const target = identity.operator;
+        const keys = Object.keys(mastery.environments);
         const settings = {
           current: input.current ?? 0, target: input.target,
           controlBonus: input.controlBonus ?? pool.masteryEnvironment?.controlBonus ?? true, bufferMinutes: input.bufferMinutes ?? 1,
-          environment: Object.fromEntries(Object.keys(MASTERY_ENVIRONMENTS).map((key) => [key, input.environment?.[key] ?? pool.masteryEnvironment?.environment[key] ?? 0])),
+          environment: Object.fromEntries(keys.map((key) => [key, input.environment?.[key] ?? pool.masteryEnvironment?.environment[key] ?? 0])) as Record<string, number>,
         };
-        const result = calculateMastery({ operbox: pool.operbox, targetId: target.id, ...settings });
-        // Agent tool output uses canonical Chinese independently of page requests.
-        await loadMessages("zh-CN", ["mastery_presentation"]);
-        const project = (plan: typeof result.simple) => ({
-          ...plan, totalTime: formatMasteryTime(plan.totalSeconds), instructions: masteryInstructions(plan, "zh-CN"),
-        });
+        const result = mastery.calculate({ operbox: pool.operbox, targetId: target.id, ...settings });
+        const project = async (plan: typeof result.simple) => ({ ...plan, ...await mastery.present(plan) });
         return {
           source: pool.source, sourceName: pool.sourceName, isSample: pool.source === "sample",
           targetOperator: { id: target.id, name: target.name }, settings,
@@ -84,9 +61,9 @@ export function buildCalculatorTools(
           environmentObservation: pool.masteryEnvironment ?? null,
           settingsSources: {
             controlBonus: input.controlBonus !== undefined ? "手动指定" : pool.masteryEnvironment ? "森空岛自动读取" : "默认值",
-            environment: Object.fromEntries(Object.keys(MASTERY_ENVIRONMENTS).map((key) => [key, input.environment?.[key] !== undefined ? "手动指定" : pool.masteryEnvironment?.environment[key] !== undefined ? "森空岛自动读取" : "默认值"])),
+            environment: Object.fromEntries(keys.map((key) => [key, input.environment?.[key] !== undefined ? "手动指定" : pool.masteryEnvironment?.environment[key] !== undefined ? "森空岛自动读取" : "默认值"])),
           },
-          simple: project(result.simple), fast: project(result.fast),
+          simple: await project(result.simple), fast: await project(result.fast),
           savedSeconds: Math.max(0, result.simple.totalSeconds - result.fast.totalSeconds),
           assumptions: "按目标干员已获得且达到精二、教官心情充足、材料齐备、训练室等级满足要求计算；教官持有与练度采用所标明来源的原始干员池。环境加成需全程保持；暂不计算休息、武道秒专一和基建产能影响。",
         };
@@ -108,8 +85,8 @@ export function buildCalculatorTools(
           level: z.number().int().min(1).max(3).describe("目标模组等级，1-3"),
         }).strict()).max(12).optional().describe("可选模组目标，例如 [{module: '模组名', level: 3}]"),
       }).strict(),
-      execute: async (input) => guard("calculate_training", input, async () => {
-        const resolution = await resolveAgentOperator(input.operator);
+      execute: async (input) => runtime.guard("calculate_training", input, async () => {
+        const resolution = await resolveAgentOperator(runtime, input.operator);
         if (resolution.status !== "resolved") {
           const candidates = resolution.candidates.map((operator) => ({ id: operator.id, name: operator.name }));
           if (resolution.status === "unknown") return { error: `站内目录未识别「${input.operator}」，请提供完整干员名或 ID。`, code: "identity_unknown", candidates };
@@ -117,23 +94,22 @@ export function buildCalculatorTools(
         }
 
         const identity = resolution.candidates[0]!;
-        const operator = TRAINING_OPERATOR_BY_ID.get(identity.id);
-        const trainingData = TRAINING_DATA.operators[identity.id];
-        if (!operator || !trainingData) return { error: `「${identity.name}」暂无可用的养成成本数据。`, code: "calculation_unsupported" };
+        const operator = deps.domain.catalog.operators.find((entry) => entry.id === identity.id);
+        const operatorTraining = trainingData.operators[identity.id];
+        if (!operator || !operatorTraining) return { error: `「${identity.name}」暂无可用的养成成本数据。`, code: "calculation_unsupported" };
         const maxElite = maxEliteForRarity(operator.rarity);
         if (input.targetElite > maxElite) return { error: `${identity.name}最高可精英化至精${maxElite}。`, code: "invalid_target" };
         const maxLevel = manualLevelFor(operator.rarity, input.targetElite);
         if (input.targetLevel > maxLevel) return { error: `精${input.targetElite}最高等级为 ${maxLevel}。`, code: "invalid_target" };
 
-        if (!loadTrainingResources) return { error: "当前未配置森空岛养成数据读取，无法核对个人库存。", code: "inventory_unavailable" };
-        const resources = await loadTrainingResources();
+        const resources = await runtime.loadTrainingResources();
         const status = resources.operators.find((entry) => entry.id === identity.id);
-        const current = defaultTrainingGoal(
+        const current = training.defaultGoal(
           { id: identity.id, rarity: operator.rarity },
           status ? { elite: status.elite, level: status.level, own: true } : { elite: 0, level: 1, own: false },
           status,
-          trainingData.skills,
-          trainingData.modules,
+          operatorTraining.skills,
+          operatorTraining.modules,
         );
         if (input.targetElite < current.currentElite
           || input.targetElite === current.currentElite && input.targetLevel < current.currentLevel) {
@@ -142,24 +118,24 @@ export function buildCalculatorTools(
 
         const goal = { ...current, targetElite: input.targetElite, targetLevel: input.targetLevel };
         if (input.targetSkillLevel !== undefined) {
-          const maxSkillLevel = trainingData.skillLevels.length ? trainingData.skillLevels.length + 1 : 1;
+          const maxSkillLevel = operatorTraining.skillLevels.length ? operatorTraining.skillLevels.length + 1 : 1;
           if (input.targetSkillLevel > maxSkillLevel) return { error: `${identity.name}技能等级上限为 ${maxSkillLevel}。`, code: "invalid_target" };
           if (input.targetSkillLevel < current.currentSkillLevel) return { error: `目标技能等级不能低于森空岛当前等级 ${current.currentSkillLevel}。`, code: "invalid_target" };
           goal.targetSkillLevel = input.targetSkillLevel;
         }
-        for (const mastery of input.targetMasteries ?? []) {
-          const skill = trainingData.skills[mastery.skill - 1];
-          if (!skill) return { error: `${identity.name}没有第 ${mastery.skill} 个可计算专精的技能。`, code: "invalid_target" };
+        for (const masteryTarget of input.targetMasteries ?? []) {
+          const skill = operatorTraining.skills[masteryTarget.skill - 1];
+          if (!skill) return { error: `${identity.name}没有第 ${masteryTarget.skill} 个可计算专精的技能。`, code: "invalid_target" };
           const currentLevel = current.currentMasteries[skill.id] ?? 0;
-          if (mastery.level > skill.masteries.length || mastery.level < currentLevel) {
-            return { error: `${identity.name}第 ${mastery.skill} 个技能当前专精 ${currentLevel}，目标范围为 ${currentLevel}-${skill.masteries.length}。`, code: "invalid_target" };
+          if (masteryTarget.level > skill.masteries.length || masteryTarget.level < currentLevel) {
+            return { error: `${identity.name}第 ${masteryTarget.skill} 个技能当前专精 ${currentLevel}，目标范围为 ${currentLevel}-${skill.masteries.length}。`, code: "invalid_target" };
           }
-          goal.targetMasteries[skill.id] = mastery.level;
+          goal.targetMasteries[skill.id] = masteryTarget.level;
         }
         const moduleWarnings: string[] = [];
         for (const requested of input.targetModules ?? []) {
           const query = requested.module.toLocaleLowerCase("zh-CN");
-          const matches = trainingData.modules.filter((module) => module.id.toLocaleLowerCase("en-US") === query
+          const matches = operatorTraining.modules.filter((module) => module.id.toLocaleLowerCase("en-US") === query
             || module.name.toLocaleLowerCase("zh-CN") === query);
           if (matches.length !== 1) {
             return { error: matches.length ? `模组「${requested.module}」不唯一，请使用模组 ID。` : `「${identity.name}」没有名为「${requested.module}」的模组。`, code: "invalid_target" };
@@ -177,16 +153,16 @@ export function buildCalculatorTools(
         }
 
         const inventory = Object.fromEntries(resources.inventory.map((item) => [item.id, item.count]));
-        const result = calculateTrainingPlan({
+        const result = training.calculate({
           goals: [goal],
           operators: [{ id: identity.id, rarity: operator.rarity }],
-          data: TRAINING_DATA,
+          data: trainingData,
           inventory,
         });
         const shortagesById = new Map(result.shortages.map((item) => [item.id, item]));
         const materials = Object.entries(result.requirements).map(([id, required]) => ({
           id,
-          name: TRAINING_DATA.items[id]?.name ?? id,
+          name: trainingData.items[id]?.name ?? id,
           required,
           stock: inventory[id] ?? 0,
           shortageAfterCrafting: shortagesById.get(id)?.missing ?? 0,
@@ -204,7 +180,7 @@ export function buildCalculatorTools(
             masteries: Object.entries(current.currentMasteries).map(([skillId, level]) => ({ skillId, level })),
             modules: Object.entries(current.currentModules).map(([moduleId, level]) => ({
               moduleId,
-              name: trainingData.modules.find((module) => module.id === moduleId)?.name ?? moduleId,
+              name: operatorTraining.modules.find((module) => module.id === moduleId)?.name ?? moduleId,
               level,
             })),
           },
@@ -226,7 +202,7 @@ export function buildCalculatorTools(
             stock: result.experienceStock,
             missing: result.experienceMissing,
             missingBookEquivalent: result.experienceBooksEquivalent,
-            books: EXPERIENCE_BOOKS.map((book) => ({ ...book, count: inventory[book.id] ?? 0 })),
+            books: experienceBooks.map((book) => ({ ...book, count: inventory[book.id] ?? 0 })),
           },
           materials,
           crafts: result.crafts,
@@ -243,30 +219,43 @@ export function buildCalculatorTools(
     calculate_recruitment: tool({
       description: "公招词条计算：用户附带一至五个词条时直接计算，有几个执行几个，不要求补齐五个；完全没有词条时追问。枚举一至三个词条组合，返回最低星级与候选干员。默认九小时。自动获取干员池，全精二示例仅作兜底，示例不用于判断个人缺失。结果以有效词条全部保留为前提，不代表抽取概率。",
       inputSchema: z.object({
-        tags: z.array(z.enum(RECRUITMENT_TAGS.map((tag) => tag.zh))).min(1).max(5).describe("公招界面词条名称"),
+        tags: z.array(z.enum(recruitmentTags)).min(1).max(5).describe("公招界面词条名称"),
         minutes: z.number().int().min(60).max(540).multipleOf(10).optional().describe("招聘分钟数，默认 540"),
         fourStarOnly: z.boolean().optional().describe("仅显示最低四星的组合"),
         missingOnly: z.boolean().optional().describe("仅显示包含未拥有干员的组合；示例池时不启用"),
       }).strict(),
-      execute: async (input) => guard("calculate_recruitment", input, async () => {
-        const pool = await loadPool();
+      execute: async (input) => runtime.guard("calculate_recruitment", input, async () => {
+        const pool = await runtime.loadOperatorPool();
         const minutes = input.minutes ?? 540;
-        const tags = [...new Set(input.tags)].map((name) => RECRUITMENT_TAGS.find((tag) => tag.zh === name)!.id);
+        const tags = [...new Set(input.tags)].map((name) => recruitment.tags.find((tag) => tag.zh === name)!.id);
         const personalPool = pool.source === "sample" ? null : pool.operbox;
-        const results = calculateRecruitment(tags, minutes, personalPool).filter((result) =>
+        const results = recruitment.calculate(tags, minutes, personalPool).filter((result) =>
           (!input.fourStarOnly || result.minimumRarity >= 4) && (!input.missingOnly || personalPool === null || (result.missingCount ?? 0) > 0));
         return {
           source: pool.source, sourceName: pool.sourceName, isSample: pool.source === "sample",
           minutes, ownershipKnown: personalPool !== null, missingFilterApplied: !!input.missingOnly && personalPool !== null,
-          dataSource: RECRUITMENT_SOURCE,
+          dataSource: recruitment.source,
           assumptions: "最低星级以有效词条全部保留为前提，不代表抽取概率；示例干员池不用于判断个人已拥有或缺失。",
           results: results.map((result) => ({
-            tags: result.tags.map((id) => RECRUITMENT_TAGS.find((tag) => tag.id === id)!.zh),
+            tags: result.tags.map((id) => recruitment.tags.find((tag) => tag.id === id)!.zh),
             minimumRarity: result.minimumRarity, missingCount: result.missingCount,
             operators: result.operators.map(({ id, name, rarity, ownership }) => ({ id, name, rarity, ownership })),
           })),
         };
       }),
     }),
+  };
+}
+
+export function createCalculatorsToolset(deps: ArknightsToolDependencies): ArknightsToolsetDefinition {
+  return {
+    id: "calculators",
+    description: "专精训练、干员养成资源、公招词条计算",
+    rulePrompt: CALCULATORS_RULES,
+    activation: {
+      keywords: ["专精", "公招", "词条", "养成", "升级", "精二", "精英", "晋升", "材料", "招募", /专[一二三123]/],
+      pages: ["training-planner"],
+    },
+    createTools: (ctx) => createCalculatorTools(deps, ctx),
   };
 }

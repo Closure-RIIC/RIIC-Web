@@ -8,6 +8,7 @@
     "./referral": "./referral.ts",
     "./account-session": "./account-session.ts",
     "./api": "./api.ts",
-    "./solver-http": "./solver-http.ts"
+    "./solver-http": "./solver-http.ts",
+    "./agent": "./agent.ts"
   }
 }

@@ -1,0 +1,33 @@
+{
+  "name": "@riic/agent-core",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Host-agnostic RIIC agent runtime: LangGraph.js orchestration over AI SDK 7 guarded models.",
+  "exports": {
+    ".": "./src/index.ts",
+    "./runtime": "./src/runtime/index.ts",
+    "./toolsets": "./src/toolsets/registry.ts",
+    "./prompts": "./src/prompts/assembler.ts",
+    "./gateway": "./src/gateway/index.ts",
+    "./billing-guard": "./src/billing-guard/index.ts",
+    "./safety": "./src/safety/index.ts"
+  },
+  "scripts": {
+    "test": "node --experimental-strip-types --no-warnings --test \"tests/**/*.test.ts\"",
+    "check:types": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@ai-sdk/anthropic": "^4.0.86",
+    "@ai-sdk/openai-compatible": "^3.0.76",
+    "@ai-sdk/provider": "4.0.32",
+    "@langchain/core": "^1.5.4",
+    "@langchain/langgraph": "^1.8.0",
+    "@langchain/langgraph-checkpoint": "^1.2.0",
+    "@langchain/langgraph-checkpoint-postgres": "^1.2.0",
+    "@riic/contracts": "*",
+    "ai": "^7.0.149",
+    "decimal.js": "^10.6.0",
+    "zod": "^4.6.7"
+  }
+}

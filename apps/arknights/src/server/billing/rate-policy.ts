@@ -3,102 +3,329 @@ import { POINT_DECIMAL_PLACES, MIN_POINT_AMOUNT } from "../../billing-points.ts"
 import { POINT_VALUE_RMB, SOLVE_TOOL_POINTS } from "./config.ts";
 import { roundPoints } from "./points.ts";
 
-export type ModelRate = {
-  provider: string; model: string; currency: "RMB" | "USD"; exchangeRate: string;
-  input: string; cachedInput: string; output: string;
-  peak?: { input: string; cachedInput: string; output: string };
-  offPeakDates?: string[];
+export const DEFAULT_MAX_OUTPUT_TOKENS = 20_480;
+export const MAX_MODEL_CALL_OUTPUT_TOKENS = 131_072;
+export const MAX_AGENT_MODEL_STEPS = 24;
+
+export type RateRow = {
+  input: string;
+  cachedInput: string;
+  cacheWrite?: string;
+  output: string;
 };
-export type RatePolicy = { markup: string; pointValueRmb: string; toolPoints: number; models: ModelRate[] };
-export type MeasuredUsage = { inputTokens: number; outputTokens: number; cachedInputTokens: number };
 
-export const OFFICIAL_DEEPSEEK_PROVIDER = "riic-deepseek-official";
-export const OFFICIAL_DEEPSEEK_MODEL = "deepseek-flash";
+export type LongContextRate = RateRow & {
+  /** Positive integer total-input token threshold above which this tier applies to the full call. */
+  inputTokenThreshold: number;
+  peak?: RateRow;
+};
 
-// DeepSeek's RMB list price, checked 2026-11-16:
-// https://api-docs.deepseek.com/zh-cn/quick_start/pricing
-// Holiday schedules (weekends remain off-peak even on a make-up workday):
-// https://www.gov.cn/zhengce/zhengceku/202511/content_7047091.htm
-// https://www.gov.cn/zhengce/zhengceku/202611/content_7085102.htm
-export function officialDeepSeekRate(): ModelRate {
+export type ModelRate = RateRow & {
+  provider: string;
+  model: string;
+  currency: "RMB" | "USD";
+  exchangeRate: string;
+  peak?: RateRow;
+  offPeakDates?: string[];
+  /** Optional tiered pricing when total input tokens exceed inputTokenThreshold. */
+  longContext?: LongContextRate;
+};
+
+export type RatePolicy = {
+  markup: string;
+  pointValueRmb: string;
+  toolPoints: number;
+  models: ModelRate[];
+};
+
+export type MeasuredUsage = {
+  inputTokens: number;
+  outputTokens: number;
+  cachedInputTokens: number;
+  cacheWriteTokens?: number;
+  /** Informational subsets of the totals; never additional billable buckets. */
+  reasoningTokens?: number;
+  imageTokens?: number;
+};
+
+export type ModelRoute = { provider: string; model: string };
+export type ModelCallBudget = ModelRoute & {
+  inputTokens: number;
+  maxOutputTokens: number;
+  routes?: ModelRoute[];
+};
+
+export const SUPPLEMENTAL_MODEL_PROVIDER = "riic-deepseek-official";
+export const SUPPLEMENTAL_MODEL_ID = "deepseek-flash";
+export const OFFICIAL_DEEPSEEK_PROVIDER = SUPPLEMENTAL_MODEL_PROVIDER;
+export const OFFICIAL_DEEPSEEK_MODEL = SUPPLEMENTAL_MODEL_ID;
+
+export function supplementalModelRate(): ModelRate {
   return {
-    provider: OFFICIAL_DEEPSEEK_PROVIDER, model: OFFICIAL_DEEPSEEK_MODEL,
-    currency: "RMB", exchangeRate: "1", input: "1", cachedInput: "0.02", output: "4",
+    provider: SUPPLEMENTAL_MODEL_PROVIDER,
+    model: SUPPLEMENTAL_MODEL_ID,
+    currency: "RMB",
+    exchangeRate: "1",
+    input: "1",
+    cachedInput: "0.02",
+    output: "4",
     peak: { input: "2", cachedInput: "0.04", output: "8" },
-    offPeakDates: [
-      "2026-01-01", "2026-01-02", "2026-01-03",
-      "2026-02-15", "2026-02-16", "2026-02-17", "2026-02-18", "2026-02-19", "2026-02-20", "2026-02-21", "2026-02-22", "2026-02-23",
-      "2026-04-04", "2026-04-05", "2026-04-06",
-      "2026-05-01", "2026-05-02", "2026-05-03", "2026-05-04", "2026-05-05",
-      "2026-06-19", "2026-06-20", "2026-06-21", "2026-09-25", "2026-09-26", "2026-09-27",
-      "2026-10-01", "2026-10-02", "2026-10-03", "2026-10-04", "2026-10-05", "2026-10-06", "2026-10-07",
-      "2027-01-01", "2027-01-02", "2027-01-03",
-      "2027-02-05", "2027-02-06", "2027-02-07", "2027-02-08", "2027-02-09", "2027-02-10", "2027-02-11", "2027-02-12", "2027-02-13",
-      "2027-04-03", "2027-04-04", "2027-04-05",
-      "2027-05-01", "2027-05-02", "2027-05-03", "2027-05-04", "2027-05-05",
-      "2027-06-09", "2027-09-15",
-      "2027-10-01", "2027-10-02", "2027-10-03", "2027-10-04", "2027-10-05", "2027-10-06", "2027-10-07",
+  };
+}
+
+export function createRatePolicyDraft(): RatePolicy {
+  return {
+    markup: "",
+    pointValueRmb: String(POINT_VALUE_RMB),
+    toolPoints: SOLVE_TOOL_POINTS,
+    models: [
+      {
+        provider: "riic-deepseek",
+        model: "deepseek-v4.1-flash",
+        currency: "RMB",
+        exchangeRate: "1",
+        input: "1",
+        cachedInput: "0.02",
+        output: "4",
+        peak: { input: "2", cachedInput: "0.04", output: "8" },
+      },
+      {
+        provider: "riic-glm",
+        model: "glm-5.3-flash",
+        currency: "RMB",
+        exchangeRate: "1",
+        input: process.env.AGENT_GLM_INPUT_RMB_PER_MILLION ?? "1.08",
+        cachedInput: process.env.AGENT_GLM_CACHED_INPUT_RMB_PER_MILLION ?? "0.216",
+        output: process.env.AGENT_GLM_OUTPUT_RMB_PER_MILLION ?? "3.6",
+      },
+      supplementalModelRate(),
     ],
   };
 }
 
-export function defaultRatePolicy(): RatePolicy {
-  return { markup: "1.2", pointValueRmb: String(POINT_VALUE_RMB), toolPoints: SOLVE_TOOL_POINTS, models: [
-    { provider: "riic-deepseek", model: "deepseek-v4.1-flash", currency: "RMB", exchangeRate: "1", input: "1", cachedInput: "0.02", output: "4", peak: { input: "2", cachedInput: "0.04", output: "8" } },
-    { provider: "riic-glm", model: "glm-5.3-flash", currency: "RMB", exchangeRate: "1", input: process.env.AGENT_GLM_INPUT_RMB_PER_MILLION ?? "1.08", cachedInput: process.env.AGENT_GLM_CACHED_INPUT_RMB_PER_MILLION ?? "0.216", output: process.env.AGENT_GLM_OUTPUT_RMB_PER_MILLION ?? "3.6" },
-    officialDeepSeekRate(),
-  ] };
+export function defaultRatePolicy(markup: string): RatePolicy {
+  return parseRatePolicy({ ...createRatePolicyDraft(), markup });
 }
-function price(value: unknown, positive = false) {
-  if (typeof value !== "string" || !/^\d{1,7}(\.\d{1,8})?$/.test(value) || (positive && new Decimal(value).lte(0))) throw new Error("Invalid decimal rate");
+
+function validateDecimalRate(value: unknown, positive = false) {
+  if (typeof value !== "string" || !/^\d{1,7}(\.\d{1,8})?$/.test(value) || (positive && new Decimal(value).lte(0))) {
+    throw new Error("Invalid decimal rate");
+  }
 }
+
+function validateRateRow(row: RateRow, hasCacheWrite: boolean, requirePositive = false) {
+  validateDecimalRate(row.input, requirePositive);
+  validateDecimalRate(row.cachedInput);
+  validateDecimalRate(row.output, requirePositive);
+  if ((row.cacheWrite !== undefined) !== hasCacheWrite) {
+    throw new Error("Inconsistent cache-write rate rule");
+  }
+  if (row.cacheWrite !== undefined) {
+    validateDecimalRate(row.cacheWrite);
+  }
+}
+
 export function parseRatePolicy(value: unknown): RatePolicy {
   if (!value || typeof value !== "object") throw new Error("Invalid rate policy");
-  const p = value as RatePolicy;
-  price(p.markup, true); price(p.pointValueRmb, true);
-  if (p.pointValueRmb !== "0.1" || !Number.isInteger(p.toolPoints) || p.toolPoints !== 1 || !Array.isArray(p.models) || ![2, 3].includes(p.models.length)) throw new Error("Existing point and tool entitlements must be preserved");
-  const expected = new Set(["riic-deepseek/deepseek-v4.1-flash", "riic-glm/glm-5.3-flash"]);
-  if (p.models.length === 3) expected.add(`${OFFICIAL_DEEPSEEK_PROVIDER}/${OFFICIAL_DEEPSEEK_MODEL}`);
+  const p = structuredClone(value) as RatePolicy;
+  validateDecimalRate(p.markup, true);
+  validateDecimalRate(p.pointValueRmb, true);
+  if (
+    p.pointValueRmb !== "0.1"
+    || !Number.isInteger(p.toolPoints)
+    || p.toolPoints !== 1
+    || !Array.isArray(p.models)
+    || p.models.length < 2
+    || p.models.length > 32
+  ) {
+    throw new Error("Existing point and tool entitlements must be preserved");
+  }
+
+  const seenRoutes = new Set<string>();
+  const seenProviders = new Set<string>();
   for (const rate of p.models) {
-    if (!expected.delete(`${rate.provider}/${rate.model}`) || !["RMB", "USD"].includes(rate.currency)) throw new Error("Unexpected or duplicate model");
-    price(rate.exchangeRate, true);
-    for (const row of [rate, ...(rate.peak ? [rate.peak] : [])]) { price(row.input); price(row.cachedInput); price(row.output); }
-    if (rate.offPeakDates !== undefined && (!Array.isArray(rate.offPeakDates) || rate.offPeakDates.length > 3660 ||
-      rate.offPeakDates.some(day => typeof day !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(day) || !Number.isFinite(Date.parse(day)) || new Date(day).toISOString().slice(0, 10) !== day) ||
-      new Set(rate.offPeakDates).size !== rate.offPeakDates.length)) throw new Error("Invalid off-peak calendar");
+    if (
+      !rate
+      || typeof rate.provider !== "string"
+      || !/^[a-z0-9][a-z0-9._-]{0,63}$/.test(rate.provider)
+      || typeof rate.model !== "string"
+      || !/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$/.test(rate.model)
+      || !["RMB", "USD"].includes(rate.currency)
+    ) {
+      throw new Error("Unexpected or duplicate model");
+    }
+    const routeKey = `${rate.provider}/${rate.model}`;
+    if (seenRoutes.has(routeKey)) throw new Error("Unexpected or duplicate model");
+    seenRoutes.add(routeKey);
+    seenProviders.add(rate.provider);
+
+    validateDecimalRate(rate.exchangeRate, true);
+    if (rate.peak === null) delete rate.peak;
+
+    if (
+      rate.offPeakDates !== undefined
+      && (
+        !Array.isArray(rate.offPeakDates)
+        || rate.offPeakDates.length > 3660
+        || rate.offPeakDates.some(
+          day => typeof day !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(day) || !Number.isFinite(Date.parse(day)) || new Date(day).toISOString().slice(0, 10) !== day,
+        )
+        || new Set(rate.offPeakDates).size !== rate.offPeakDates.length
+      )
+    ) {
+      throw new Error("Invalid off-peak calendar");
+    }
+
+    const hasCacheWrite = rate.cacheWrite !== undefined;
+    validateRateRow(rate, hasCacheWrite);
+    if (rate.peak) {
+      validateRateRow(rate.peak, hasCacheWrite);
+    }
+
+    if (rate.longContext !== undefined) {
+      const rule = rate.longContext;
+      if (rule?.peak === null) delete rule.peak;
+      if (
+        !rule
+        || !Number.isSafeInteger(rule.inputTokenThreshold)
+        || rule.inputTokenThreshold < 1
+        || rule.inputTokenThreshold > 10_000_000
+        || Boolean(rate.peak) !== Boolean(rule.peak)
+      ) {
+        throw new Error("Invalid long-context rate rule");
+      }
+      validateRateRow(rule, hasCacheWrite);
+      if (rule.peak) {
+        validateRateRow(rule.peak, hasCacheWrite);
+      }
+    }
+  }
+
+  if (!seenProviders.has("riic-deepseek") || !seenProviders.has("riic-glm")) {
+    throw new Error("Existing model rates must be preserved");
   }
   return structuredClone(p);
 }
+
 function peakTime(date: Date, offPeakDates: string[] = []) {
-  const bj = new Date(date.getTime() + 8 * 3600_000); const d = bj.getUTCDay(); const h = bj.getUTCHours();
-  return !offPeakDates.includes(bj.toISOString().slice(0, 10)) && d >= 1 && d <= 5 && ((h >= 9 && h < 12) || (h >= 14 && h < 18));
+  const bj = new Date(date.getTime() + 8 * 3600_000);
+  const day = bj.getUTCDay();
+  const hour = bj.getUTCHours() + bj.getUTCMinutes() / 60;
+  if (offPeakDates.includes(bj.toISOString().slice(0, 10))) return false;
+  return day >= 1 && day <= 5 && ((hour >= 9 && hour < 12) || (hour >= 14 && hour < 18));
 }
+
 export function findModelRate(policy: RatePolicy, provider: string, model: string) {
   const rate = policy.models.find(row => row.provider === provider && row.model === model);
   if (!rate) throw new Error("Unknown actual model rate");
   return rate;
 }
+
+export function validateMeasuredUsage(usage: MeasuredUsage) {
+  for (const value of [usage.inputTokens, usage.outputTokens, usage.cachedInputTokens]) {
+    if (!Number.isSafeInteger(value) || value < 0 || value > 2_147_483_647) {
+      throw new Error("Unmeasured token usage");
+    }
+  }
+  if (usage.cachedInputTokens > usage.inputTokens) {
+    throw new Error("Invalid cache usage");
+  }
+  if (
+    usage.cacheWriteTokens !== undefined
+    && (!Number.isSafeInteger(usage.cacheWriteTokens) || usage.cacheWriteTokens < 0 || usage.cacheWriteTokens > usage.inputTokens - usage.cachedInputTokens)
+  ) {
+    throw new Error("Invalid cache-write usage");
+  }
+  for (const [value, total] of [[usage.reasoningTokens, usage.outputTokens], [usage.imageTokens, usage.inputTokens]] as const) {
+    if (value !== undefined && (!Number.isSafeInteger(value) || value < 0 || value > total)) {
+      throw new Error("Invalid token detail usage");
+    }
+  }
+}
+
+export function resolveModelPricingTier(rate: ModelRate, inputTokens: number): "base" | "long-context" {
+  return rate.longContext && inputTokens > rate.longContext.inputTokenThreshold ? "long-context" : "base";
+}
+
+function modelRateTier(rate: ModelRate, inputTokens: number) {
+  return resolveModelPricingTier(rate, inputTokens) === "long-context" ? rate.longContext! : rate;
+}
+
 export function priceModelCall(policy: RatePolicy, provider: string, model: string, usage: MeasuredUsage, at: Date) {
   const rate = findModelRate(policy, provider, model);
-  for (const value of Object.values(usage)) if (!Number.isSafeInteger(value) || value < 0) throw new Error("Unmeasured token usage");
-  if (usage.cachedInputTokens > usage.inputTokens) throw new Error("Invalid cache usage");
-  const row = rate.peak && peakTime(at, rate.offPeakDates) ? rate.peak : rate;
-  const upstream = new Decimal(usage.inputTokens - usage.cachedInputTokens).mul(row.input)
-    .add(new Decimal(usage.cachedInputTokens).mul(row.cachedInput)).add(new Decimal(usage.outputTokens).mul(row.output))
-    .div(1_000_000).mul(rate.exchangeRate);
-  return { upstreamRmb: upstream.toFixed(12), chargedRmb: upstream.mul(policy.markup).toFixed(12) };
+  validateMeasuredUsage(usage);
+  const tier = modelRateTier(rate, usage.inputTokens);
+  const row = tier.peak && peakTime(at, rate.offPeakDates) ? tier.peak : tier;
+  const cacheWriteRate = row.cacheWrite;
+  const cacheWriteTokens = cacheWriteRate !== undefined ? (usage.cacheWriteTokens ?? 0) : 0;
+  const uncachedInputTokens = usage.inputTokens - usage.cachedInputTokens - cacheWriteTokens;
+  const upstream = new Decimal(uncachedInputTokens).mul(row.input)
+    .add(new Decimal(usage.cachedInputTokens).mul(row.cachedInput))
+    .add(new Decimal(cacheWriteTokens).mul(cacheWriteRate ?? "0"))
+    .add(new Decimal(usage.outputTokens).mul(row.output))
+    .div(1_000_000)
+    .mul(rate.exchangeRate);
+  return {
+    upstreamRmb: upstream.toFixed(12),
+    chargedRmb: upstream.mul(policy.markup).toFixed(12),
+    pricingTier: resolveModelPricingTier(rate, usage.inputTokens),
+  };
 }
+
 export function tokenPoints(policy: RatePolicy, amounts: string[]) {
   return roundPoints(amounts.reduce((sum, amount) => sum.add(amount), new Decimal(0)).div(policy.pointValueRmb));
 }
-export function budgetPoints(policy: RatePolicy, serializedBytes: number, maxOutputTokens: number) {
-  if (!Number.isSafeInteger(serializedBytes) || serializedBytes < 0 || serializedBytes > 512_000 || !Number.isSafeInteger(maxOutputTokens) || maxOutputTokens < 1 || maxOutputTokens > 4096) throw new Error("Model request exceeds budget limits");
-  // UTF-8 byte bound plus protocol framing; no gateway prompt rewriting is enabled.
-  const input = serializedBytes + 8192;
-  const worst = policy.models.map(rate => {
-    const inputRate = Decimal.max(rate.input, rate.peak?.input ?? rate.input);
-    const outputRate = Decimal.max(rate.output, rate.peak?.output ?? rate.output);
-    return inputRate.mul(input).add(outputRate.mul(maxOutputTokens)).div(1_000_000).mul(rate.exchangeRate).mul(policy.markup);
+
+export function modelBudgetRoutes(budget: ModelCallBudget): ModelRoute[] {
+  const routes = budget.routes ?? [{ provider: budget.provider, model: budget.model }];
+  if (
+    !Array.isArray(routes)
+    || routes.length < 1
+    || routes.length > 8
+    || routes.some(route => !route || typeof route.provider !== "string" || typeof route.model !== "string")
+    || new Set(routes.map(route => `${route.provider}/${route.model}`)).size !== routes.length
+    || !routes.some(route => route.provider === budget.provider && route.model === budget.model)
+  ) {
+    throw new Error("Invalid model budget routes");
+  }
+  return routes;
+}
+
+export function budgetPoints(policy: RatePolicy, budget: ModelCallBudget): number;
+export function budgetPoints(policy: RatePolicy, serializedBytes: number, maxOutputTokens: number): number;
+export function budgetPoints(policy: RatePolicy, request: number | ModelCallBudget, legacyMaxOutputTokens?: number) {
+  const legacy = typeof request === "number";
+  if (legacy && (!Number.isSafeInteger(request) || request < 0 || request > 512_000)) {
+    throw new Error("Model request exceeds budget limits");
+  }
+  const input = legacy ? request + 8192 : request.inputTokens;
+  const maxOutputTokens = legacy ? legacyMaxOutputTokens : request.maxOutputTokens;
+  if (
+    !Number.isSafeInteger(input)
+    || input < 0
+    || (legacy && input > 520_192)
+    || typeof maxOutputTokens !== "number"
+    || !Number.isSafeInteger(maxOutputTokens)
+    || maxOutputTokens < 1
+    || maxOutputTokens > MAX_MODEL_CALL_OUTPUT_TOKENS
+  ) {
+    throw new Error("Model request exceeds budget limits");
+  }
+  const rates = legacy ? policy.models : modelBudgetRoutes(request).map(route => findModelRate(policy, route.provider, route.model));
+  const worst = rates.map(rate => {
+    const tiers = [
+      { tier: rate, bound: Math.min(input, rate.longContext?.inputTokenThreshold ?? input) },
+      ...(rate.longContext && input > rate.longContext.inputTokenThreshold ? [{ tier: rate.longContext, bound: input }] : []),
+    ];
+    return Decimal.max(...tiers.map(({ tier, bound }) => {
+      const rows = [tier, ...(tier.peak ? [tier.peak] : [])];
+      const inputRate = Decimal.max(...rows.flatMap(row => [row.input, row.cachedInput, ...(row.cacheWrite !== undefined ? [row.cacheWrite] : [])]));
+      const outputRate = Decimal.max(...rows.map(row => row.output));
+      return inputRate.mul(bound).add(outputRate.mul(maxOutputTokens)).div(1_000_000).mul(rate.exchangeRate).mul(policy.markup);
+    }));
   });
-  return Math.max(MIN_POINT_AMOUNT, Decimal.max(...worst).div(policy.pointValueRmb).toDecimalPlaces(POINT_DECIMAL_PLACES, Decimal.ROUND_CEIL).toNumber());
+  return Math.max(
+    MIN_POINT_AMOUNT,
+    Decimal.max(...worst).div(policy.pointValueRmb).toDecimalPlaces(POINT_DECIMAL_PLACES, Decimal.ROUND_CEIL).toNumber(),
+  );
 }

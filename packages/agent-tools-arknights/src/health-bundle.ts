@@ -1,14 +1,6 @@
 import { z } from "zod";
-import { registerMessages } from "@riic/arknights-domain/i18n/localize";
-import healthAdviceMessages from "../../../messages/zh-CN/AK_account_health_advice.json" with { type: "json" };
 
-// Agent tool output uses canonical Chinese. Load its one server-side catalog
-// explicitly; a tool request may run without any page/React loader beforehand.
-registerMessages("zh-CN", { AK_account_health_advice: healthAdviceMessages });
-
-import { extractAccountHealthInput, type AccountHealthInput, type HealthDailyReport, type TrainingOperator } from "../../account-health-input.ts";
-import { buildHealthAdvice, holdsDurinGroup, type HealthAdviceReport } from "../../account-health-advice.ts";
-import type { HealthDemand } from "../../account-health-demand.ts";
+import type { HealthOperatorItem, HealthPort, OperatorPoolSource } from "./types.ts";
 
 export const healthDemandSchema = z.object({
   orundumPlan: z.enum(["none", "planned"]).describe("搓玉计划：none=暂无，planned=计划进行"),
@@ -27,34 +19,41 @@ export const reportDaySchema = z.object({
   equivalentGoldValue: z.number().min(0).optional().describe("特殊订单等效赤金价值，一般未知，省略"),
 }).strict();
 
-export type LoadedInventory = { ok: true; items: Array<{ id: string; count: number }>; fetchedAt: string | null } | { ok: false; reason: string };
-export type LoadedOperators = { items: TrainingOperator[]; source: "skland" | "maa" | "sample"; sourceName: string };
-export type LoadedReport = { days: HealthDailyReport[]; source: "saved" | "conversation"; createdAt?: string } | null;
+export type LoadedInventory =
+  | { ok: true; items: Array<{ id: string; count: number }>; fetchedAt: string | null }
+  | { ok: false; reason: string };
+export type LoadedOperators = { items: HealthOperatorItem[]; source: OperatorPoolSource; sourceName: string };
+export type LoadedReport = { days: unknown[]; source: "saved" | "conversation"; createdAt?: string } | null;
 
 export type HealthDataSources = {
   inventory: { available: true; fetchedAt: string | null } | { available: false; reason: string };
-  operators: { available: true; source: "skland" | "maa" | "sample"; sourceName: string; isSample: boolean; holdsDurinGroup: boolean } | { available: false };
+  operators: { available: true; source: OperatorPoolSource; sourceName: string; isSample: boolean; holdsDurinGroup: boolean } | { available: false };
   report: { available: true; source: "saved" | "conversation"; days: number; createdAt?: string } | { available: false; reason: string };
 };
 
-export type HealthBundle = { health: AccountHealthInput; advice: HealthAdviceReport; dataSources: HealthDataSources };
+export type HealthBundle = {
+  health: ReturnType<HealthPort["extractInput"]>;
+  advice: ReturnType<HealthPort["buildAdvice"]>;
+  dataSources: HealthDataSources;
+};
 
 /** 纯组装：已加载的库存/干员池/报表/偏好 → 提炼结果 + 诊断报告 + 数据源标注，不做任何 IO。 */
-export function buildHealthBundle(input: {
+export function buildHealthBundle(health: HealthPort, input: {
   inventory?: LoadedInventory;
   operators?: LoadedOperators | null;
   report?: LoadedReport;
-  demand?: HealthDemand;
+  demand?: Record<string, unknown>;
 }): HealthBundle {
-  const health = extractAccountHealthInput({
+  const extracted = health.extractInput({
     inventory: input.inventory?.ok ? { items: input.inventory.items, fetchedAt: input.inventory.fetchedAt ?? undefined } : undefined,
     operators: input.operators?.items.length ? { items: input.operators.items, source: input.operators.source } : undefined,
     report: input.report ? { days: input.report.days, source: "game-report" } : undefined,
     demand: input.demand,
   });
-  const advice = buildHealthAdvice(health, holdsDurinGroup(input.operators?.items, input.operators?.source), "zh-CN");
+  const holdsDurin = health.holdsDurinGroup(input.operators?.items, input.operators?.source);
+  const advice = health.buildAdvice(extracted, holdsDurin);
   return {
-    health, advice,
+    health: extracted, advice,
     dataSources: {
       inventory: input.inventory?.ok
         ? { available: true, fetchedAt: input.inventory.fetchedAt }
@@ -62,8 +61,7 @@ export function buildHealthBundle(input: {
       operators: input.operators
         ? {
           available: true, source: input.operators.source, sourceName: input.operators.sourceName,
-          isSample: input.operators.source === "sample",
-          holdsDurinGroup: holdsDurinGroup(input.operators.items, input.operators.source),
+          isSample: input.operators.source === "sample", holdsDurinGroup: holdsDurin,
         }
         : { available: false },
       report: input.report

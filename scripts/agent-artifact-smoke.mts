@@ -1,12 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFile } from "node:fs/promises";
-import ts from "typescript";
-import { convertToModelMessages, tool } from "ai";
-import { z } from "zod";
+import { convertToModelMessages } from "ai";
+import { createScheduleWorkflowTools } from "../packages/agent-tools-arknights/src/schedule-workflow.ts";
 import { agentArtifactFromOutput, consumeAgentArtifactHandoff, isAgentArtifactHandoff, receiveAgentArtifactMessage, requestAgentArtifactOpen } from "../apps/arknights/src/agent-artifact-bridge.ts";
 
-const session = { presetLabel: "243", layout: { rooms: [] }, operbox: [{ name: "test" }], sourceName: "sample", boxSource: "sample", rotationProfile: "abc_12_12_12", fiammettaEnabled: false, result: { maa: { plans: [] }, diagnosticId: "first" }, activeShift: 0 };
+const session = { presetLabel: "243", layout: { rooms: [] }, operbox: [{ name: "test" }], sourceName: "sample", boxSource: "sample", rotationProfile: "abc_12_12_12", fiammettaEnabled: false, result: { schedule: { shifts: [] }, diagnosticId: "first" }, activeShift: 0 };
 const handoff = { preset: "243", session };
 
 test("temporary handoff navigates same tab, consumes once, rejects invalid and expired data", () => {
@@ -54,25 +53,24 @@ test("broadcast payload preserves complete session and rejects obsolete or malfo
   assert.deepEqual(first?.session.operbox, session.operbox);
 });
 
-test("solve tool stops artifact writes and SDK projection excludes full session on subsequent turns", async () => {
-  const source = await readFile(new URL("../apps/arknights/src/server/agent/tools.ts", import.meta.url), "utf8");
-  assert.doesNotMatch(source, /saveAgentPlanArtifact|planUrl|planArtifactNote/);
-  const ast = ts.createSourceFile("tools.ts", source, ts.ScriptTarget.Latest, true);
-  let projection = "";
-  function visit(node: ts.Node) {
-    if (ts.isPropertyAssignment(node) && node.name.getText(ast) === "toModelOutput") projection = node.initializer.getText(ast);
-    ts.forEachChild(node, visit);
-  }
-  visit(ast);
-  assert.ok(projection);
-  const js = ts.transpile(`const project = ${projection};`, { target: ts.ScriptTarget.ES2022 });
-  const project = new Function(`${js}; return project;`)();
+test("solve_schedule toModelOutput strips workbenchSession and host runtime converts prepared history", async () => {
+  const tools = createScheduleWorkflowTools({} as never, { userId: "smoke-user" });
+  const solve = tools.solve_schedule;
+  assert.ok(solve.toModelOutput);
   const output = { solved: true, plan: { plans: [], summary: { owned: 1 } }, workbenchSession: session };
-  assert.deepEqual(JSON.parse(project({ output }).value), { solved: true, plan: output.plan });
-  const tools = { solve_schedule: tool({ inputSchema: z.object({}), toModelOutput: project }) };
-  const converted = await convertToModelMessages([{ id: "test", role: "assistant", parts: [{ type: "tool-solve_schedule", toolCallId: "call", input: {}, state: "output-available", output }] }], { tools });
+  const projected = await solve.toModelOutput({ toolCallId: "call", input: {} as never, output });
+  assert.equal(projected.type, "text");
+  assert.deepEqual(JSON.parse(projected.value), { solved: true, plan: output.plan });
+
+  const converted = await convertToModelMessages(
+    [{ id: "test", role: "assistant", parts: [{ type: "tool-solve_schedule", toolCallId: "call", input: {}, state: "output-available", output }] }],
+    { tools },
+  );
   assert.doesNotMatch(JSON.stringify(converted), /workbenchSession|operbox|diagnosticId/);
   assert.match(JSON.stringify(converted), /owned/);
-  const route = await readFile(new URL("../apps/arknights/src/app/api/agent/chat/route.ts", import.meta.url), "utf8");
-  assert.match(route, /convertToModelMessages\(body.messages, \{ tools \}\)/);
+
+  const runtimeSource = await readFile(new URL("../apps/arknights/src/server/agent/host-runtime.ts", import.meta.url), "utf8");
+  assert.match(runtimeSource, /convertToModelMessages\(prepared\)/);
+  assert.match(runtimeSource, /streamAgentRun/);
+  assert.match(runtimeSource, /resumeAgentRun/);
 });
