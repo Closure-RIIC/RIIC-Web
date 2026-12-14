@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { UIMessage } from "ai";
-import { emptyAgentHistory, mergeAgentHistories, parseAgentHistory, restoreAgentMessages, updateAgentConversation, updateAgentConversationPreferences } from "./agent-history.ts";
+import { emptyAgentHistory, mergeAgentHistories, parseAgentHistory, restoreAgentMessages, restoreCloudHistory, updateAgentConversation, updateAgentConversationPreferences } from "./agent-history.ts";
 
 const question = (text: string): UIMessage[] => [{ id: "user", role: "user", parts: [{ type: "text", text }] }];
 
@@ -123,4 +123,31 @@ test("a preference change from another tab does not overwrite newer messages", (
     assert.equal(checkpoint.conversations[0].selectedModel, "glm");
     assert.equal(checkpoint.conversations[0].preferencesUpdatedAt, 4);
   }
+});
+
+test("the server can complete the same version after closing the tab, without losing files", () => {
+  const messages = question("读取附件");
+  messages[0].parts.push({ type: "file", mediaType: "text/plain", url: "data:text/plain;base64,dGVzdA==" });
+  const reply = (text: string): UIMessage => ({ id: "a", role: "assistant", parts: [{ type: "text", text }] });
+  const history = (rows: UIMessage[]) => {
+    const result = updateAgentConversation(emptyAgentHistory(), "chat", rows);
+    result.conversations[0].cloudVersion = 1;
+    return result;
+  };
+  const remote = history([...question("读取附件"), reply("完整回答")]);
+  for (const local of [messages, [...messages, reply("完整")]]) {
+    const saved = restoreCloudHistory(history(local), remote, () => "unexpected-fork");
+    assert.equal(saved.conversations.length, 1);
+    assert.deepEqual(saved.conversations[0].messages, [...messages, reply("完整回答")]);
+  }
+});
+
+test("advancing the remote window keeps older local history without creating a conflict", () => {
+  const messages = Array.from({ length: 210 }, (_, i) => ({ ...question(String(i))[0], id: String(i) }));
+  const local = updateAgentConversation(emptyAgentHistory(), "chat", messages.slice(0, 209));
+  const remote = updateAgentConversation(emptyAgentHistory(), "chat", messages.slice(-200));
+  remote.conversations[0].cloudVersion = 2;
+  const merged = restoreCloudHistory(local, remote, () => "unexpected-fork");
+  assert.equal(merged.conversations.length, 1);
+  assert.deepEqual(merged.conversations[0].messages, messages);
 });

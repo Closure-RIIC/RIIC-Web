@@ -87,7 +87,7 @@ test("HTTP gateway, SDK tools, server-owned turns and the ledger stay aligned", 
     rates: { id: "rates-fixture", policy: rates }, models: { id: "model-fixture", policy: models },
     filter: { id: "filter-fixture", policy: { rules: [], allow: [] } },
   };
-  const send = (thread, version, messages, options) => gatewayChat(new Request("http://localhost/api/agent/chat"),
+  const send = (thread, version, messages, options) => gatewayChat(new globalThis.Request("http://localhost/api/agent/chat"),
     userId, randomUUID(), { conversationId: thread, attemptId: randomUUID(), messages, model: "deepseek",
       cloudScope: scope, cloudVersion: version, ...options }, null, undefined, policies);
   const load = async thread => (await readCloud(userId)).conversations.find(c => c.id === thread);

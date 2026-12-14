@@ -126,25 +126,52 @@ export function restoreCloudHistory(local: AgentHistory, cloud: AgentHistory, fo
     const saved = entries.get(remote.id);
     if (!saved) { entries.set(remote.id, remote); continue; }
     const newer = (remote.cloudVersion ?? 0) > (saved.cloudVersion ?? 0);
+    if ((remote.cloudVersion ?? 0) < (saved.cloudVersion ?? 0)) continue;
     const indexed = new Map(saved.messages.map(m => [m.id, m]));
     const remoteIds = new Set(remote.messages.map(m => m.id));
-    const extra = cloudMessages(saved.messages).filter(m => !remoteIds.has(m.id));
+    // The server returns a window. Messages before it are not divergent edits.
+    const start = saved.messages.findIndex(m => m.id === remote.messages[0]?.id);
+    const prefix = remote.messages.length >= 200 && start > 0 ? saved.messages.slice(0, start) : [];
+    const extra = cloudMessages(saved.messages.slice(prefix.length)).filter(m => !remoteIds.has(m.id));
     const collision = newer && (extra.some(m => m.role === "user") || remote.messages.some(message => {
       const localMessage = indexed.get(message.id);
       if (!localMessage || localMessage.role !== "user") return false;
       const text = (m: UIMessage) => m.parts.flatMap(p => p.type === "text" ? [p.text] : []).join("");
-      return text(message) !== text(localMessage);
+      return text(message) !== text(localMessage) &&
+        !(text(message) === "📎" && localMessage.parts.some(p => p.type === "file") && !text(localMessage));
     }));
     if (collision) {
       const id = forkId();
       entries.set(id, { ...saved, id, title: saved.title + " (2)", cloudVersion: undefined });
     }
-    const messages = newer ? remote.messages.map(m => {
+    const messages = newer ? [...prefix, ...remote.messages.map(m => {
       const original = indexed.get(m.id);
       if (!original || original.role !== m.role || collision) return m;
       const [plain] = cloudMessages([original]);
+      if (!plain && original.role === "user" && original.parts.some(p => p.type === "file")) return original;
       return JSON.stringify(plain) === JSON.stringify(cloudMessages([m])[0]) ? original : m;
-    }) : [...saved.messages];
+    })] : [...saved.messages];
+    // Headers acknowledge a question before the stream finishes. The server
+    // may have a complete answer to the same version after the tab closed.
+    if (!newer && remote.cloudVersion) {
+      const question = [...remote.messages].reverse().find(m => m.role === "user");
+      if (question && question.id === [...messages].reverse().find(m => m.role === "user")?.id) {
+        for (const reply of remote.messages.slice(remote.messages.indexOf(question) + 1)) {
+          const index = messages.findIndex(m => m.id === reply.id);
+          if (index < 0) {
+            if (!reply.parts.some(taskReference)) messages.push(reply);
+            continue;
+          }
+          const original = messages[index];
+          const text = (m: UIMessage) => m.parts.flatMap(p => p.type === "text" ? [p.text] : []).join("");
+          const localText = text(original);
+          const fullText = text(reply);
+          if (fullText.length > localText.length && fullText.startsWith(localText)) {
+            messages[index] = { ...original, parts: reply.parts };
+          }
+        }
+      }
+    }
     const seen = new Set(messages.flatMap(m => m.parts.map(taskReference).filter(Boolean)));
     for (const message of remote.messages) {
       const missing = message.parts.filter(p => {
