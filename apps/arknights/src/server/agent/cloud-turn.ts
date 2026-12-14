@@ -1,0 +1,80 @@
+import type { UIMessage } from "ai";
+import type { PoolClient } from "pg";
+import { cloudMessages } from "@riic/agent-core/memory/cloud-messages";
+import { rollingSummary } from "@riic/agent-core/memory/history";
+import type { Scope } from "./cloud-store.ts";
+
+const match = "user_id=$1 AND game_id=$2 AND server_id=$3 AND role_id=$4 AND thread_id=$5";
+const identity = "user_id,game_id,server_id,role_id,thread_id";
+const clock = "floor(extract(epoch from clock_timestamp()) * 1000)::bigint";
+export type Turn = {
+  scope: Scope;
+  thread: string;
+  version: number;
+  question: UIMessage;
+  retry: boolean;
+};
+
+/** Called in the same transaction as model admission. Only the latest raw
+ * user text can enter storage. Decoded attachments and compacted model history
+ * are never part of the write. The version identifies one accepted turn. */
+export async function beginTurn(tx: PoolClient, turn: Turn) {
+  const { thread, scope, question, version, retry } = turn;
+  const args = [...scope, thread];
+  if (question?.role !== "user" || typeof question.id !== "string" || !question.id || question.id.length > 200) return false;
+  const [plain] = cloudMessages([question]);
+  const text = plain?.parts.flatMap(p => p.type === "text" ? [p.text] : []).join(" ").trim();
+  const message = plain ?? { id: question.id, role: "user", parts: [{ type: "text", text: "📎" }] };
+  const saved = version === 0
+    ? await tx.query(`INSERT INTO app.agent_thread (${identity},revision,metadata)
+        VALUES ($1,$2,$3,$4,$5,${clock},$6) ON CONFLICT DO NOTHING RETURNING version`,
+      [...args, { title: [...(text || "📎").replace(/\s+/g, " ")].slice(0, 40).join("") }])
+    : await tx.query(`UPDATE app.agent_thread SET version=version+1,
+        updated_at=now(),revision=greatest(revision+1,${clock})
+        WHERE ${match} AND version=$6 RETURNING version`, [...args, version]);
+  if (!saved.rowCount) return false;
+  const { rows: [last] } = await tx.query(`SELECT position,payload->>'id' AS id FROM app.agent_message
+    WHERE ${match} AND payload->>'role'='user' ORDER BY position DESC LIMIT 1`, args);
+  if (last?.id === question.id) {
+    // A retry may replace only the final answer, never rewrite a question.
+    return retry && !!(await tx.query(`SELECT 1 FROM app.agent_message WHERE ${match} AND position=$6
+      AND payload=$7::jsonb`, [...args, last.position, message])).rowCount;
+  }
+  if ((retry && last) || (await tx.query(`SELECT 1 FROM app.agent_message WHERE ${match}
+      AND payload->>'id'=$6 LIMIT 1`, [...args, question.id])).rowCount) return false;
+  await tx.query(`INSERT INTO app.agent_message (${identity},position,payload)
+    SELECT $1,$2,$3,$4,$5,coalesce(max(position),0)+1,$6 FROM app.agent_message WHERE ${match}`,
+  [...args, message]);
+  return true;
+}
+
+/** The server drains the filtered SDK stream, including after a disconnect.
+ * Never overwrite a newer turn or replace a delivered reply with an empty retry. */
+export async function finishTurn(tx: PoolClient, turn: Turn, reply: UIMessage) {
+  const args = [...turn.scope, turn.thread];
+  const [message] = cloudMessages([reply]);
+  if (!message || message.role !== "assistant") return;
+  const owner = await tx.query(`SELECT 1 FROM app.agent_thread WHERE ${match} AND version=$6 FOR UPDATE`,
+    [...args, turn.version + 1]);
+  if (!owner.rowCount) return;
+  const { rows: [last] } = await tx.query(`SELECT position,payload->>'id' AS id FROM app.agent_message
+    WHERE ${match} AND payload->>'role'='user' ORDER BY position DESC LIMIT 1`, args);
+  if (last?.id !== turn.question.id) return;
+  await tx.query(`INSERT INTO app.agent_message (${identity},position,payload)
+    VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (${identity},position) DO UPDATE
+    SET payload=excluded.payload,updated_at=now()`, [...args, last.position + 1, message]);
+  // Bounded work even after years of chat. Keep the opening goal as well as
+  // recent milestones. The full log stays in agent_message.
+  const { rows } = await tx.query<{ payload: UIMessage }>(`SELECT payload FROM app.agent_message
+    WHERE ${match} AND (position<=8 OR position>$6) ORDER BY position`, [...args, last.position - 64]);
+  const summary = rollingSummary(rows.map(r => r.payload));
+  await tx.query(`UPDATE app.agent_thread SET summary=$6,revision=greatest(revision+1,${clock}),
+    updated_at=now() WHERE ${match}`, [...args, summary]);
+}
+
+export async function storedSummary(db: Pick<PoolClient, "query">, scope: Scope, thread: string, version: number) {
+  const { rows: [row] } = await db.query(`SELECT summary FROM app.agent_thread WHERE ${match}
+    AND version=$6 AND EXISTS (SELECT 1 FROM app.agent_message WHERE ${match} AND position>200)`,
+  [...scope, thread, version]);
+  return row?.summary as string | undefined;
+}

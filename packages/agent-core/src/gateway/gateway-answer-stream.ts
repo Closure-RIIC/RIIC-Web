@@ -1,10 +1,14 @@
-import { createUIMessageStream, stepCountIs, streamText, type PrepareStepFunction, type ModelMessage, type ToolSet, type UIMessageChunk } from "ai";
+import { createUIMessageStream, stepCountIs, streamText, type PrepareStepFunction, type ModelMessage, type ToolSet, type UIMessage, type UIMessageChunk } from "ai";
 import type { LanguageModelV4 } from "@ai-sdk/provider";
 import { AGENT_STEP_LIMIT } from "../safety/agent-chat-errors.ts";
 import { AGENT_MAX_MODEL_STEPS, AGENT_MAX_OUTPUT_TOKENS } from "./execution-limits.ts";
 import { AGENT_STREAM_TIMEOUT, createAgentStreamPolicy } from "../safety/stream-policy.ts";
 import { createFilteredTextBuffer, type CompiledFilter } from "../safety/filter-policy.ts";
 import { createContinuableAgentAnswerBoundary } from "../safety/answer-boundary.ts";
+
+import type { Planner } from "../runtime/planner.ts";
+
+import { waitingForApproval } from "../runtime/steps.ts";
 
 type Outcome = "completed" | "failed" | "cancelled";
 type EndChunk = Extract<UIMessageChunk, { type: "text-end" }>;
@@ -24,10 +28,12 @@ export function createGatewayAnswerStream(input: {
   messages: ModelMessage[];
   tools: ToolSet;
   prepareStep?: PrepareStepFunction<ToolSet>;
+  planner?: Planner;
   enterContinuation?: () => void;
   deliver?: (toolCallId?: string) => Promise<void>;
   replyModel: () => unknown;
   finalize: (state: Outcome) => Promise<void>;
+  persist?: (message: UIMessage) => Promise<void>;
   outputFilter?: { policy: CompiledFilter; record: (ids: string[]) => Promise<void> };
 }) {
   const policy = createAgentStreamPolicy(input.signal);
@@ -35,11 +41,15 @@ export function createGatewayAnswerStream(input: {
   const boundary = createContinuableAgentAnswerBoundary(input.model);
   const stream = createUIMessageStream({
     onError: policy.errorText,
+    onEnd: input.persist ? ({ responseMessage }) => input.persist!(responseMessage) : undefined,
     execute: async ({ writer }) => {
       let outcome: Outcome = "failed";
       let pendingEnd: EndChunk | undefined;
       let terminalError: Extract<UIMessageChunk, { type: "error" | "abort" }> | undefined;
-      const metadata = () => ({ replyModel: input.replyModel() });
+      let progress: { status: string; completed: string[] } | undefined;
+      let initial = input.messages;
+      let stepsUsed = 0;
+      const metadata = () => ({ replyModel: input.replyModel(), ...(progress ? { planning: progress } : {}) });
       const buffers = new Map<string, ReturnType<typeof createFilteredTextBuffer>>();
       const hits = new Set<string>();
       let delivered = false;
@@ -88,11 +98,17 @@ export function createGatewayAnswerStream(input: {
         const remaining = Math.floor(deadline - performance.now());
         if (remaining <= 0) throw new DOMException("Agent response timed out", "TimeoutError");
         const result = streamText({ ...policy.options, timeout: { totalMs: remaining }, maxRetries: 0,
-          maxOutputTokens: AGENT_MAX_OUTPUT_TOKENS, model: boundary.model, system: input.system, messages,
-          ...(continuation ? {} : { tools: input.tools, prepareStep: input.prepareStep }), stopWhen: stepCountIs(continuation ? 1 : AGENT_MAX_MODEL_STEPS),
+          maxOutputTokens: AGENT_MAX_OUTPUT_TOKENS, model: boundary.model, messages,
+          system: input.planner
+            ? input.system + "\n请仅根据已核实的依据交付最终答复。未核实处明确说明，不能补造工具结果。" +
+              (progress?.status === "errors" || progress?.status === "limit" ? "规划已触发上限，简述已完成步骤和未完成项。" : "")
+            : input.system,
+          ...(continuation || input.planner ? {} : { tools: input.tools, prepareStep: input.prepareStep }),
+          stopWhen: [stepCountIs(continuation || input.planner ? 1 : AGENT_MAX_MODEL_STEPS),
+            ({ steps }) => waitingForApproval(steps.at(-1))],
         });
         let target = continuation ? pendingEnd?.id : undefined;
-        for await (const chunk of result.toUIMessageStream({ sendStart: !continuation, sendFinish: false, sendReasoning: false,
+        for await (const chunk of result.toUIMessageStream({ sendStart: !continuation && !input.planner, sendFinish: false, sendReasoning: false,
           messageMetadata: ({ part }) => part.type === "start" || part.type === "start-step" ? metadata() : undefined,
           onError: policy.errorText,
         })) {
@@ -117,36 +133,60 @@ export function createGatewayAnswerStream(input: {
       }
 
       try {
-        let result = await generate(false, input.messages);
-        let history: ModelMessage[] | undefined;
-        let stepsUsed = 0;
-        let previousTail = "";
-        while (!terminalError && !input.signal.aborted) {
-          const steps = await result.steps;
-          const last = steps.at(-1);
-          if (!last || last.toolCalls.length) break;
-          stepsUsed += steps.length;
-          const reason = last.finishReason;
-          // A prefix held from the previous call belongs in the transcript only
-          // when released; it does not count as progress made by this call.
-          const newText = last.text.startsWith(previousTail) ? last.text.slice(previousTail.length) : last.text;
-          if (reason === "stop") {
-            await closeText();
-            if (newText.trim() && stepHasText) outcome = "completed";
-            break;
+        if (input.planner) {
+          const { runIsolatedPlan } = await import("../runtime/planner.ts");
+          progress = { status: "planning", completed: [] };
+          writer.write({ type: "start", messageMetadata: metadata() });
+          const plan = await runIsolatedPlan({
+            model: input.model, messages: input.messages, tools: input.tools, system: input.system,
+            signal: input.signal, deadline, planner: input.planner,
+            async emit({ toolName, toolCallId, input, output }) {
+              if (!progress) return;
+              progress = { status: "planning", completed: [...progress.completed, toolName] };
+              await send({ type: "start-step" });
+              await send({ type: "tool-input-available", toolName, toolCallId, input });
+              await send({ type: "tool-output-available", toolCallId, output });
+              await send({ type: "finish-step" });
+            },
+          });
+          progress = { status: plan.status, completed: plan.completed };
+          stepsUsed = plan.steps;
+          initial = plan.messages;
+        }
+        if (progress?.status === "waiting") {
+          outcome = "completed";
+        } else {
+          let result = await generate(false, initial);
+          let history: ModelMessage[] | undefined;
+          let previousTail = "";
+          while (!terminalError && !input.signal.aborted) {
+            const steps = await result.steps;
+            const last = steps.at(-1);
+            if (waitingForApproval(last)) { outcome = "completed"; break; }
+            if (!last || last.toolCalls.length) break;
+            stepsUsed += steps.length;
+            const reason = last.finishReason;
+            // A prefix held from the previous call belongs in the transcript only
+            // when released; it does not count as progress made by this call.
+            const newText = last.text.startsWith(previousTail) ? last.text.slice(previousTail.length) : last.text;
+            if (reason === "stop") {
+              await closeText();
+              if (newText.trim() && stepHasText) outcome = "completed";
+              break;
+            }
+            if (reason !== "length" || !newText.trim()) break;
+            if (stepsUsed >= AGENT_MAX_MODEL_STEPS) {
+              terminalError = { type: "error", errorText: AGENT_STEP_LIMIT };
+              break;
+            }
+            if (!history) {
+              input.enterContinuation?.();
+              history = [...initial, ...steps.flatMap(step => step.response.messages)];
+            } else history = appendAnswer(history, last.text);
+            // Preview the held prefix for the next call without storing it twice.
+            previousTail = boundary.continueFromTail();
+            result = await generate(true, [...appendAnswer(history, previousTail), CONTINUE]);
           }
-          if (reason !== "length" || !newText.trim()) break;
-          if (stepsUsed >= AGENT_MAX_MODEL_STEPS) {
-            terminalError = { type: "error", errorText: AGENT_STEP_LIMIT };
-            break;
-          }
-          if (!history) {
-            input.enterContinuation?.();
-            history = [...input.messages, ...steps.flatMap(step => step.response.messages)];
-          } else history = appendAnswer(history, last.text);
-          // Preview the held prefix for the next call without storing it twice.
-          previousTail = boundary.continueFromTail();
-          result = await generate(true, [...appendAnswer(history, previousTail), CONTINUE]);
         }
       } catch (error) {
         if (!input.signal.aborted) terminalError ??= { type: "error", errorText: policy.errorText(error) };

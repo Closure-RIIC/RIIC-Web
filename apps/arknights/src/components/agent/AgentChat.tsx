@@ -13,6 +13,7 @@ import type UiMessages from "../../../messages/zh-CN/AK_components_agent_AgentCh
 const uiText = createUiLocalizer<typeof UiMessages>("AK_components_agent_AgentChat");
 
 import { INTERNAL_ANSWER_MARKERS } from "@/agent-answer";
+import { ScheduleApproval } from "./ScheduleApproval";
 import { WorkbenchPageHeading } from "@/components/workbench/WorkbenchPageHeading";
 import { WorkbenchCard } from "@/components/workbench/WorkbenchCard";
 
@@ -144,49 +145,6 @@ function MasteryWarnings({ warnings }: { warnings: unknown }) {
     const warning = asRecord(value);
     return typeof warning?.message === "string" ? <p key={index} role="status" className="text-amber-600 dark:text-amber-300">{warning.message}</p> : null;
   })}</>;
-}
-
-function ScheduleApproval({ thread, taskId, proposal, disabled, onDone }: {
-  thread: string; taskId: string; proposal: Record<string, unknown>; disabled: boolean;
-  onDone: (output: unknown) => void;
-}) {
-  const locale = useLocale();
-  const [rotation,setRotation] = useState(String(proposal.rotation));
-  const [fiammetta,setFiammetta] = useState(proposal.fiammettaEnable === true);
-  const [waiting,setWaiting] = useState(false);
-  const [failed,setFailed] = useState(false);
-  async function submit(approve: boolean) {
-    setWaiting(true);
-    setFailed(false);
-    try {
-      const response = await fetch("/api/agent/confirm", { method:"POST", headers:{"Content-Type":"application/json"},
-        body: JSON.stringify({thread,taskId,patch:approve ? {rotation,fiammettaEnable:fiammetta} : null}) });
-      if (!response.ok) throw new Error();
-      const { data } = await response.json();
-      if (data.state === "completed") onDone(data.result);
-      else if (data.state === "cancelled") onDone({error:uiText.text(locale,"solveCancelled")});
-      else setFailed(true);
-    } catch { setFailed(true); }
-    finally { setWaiting(false); }
-  }
-  return <fieldset disabled={disabled || waiting} className="my-2 grid max-w-full gap-3 rounded-md border bg-card p-3 text-sm">
-    <legend className="px-1 font-semibold">{uiText.text(locale,"approveSolve")}</legend>
-    <p>{[proposal.layoutPreset,proposal.boxSource,proposal.scene].join(" · ")} · {String(proposal.points)} {uiText.text(locale,"solvePoints")}</p>
-    {[proposal.manufactureRecipes,proposal.tradeOrders].map((values,i) => Array.isArray(values) && values.length > 0
-      ? <p key={i} className="break-words">{i ? uiText.text(locale,"ordersLabel") : uiText.text(locale,"recipesLabel")} {values.join(" / ")}</p> : null)}
-    <label>{uiText.text(locale,"solveRotation")}
-      <select className="ml-2 rounded border bg-background p-1" value={rotation} onChange={e => setRotation(e.target.value)}>
-        <option value="single_24">24 h</option><option value="abc_12_6_6">12 / 6 / 6 h</option>
-        <option value="abc_12_12_12">12 / 12 / 12 h</option><option value="main_backup_12_12">{uiText.text(locale,"alternateTeams")}</option>
-      </select>
-    </label>
-    <label><input type="checkbox" checked={fiammetta} onChange={e => setFiammetta(e.target.checked)} /> {uiText.text(locale,"useFiammetta")}</label>
-    <div className="flex flex-wrap gap-2">
-      <Button type="button" size="sm" onClick={() => void submit(true)}>{uiText.text(locale,"confirmSolve")}</Button>
-      <Button type="button" size="sm" variant="outline" onClick={() => void submit(false)}>{uiText.text(locale,"cancelSolve")}</Button>
-    </div>
-    {failed && <p role="alert">{uiText.text(locale,"approvalUnavailable")}</p>}
-  </fieldset>;
 }
 
 export function ToolResultSummary({ name, output, openLabel }: { name: string; output: unknown; openLabel?: string }) {
@@ -383,6 +341,7 @@ export function AgentChat({ conversationId, initialMessages, userName, userId, b
   }), [agentStatus]);
   const [modelChoices, setModelChoices] = useState<AgentModelChoice[]>([]);
   const [selectedModel, setSelectedModel] = useState<AgentModelId>();
+  const [deepPlan, setDeepPlan] = useState(false);
   const [imageMode, setImageMode] = useState<"include" | "exclude">("include");
   const [pendingModel, setPendingModel] = useState<AgentModelId>();
   const [draft, setDraft] = useState("");
@@ -411,7 +370,7 @@ export function AgentChat({ conversationId, initialMessages, userName, userId, b
   const [restoredMessageIds] = useState(() => new Set(initialMessages.map((message) => message.id)));
   const runtime = useAgentRuntime();
   const [runtimeConversation] = useState(() => runtime.getConversation(userId ?? "anonymous", conversationId, initialMessages, historyStore.save,
-    () => new Chat({ id: conversationId, messages: initialMessages, transport: createAgentChatTransport() })));
+    () => new Chat({ id: conversationId, messages: initialMessages, transport: createAgentChatTransport(version => historyStore.admitted(conversationId, version)) })));
   const { messages, setMessages, sendMessage, status, error, stop, clearError, regenerate } = useChat({
     chat: runtimeConversation.chat,
     throttle: 50,
@@ -558,7 +517,7 @@ export function AgentChat({ conversationId, initialMessages, userName, userId, b
     channelRef.current = null;
   }, []);
 
-  const submit = async (text: string, files = attachments) => {
+  const submit = async (text: string, files = attachments, planChoice?: { taskId: string; option: number }) => {
     const trimmed = text.trim();
     if (!personaHydrated || personaUnavailable || (!trimmed && files.length === 0) || busy || runtimeConversation.running || agentStatus !== "ready") return;
     if (currentModel?.available === false) { setUploadError(modelAvailabilityText(currentModel, en)); return; }
@@ -577,19 +536,21 @@ export function AgentChat({ conversationId, initialMessages, userName, userId, b
       setUploadError(uiText.text(en, "messagePayloadTooLarge")); return;
     }
     historyStore.setPreferences(conversationId, { selectedModel, imageMode });
-    setDraft("");
-    setAttachments([]);
+    if (!planChoice) { setDraft(""); setAttachments([]); setDeepPlan(false); }
     followLatest();
     runtime.setRequestOptions(runtimeConversation, { body: {
-      model: selectedModel, images: imageMode, cloudScope,
-      conversationId, attemptId: crypto.randomUUID(),
+      model: selectedModel, images: imageMode, cloudScope, cloudVersion: historyStore.cloudVersion(conversationId),
+      conversationId, attemptId: crypto.randomUUID(), planChoice, deepPlan: deepPlan || undefined,
       ...(pureMode ? { persona: { kind: "none" } } : activePersona ? { persona: activePersona.kind === "builtin" ? { id: activePersona.id, kind: "builtin" } : { id: activePersona.id, name: activePersona.name, content: activePersona.content } } : {}),
       pageContext: compact && sharePageContext ? pageContext ?? null : null,
     } });
-    await runtime.run(runtimeConversation, () => sendMessage(
-      { text: trimmed, files, metadata: { replyPersona: snapshotAgentReplyPersona(activePersona, pureMode ? "pure" : undefined) } },
-      runtimeConversation.requestOptions,
-    ));
+    await runtime.run(runtimeConversation, async () => {
+      if (!planChoice) await historyStore.remember(trimmed);
+      return sendMessage(
+        { text: trimmed, files, metadata: { planChoice, replyPersona: snapshotAgentReplyPersona(activePersona, pureMode ? "pure" : undefined) } },
+        runtimeConversation.requestOptions,
+      );
+    });
   };
 
   const retryAnswer = async () => {
@@ -603,8 +564,9 @@ export function AgentChat({ conversationId, initialMessages, userName, userId, b
     followLatest();
     runtime.setRequestOptions(runtimeConversation, { body: {
       ...runtimeConversation.requestOptions?.body,
+      planChoice: asRecord(question.metadata)?.planChoice,
       ...(readAgentReplyPersona(question.metadata).mode === "pure" ? { persona: { kind: "none" } } : {}),
-      model: selectedModel, images: imageMode, cloudScope,
+      model: selectedModel, images: imageMode, cloudScope, cloudVersion: historyStore.cloudVersion(conversationId),
       conversationId,
       attemptId: crypto.randomUUID(),
       pageContext: compact && sharePageContext ? pageContext ?? null : null,
@@ -774,11 +736,15 @@ export function AgentChat({ conversationId, initialMessages, userName, userId, b
               <AgentComposerMenu compact={compact} en={en} personaName={personaName} onAttach={() => fileInputRef.current?.click()} onPersona={() => setPersonaOpen(true)} attachmentCount={attachments.length}>
                 {attachments.map((file, index) => <AttachmentPreview key={`${file.filename}-${index}`} file={file} onRemove={() => setAttachments((current) => current.filter((_, itemIndex) => itemIndex !== index))} />)}
               </AgentComposerMenu>
+              <Button type="button" size="sm" disabled={busy} variant={deepPlan ? "default" : "ghost"}
+                aria-pressed={deepPlan} title={uiText.text(en, "deepPlanHint")} className="h-8 shrink-0 rounded-lg px-2 text-xs"
+                onClick={() => setDeepPlan(value => !value)}>{uiText.text(en, "deepPlan")}</Button>
               <input ref={fileInputRef} type="file" aria-label={uiText.text(en, "attachFiles")} multiple accept="image/png,image/jpeg,image/webp,.md,.markdown,.txt" className="hidden" onChange={(event) => { void addFiles(event.target.files); event.currentTarget.value = ""; }} />
               {!compact ? <Button type="button" variant="ghost" size="icon" className="hidden md:inline-flex size-9 rounded-lg text-muted-foreground" aria-label={uiText.text(en, "addAttachment")} title={uiText.text(en, "addAttachment")} onClick={() => fileInputRef.current?.click()}><Paperclip className="size-4" aria-hidden="true" /></Button> : null}
               <Button type="button" variant="ghost" size="sm" disabled={busy} className={compact ? dialogueStyles.compactPersonaButton : "hidden md:inline-flex max-w-40 rounded-lg text-xs text-muted-foreground"} aria-label={compact ? `${uiText.text(en, "persona")}：${personaName}` : undefined} onClick={() => setPersonaOpen(true)}>{compact ? null : <Settings2 className="size-3.5 shrink-0" aria-hidden="true" />}<span className="truncate">{compact ? personaName : `${uiText.text(en, "persona")}：${personaName}`}</span>{compact ? <ChevronDown className="size-3 shrink-0" aria-hidden="true" /> : null}</Button>
             </>}
           />
+          {deepPlan && <p className="mt-1 text-xs text-muted-foreground" role="status">{uiText.text(en, "deepPlanHint")}</p>}
           {newImagesNeedVision ? <div role="status" className="mt-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground"><span>{uiText.text(en, "newImagesNeedVision")}</span>{visionModel ? <Button size="sm" variant="outline" disabled={busy} onClick={() => applyModel(visionModel.id, "include")}>{uiText.text(en, "switchToVision")}</Button> : <span>{uiText.text(en, "visionUnavailable")}</span>}</div> : null}
           {historyHasImages && imageMode === "exclude" ? <p role="status" className="mt-2 text-xs text-muted-foreground">{uiText.text(en, "imagesExcluded")}</p> : null}
           {currentModel?.vision && imageMode === "include" && (historyHasImages || attachments.some(isImagePart)) ? <p className="mt-2 text-xs text-muted-foreground" data-agent-image-billing>{uiText.text(en, "imageRepeatBilling")}</p> : null}
@@ -850,9 +816,22 @@ export function AgentChat({ conversationId, initialMessages, userName, userId, b
                   // Keep every completed schedule in its original conversation position,
                   // including restored history, with an action that can be used again.
                   const output = asRecord(part.output);
+                  if (part.type === "tool-request_plan_choice" && output?.confirmationRequired === true &&
+                    typeof output.taskId === "string" && typeof output.question === "string" && Array.isArray(output.options)) {
+                    const taskId = output.taskId;
+                    const answer = messages.find(m => m.role === "user" && asRecord(asRecord(m.metadata)?.planChoice)?.taskId === taskId);
+                    const selected = asRecord(asRecord(answer?.metadata)?.planChoice)?.option ?? output.selected;
+                    return <fieldset key={key} disabled={busy || typeof selected === "number"} className="my-2 grid min-w-0 gap-2 rounded-md border bg-card p-3">
+                      <legend className="max-w-full break-words px-1 text-sm font-semibold">{output.question}</legend>
+                      {output.options.map((label, option) => typeof label === "string" &&
+                        <Button key={option} type="button" variant={selected === option ? "default" : "outline"}
+                          className="h-auto min-h-9 whitespace-normal break-words text-left" aria-pressed={selected === option}
+                          onClick={() => void submit(label, [], { taskId, option })}>{label}</Button>)}
+                    </fieldset>;
+                  }
                   const proposal = asRecord(output?.proposal);
                   if (part.type === "tool-solve_schedule" && output?.confirmationRequired === true && typeof output.taskId === "string" && proposal) {
-                    return <ScheduleApproval key={key} thread={conversationId} taskId={output.taskId} proposal={proposal} disabled={busy}
+                    return <ScheduleApproval key={key} thread={conversationId} taskId={output.taskId} proposal={proposal} disabled={busy} restored={!animate || output.restore === true}
                       onDone={result => {
                         setMessages(current => current.map(m => m.id !== message.id ? m : {
                           ...m, parts:m.parts.map((p,i) => i === partIndex && isToolPart(p) ? { ...p, output:result } : p),

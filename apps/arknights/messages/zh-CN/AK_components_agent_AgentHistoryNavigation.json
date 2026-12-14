@@ -12,5 +12,10 @@
   "layout": "布局",
   "unset": "不记忆",
   "cloudText": "最近 5 个对话 · 正文跨设备同步，附件仅保存在本机",
-  "cloudError": "同步失败，请刷新重试。"
+  "cloudError": "同步失败，请刷新重试。",
+  "memoryEnabled": "使用偏好记忆",
+  "memoryPaused": "已暂停读取和写入。原有偏好保留。",
+  "memoryHint": "可直接说“记住我用 243 布局”。选“不记忆”可删除。",
+  "rotation": "换班节奏",
+  "rotationBackup": "主备轮换"
 }

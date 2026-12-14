@@ -661,28 +661,8 @@ test("durable reservations, settlement, refunds and policy concurrency", async (
     assert.equal(longDetail.run.charged_points, 32.787);
     assert.equal((await getWallet(userId)).reservedPoints, 0);
 
-    const { propose, decide } = await import("../agent/tasks.ts");
-    const scope = [userId,"arknights","official","001"];
-    const thread = randomUUID();
-    const before = (await getWallet(userId)).totalPoints;
-    const wait = await propose(pool,scope,thread,{rotation:"single_24"});
-    assert.equal((await getWallet(userId)).totalPoints,before);
-    const approve = () => decide(pool,scope,thread,wait.taskId,{},async input => {
-      const run = await accounting.beginAgentRun({userId,conversationId:thread,idempotencyKey:wait.taskId,
-        requestHash:"approval",rates:selectedRates,filterVersion:policies.filter.id});
-      const charge = await accounting.beginToolCharge(run,wait.taskId,"solve_schedule");
-      await accounting.finishToolCharge(charge,true);
-      await accounting.settleAgentRun(run,"completed");
-      return {rotation:input.rotation};
-    });
-    await Promise.all([approve(),approve()]);
-    assert.equal((await approve()).state,"completed");
-    assert.equal((await getWallet(userId)).totalPoints,before-selectedRates.policy.toolPoints);
-    assert.equal((await getWallet(userId)).reservedPoints,0);
-    const cancel = await propose(pool,scope,thread,{rotation:"single_24"});
-    assert.equal((await decide(pool,scope,thread,cancel.taskId,null,()=>assert.fail())).state,"cancelled");
-    assert.equal((await decide(pool,scope,thread,cancel.taskId,{},()=>assert.fail())).state,"cancelled");
-    assert.equal((await getWallet(userId)).totalPoints,before-selectedRates.policy.toolPoints);
+    const { verifyScheduleClaims } = await import("../agent/schedule-claims.fixture.mjs");
+    await verifyScheduleClaims({ pool, userId, getWallet });
   } finally {
     await pool.query('DELETE FROM public."user" WHERE id=any($1::text[])',[[userId,actor]]);
     await pool.end();

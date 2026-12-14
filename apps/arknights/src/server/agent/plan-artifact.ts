@@ -1,7 +1,9 @@
 import "@tanstack/react-start/server-only";
 
 import { randomUUID } from "node:crypto";
-import { and, eq, lt } from "drizzle-orm";
+import type { PoolClient } from "pg";
+import { scopeId, type Scope } from "./cloud-store.ts";
+import { and, eq } from "drizzle-orm";
 
 import { classifyStoredSavedPlanResult, toPublicPlanData } from "@riic/platform-server/public-plan";
 import { getDatabase } from "@riic/platform-server/db";
@@ -82,6 +84,7 @@ interface StoredArtifactV2 extends StoredArtifactV1 {
 
 interface StoredArtifactV3 extends StoredArtifactV1 {
   version: 3;
+  scope?: string;
   session: AgentPlanSession;
   conversationId: string;
 }
@@ -121,25 +124,21 @@ export function projectPlanResult(publicResult: ReturnType<typeof toPublicPlanDa
 }
 
 export async function saveAgentPlanArtifact(
-  userId: string,
+  tx: PoolClient,
+  scope: Scope,
   plan: AgentPlanProjection,
   meta: AgentPlanMeta,
   session: AgentPlanSession,
-  conversationId?: string,
+  conversationId: string,
 ): Promise<string> {
-  const db = getDatabase();
   const id = randomUUID();
-  const now = new Date();
-  await db.insert(agentPlanArtifact).values({
-    id,
-    userId,
-    plan: conversationId ? { version: 3, projection: plan, session, meta, conversationId } satisfies StoredArtifactV3 : { version: 2, projection: plan, session, meta } satisfies StoredArtifactV2,
-    meta,
-    createdAt: now,
-    expiresAt: new Date(now.getTime() + ARTIFACT_TTL_MS),
-  });
-  // Best-effort cleanup of expired artifacts for this user.
-  await db.delete(agentPlanArtifact).where(lt(agentPlanArtifact.expiresAt, now)).catch(() => undefined);
+  const artifact: StoredArtifactV3 = {
+    version: 3, projection: plan, session, meta, conversationId, scope: scopeId(scope),
+  };
+  await tx.query(
+    "INSERT INTO app.agent_plan_artifact(id,user_id,plan,meta,expires_at) VALUES ($1,$2,$3,$4,$5)",
+    [id, scope[0], JSON.stringify(artifact), JSON.stringify(meta), new Date(Date.now() + ARTIFACT_TTL_MS)],
+  );
   return id;
 }
 
@@ -165,7 +164,13 @@ export async function getAgentPlanArtifact(id: string, userId: string): Promise<
     const typed = stored as StoredArtifactV2 | StoredArtifactV3;
     projection = typed.projection;
     session = typed.session ?? null;
-    if (typed.version === 3) conversationId = typed.conversationId;
+    if (typed.version === 3) {
+      if (typed.scope) {
+        const { agentScope } = await import("./cloud.ts");
+        if (scopeId(await agentScope(userId)) !== typed.scope) return null;
+      }
+      conversationId = typed.conversationId;
+    }
     if (session && session.result !== null && session.result !== undefined) {
       const classified = classifyStoredSavedPlanResult(session.result, session.rotationProfile);
       if (classified.kind === "valid") {

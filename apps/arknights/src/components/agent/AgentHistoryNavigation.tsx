@@ -15,7 +15,8 @@ import { SidebarMenuAction, SidebarMenuSub, SidebarMenuSubButton, SidebarMenuSub
 
 export function AgentHistoryNavigation({ active }: { active: boolean }) {
   const en = useLocale();
-  const { ready, owner, history, store, scope, preferences, cloudError, error } = useAgentHistory();
+  const { ready, owner, history, store, scope, preferences, pendingMemory, cloudError, error } = useAgentHistory();
+  const paused = preferences?.some(p => p.key === "memoryMode" && p.value === "off");
   const runningIds = useAgentRunningConversations(owner);
   const { state, isMobile, setOpenMobile } = useSidebar();
   const contentId = useId();
@@ -40,12 +41,18 @@ export function AgentHistoryNavigation({ active }: { active: boolean }) {
       </SidebarMenuSub>
       {scope && <details className="px-4 py-1 text-xs">
         <summary className="cursor-pointer">{uiText.text(en,"memory")}</summary>
+        <label className="my-2 flex items-center justify-between gap-1">{uiText.text(en,"memoryEnabled")}
+          <input type="checkbox" disabled={!!pendingMemory?.length} checked={!paused} onChange={event => void store.editPreference("memoryMode",event.target.checked ? "on" : "off")} />
+        </label>
+        <p className="text-[10px] leading-4 text-muted-foreground">{paused ? uiText.text(en,"memoryPaused") : uiText.text(en,"memoryHint")}</p>
         {([
           ["verbosity", uiText.text(en,"verbosity"), [["concise",uiText.text(en,"concise")],["detailed",uiText.text(en,"detailed")]]],
-          ["layout", uiText.text(en,"layout"), [["243","243"],["252","252"],["153","153"]]],
+          ["rotation", uiText.text(en,"rotation"), [["single_24","24 h"],["abc_12_6_6","12 / 6 / 6 h"],
+            ["abc_12_12_12","12 / 12 / 12 h"],["main_backup_12_12",uiText.text(en,"rotationBackup")]]],
+          ["layout", uiText.text(en,"layout"), [["243","243"],["252","252"],["153","153"],["333","333"],["342","342"]]],
         ] as const).map(([key,label,options]) => <label key={key} className="my-2 flex items-center justify-between gap-1">
           {label}
-          <select className="max-w-28 rounded border bg-background px-1 py-1" value={preferences?.find(p => p.key === key)?.value ?? ""}
+          <select disabled={paused || pendingMemory?.includes(key) || pendingMemory?.includes("memoryMode")} className="max-w-28 rounded border bg-background px-1 py-1" value={preferences?.find(p => p.key === key)?.value ?? ""}
             onChange={event => void store.editPreference(key,event.target.value || null)}>
             <option value="">{uiText.text(en,"unset")}</option>
             {options.map(([value,text]) => <option key={value} value={value}>{text}</option>)}

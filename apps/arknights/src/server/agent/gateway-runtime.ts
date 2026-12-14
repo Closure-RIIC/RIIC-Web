@@ -1,7 +1,7 @@
 import "@tanstack/react-start/server-only";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import { wrapLanguageModel } from "ai";
-import type { LanguageModelV4StreamPart } from "@ai-sdk/provider";
+import type { LanguageModelV4, LanguageModelV4StreamPart } from "@ai-sdk/provider";
 import { beginModelCall, finishModelCall, markRunDelivered, recordFilterEvent, settleAgentRun } from "../billing/agent-accounting.ts";
 import { findModelRate } from "../billing/rate-policy.ts";
 import { createFilteredTextBuffer, type CompiledFilter } from "./filter-policy.ts";
@@ -12,8 +12,7 @@ import type { AgentModelSelection } from "./model-policy.ts";
 import { modelCallBudget } from "./model-budget.ts";
 import { readRuntimeCacheWriteTokens } from "./gateway-usage.ts";
 export { agentGatewayEnabled, gatewaySettings } from "./gateway-config.ts";
-export function createGatewayRun(input: { runId: string; sessionId: string; requestId: string; userId: string; filterVersion: string; filter: CompiledFilter; selection: AgentModelSelection }) {
-  const settings = gatewaySettings(input.selection);
+export function createGatewayRun(input: { runId: string; sessionId: string; requestId: string; userId: string; filterVersion: string; filter: CompiledFilter; selection: AgentModelSelection; directModel?: LanguageModelV4 }) {
   const routes = (input.selection.routes ?? [{ provider: input.selection.provider, model: input.selection.model }]).map(route => ({ ...route }));
   let replyModel = { id: input.selection.id as string, label: input.selection.label };
   let step = 0; let delivered = false; let terminal: Promise<void> | undefined;
@@ -23,11 +22,14 @@ export function createGatewayRun(input: { runId: string; sessionId: string; requ
     terminal ??= (async () => { await Promise.all([...active]); await settleAgentRun(input.runId, state); })();
     return terminal;
   }
-  const provider = createOpenAICompatible({ name: "riic-magpie", baseURL: settings.baseURL, apiKey: settings.apiKey,
-    // Magpie bridges the GPT route to Responses. Use the model's default medium reasoning effort.
-    transformRequestBody: body => input.selection.protocol === "responses" ? { ...body, reasoning_effort: "medium" } : body,
-    headers: { "X-Magpie-Session": input.sessionId, "X-Magpie-Response-Model": "member", "User-Agent": "RIIC-Agent/1" } });
-  const model = wrapLanguageModel({ model: withAgentModelTimeout(provider.chatModel(settings.model)), middleware: {
+  const upstreamModel = input.directModel ?? (() => {
+    const settings = gatewaySettings(input.selection);
+    const provider = createOpenAICompatible({ name: "riic-magpie", baseURL: settings.baseURL, apiKey: settings.apiKey,
+      transformRequestBody: body => input.selection.protocol === "responses" ? { ...body, reasoning_effort: "medium" } : body,
+      headers: { "X-Magpie-Session": input.sessionId, "X-Magpie-Response-Model": "member", "User-Agent": "RIIC-Agent/1" } });
+    return withAgentModelTimeout(provider.chatModel(settings.model));
+  })();
+  const model = wrapLanguageModel({ model: upstreamModel, middleware: {
     specificationVersion: "v4",
     wrapStream: async ({ model: upstream, params }) => {
       if (terminal) throw new Error("Agent run is already closing");
@@ -37,7 +39,7 @@ export function createGatewayRun(input: { runId: string; sessionId: string; requ
       let providerId: string | undefined; let actualModel: string | undefined; let gatewayRequestId: string | undefined;
       let finished = false; let responseStarted = false; let identityFailed = false;
       const acceptIdentity = (member: string | undefined) => {
-        const matches = routes.filter(route => `${route.provider}/${route.model}` === member);
+        const matches = routes.filter(route => (input.directModel ? route.model : route.provider + "/" + route.model) === member);
         try {
           if (matches.length !== 1) throw new Error("Gateway actual model identity missing or ambiguous");
           const actual = matches[0];
@@ -52,7 +54,7 @@ export function createGatewayRun(input: { runId: string; sessionId: string; requ
       };
       const startedAt = Date.now(); let traced = false;
       const trace = async () => {
-        if (traced || !call) return; traced = true;
+        if (input.directModel || traced || !call) return; traced = true;
         await recordGatewayRoute({ callId: call.id, runId: input.runId, sessionId: input.sessionId, startedAt, model: providerId && actualModel ? `${providerId}/${actualModel}` : undefined });
       };
       const end = () => { done(); active.delete(completion); };

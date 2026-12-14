@@ -3,18 +3,14 @@ import "@tanstack/react-start/server-only";
 
 import { tool } from "ai";
 
-import { PRESETS, buildBlueprint, factoryRecipeFor, tradeOrderFor, updateFactoryRecipe, updateRoomLevel, updateTradeOrder } from "@riic/arknights-domain/blueprint";
-import type { FactoryRecipe } from "@riic/arknights-domain/factory-recipes";
-import type { TradeOrder } from "@riic/arknights-domain/blueprint";
-import { runPlan, getSampleOperbox } from "@riic/platform-server/infra";
-import { toPublicPlanData } from "@riic/platform-server/public-plan";
+import { PRESETS } from "@riic/arknights-domain/blueprint";
+import { schedulePreview, type ScheduleInput } from "@riic/agent-tools-arknights/schedule";
+import { getSampleOperbox } from "@riic/platform-server/infra";
 import { loadInventorySnapshot, loadStatusSnapshot } from "@riic/platform-server/skland/adapter";
 import { activeSklandAccount, readSklandAccountStore } from "@riic/platform-server/skland/http";
 import { sklandDataOwnerTag } from "@riic/platform-server/skland/session";
 import { getMaaOperboxSnapshot, listSavedPlans } from "@riic/platform-server/workspace";
-import { createRequestId } from "@riic/platform-server/api-contract";
-import type { BaseBlueprint, OperBoxEntry, RotationProfile } from "@riic/arknights-domain/types";
-import { projectPlanResult, saveAgentPlanArtifact } from "./plan-artifact.ts";
+import type { OperBoxEntry } from "@riic/arknights-domain/types";
 import { readKnowledgeDoc, searchKnowledgeBase } from "./knowledge.ts";
 import { readAgentSkill } from "./knowledge-policy.ts";
 import { agentKnowledgeDir } from "./config.ts";
@@ -22,24 +18,19 @@ import { queryAgentSkills, inspectAgentOperators } from "./operator-tools.ts";
 import { observeMasteryEnvironment, type MasteryEnvironmentObservation } from "./mastery-environment.ts";
 import { buildCalculatorTools, type AgentOperatorPool, type AgentTrainingResources } from "./calculator-tools.ts";
 import { buildHealthTools } from "./health-tools.ts";
-import { chargeAgentTool, refundFailedAgentTool } from "@/server/billing/service";
 import { SOLVE_TOOL_POINTS } from "@/server/billing/config";
 import { resourceSkill, type AgentResourcePolicy } from "./resource-policy.ts";
-import { buildScheduleContextTools, scheduleGoldBalance, type AgentScheduleContext } from "./schedule-context.ts";
+import { buildScheduleContextTools, type AgentScheduleContext } from "./schedule-context.ts";
 
 export interface AgentToolContext {
   scheduleContext?: AgentScheduleContext;
   request: Request;
   userId: string;
   gatewayBilling?: boolean;
-  approvedTaskId?: string;
   solvePoints?: number;
   resourceId?: string;
   resources?: AgentResourcePolicy;
 }
-
-const ROTATION_PROFILES: RotationProfile[] = ["single_24", "abc_12_6_6", "abc_12_12_12", "main_backup_12_12", "fiammetta_8_8_4_4", "abyssal_7_5_7_5"];
-const SOLVE_TIMEOUT_MS = 180_000;
 
 function logToolCall(userId: string, name: string, input: unknown, startedAt: number, failed: boolean) {
   console.log(JSON.stringify({
@@ -132,17 +123,6 @@ function operboxStats(operbox: OperBoxEntry[]) {
   };
 }
 
-function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
-  return Promise.race([
-    promise,
-    new Promise<T>((_, reject) => {
-      setTimeout(() => reject(new Error(message)), ms);
-    }),
-  ]);
-}
-
-type SolveScenario = "balanced" | "orundum" | "money";
-
 interface SolveDefaults {
   layoutPreset: string;
   layoutSource: "skland_layout" | "saved_plan" | "fallback";
@@ -151,23 +131,6 @@ interface SolveDefaults {
 
 const FALLBACK_LAYOUT_PRESET = "243";
 const DEFAULT_ROTATION = "abc_12_12_12";
-
-/** 搓玉场景默认配方（按布局预设）。153/252 没有搓玉默认配置。 */
-const ORUNDUM_SCENARIOS: Partial<Record<string, { tradeOrders: TradeOrder[]; manufactureRecipes: FactoryRecipe[]; roomLevelOverrides?: Record<string, number> }>> = {
-  "243": {
-    tradeOrders: ["gold", "originium"],
-    manufactureRecipes: ["gold", "gold", "battle_record", "originium"],
-  },
-  "333": {
-    tradeOrders: ["gold", "gold", "originium"],
-    manufactureRecipes: ["gold", "gold", "originium"],
-  },
-  "342": {
-    tradeOrders: ["gold", "gold", "originium"],
-    manufactureRecipes: ["gold", "gold", "gold", "originium"],
-    roomLevelOverrides: { manu_1: 2, manu_2: 2, manu_4: 3, trade_3: 3 },
-  },
-};
 
 /**
  * solve_schedule 的默认配置兜底：用户没说布局预设与干员来源时，
@@ -229,42 +192,36 @@ function boxSourceNote(boxSource: "skland" | "maa" | "sample"): string {
   return "森空岛未绑定、MAA 未上传，将自动改用 243 全精二示例 Box；如需真实干员池请先绑定森空岛或在工作台上传 MAA 文件";
 }
 
-/** 按场景把配方/订单应用到布局；返回应用后的说明。搓玉会做必要的房间等级修正。 */
-function applyScenario(
-  layout: BaseBlueprint,
-  presetLabel: string,
-  scenario: SolveScenario
-): { layout: BaseBlueprint; scenarioNote: string } {
-  if (scenario === "orundum") {
-    const config = ORUNDUM_SCENARIOS[presetLabel];
-    if (!config) {
-      return { layout, scenarioNote: `${presetLabel} 布局当前没有标准搓玉默认配置，已沿用布局默认配方；如需使用内置搓玉配置请换 243/333/342 布局。` };
+export async function prepareSchedule(ctx: AgentToolContext, input: ScheduleInput) {
+  const preview = schedulePreview(input);
+  const boxSource = input.boxSource ?? "sample";
+  let operbox: OperBoxEntry[];
+  let sourceName: string;
+  let dataOwnerTag: string | null = null;
+  if (boxSource === "skland") {
+    const snapshot = await loadSklandSnapshot(ctx);
+    operbox = snapshot.operbox;
+    sourceName = snapshot.sourceName;
+    dataOwnerTag = snapshot.dataOwnerTag;
+  } else if (boxSource === "maa") {
+    const maa = await getMaaOperboxSnapshot(ctx.userId);
+    if (!maa || maa.length === 0) {
+      throw new Error("没有可用的 MAA 上传数据。请先在工作台上传 MAA 干员文件，或改用 skland / sample 来源。");
     }
-    let next = layout;
-    for (const [roomId, level] of Object.entries(config.roomLevelOverrides ?? {})) {
-      next = updateRoomLevel(next, roomId, level);
-    }
-    const factoryRooms = next.rooms.filter((room) => room.kind === "factory");
-    for (const [index, recipe] of config.manufactureRecipes.entries()) {
-      const room = factoryRooms[index];
-      if (room) next = updateFactoryRecipe(next, room.id, recipe);
-    }
-    const tradeRooms = next.rooms.filter((room) => room.kind === "trade_post");
-    for (const [index, order] of config.tradeOrders.entries()) {
-      const room = tradeRooms[index];
-      if (room) next = updateTradeOrder(next, room.id, order);
-    }
-    return { layout: next, scenarioNote: "搓玉默认配置已应用（贸易线 + 碎片线两条都配齐）。" };
+    operbox = maa;
+    sourceName = "MAA 上传";
+  } else {
+    const sample = await getSampleOperbox();
+    operbox = sample.operbox as OperBoxEntry[];
+    sourceName = sample.sourceName;
   }
-  if (scenario === "money") {
-    let next = layout;
-    const factoryRooms = next.rooms.filter((room) => room.kind === "factory");
-    for (const room of factoryRooms) next = updateFactoryRecipe(next, room.id, "gold");
-    const tradeRooms = next.rooms.filter((room) => room.kind === "trade_post");
-    for (const room of tradeRooms) next = updateTradeOrder(next, room.id, "gold");
-    return { layout: next, scenarioNote: "产钱配置已应用：全部贸易站交龙门商法、全部制造站产赤金。" };
-  }
-  return { layout, scenarioNote: "沿用布局默认配方。" };
+  if (!operbox.length) throw new Error("没有可用的干员数据。");
+  return {
+    ...preview, boxSource, sourceName, dataOwnerTag, operbox,
+    rotation: input.rotation ?? DEFAULT_ROTATION,
+    fiammettaEnable: input.fiammettaEnable ?? false,
+    boxSourceNote: boxSourceNote(boxSource),
+  };
 }
 
 async function loadAgentOperatorPool(ctx: AgentToolContext): Promise<AgentOperatorPool> {
@@ -301,6 +258,7 @@ async function loadAgentTrainingResources(ctx: AgentToolContext): Promise<AgentT
 }
 
 export function buildAgentTools(ctx: AgentToolContext) {
+  let scheduleProposed = false;
   let operatorPool: Promise<AgentOperatorPool> | undefined;
   const loadPool = () => operatorPool ??= loadAgentOperatorPool(ctx);
   return {
@@ -355,21 +313,8 @@ export function buildAgentTools(ctx: AgentToolContext) {
       execute: async (input) => guarded(ctx.userId, "preview_solve_defaults", input, async () => {
         const defaults = await resolveSolveDefaults(ctx);
         const presetLabel = defaults.layoutPreset;
-        const preset = PRESETS.find((candidate) => candidate.label === presetLabel);
-        const scenario = input.scene ?? "balanced";
-        let layout = preset ? buildBlueprint(preset) : null;
-        let scenarioNote = "沿用布局默认配方。";
-        if (layout) {
-          const applied = applyScenario(layout, presetLabel, scenario);
-          layout = applied.layout;
-          scenarioNote = applied.scenarioNote;
-        }
-        const factoryRecipes = layout
-          ? layout.rooms.filter((room) => room.kind === "factory").map((room) => factoryRecipeFor(room))
-          : [];
-        const tradeOrders = layout
-          ? layout.rooms.filter((room) => room.kind === "trade_post").map((room) => tradeOrderFor(room))
-          : [];
+        const { scenario, scenarioNote, recipes: factoryRecipes, tradeOrders } =
+          schedulePreview({ layoutPreset: presetLabel as ScheduleInput["layoutPreset"], scene: input.scene });
         return {
           layoutPreset: presetLabel,
           layoutSource: LAYOUT_SOURCE_LABELS[defaults.layoutSource],
@@ -382,7 +327,7 @@ export function buildAgentTools(ctx: AgentToolContext) {
           factoryRecipes,
           tradeOrders,
           scenarioNote,
-          note: "把以上默认配置报给博士确认；博士要调整哪项就改哪项，确认后再调 solve_schedule。",
+          note: "需要排班时调用 solve_schedule 生成确认卡片，由博士在卡片中调整并确认。",
         };
       }),
     }),
@@ -395,138 +340,22 @@ export function buildAgentTools(ctx: AgentToolContext) {
       },
       ...definitions.solve_schedule,
       execute: async (input) => guarded(ctx.userId, "solve_schedule", input, async () => {
+        if (scheduleProposed) return { error: "本轮已生成排班确认卡，请等待用户操作。" };
+        scheduleProposed = true;
         const defaults = await resolveSolveDefaults(ctx);
         const presetLabel = input.layoutPreset ?? defaults.layoutPreset;
-        if (!ctx.approvedTaskId) {
-          if (!ctx.scheduleContext) return { error: "请在新对话中发起排班。" };
-          const { propose } = await import("./tasks.ts");
-          const { agentScope } = await import("./cloud.ts");
-          const { getDatabasePool } = await import("@riic/platform-server/db");
-          return propose(getDatabasePool(), await agentScope(ctx.userId), ctx.scheduleContext.conversationId, {
-            ...input, layoutPreset: presetLabel, boxSource: input.boxSource ?? defaults.boxSource,
-            scene: input.scene ?? "balanced", rotation: input.rotation ?? DEFAULT_ROTATION,
-            fiammettaEnable: input.fiammettaEnable ?? false, points: ctx.solvePoints ?? SOLVE_TOOL_POINTS,
-            gateway: !!ctx.gatewayBilling,
-          });
-        }
-        const preset = PRESETS.find((candidate) => candidate.label === presetLabel);
-        if (!preset) return { error: `未知布局预设：${presetLabel}` };
-        let layout: BaseBlueprint = buildBlueprint(preset);
-        const scenario = input.scene ?? "balanced";
-          const applied = applyScenario(layout, presetLabel, scenario);
-        layout = applied.layout;
-        if (input.manufactureRecipes?.length) {
-          const factoryRooms = layout.rooms.filter((room) => room.kind === "factory");
-          for (const [index, recipe] of input.manufactureRecipes.entries()) {
-            const room = factoryRooms[index];
-            if (room) layout = updateFactoryRecipe(layout, room.id, recipe as FactoryRecipe);
-          }
-        }
-        if (input.tradeOrders?.length) {
-          const tradeRooms = layout.rooms.filter((room) => room.kind === "trade_post");
-          for (const [index, order] of input.tradeOrders.entries()) {
-            const room = tradeRooms[index];
-            if (room) layout = updateTradeOrder(layout, room.id, order as TradeOrder);
-          }
-        }
-        const recipes = layout.rooms
-          .filter((room) => room.kind === "factory")
-          .map((room) => factoryRecipeFor(room));
-        const tradeOrders = layout.rooms
-          .filter((room) => room.kind === "trade_post")
-          .map((room) => tradeOrderFor(room));
-        const boxSource = input.boxSource ?? defaults.boxSource;
-        let operbox: OperBoxEntry[];
-        let sourceName: string;
-        let dataOwnerTag: string | null = null;
-        if (boxSource === "skland") {
-          const snapshot = await loadSklandSnapshot(ctx);
-          operbox = snapshot.operbox;
-          sourceName = snapshot.sourceName;
-          dataOwnerTag = snapshot.dataOwnerTag;
-        } else if (boxSource === "maa") {
-          const maa = await getMaaOperboxSnapshot(ctx.userId);
-          if (!maa || maa.length === 0) {
-            return { error: "没有可用的 MAA 上传数据。请先在工作台上传 MAA 干员文件，或改用 skland / sample 来源。" };
-          }
-          operbox = maa;
-          sourceName = "MAA 上传";
-        } else {
-          const sample = await getSampleOperbox();
-          operbox = sample.operbox as OperBoxEntry[];
-          sourceName = sample.sourceName;
-        }
-        // 求解器是首个计费工具：参数已经通过 schema 与布局/干员来源校验后再扣费，
-        // 避免用户因为格式错误消耗积分；后续 token 计量会在 agent stream 收尾时补写。
-        const runId = ctx.approvedTaskId;
-        const billing = ctx.gatewayBilling ? null : await chargeAgentTool({
-          userId: ctx.userId,
-          toolName: "solve_schedule",
-          points: SOLVE_TOOL_POINTS,
-          idempotencyKey: `solve_schedule:${runId}`,
-          runId,
+        if (!ctx.scheduleContext) return { error: "请在新对话中发起排班。" };
+        const { propose } = await import("./tasks.ts");
+        const { agentScope } = await import("./cloud.ts");
+        const { getDatabasePool } = await import("@riic/platform-server/db");
+        const { recipes, tradeOrders } = schedulePreview({ ...input, layoutPreset: presetLabel as ScheduleInput["layoutPreset"] });
+        return propose(getDatabasePool(), await agentScope(ctx.userId), ctx.scheduleContext.conversationId, {
+          ...input, layoutPreset: presetLabel, manufactureRecipes: recipes, tradeOrders,
+          boxSource: input.boxSource ?? defaults.boxSource,
+          scene: input.scene ?? "balanced", rotation: input.rotation ?? DEFAULT_ROTATION,
+          fiammettaEnable: input.fiammettaEnable ?? false, points: ctx.solvePoints ?? SOLVE_TOOL_POINTS,
+          gateway: !!ctx.gatewayBilling,
         });
-        try {
-          const rotation = (input.rotation && ROTATION_PROFILES.includes(input.rotation) ? input.rotation : DEFAULT_ROTATION);
-          const runResult = await withTimeout(
-            runPlan({
-              layout,
-              operbox,
-              sourceName,
-              rotation,
-              fiammettaEnable: input.fiammettaEnable ?? false,
-              dataOwnerTag,
-            }),
-            SOLVE_TIMEOUT_MS,
-            `求解超时（${SOLVE_TIMEOUT_MS / 1000} 秒），请稍后重试或改用示例 Box。`
-          );
-          const publicResult = toPublicPlanData(
-            runResult,
-            { layoutLabel: preset.label, sourceName, layout },
-            createRequestId()
-          );
-          const projected = projectPlanResult(publicResult, layout);
-          const workbenchSession = {
-            presetLabel: preset.label,
-            layout,
-            operbox,
-            sourceName,
-            boxSource,
-            rotationProfile: rotation,
-            fiammettaEnabled: input.fiammettaEnable ?? false,
-            result: publicResult,
-            activeShift: 0,
-          };
-          const artifactId = await saveAgentPlanArtifact(ctx.userId, projected, {
-            layoutPreset: preset.label, boxSource, factoryRecipes: recipes, tradeOrders, operatorCount: operbox.length,
-          }, workbenchSession, ctx.scheduleContext?.conversationId);
-          ctx.scheduleContext?.remember(artifactId);
-          return {
-            solved: true,
-            artifactId,
-            goldBalance: scheduleGoldBalance(publicResult),
-            defaultsApplied: {
-              layoutPreset: preset.label,
-              layoutSource: LAYOUT_SOURCE_LABELS[defaults.layoutSource],
-              boxSource,
-              boxSourceNote: boxSourceNote(boxSource),
-              rotation,
-              rotationNote: rotation === DEFAULT_ROTATION ? "abc_12_12_12（三班 12/12/12 小时，一天两换）" : null,
-              scenario,
-              scenarioNote: applied.scenarioNote,
-            },
-            factoryRecipes: recipes,
-            tradeOrders,
-            boxSource,
-            operatorCount: operbox.length,
-            billing: billing ? { pointsCharged: billing.charged, usageId: billing.usageId, remainingPoints: billing.wallet.totalPoints } : { pendingSettlement: true },
-            workbenchSession,
-            plan: projected,
-          };
-        } catch (error) {
-          if (billing?.usageId) await refundFailedAgentTool(billing.usageId);
-          throw error;
-        }
       }),
     }),
 
@@ -551,13 +380,14 @@ export function buildAgentTools(ctx: AgentToolContext) {
         const { getDatabasePool } = await import("@riic/platform-server/db");
         const { agentScope } = await import("./cloud.ts");
         const passages = await hybridSearch(getDatabasePool(),await agentScope(ctx.userId),ctx.resourceId,
-          ctx.resources.knowledge.files,input.question);
+          ctx.resources.knowledge.files,exact.expandedQuery,exact.exactPaths);
         if (!passages.length) return exact;
-        const matched = [...exact.matched];
+        const matched = exact.matched.filter(m => exact.exactPaths.includes(m.path));
         for (const hit of passages) {
           if (!matched.some(m => m.path === hit.path)) matched.push({path:hit.path,label:hit.heading});
         }
-        return {...exact,matched,passages,hint:"按路径用 kb_read 核实正文、前提和例外。"};
+        for (const entry of exact.matched) if (!matched.some(m => m.path === entry.path)) matched.push(entry);
+        return {...exact,matched:matched.slice(0,8),passages,hint:"按路径用 kb_read 核实正文、前提和例外。"};
       }),
     }),
 

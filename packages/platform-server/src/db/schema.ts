@@ -2,6 +2,7 @@ import {
   bigint,
   boolean,
   check,
+  customType,
   index,
   integer,
   jsonb,
@@ -784,6 +785,7 @@ export const agentThread = appSchema.table("agent_thread", {
   revision: bigint("revision", { mode: "number" }).notNull(),
   metadata: jsonb("metadata").notNull(),
   summary: text("summary").notNull().default(""),
+  version: integer("version").notNull().default(1),
 }, t => [
   uniqueIndex("agent_thread_identity").on(t.userId, t.gameId, t.serverId, t.roleId, t.threadId),
   index("agent_thread_recent").on(t.userId, t.gameId, t.serverId, t.roleId, t.updatedAt),
@@ -803,10 +805,18 @@ export const agentTaskRun = appSchema.table("agent_task_run", {
   taskId: text("task_id").notNull(),
   threadId: text("thread_id").notNull(),
   state: text("state").notNull(),
+  kind: text("kind").notNull().default("schedule"),
   checkpoint: jsonb("checkpoint").notNull(),
+  execution: jsonb("execution"),
+  leaseOwner: text("lease_owner"),
+  leaseExpiresAt: timestamp("lease_expires_at", { withTimezone: true }),
+  startedAt: timestamp("started_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   result: jsonb("result"),
 }, t => [
   uniqueIndex("agent_task_identity").on(t.userId, t.gameId, t.serverId, t.roleId, t.taskId),
+  index("agent_task_recovery").on(t.kind, t.state, t.leaseExpiresAt),
+  index("agent_task_thread").on(t.userId, t.gameId, t.serverId, t.roleId, t.threadId, t.createdAt),
   check("agent_task_state", sql`${t.state} in ('pending','running','completed','cancelled','failed')`),
 ]);
 
@@ -820,6 +830,8 @@ export const agentUserMemory = appSchema.table("agent_user_memory", {
   uniqueIndex("agent_memory_identity").on(t.userId, t.gameId, t.serverId, t.roleId, t.key),
 ]);
 
+const tsvector = customType<{ data: string }>({ dataType: () => "tsvector" });
+
 export const agentKnowledgeChunk = appSchema.table("agent_knowledge_chunk", {
   ...agentScopeColumns(),
   policyId: text("policy_id").notNull().references(() => agentPolicyVersion.id, { onDelete:"cascade" }),
@@ -829,8 +841,10 @@ export const agentKnowledgeChunk = appSchema.table("agent_knowledge_chunk", {
   body: text("body").notNull(),
   parent: text("parent").notNull(),
   terms: text("terms").notNull(),
+  lexemes: tsvector("lexemes").generatedAlwaysAs(sql`to_tsvector('simple', "terms")`),
   embedding: text("embedding").notNull(),
+  embeddingModel: text("embedding_model").notNull().default("legacy"),
 }, t => [
   uniqueIndex("agent_knowledge_scope").on(t.userId,t.gameId,t.serverId,t.roleId,t.policyId,t.ordinal),
-  index("agent_knowledge_terms").using("gin",sql`to_tsvector('simple', ${t.terms})`),
+  index("agent_knowledge_lexemes").using("gin", t.lexemes),
 ]);

@@ -12,5 +12,10 @@
   "layout": "佈局",
   "unset": "不記憶",
   "cloudText": "最近 5 個對話 · 文字跨裝置同步，附件僅儲存在本機",
-  "cloudError": "同步失敗，請重新整理後再試。"
+  "cloudError": "同步失敗，請重新整理後再試。",
+  "memoryEnabled": "使用偏好記憶",
+  "memoryPaused": "已暫停讀取和寫入。原有偏好保留。",
+  "memoryHint": "可直接說「記住我用 243 佈局」。選「不記憶」可刪除。",
+  "rotation": "換班節奏",
+  "rotationBackup": "主備輪換"
 }

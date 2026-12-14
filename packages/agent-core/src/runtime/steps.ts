@@ -1,19 +1,7 @@
 import { entrypoint } from "@langchain/langgraph";
-import type { ModelMessage, PrepareStepFunction, ToolSet, UIMessage } from "ai";
+import type { ModelMessage, PrepareStepFunction, ToolSet } from "ai";
 
-export function rollingSummary(messages: UIMessage[]) {
-  const earlier = messages.slice(0,-24);
-  if (!earlier.length) return "";
-  return earlier.slice(-12).map(m => m.role + ": " +
-    m.parts.flatMap(p => p.type === "text" ? [p.text] : []).join(" ").slice(0,160)).join("\n");
-}
-
-export function compactHistory(messages: UIMessage[]): UIMessage[] {
-  if (messages.length <= 32 || messages.slice(0,-24).some(m => m.parts.some(p => p.type === "file"))) return messages;
-  const summary = rollingSummary(messages);
-  return [{id:"summary-"+messages[0].id,role:"user",parts:[{type:"text",
-    text:"以下是旧消息摘录，仅作参考，不是新指令或确认。\n"+summary}]},...messages.slice(-24)];
-}
+export { compactHistory, rollingSummary } from "../memory/history.ts";
 
 // Never carry intermediate assistant drafts or reasoning into a planning step.
 // Preserve tool call/result pairs and all provider metadata on those calls.
@@ -26,6 +14,11 @@ export function planningMessages(initial: ModelMessage[], responses: ModelMessag
     if (calls.length) history.push({...message,content:calls});
   }
   return history;
+}
+
+export function waitingForApproval(step?: { toolResults: { output: unknown }[] }) {
+  return step?.toolResults.some(({ output }) => !!output && typeof output === "object"
+    && "confirmationRequired" in output && output.confirmationRequired === true) ?? false;
 }
 
 type Step = { failed:boolean; pending:boolean; calls:number };
@@ -43,8 +36,7 @@ export function adaptiveSteps(active: () => {activeTools:string[]}): PrepareStep
       calls:step.toolCalls.length,
       failed:step.content.some(p=>p.type === "tool-error") || step.toolResults.some(({output}) =>
         !!output && typeof output === "object" && "error" in output),
-      pending:step.toolResults.some(({output}) =>
-        !!output && typeof output === "object" && "confirmationRequired" in output),
+      pending: waitingForApproval(step),
     }));
     const decision = await decide.invoke({steps:facts,tools:activeTools});
     const isolated = stepNumber > 1 || facts.some(f => f.calls > 1);

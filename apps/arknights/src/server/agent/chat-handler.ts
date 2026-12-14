@@ -1,5 +1,6 @@
-import { adaptiveSteps } from "@riic/agent-core/runtime/steps";
-import { scopeTools } from "@riic/agent-tools-arknights";
+import { assemblePrompt } from "@riic/agent-core/runtime/prompt";
+import { adaptiveSteps, waitingForApproval } from "@riic/agent-core/runtime/steps";
+import { scopeTools, requestedGroups } from "@riic/agent-tools-arknights";
 import { restoreAgentScheduleContext } from "@/server/agent/schedule-context-service";
 import { scheduleContextPrompt } from "@/server/agent/schedule-context";
 import { convertToModelMessages, createUIMessageStreamResponse, stepCountIs, streamText, type ToolSet, type UIMessage } from "ai";
@@ -76,12 +77,12 @@ export async function POST(request: Request) {
     assertSameOrigin(request);
     const { session } = await requireAgentAccess(request);
     const automatic = agentGatewayEnabled();
-    if (automatic) enforceRateLimit("agent-chat", session.user.id, 20, 60_000);
+    enforceRateLimit("agent-chat", session.user.id, 20, 60_000);
     // Bound transport before parsing with the same policy snapshot used for this run.
     // Selection-specific counts and decoded sizes are checked by prepareAgentHistory.
     const policies = automatic ? await activeAgentPolicies() : undefined;
     const bodyLimit = Math.max(agentRequestBodyLimit(), ...(policies?.models.policy.models.filter(model => model.enabled).map(agentRequestBodyLimit) ?? []));
-    const body = (await readJsonBody(request, bodyLimit)) as { cloudScope?: unknown; model?: unknown; images?: unknown; planArtifactIds?: unknown; id?: unknown; conversationId?: unknown; attemptId?: unknown; messages?: UIMessage[]; pageContext?: unknown; persona?: { id?: unknown; kind?: unknown; name?: unknown; content?: unknown } };
+    const body = (await readJsonBody(request, bodyLimit)) as { cloudVersion?: unknown; trigger?: unknown; cloudScope?: unknown; planChoice?: unknown; deepPlan?: unknown; model?: unknown; images?: unknown; planArtifactIds?: unknown; id?: unknown; conversationId?: unknown; attemptId?: unknown; messages?: UIMessage[]; pageContext?: unknown; persona?: { id?: unknown; kind?: unknown; name?: unknown; content?: unknown } };
     if (!Array.isArray(body.messages) || body.messages.length === 0) {
       const response = failureResponse(new Error("缺少对话消息。"), requestId, "/api/agent/chat", startedAt);
       return new Response(response.body, { status: 400, headers: response.headers });
@@ -113,7 +114,8 @@ export async function POST(request: Request) {
       );
       return new Response(response.body, { status: 503, headers: response.headers });
     }
-    const rates = (await activeAgentPolicies()).rates;
+    const directPolicies = await activeAgentPolicies();
+    const rates = directPolicies.rates;
     const rateProvider = `riic-${settings.provider}`;
     const pricedAt = new Date();
     // Validate the configured model before any provider request or tool execution.
@@ -123,21 +125,36 @@ export async function POST(request: Request) {
       throw new AgentAccountingError("policy_unavailable", "当前模型的计费配置不可用，请联系管理员。");
     }
     const messages = await prepareAgentHistory(body.messages, async () => {}, { images: body.images });
+    if (body.cloudVersion !== undefined || body.deepPlan === true || body.planChoice !== undefined || requestedGroups(messages).planning) {
+      const entry = directPolicies.models.policy.models.find(model => model.id === settings.provider);
+      if (!entry) throw new PublicApiError("AIC-REQ-1001");
+      return gatewayChat(request, session.user.id, requestId, {
+        ...body, messages: body.messages, pageContext, preferences,
+        conversationId: body.conversationId ?? body.id ?? requestId, attemptId: body.attemptId ?? requestId,
+      }, personaContent, resources ?? undefined, directPolicies, {
+        model: getAgentModel(settings), selection: { ...entry, model: settings.model, provider: rateProvider,
+          policyVersion: directPolicies.models.id, vision: false, protocol: "chat", maxImages: 0 },
+      });
+    }
     const conversationId = body.conversationId ?? body.id;
     // Old direct clients omitted the conversation ID and cannot use a saved schedule.
     const noPlanReferences = body.planArtifactIds === undefined || (Array.isArray(body.planArtifactIds) && body.planArtifactIds.length === 0);
     const scheduleContext = conversationId == null && noPlanReferences ? undefined
       : restoreAgentScheduleContext(session.user.id, conversationId, body.planArtifactIds);
-    const tools: ToolSet = buildAgentTools({ request, scheduleContext, userId: session.user.id, resourceId: resources?.id, resources: resources?.policy });
-    const sessionTools = scopeTools(tools, messages);
+    const tools: ToolSet = buildAgentTools({ request, scheduleContext, solvePoints: rates.policy.toolPoints, userId: session.user.id, resourceId: resources?.id, resources: resources?.policy });
+    const sessionTools = scopeTools(tools, messages, undefined, async () => (await import("./persona.ts")).toolGuidance(resources?.policy));
     const streamPolicy = createAgentStreamPolicy(request.signal);
     const result = streamText({
       ...streamPolicy.options,
       model: withAgentAnswerBoundary(getAgentModel(settings)),
-      system: `${await buildAgentSystemPrompt(personaContent, resources?.policy)}${preferences}${agentPageContextPrompt(pageContext)}${scheduleContext ? await scheduleContextPrompt(scheduleContext) : ""}\n${sessionTools.rules}`,
+      system: assemblePrompt({
+        core: await buildAgentSystemPrompt(personaContent, resources?.policy),
+        context: [preferences, agentPageContextPrompt(pageContext), scheduleContext && await scheduleContextPrompt(scheduleContext)],
+        tools: [sessionTools.rules, await sessionTools.guidance()],
+      }),
       messages: await convertToModelMessages(messages, { tools }),
       tools, prepareStep: adaptiveSteps(sessionTools.prepareStep),
-      stopWhen: stepCountIs(12),
+      stopWhen: [stepCountIs(12), ({ steps }) => waitingForApproval(steps.at(-1))],
       onFinish: async (event) => {
         const usageIds = new Set<string>();
         for (const candidate of event.toolResults ?? []) {

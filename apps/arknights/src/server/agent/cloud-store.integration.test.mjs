@@ -45,9 +45,14 @@ test("four-dimensional isolation, stale writes and memory tombstones", async () 
     const [pending] = await recentConversations(pool,scope);
     assert.equal(pending.messages.at(-1).parts[0].output.taskId,taskId);
     let charged = 0;
-    const execute = async input => { charged++; return input; };
-    assert.equal((await decide(pool,scope.with(3,"foreign"),"test",taskId,{},execute)).state,"unavailable");
-    const approve = () => decide(pool,scope,"test",taskId,{rotation:"abc_12_12_12"},execute);
+    const execute = {
+      prepare: async input => input, reserve: async (_, input) => input,
+      run: async input => { charged++; return input; },
+      commit: async (_, input) => input, release: async () => {},
+    };
+    const task = { scope, thread: "test", id: taskId };
+    assert.equal((await decide(pool,{...task,scope:scope.with(3,"foreign")},{},execute)).state,"unavailable");
+    const approve = () => decide(pool,task,{rotation:"abc_12_12_12"},execute);
     await Promise.all([approve(),approve()]);
     const replay = await approve();
     assert.equal(charged,1);
@@ -56,10 +61,21 @@ test("four-dimensional isolation, stale writes and memory tombstones", async () 
       {role:"user",id:"q",parts:[{type:"text",text:"hello"},{type:"file",url:"private"}]},
       {role:"assistant",id:"a",parts:[{type:"reasoning",text:"private"},{type:"text",text:"answer"}]},
     ]};
-    assert.equal(await saveConversation(pool,scope,entry),true);
-    assert.equal(await saveConversation(pool,scope,{...entry,updatedAt:99,title:"stale"}),false);
+    assert.equal(await saveConversation(pool,scope,entry,1),2);
+    assert.equal(await saveConversation(pool,scope,{...entry,updatedAt:99,title:"stale"},1),undefined);
     const [loaded] = await recentConversations(pool,scope);
     assert.equal(loaded.title,"first");
+    assert.equal(loaded.cloudVersion, 2);
+    const writes = await Promise.all(["deviceA", "deviceB"].map(title =>
+      saveConversation(pool, scope, { ...entry, title, updatedAt: Number.MAX_SAFE_INTEGER }, 2)));
+    assert.deepEqual(writes.filter(Boolean), [3]);
+    const [current] = await recentConversations(pool, scope);
+    assert.notEqual(current.updatedAt, Number.MAX_SAFE_INTEGER);
+    assert.equal(current.cloudVersion, 3);
+    assert.equal(await saveConversation(pool, scope, { ...entry, messages: [
+      {id:"orphan", role:"user", parts:[{type:"text", text:"orphan"}]},
+    ] }, 3), undefined);
+    assert.deepEqual(await recentConversations(pool, scope), [current]);
     assert.equal(loaded.messages.length,2);
     assert.ok(!JSON.stringify(loaded).includes("private"));
     assert.equal(await editMemory(pool,scope,"layout","243",0),1);
@@ -71,6 +87,11 @@ test("four-dimensional isolation, stale writes and memory tombstones", async () 
     assert.equal(await editMemory(pool,scope,"layout",null,1),2);
     for (const revision of [0,1]) assert.equal(await editMemory(pool,scope,"layout","252",revision),undefined);
     assert.deepEqual(await memories(pool,scope),[{key:"layout",value:null,revision:2,deleted:true}]);
+    assert.equal(await editMemory(pool,scope,"memoryMode","off",0),1);
+    assert.equal(await editMemory(pool,scope,"verbosity","concise",0,1),undefined);
+    assert.equal(await editMemory(pool,scope,"memoryMode","on",1),2);
+    assert.equal(await editMemory(pool,scope,"verbosity","concise",0,0),undefined);
+    assert.equal(await editMemory(pool,scope,"verbosity","concise",0,2),1);
   } finally {
     await pool.query('DELETE FROM public."user" WHERE id IN ($1,$2)', [user,another]);
     await pool.end();

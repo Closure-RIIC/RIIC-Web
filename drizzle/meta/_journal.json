@@ -253,6 +253,20 @@
       "when": 1797262216235,
       "tag": "0035_agent_knowledge_chunks",
       "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "7",
+      "when": 1797264760605,
+      "tag": "0036_agent_recovery",
+      "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "7",
+      "when": 1797266215555,
+      "tag": "0037_agent_lexemes",
+      "breakpoints": true
     }
   ]
 }

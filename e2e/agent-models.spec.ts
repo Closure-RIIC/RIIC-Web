@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
-import { mockApis } from "./production-readiness.fixture";
+import type { ContractScheduleModel } from "@riic/contracts/solver-http";
+import { diagnosticId, layout243, mockApis, profile } from "./production-readiness.fixture";
 import { openAgentHistory } from "./agent-history";
 
 const choices = [
@@ -8,10 +9,12 @@ const choices = [
   { id: "gpt", label: "GPT-6.1 Sol", vision: true, available: true, rates: { inputPointsPerMillion: "100", cachedInputPointsPerMillion: "10", outputPointsPerMillion: "400" } },
 ];
 type RequestBody = { model: string; images: string; messages: Array<{ parts: Array<{ type: string; mediaType?: string; url?: string }> }> };
-async function setup(page: Page, unavailableGpt = false, imageLimits = { maxImages: 4, maxImageBytes: 8 * 1024 * 1024, maxImagePixels: 16_000_000 }) {
+async function setup(page: Page, unavailableGpt = false, imageLimits = { maxImages: 4, maxImageBytes: 8 * 1024 * 1024, maxImagePixels: 16_000_000 }, plush = false) {
   await mockApis(page);
+  await page.route("**/api/telemetry", route => route.fulfill({ json: { success: true, data: {} } }));
+  await page.route("**/api/referral", route => route.fulfill({ json: { success: true, data: null } }));
   await page.route("**/api/agent/cloud", route => route.fulfill({json:{data:{enabled:false}}}));
-  await page.addInitScript(() => localStorage.setItem("riic.agent.appearance.v1", "glow-cloud"));
+  if (!plush) await page.addInitScript(() => localStorage.setItem("riic.agent.appearance.v1", "glow-cloud"));
   await page.route("**/api/account/data-consent", route => route.fulfill({ json: { success: true, data: { current: false, cloudSyncEnabled: false } } }));
   await page.route("**/api/billing", route => route.fulfill({ json: { data: { wallet: { totalPoints: 1234 } } } }));
   await page.route("**/api/auth/get-session", route => route.fulfill({ json: {
@@ -254,10 +257,14 @@ for (const choice of choices) {
     const card = page.getByRole("group",{name:"确认排班配置"});
     await expect(card).toBeVisible();
     expect(updates).toHaveLength(0);
+    await card.getByRole("combobox", {name: "生产目标"}).selectOption("orundum");
+    await expect(card.getByRole("combobox", {name:"制造配方 4"})).toHaveValue("originium");
+    await expect(card.getByRole("combobox", {name:"贸易订单 2"})).toHaveValue("originium");
     await card.getByRole("checkbox").check();
     await card.getByRole("button",{name:"确认并计算"}).click();
     await expect.poll(()=>updates.length).toBe(1);
-    expect(updates[0]).toMatchObject({taskId:"test-task",patch:{rotation:"single_24",fiammettaEnable:true}});
+    expect(updates[0]).toMatchObject({taskId:"test-task",patch:{rotation:"single_24",fiammettaEnable:true,
+      tradeOrders:["gold","originium"], manufactureRecipes:["gold","gold","battle_record","originium"]}});
     await expect(card).not.toBeVisible();
   });
 }
@@ -301,4 +308,175 @@ test("a fresh browser restores scoped text and can remove a preference", async (
     await expect.poll(()=>deleted).toBe(true);
     await expect(layout).toHaveValue("");
   } finally { await other.close(); }
+});
+
+test("restoring a schedule on mobile polls status without authorizing a solve", async ({page}) => {
+  await page.setViewportSize({width: 390, height: 844});
+  await setup(page);
+  const checks: unknown[] = [];
+  const taskId = "a8a1fc9d-8f51-4cbc-bc76-e9896f70ea13";
+  const thread = "recovered";
+  const proposal = {layoutPreset:"243", rotation:"single_24", boxSource:"sample", scene:"money", points:1};
+  const messages = [
+    {role:"user",id:"question",parts:[{type:"text",text:"恢复排班"}]},
+    {role:"assistant",id:"reply",parts:[{
+      type:"tool-solve_schedule", toolCallId:taskId, input:{},state:"output-available",
+      output:{taskId, confirmationRequired:true, restore:true, proposal},
+    }]},
+  ];
+  await page.route("**/api/agent/cloud", route => route.fulfill({json:{success:true,data:{
+    enabled:true,scope:"b".repeat(64),preferences:[],
+    conversations:[{id:thread,title:"恢复排班",updatedAt:Date.now(),messages}],
+  }}}));
+  await page.route("**/api/agent/confirm", route => {
+    checks.push(route.request().postDataJSON());
+    return route.fulfill({json:{success:true,data:{state:checks.length===1?"running":"pending"}}});
+  });
+  await page.goto("/agent");
+  await openAgentHistory(page,"恢复排班");
+  const card=page.getByRole("group",{name:"确认排班配置"});
+  await expect(card).toBeVisible();
+  await expect(card.getByRole("button",{name:"确认并计算"})).toBeEnabled({timeout: 10_000});
+  expect(checks.length).toBeGreaterThanOrEqual(2);
+  for(const check of checks) expect(check).toEqual({thread, taskId});
+  expect(await card.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(2);
+});
+
+function toolReply(toolName: string, output: unknown) {
+  const chunks = [
+    { type: "start", messageId: "proposal" }, { type: "start-step" },
+    { type: "text-start", id: "intro" },
+    { type: "text-delta", id: "intro", delta: "建议优先安排 [干员:阿米娅]。" },
+    { type: "text-end", id: "intro" },
+    { type: "tool-input-available", toolName, toolCallId: "pause", input: {} },
+    { type: "tool-output-available", toolCallId: "pause", output },
+    { type: "finish-step" }, { type: "finish", finishReason: "stop" },
+  ];
+  return {
+    contentType: "text/event-stream", headers: { "x-vercel-ai-ui-message-stream": "v1" },
+    body: chunks.map(chunk => "data: " + JSON.stringify(chunk) + "\n\n").join("") + "data: [DONE]\n\n",
+  };
+}
+
+const taskId = "909464f1-8dc4-43a4-b60e-6ca26318d020";
+
+test("deep planning accepts a single structured choice and returns to normal chat", async ({ page }) => {
+  await setup(page);
+  const posts: Record<string, unknown>[] = [];
+  await page.route("**/api/agent/chat", route => {
+    if (route.request().method() !== "POST") return route.fallback();
+    posts.push(route.request().postDataJSON());
+    return posts.length > 1 ? route.fallback() : route.fulfill(toolReply("request_plan_choice", {
+      taskId, confirmationRequired: true, question: "优先哪个目标？", options: ["龙门币", "经验"],
+    }));
+  });
+  await page.goto("/agent");
+  const deep = page.getByRole("button", { name: "深度规划" });
+  await expect(page.getByRole("combobox", { name: "助理模型" })).toContainText("DeepSeek Flash");
+  await deep.click();
+  await expect(deep).toHaveAttribute("aria-pressed", "true");
+  await page.locator("[data-agent-composer] textarea").fill("规划收益");
+  await page.getByRole("button", { name: "发送", exact: true }).click();
+  const card = page.getByRole("group", { name: "优先哪个目标？" });
+  await expect(card).toBeVisible();
+  expect(posts).toHaveLength(1);
+  expect(posts[0].deepPlan).toBe(true);
+  const answer = card.getByRole("button", { name: "经验" });
+  await answer.click();
+  await expect(page.getByText("回答 1", { exact: true })).toBeVisible();
+  expect(posts[1]).toMatchObject({ conversationId: posts[0].conversationId, planChoice: { taskId, option: 1 } });
+  await expect(answer).toBeDisabled();
+  await expect(answer).toHaveAttribute("aria-pressed", "true");
+  await expect(deep).toHaveAttribute("aria-pressed", "false");
+  await page.locator("[data-agent-composer] textarea").fill("谢谢");
+  await page.getByRole("button", { name: "发送", exact: true }).click();
+  await expect.poll(() => posts.length).toBe(3);
+  expect(posts[2].planChoice).toBeUndefined();
+  expect(posts[2].deepPlan).toBeUndefined();
+});
+
+test("explicit preferences are stored before the new turn and pausing stops writes", async ({ page }) => {
+  await setup(page);
+  const writes: unknown[] = [];
+  const scope = "c".repeat(64);
+  await page.route("**/api/agent/cloud", route => {
+    if (route.request().method() === "GET") return route.fulfill({ json: { data: {
+      enabled: true, scope, preferences: [], conversations: [],
+    } } });
+    const data = route.request().postDataJSON();
+    if (data.action === "memory") writes.push(data);
+    return route.fulfill({ json: { data: { saved: true, version: 1, revision: 1 } } });
+  });
+  await page.goto("/agent");
+  await expect(page.getByRole("combobox", { name: "助理模型" })).toContainText("DeepSeek Flash");
+  const input = page.locator("[data-agent-composer] textarea");
+  await input.fill("记住我用 252 布局");
+  await input.press("Enter");
+  await expect(page.getByText("回答 1", { exact: true })).toBeVisible();
+  expect(writes).toHaveLength(1);
+  expect(writes[0]).toMatchObject({ key: "layout", value: "252", revision: 0, modeRevision: 0 });
+  const toggle = page.locator("[data-agent-history-toggle]");
+  if (await toggle.getAttribute("aria-expanded") !== "true") await toggle.click();
+  const history = page.locator("[data-agent-history]");
+  await history.getByText("长期偏好", { exact: true }).click();
+  await expect(history.getByRole("combobox", { name: "布局" })).toHaveValue("252");
+  await history.getByRole("checkbox", { name: "使用偏好记忆" }).uncheck();
+  await expect(history.getByRole("combobox", { name: "布局" })).toBeDisabled();
+  await input.fill("记住我用 243 布局");
+  await input.press("Enter");
+  await expect(page.getByText("回答 2", { exact: true })).toBeVisible();
+  expect(writes).toHaveLength(2);
+  expect(writes[1]).toMatchObject({ key: "memoryMode", value: "off" });
+});
+
+function completedSchedule() {
+  const schedule: ContractScheduleModel = {
+    rotation_mode: "timed", profile_key: "single_24", daily_is_estimate: false, execution_complete: true,
+    drone_accounting: { per_shift: [], total_battle_records_per_day: 0, total_lmd_per_day: 0, total_pure_gold_per_day: 0 },
+    daily: { trade: 0, manufacture: 0, power: 0, production: {
+      battle_records: 0, lmd: 0, pure_gold: 0, originium_shards: 0, orundum: 0,
+    } },
+    shifts: [{ index: 0, name: "交接测试班次", duration_hours: 24, events: {},
+      rooms: [{ facility: "workshop", level: 3, room_id: "workshop", slots: [{ operator: "阿米娅" }] }],
+      efficiencies: { manufacture_efficiency: 0, power_efficiency: 0, trade_efficiency: 0, weighted_manufacture: 0, weighted_power: 0, weighted_trade: 0 },
+    }],
+  };
+  return {
+    taskId, operatorCount: 1,
+    plan: { layoutLabel: "243", operboxLabel: "示例", diagnosticId, summary: profile.summary, dailyProduction: {},
+      plans: [{ shift: 1, name: "交接测试班次", rooms: [{ room: "workshop", operators: ["阿米娅"] }] }] },
+    workbenchSession: {
+      presetLabel: "243", layout: layout243, operbox: [], sourceName: "示例", boxSource: "sample",
+      rotationProfile: "single_24", activeShift: 0, fiammettaEnabled: false,
+      result: { profile: { ...profile, rotation_profile: "single_24" }, schedule, durationMs: 12, diagnosticId },
+    },
+  };
+}
+
+test("operator tag, plush avatar, schedule card and calculator handoff survive confirmation", async ({ page }) => {
+  await setup(page, false, undefined, true);
+  await page.route("**/api/agent/chat", route => route.request().method() === "GET" ? route.fallback()
+    : route.fulfill(toolReply("solve_schedule", {
+      taskId, confirmationRequired: true,
+      proposal: { layoutPreset: "243", rotation: "single_24", boxSource: "sample", scene: "balanced", points: 1 },
+    })));
+  await page.route("**/api/agent/confirm", route => route.fulfill({ json: { data: { state: "completed", result: completedSchedule() } } }));
+  await page.goto("/agent");
+  await expect(page.getByRole("combobox", { name: "助理模型" })).toContainText("DeepSeek Flash");
+  await page.locator("[data-agent-composer] textarea").fill("交接示例排班");
+  await page.getByRole("button", { name: "发送", exact: true }).click();
+  await expect(page.locator('[data-agent-operator="char_002_amiya"]')).toHaveText("阿米娅");
+  const avatar = page.locator("[data-agent-assistant-turn] [data-fur-avatar]").first();
+  await expect(avatar).toBeVisible();
+  await expect(avatar.locator("canvas, [data-fur-fallback]").first()).toBeAttached();
+  await page.getByRole("button", { name: "确认并计算" }).click();
+  await page.locator("[data-agent-assistant-turn] details summary").last().click();
+  await expect(page.locator("[data-agent-assistant-turn] details")).toContainText("阿米娅");
+  await page.getByRole("button", { name: "在基建计算器打开" }).click();
+  await expect(page.locator("[data-agent-artifact-applied-banner]")).toContainText("243", { timeout: 20000 });
+  await expect(page.locator("[data-app-scroll-area=calculator]")).toBeVisible();
+  expect(await page.evaluate(() => sessionStorage.getItem("riic-agent-artifact-handoff"))).toBeNull();
+  await page.reload();
+  await expect(page.locator("[data-app-scroll-area=calculator]")).toBeVisible();
+  await expect(page.locator("[data-agent-artifact-applied-banner]")).toHaveCount(0);
 });

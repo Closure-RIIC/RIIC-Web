@@ -12,5 +12,10 @@
   "layout": "Layout",
   "unset": "No preference",
   "cloudText": "Latest 5 chats · Text syncs across devices. Attachments stay local.",
-  "cloudError": "Sync failed. Refresh to retry."
+  "cloudError": "Sync failed. Refresh to retry.",
+  "memoryEnabled": "Use preferences",
+  "memoryPaused": "Reading and saving are paused. Existing preferences are kept.",
+  "memoryHint": "Say “Remember I use layout 243” or clear a selection to forget it.",
+  "rotation": "Rotation",
+  "rotationBackup": "Main / backup"
 }

@@ -21,6 +21,9 @@ export async function billingTransaction<T>(fn: (client: PoolClient) => Promise<
   catch (error) { await client.query("ROLLBACK"); throw error; }
   finally { client.release(); }
 }
+function withTransaction<T>(tx: PoolClient | undefined, fn: (client: PoolClient) => Promise<T>) {
+  return tx ? fn(tx) : billingTransaction(fn);
+}
 async function initializeAgentPolicies(client: PoolClient) {
   await client.query(`INSERT INTO app.agent_policy_version (id,kind,version,status,payload,published_at)
     SELECT 'filter:1','filter',1,'active',$1,now() WHERE NOT EXISTS (SELECT 1 FROM app.agent_policy_version WHERE kind='filter')`, [JSON.stringify(DEFAULT_FILTER_POLICY)]);
@@ -36,8 +39,8 @@ export async function ensureAgentFilterPolicy() {
     await initializeAgentPolicies(client);
   });
 }
-export async function activeAgentPolicies() {
-  return billingTransaction(async client => {
+export async function activeAgentPolicies(tx?: PoolClient) {
+  return withTransaction(tx, async client => {
     await client.query("SELECT pg_advisory_xact_lock(hashtext('riic-agent-policy'))");
     await initializeAgentPolicies(client);
     const { rows } = await client.query<{ id: string; kind: string; payload: unknown }>("SELECT id,kind,payload FROM app.agent_policy_version WHERE status='active' AND kind IN ('rates','filter','models')");
@@ -80,8 +83,8 @@ async function ensureHold(client: PoolClient, run: Run, wallet: Wallet, target: 
   await client.query("UPDATE app.billing_wallet SET held_paid_points=held_paid_points+$2,held_monthly_points=held_monthly_points+$3,updated_at=now() WHERE user_id=$1", [run.user_id, paid, monthly]);
   await client.query("UPDATE app.agent_run SET held_paid=held_paid+$2,held_monthly=held_monthly+$3,monthly_expires_at=coalesce(monthly_expires_at,$4),heartbeat_at=now() WHERE id=$1", [run.id, paid, monthly, monthly ? wallet.monthly_expires_at : null]);
 }
-export async function beginAgentRun(input: { userId: string; conversationId: string; idempotencyKey: string; requestHash: string; rates: { id: string; policy: RatePolicy }; filterVersion: string; modelSelection?: unknown }) {
-  return billingTransaction(async client => {
+export async function beginAgentRun(input: { userId: string; conversationId: string; idempotencyKey: string; requestHash: string; rates: { id: string; policy: RatePolicy }; filterVersion: string; modelSelection?: unknown }, tx?: PoolClient) {
+  return withTransaction(tx, async client => {
     await lockWallet(client, input.userId);
     const existing = await client.query("SELECT id,state,request_hash FROM app.agent_run WHERE user_id=$1 AND idempotency_key=$2", [input.userId, input.idempotencyKey]);
     if (existing.rowCount) throw new AgentAccountingError("duplicate_request", "这条请求已处理或正在处理，请等待结果；需要重试时请使用重试按钮。");
@@ -174,8 +177,8 @@ export async function finishModelCall(input: { id: string; provider?: string; mo
     await client.query("UPDATE app.agent_run SET heartbeat_at=now() WHERE id=$1", [call.run_id]);
   });
 }
-export async function beginToolCharge(runId: string, toolCallId: string, name: string) {
-  return billingTransaction(async client => {
+export async function beginToolCharge(runId: string, toolCallId: string, name: string, tx?: PoolClient) {
+  return withTransaction(tx, async client => {
     const { run, wallet } = await lockRun(client, runId);
     const existing = await client.query("SELECT id FROM app.agent_tool_charge WHERE run_id=$1 AND tool_call_id=$2", [runId, toolCallId]);
     if (existing.rowCount) throw new AgentAccountingError("duplicate_tool", "工具调用已处理，不能自动重复执行。");
@@ -185,21 +188,27 @@ export async function beginToolCharge(runId: string, toolCallId: string, name: s
     return id;
   });
 }
-export async function finishToolCharge(id: string, success: boolean) {
-  await billingTransaction(async client => {
+export async function finishToolCharge(id: string, success: boolean, tx?: PoolClient) {
+  return withTransaction(tx, async client => {
+    if (tx) {
+      const { rows: [owner] } = await client.query("SELECT r.user_id FROM app.agent_run r JOIN app.agent_tool_charge t ON t.run_id=r.id WHERE t.id=$1", [id]);
+      if (!owner?.user_id) return false;
+      await lockWallet(client, owner.user_id);
+    }
     // Lock the parent before its charge, in the same order as settlement. Late tool
     // completions must never change the counters of an already settled run.
     const { rows: [parent] } = await client.query("SELECT r.settlement FROM app.agent_run r JOIN app.agent_tool_charge t ON t.run_id=r.id WHERE t.id=$1 FOR UPDATE OF r", [id]);
-    if (parent?.settlement !== "reserved") return;
+    if (parent?.settlement !== "reserved") return false;
     const { rows: [row] } = await client.query("UPDATE app.agent_tool_charge SET status=$2 WHERE id=$1 AND status='reserved' RETURNING run_id,points", [id, success ? "completed" : "failed"]);
     if (row && success) await client.query("UPDATE app.agent_run SET tool_points=tool_points+$2,delivered=true,heartbeat_at=now() WHERE id=$1", [row.run_id, row.points]);
+    return Boolean(row);
   });
 }
 export async function markRunDelivered(id: string) {
   await getDatabasePool().query("UPDATE app.agent_run SET delivered=true,heartbeat_at=now() WHERE id=$1 AND state='running'", [id]);
 }
-export async function settleAgentRun(id: string, state: "completed" | "failed" | "cancelled" | "blocked") {
-  return billingTransaction(async client => {
+export async function settleAgentRun(id: string, state: "completed" | "failed" | "cancelled" | "blocked", tx?: PoolClient) {
+  return withTransaction(tx, async client => {
     const { run, wallet } = await lockRun(client, id);
     if (run.settlement !== "reserved") return;
     await client.query("UPDATE app.agent_tool_charge SET status='failed' WHERE run_id=$1 AND status='reserved'", [id]);

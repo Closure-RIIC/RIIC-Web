@@ -23,10 +23,10 @@ export const definitions = {
         rotation: z.enum(["single_24", "abc_12_6_6", "abc_12_12_12", "main_backup_12_12"]).optional().describe(
           "换班节奏：single_24=单班不换（单班 24 小时）、abc_12_12_12=一天两换（三班 12/12/12 小时，默认）、abc_12_6_6=一天三换（三班 12/6/6 小时）、main_backup_12_12=主备轮换（两班 12/12 小时）。省略为 abc_12_12_12"
         ),
-        manufactureRecipes: z.array(z.enum(["gold", "battle_record", "originium"])).optional().describe(
+        manufactureRecipes: z.array(z.enum(["gold", "battle_record", "originium"])).max(5).optional().describe(
           "制造站配方，按制造站顺序给定：gold=贵金属（产赤金）、battle_record=作战记录（产经验）、originium=源石碎片（搓玉用）。省略时按场景取默认：balanced 沿用布局默认配方（243 为 2 赤金＋2 作战记录）、money 全部产赤金、orundum 仅 243/333/342 有搓玉默认（依次为 2 赤金＋1 作战记录＋1 源石碎片、2 赤金＋1 源石碎片、3 赤金＋1 源石碎片；153/252 沿用布局默认配方、不含碎片线，需搓玉时必须显式传入）。"
         ),
-        tradeOrders: z.array(z.enum(["gold", "originium"])).optional().describe(
+        tradeOrders: z.array(z.enum(["gold", "originium"])).max(3).optional().describe(
           "贸易站订单，按贸易站顺序给定：gold=龙门商法（订单产龙门币）、originium=开采协力（提交源石碎片换合成玉）。搓玉必须至少一座贸易站设为 originium，否则碎片换不成玉。243 布局示例：[\"originium\",\"gold\"]。注意 Lv.3 贸易站才能用开采协力；等级不足 3 的贸易站会保持原订单且不报错，调用后需核对返回的 tradeOrders 确认已生效。省略则按场景或预设。"
         ),
         fiammettaEnable: z.boolean().optional().describe("是否启用菲亚梅塔换班加成，默认 false"),

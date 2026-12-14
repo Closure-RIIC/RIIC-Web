@@ -1,3 +1,4 @@
+import { compactHistory } from "@riic/agent-core/memory/history";
 import { DefaultChatTransport, type PrepareSendMessagesRequest, type UIMessage } from "ai";
 import { agentPlanReferences } from "./agent-plan-reference.ts";
 import { createInlineThinkingFilter, INTERNAL_ANSWER_MARKERS } from "./agent-answer.ts";
@@ -5,7 +6,7 @@ import { AGENT_UNAVAILABLE_ERROR } from "./agent-chat-errors.ts";
 
 /** Mirror the server's history allowlist before serialization; never mutate the local chat. */
 export function agentRequestMessages(messages: readonly UIMessage[], excludeImages = false): UIMessage[] {
-  return messages.flatMap(message => {
+  return compactHistory(messages.flatMap(message => {
     const lastTool = message.role === "assistant" ? message.parts.reduce((last, part, index) =>
       part.type.startsWith("tool-") || part.type === "dynamic-tool" ? index : last, -1) : -1;
     const parts: UIMessage["parts"] = [];
@@ -23,7 +24,7 @@ export function agentRequestMessages(messages: readonly UIMessage[], excludeImag
       }
     }
     return parts.length ? [{ id: message.id, role: message.role, parts }] : [];
-  });
+  }));
 }
 
 export const prepareAgentRequest: PrepareSendMessagesRequest<UIMessage> = ({ id, messages, body, trigger, messageId }) => ({
@@ -49,6 +50,12 @@ export async function agentChatFetch(input: RequestInfo | URL, init?: RequestIni
   throw new Error(message);
 }
 
-export function createAgentChatTransport() {
-  return new DefaultChatTransport({ api: "/api/agent/chat", prepareSendMessagesRequest: prepareAgentRequest, fetch: agentChatFetch });
+export function createAgentChatTransport(onAdmission?: (version: number) => void) {
+  const fetch: typeof globalThis.fetch = async (input, init) => {
+    const response = await agentChatFetch(input, init);
+    const header = response.headers.get("X-Agent-Thread-Version");
+    if (header && /^\d+$/.test(header)) onAdmission?.(Number(header));
+    return response;
+  };
+  return new DefaultChatTransport({ api: "/api/agent/chat", prepareSendMessagesRequest: prepareAgentRequest, fetch });
 }

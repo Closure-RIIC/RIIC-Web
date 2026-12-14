@@ -8,8 +8,10 @@ export async function POST(request: Request) {
   try {
     assertSameOrigin(request);
     const { user } = await requireFeatureSession(request,"agent");
-    enforceRateLimit("agent-confirm",user.id,12,60000);
-    return successResponse(await confirmSchedule(request,user.id,await readJsonBody(request,4096)),id);
+    const body = await readJsonBody(request, 4096);
+    if (body && typeof body === "object" && "patch" in body) enforceRateLimit("agent-confirm", user.id, 12, 60000);
+    else enforceRateLimit("agent-confirm-status", user.id, 120, 60000);
+    return successResponse(await confirmSchedule(request, user.id, body), id);
   } catch (error) {
     return failureResponse(error,id,"/api/agent/confirm",start,"AIC-SYS-5000",request);
   }

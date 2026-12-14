@@ -1,3 +1,4 @@
+export { expandTerms } from "./knowledge.ts";
 export { definitions } from "./definitions.ts";
 import { groupRules } from "./rules.ts";
 export { DEFAULT_AGENT_SYSTEM_PROMPT, baseRules } from "./rules.ts";
@@ -19,12 +20,22 @@ const hints: [Group, RegExp][] = [
   ["knowledge-rag", /机制|機制|技能|攻略|知识|知識|原文|skill|mechanic/i],
 ];
 
-/** One closure per request. A model can expand the shortlist even when the initial hint misses. */
-export function scopeTools(tools: ToolSet, messages: UIMessage[], rules: Partial<Record<Group, string>> = groupRules) {
-  const active = new Set<Group>(["core-lookup"]);
+// The last user turn determines the route. A previous complex task cannot
+// silently raise the cost of a later lookup in the same conversation.
+export function requestedGroups(messages: UIMessage[]) {
   const last = [...messages].reverse().find(m => m.role === "user");
   const query = last?.parts.filter(p => p.type === "text").map(p => p.text).join(" ") ?? "";
-  for (const [name, hint] of hints) if (hint.test(query)) active.add(name);
+  const selected = hints.filter(([, hint]) => hint.test(query)).map(([group]) => group);
+  const planning = /综合规划|綜合規劃|多步规划|多步規劃|全面规划|全面規劃|综合分析|綜合分析|comprehensive plan|multi[- ]step/i.test(query) ||
+    (selected.length >= 2 && /规划|規劃|对比|比較|比较|搭配|然后|然後|并且|同時|同时|最优|最優|优先级|優先級|方案|compare|plan|prioriti[sz]e|then/i.test(query));
+  return { selected, planning };
+}
+
+/** One closure per request. A model can expand the shortlist even when the initial hint misses. */
+export function scopeTools(tools: ToolSet, messages: UIMessage[], rules: Partial<Record<Group, string>> = groupRules,
+  guidance?: () => Promise<string>) {
+  const { selected, planning } = requestedGroups(messages);
+  const active = new Set<Group>(["core-lookup", ...selected]);
   const loader = tools.load_agent_skill;
   const execute = loader?.execute;
   if (execute) {
@@ -32,13 +43,47 @@ export function scopeTools(tools: ToolSet, messages: UIMessage[], rules: Partial
     loader.execute = async (input, options) => {
         const group = (Object.keys(groups) as Group[]).find(k => input.id === "group:" + k);
         if (!group) return execute(input, options);
+        const extra = group === "knowledge-rag" ? await guidance?.() : undefined;
         active.add(group);
-        return { enabled: groups[group].filter(name => Object.hasOwn(tools, name)), instructions: rules[group] ?? "" };
+        return { enabled: groups[group].filter(name => Object.hasOwn(tools, name)), instructions: [rules[group], extra].filter(Boolean).join("\n") };
     };
   }
   const names = () => [...active].flatMap(group => [...groups[group]]).filter(name => Object.hasOwn(tools, name));
+  // AI SDK's activeTools limits the schemas sent to the provider. Enforce
+  // the exact same list again at execution, including malformed parallel calls.
+  let exposed = new Set<string>(names());
+  let interruptRequested = false;
+  function protect(name: string) {
+    const tool = tools[name];
+    const execute = tool?.execute;
+    if (!execute) return;
+    tool.execute = async (input, options) => {
+      if (!exposed.has(name)) return { error: "此工具尚未启用。请先加载所属工具组。" };
+      if (name === "solve_schedule" || name === "request_plan_choice") {
+        if (interruptRequested) return { error: "已有待确认的操作。" };
+        interruptRequested = true;
+      }
+      const output = await execute(input, options);
+      if (name === "solve_schedule" && (!output || typeof output !== "object" || !("confirmationRequired" in output))) {
+        interruptRequested = false;
+      }
+      return output;
+    };
+  }
+  for (const name of Object.keys(tools)) protect(name);
   return {
+    planning,
+    addChoice(tool: ToolSet[string]) {
+      tools.request_plan_choice = tool;
+      protect("request_plan_choice");
+    },
+    guidance: () => active.has("knowledge-rag") ? guidance?.() : undefined,
     rules: [...active].map(group => rules[group]).filter(Boolean).join("\n"),
-    prepareStep: () => ({ activeTools: names() }),
+    prepareStep: () => {
+      const activeTools: string[] = names();
+      if (tools.request_plan_choice) activeTools.push("request_plan_choice");
+      exposed = new Set(activeTools);
+      return { activeTools };
+    },
   };
 }

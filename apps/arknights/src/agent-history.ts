@@ -1,3 +1,4 @@
+import { cloudMessages, taskReference } from "@riic/agent-core/memory/cloud-messages";
 import type { UIMessage } from "ai";
 import type { AgentModelId } from "./agent-models.ts";
 import { createInlineThinkingFilter } from "./agent-answer.ts";
@@ -11,6 +12,7 @@ export interface AgentConversationPreferences {
 }
 
 export interface AgentConversation extends AgentConversationPreferences {
+  cloudVersion?: number;
   id: string;
   title: string;
   updatedAt: number;
@@ -63,7 +65,7 @@ export function updateAgentConversation(history: AgentHistory, id: string, messa
   const previous = history.conversations.find((entry) => entry.id === id);
   const appliedPreferences = preferencesUpdatedAt >= (previous?.preferencesUpdatedAt ?? 0) ? preferences : undefined;
   const preferencesChanged = appliedPreferences && (appliedPreferences.selectedModel !== previous?.selectedModel || appliedPreferences.imageMode !== previous?.imageMode);
-  const conversation: AgentConversation = { selectedModel: previous?.selectedModel, imageMode: previous?.imageMode, ...appliedPreferences,
+  const conversation: AgentConversation = { cloudVersion: previous?.cloudVersion, selectedModel: previous?.selectedModel, imageMode: previous?.imageMode, ...appliedPreferences,
     preferencesUpdatedAt: preferencesChanged ? preferencesUpdatedAt : previous?.preferencesUpdatedAt,
     id, title: [...title].slice(0, 40).join(""), updatedAt: now, messages: structuredClone(messages) };
   return {
@@ -113,4 +115,46 @@ export function mergeAgentHistories(stored: AgentHistory, incoming: AgentHistory
       imageMode: latestPreferences.imageMode, preferencesUpdatedAt: latestPreferences.preferencesUpdatedAt });
   }
   return { ...incoming, conversations: [...conversations.values()].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, AGENT_HISTORY_LIMIT) };
+}
+
+// Merge a server text snapshot without replacing richer local files or cards.
+// Divergent edits become a separate local conversation instead of silently
+// overwriting another device's revision. Only a future user turn syncs a fork.
+export function restoreCloudHistory(local: AgentHistory, cloud: AgentHistory, forkId: () => string) {
+  const entries = new Map(local.conversations.map(entry => [entry.id, entry]));
+  for (const remote of cloud.conversations) {
+    const saved = entries.get(remote.id);
+    if (!saved) { entries.set(remote.id, remote); continue; }
+    const newer = (remote.cloudVersion ?? 0) > (saved.cloudVersion ?? 0);
+    const indexed = new Map(saved.messages.map(m => [m.id, m]));
+    const remoteIds = new Set(remote.messages.map(m => m.id));
+    const extra = cloudMessages(saved.messages).filter(m => !remoteIds.has(m.id));
+    const collision = newer && (extra.some(m => m.role === "user") || remote.messages.some(message => {
+      const localMessage = indexed.get(message.id);
+      if (!localMessage || localMessage.role !== "user") return false;
+      const text = (m: UIMessage) => m.parts.flatMap(p => p.type === "text" ? [p.text] : []).join("");
+      return text(message) !== text(localMessage);
+    }));
+    if (collision) {
+      const id = forkId();
+      entries.set(id, { ...saved, id, title: saved.title + " (2)", cloudVersion: undefined });
+    }
+    const messages = newer ? remote.messages.map(m => {
+      const original = indexed.get(m.id);
+      if (!original || original.role !== m.role || collision) return m;
+      const [plain] = cloudMessages([original]);
+      return JSON.stringify(plain) === JSON.stringify(cloudMessages([m])[0]) ? original : m;
+    }) : [...saved.messages];
+    const seen = new Set(messages.flatMap(m => m.parts.map(taskReference).filter(Boolean)));
+    for (const message of remote.messages) {
+      const missing = message.parts.filter(p => {
+        const id = taskReference(p);
+        return id && !seen.has(id);
+      });
+      if (missing.length) messages.push({ ...message, id: "pending-" + taskReference(missing[0]), parts: missing });
+    }
+    entries.set(remote.id, { ...saved, ...(newer ? { updatedAt: remote.updatedAt, title: remote.title } : {}),
+      cloudVersion: remote.cloudVersion, messages });
+  }
+  return { ...local, conversations: [...entries.values()].sort((a,b) => b.updatedAt - a.updatedAt).slice(0, AGENT_HISTORY_LIMIT) };
 }

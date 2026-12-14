@@ -278,10 +278,21 @@ test("model catalog bootstrap, history and publication keep a usable active conf
       assert.deepEqual(Object.fromEntries(activeRows.map(row => [row.kind, row.n])), { "model-settings": 1, models: 1, rates: 1 });
     });
 
-    await t.test("model statistics follow the full filtered range, preserve unknown costs and trace attempts without double counting", async () => {
+    await t.test("model statistics follow the full filtered range, preserve unknown costs and trace attempts without double counting", async subtest => {
       const marker = `stats-${randomUUID()}`;
       const otherUser = `${marker}-other`;
       await pool.query('INSERT INTO public."user" (id,name,email) VALUES ($1,$1,$2)', [otherUser, `${otherUser}@example.test`]);
+      // Accounting rows survive user deletion. Remove exactly this fixture so
+      // a second suite run in the same isolated database has the same totals.
+      subtest.after(async () => {
+        const ids = Array.from({length: 32}, (_, index) => marker + "-run-" + index);
+        await pool.query("DELETE FROM app.agent_gateway_usage WHERE session_id=$1", [marker]);
+        await pool.query("DELETE FROM app.billing_review WHERE run_id=ANY($1::text[])", [ids]);
+        await pool.query("DELETE FROM app.agent_model_call WHERE run_id=ANY($1::text[])", [ids]);
+        await pool.query("DELETE FROM app.agent_usage WHERE run_id=ANY($1::text[])", [ids]);
+        await pool.query("DELETE FROM app.agent_run WHERE id=ANY($1::text[])", [ids]);
+        await pool.query('DELETE FROM public."user" WHERE id=$1', [otherUser]);
+      });
       const fixtureRates = globalThis.structuredClone(jointEnabled.rates);
       fixtureRates.models.find(row => row.provider === "riic-gpt").longContext = { inputTokenThreshold: 272000, input: "10", cachedInput: "2", output: "22.5" };
       const fixtures = [];
@@ -396,7 +407,6 @@ test("model catalog bootstrap, history and publication keep a usable active conf
       assert.equal((await pendingFor(6)).pendingReviewCalls, 0);
       await pool.query("INSERT INTO app.billing_review (id,run_id,kind,evidence) VALUES ($1,$2,'route_trace_missing',$3)", [`${marker}-other-call-review`, fixtures[6].runId, JSON.stringify({ callId: `${marker}-unrelated-call` })]);
       assert.equal((await pendingFor(6)).pendingReviewCalls, 0);
-      await pool.query('DELETE FROM public."user" WHERE id=$1', [otherUser]);
     });
   } finally {
     process.env = originalEnv;

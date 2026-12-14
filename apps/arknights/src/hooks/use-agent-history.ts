@@ -2,14 +2,15 @@
 
 import { useEffect, useSyncExternalStore } from "react";
 import type { UIMessage } from "ai";
-import { emptyAgentHistory, mergeAgentHistories, parseAgentHistory, updateAgentConversation, updateAgentConversationPreferences, type AgentConversationPreferences, type AgentHistory } from "@/agent-history";
+import { cloudMessages } from "@riic/agent-core/memory/cloud-messages";
+import { explicitPreferences, type Preference } from "@riic/agent-core/memory/preferences";
+import { emptyAgentHistory, mergeAgentHistories, parseAgentHistory, restoreCloudHistory, updateAgentConversation, updateAgentConversationPreferences, type AgentConversationPreferences, type AgentHistory } from "@/agent-history";
 import { useWebsiteSession } from "@/website-session";
 
 // IndexedDB retains attachments and tool results without localStorage's small string quota.
 const DATABASE = "riic-agent-history-v1";
 const OBJECT_STORE = "accounts";
-type Preference = { key: string; value: string | null; revision: number };
-type Snapshot = { scope?: string; preferences?: Preference[]; cloudError?: boolean; ready: boolean; history: AgentHistory; error: boolean };
+type Snapshot = { pendingMemory?: string[]; scope?: string; preferences?: Preference[]; cloudError?: boolean; ready: boolean; history: AgentHistory; error: boolean };
 const initialSnapshot: Snapshot = { ready: false, history: emptyAgentHistory(), error: false };
 
 function openDatabase(): Promise<IDBDatabase> {
@@ -57,23 +58,52 @@ async function writeHistory(owner: string, history: AgentHistory): Promise<Agent
 class AgentHistoryStore {
   private snapshot = initialSnapshot;
   private localKey?: string;
+  private serverTurns = false;
+  cloudVersion = (id: string) => this.serverTurns ? this.versions.get(id) ?? 0 : undefined;
+  admitted = (id: string, version: number) => {
+    if (!this.serverTurns || !Number.isSafeInteger(version) || version <= (this.versions.get(id) ?? 0)) return;
+    this.versions.set(id, version);
+    const history = this.snapshot.history;
+    this.persist({ ...history, conversations: history.conversations.map(c =>
+      c.id === id ? { ...c, cloudVersion: version } : c) });
+  };
+  private readonly blocked = new Set<string>();
+  private readonly versions = new Map<string, number>();
+  private uploads = Promise.resolve();
   private timers = new Map<string, ReturnType<typeof setTimeout>>();
   private async cloudPost(body: object) {
     const response = await fetch("/api/agent/cloud", {
-      method: "POST", headers: { "Content-Type": "application/json" },
+      method: "POST", signal: AbortSignal.timeout(8000), headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ ...body, scope: this.snapshot.scope }),
     });
     if (!response.ok) throw new Error("cloud");
     return (await response.json()).data;
   }
   editPreference = async (key: string, value: string | null) => {
-    const revision = this.snapshot.preferences?.find(p => p.key === key)?.revision ?? 0;
-    try {
-      const result = await this.cloudPost({ action: "memory", key, value, revision });
-      if (!result.saved) throw new Error("stale");
+    if (!this.snapshot.scope || this.snapshot.pendingMemory?.includes(key)) return;
+    const previous = this.snapshot.preferences?.find(p => p.key === key);
+    const revision = previous?.revision ?? 0;
+    const modeRevision = this.snapshot.preferences?.find(p => p.key === "memoryMode")?.revision ?? 0;
+    const update = (entry: Preference | undefined, pending: boolean, failed = false) => {
       const others = this.snapshot.preferences?.filter(p => p.key !== key) ?? [];
-      this.publish({ ...this.snapshot, preferences: [...others,{key,value,revision: result.revision}], cloudError:false });
-    } catch { this.publish({ ...this.snapshot, cloudError:true }); }
+      const keys = (this.snapshot.pendingMemory ?? []).filter(k => k !== key);
+      this.publish({
+        ...this.snapshot, preferences: entry ? [...others, entry] : others,
+        pendingMemory: pending ? [...keys, key] : keys,
+        cloudError: failed || this.snapshot.cloudError,
+      });
+    };
+    // Reflect a pause immediately. Other edits cannot race the mode change.
+    update({ key, value, revision }, true);
+    try {
+      const result = await this.cloudPost({ action: "memory", key, value, revision, modeRevision });
+      if (!result.saved || result.revision !== revision + 1) throw new Error("stale");
+      update({ key, value, revision: result.revision }, false);
+    } catch { update(previous, false, true); }
+  };
+  remember = async (text: string) => {
+    if (!this.snapshot.scope || this.snapshot.pendingMemory?.includes("memoryMode") || this.snapshot.preferences?.some(p => p.key === "memoryMode" && p.value === "off")) return;
+    await Promise.all(explicitPreferences(text).map(({ key, value }) => this.editPreference(key, value)));
   };
   private listeners = new Set<() => void>();
   private loading: Promise<void> | undefined;
@@ -94,20 +124,15 @@ class AgentHistoryStore {
           .then(async response => response.ok ? (await response.json()).data : null).catch(() => null) : null;
         const scope = cloud?.enabled && typeof cloud.scope === "string" ? cloud.scope : undefined;
         this.localKey = scope ? JSON.stringify([this.owner,scope]) : this.owner ?? undefined;
+        this.serverTurns = !!scope && cloud?.serverTurns === true;
         const local = this.localKey ? await readHistory(this.localKey).catch(() => emptyAgentHistory()) : emptyAgentHistory();
         const remote = parseAgentHistory({version:1,conversations:cloud?.conversations});
-        const history = scope ? mergeAgentHistories(remote,local) : local;
-        if (scope) for (const entry of history.conversations) {
-          const pending = remote.conversations.find(c => c.id === entry.id)?.messages.filter(m => m.id.startsWith("pending-")) ?? [];
-          const present = new Set(entry.messages.flatMap(m => m.parts.flatMap(p =>
-            p.type === "tool-solve_schedule" && "output" in p && p.output && typeof p.output === "object" && "taskId" in p.output
-              ? ["pending-"+p.output.taskId] : [])));
-          for (const message of pending) if (!present.has(message.id) && !entry.messages.some(m => m.id === message.id)) entry.messages.push(message);
-        }
+        const history = scope ? restoreCloudHistory(local, remote, () => crypto.randomUUID()) : local;
+        for (const entry of history.conversations) this.versions.set(entry.id, entry.cloudVersion ?? 0);
         // A document starts a fresh chat; saved conversations remain selectable.
         // Stores survive route changes and floating-panel toggles within this page.
         history.activeId = crypto.randomUUID();
-        this.publish({ ready: true, history, scope, preferences:cloud?.preferences, error:false });
+        this.publish({ ready: true, history, scope, preferences:cloud?.preferences, cloudError: !!this.owner && !cloud, error:false });
       } catch {
         this.publish({ ready: true, history: { ...emptyAgentHistory(), activeId: crypto.randomUUID() }, error: true });
       }
@@ -129,20 +154,37 @@ class AgentHistoryStore {
     const preference = this.preferences.get(id);
     const next = updateAgentConversation(this.snapshot.history, id, messages, Date.now(), preference?.value, preference?.updatedAt);
     if (next === this.snapshot.history) return;
+    if (this.serverTurns) {
+      const current = next.conversations.find(c => c.id === id);
+      if (current) current.cloudVersion = this.cloudVersion(id);
+    }
     this.persist(next);
-    if (!this.snapshot.scope) return;
+    if (this.serverTurns || !this.snapshot.scope) return;
     const entry = next.conversations.find(c => c.id === id);
     if (!entry) return;
     clearTimeout(this.timers.get(id));
     this.timers.set(id, setTimeout(() => {
       this.timers.delete(id);
-      const text = entry.messages.map(({id,role,parts}) => ({
-        id,role,parts:parts.flatMap(p => p.type === "text" ? [{type:"text",text:p.text}] : []),
-      })).filter(m => m.parts.length);
-      if (!text.length) return;
-      void this.cloudPost({ action:"save",conversation:{id,title:entry.title,updatedAt:entry.updatedAt,messages:text} })
-        .catch(() => this.publish({ ...this.snapshot, cloudError:true }));
-    }, 650));
+      const text = cloudMessages(entry.messages);
+      if (!text.length || this.blocked.has(id)) return;
+      // Serialize writes. Each checkpoint uses the preceding server revision
+      // even when a slow response overlaps the next stream update.
+      this.uploads = this.uploads.then(async () => {
+        if (this.blocked.has(id)) return;
+        const version = this.versions.get(id) ?? 0;
+        const saved = await this.cloudPost({ action: "save", version,
+          conversation: { id, title: entry.title, updatedAt: entry.updatedAt, messages: text.slice(-200) } });
+        if (!saved.saved) {
+          this.blocked.add(id);
+          throw new Error("Concurrent edit");
+        }
+        const nextVersion = saved.version ?? version + 1;
+        this.versions.set(id, nextVersion);
+        const history = this.snapshot.history;
+        this.persist({ ...history, conversations: history.conversations.map(c =>
+          c.id === id ? { ...c, cloudVersion: nextVersion } : c) });
+      }).catch(() => this.publish({ ...this.snapshot, cloudError: true }));
+    }, 500));
   };
   setPreferences = (id: string, preferences: AgentConversationPreferences) => {
     const updatedAt = Date.now();

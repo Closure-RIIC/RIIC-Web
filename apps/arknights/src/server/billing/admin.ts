@@ -9,6 +9,7 @@ import { configuredAgentChoices, selectAgentModel } from "../agent/model-catalog
 import { defaultModelPolicy, parseModelPolicy, type AgentModelPolicy } from "../agent/model-policy.ts";
 import { AGENT_MODEL_IDS, AGENT_MODELS } from "../../agent-models.ts";
 import { agentLlmSettings } from "../agent/config.ts";
+import { knowledgeFingerprint, preparePublication, storeKnowledgeIndex, type PreparedIndex } from "../agent/hybrid-search.ts";
 import { parseResourcePolicy } from "../agent/resource-policy.ts";
 import { adminModelDirectory } from "../agent/admin-models.ts";
 import { sumPoints, validPoints } from "./points.ts";
@@ -318,11 +319,27 @@ export async function changeAgentModelSettings(actor: string, input: unknown) {
     return { id, action, status: action === "draft" ? "draft" : "active", ratesId, modelsId };
   });
 }
+async function stageResourceVersion(action: string, id: unknown): Promise<PreparedIndex> {
+  const pool = getDatabasePool();
+  const { rows: [source] } = await pool.query(
+    "SELECT payload,status FROM app.agent_policy_version WHERE kind='resources' AND id=$1", [id]);
+  if (!source || (source.status === "draft") !== (action === "publish")) {
+    throw new BillingAdminError("知识库版本不存在或状态已变化。");
+  }
+  try {
+    return await preparePublication(pool, parseResourcePolicy(source.payload).knowledge.files);
+  } catch {
+    console.error(JSON.stringify({ event: "agent_knowledge_publish_failed" }));
+    throw new BillingAdminError("知识库索引构建失败，旧版本继续生效。请检查文档与向量服务。");
+  }
+}
+
 export async function changeAgentPolicy(actor: string, input: unknown) {
   const body = input as Record<string, unknown>;
   const reason = field(body?.reason, "变更原因", 500); const action = field(body.action, "操作");
   const kind = field(body.kind, "配置类型");
   if (!["rates", "filter", "resources", "models"].includes(kind) || !["draft", "publish", "rollback"].includes(action)) throw new BillingAdminError("配置操作无效。");
+  const prepared = kind === "resources" && action !== "draft" ? await stageResourceVersion(action, body.id) : null;
   return billingTransaction(async client => {
     await client.query("SELECT pg_advisory_xact_lock(hashtext('riic-agent-policy'))");
     const active = (await client.query("SELECT * FROM app.agent_policy_version WHERE kind=$1 AND status='active'", [kind])).rows[0];
@@ -358,7 +375,11 @@ export async function changeAgentPolicy(actor: string, input: unknown) {
         }
       } catch { throw new BillingAdminError("模型线路、图片预算或费率未完整配置，未发布。请先停用受影响模型或补齐配置。"); }
       if (kind === "resources") {
-        try { parseResourcePolicy(payload); } catch { throw new BillingAdminError("资源版本校验失败，未发布。"); }
+        const files = parseResourcePolicy(payload).knowledge.files;
+        if (!prepared || prepared.fingerprint !== knowledgeFingerprint(files)) throw new BillingAdminError("资源版本已变更，未发布。");
+        const { rows: [source] } = await client.query("SELECT author_id FROM app.agent_policy_version WHERE id=$1", [id]);
+        if (!source?.author_id) throw new BillingAdminError("缺少资源版本作者，请另存为新草稿。");
+        await storeKnowledgeIndex(client, [source.author_id, "arknights", "published", id], id, prepared);
       }
       await client.query("UPDATE app.agent_policy_version SET status='retired' WHERE kind=$1 AND status='active'", [kind]);
       await client.query("UPDATE app.agent_policy_version SET status='active',published_at=now() WHERE id=$1", [id]);

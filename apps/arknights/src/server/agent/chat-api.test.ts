@@ -193,7 +193,7 @@ test("chat API validates model selection while preserving the authenticated gate
       const response = await post(model);
       assert.equal(response.status, 400);
       assert.equal((await response.json()).error.code, "AIC-REQ-1001");
-      assert.deepEqual(calls, []);
+      assert.deepEqual(calls, ["rate"]);
     }
   });
 
@@ -209,7 +209,7 @@ test("chat API validates model selection while preserving the authenticated gate
       const response = await post(model);
       assert.equal(response.status, 200);
       assert.deepEqual(await response.json(), { mode: "direct" });
-      assert.deepEqual(calls, [`direct:${model ?? "deepseek"}`]);
+      assert.deepEqual(calls, ["rate", `direct:${model ?? "deepseek"}`]);
     }
   });
 
@@ -218,12 +218,12 @@ test("chat API validates model selection while preserving the authenticated gate
     for (const planArtifactIds of [undefined, []]) {
       assert.equal((await post("deepseek", { conversationId: undefined, planArtifactIds })).status, 200);
     }
-    assert.deepEqual(calls, ["direct:deepseek", "direct:deepseek"]);
+    assert.deepEqual(calls, ["rate", "direct:deepseek", "rate", "direct:deepseek"]);
     calls.length = 0;
     const response = await post("deepseek", { conversationId: undefined, planArtifactIds: ["11111111-2222-4333-8444-555555555555"] });
     assert.equal(response.status, 400);
     assert.equal((await response.json()).error.code, "AIC-REQ-1001");
-    assert.deepEqual(calls, []);
+    assert.deepEqual(calls, ["rate"]);
   });
 
   const responseEvent = (model = "deepseek-v4.1-flash", usage: Record<string, unknown> = { inputTokens: 1000, outputTokens: 100, inputTokenDetails: { cacheReadTokens: 100 } }) => ({
