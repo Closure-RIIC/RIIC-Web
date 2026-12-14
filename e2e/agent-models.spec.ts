@@ -1,14 +1,15 @@
 import { expect, test, type Page } from "@playwright/test";
-import type { ContractScheduleModel } from "@riic/contracts/solver-http";
+import { SOLVER_HTTP_CONTRACT_VERSION, type ContractScheduleModel } from "@riic/contracts/solver-http";
 import { diagnosticId, layout243, mockApis, profile } from "./production-readiness.fixture";
 import { openAgentHistory } from "./agent-history";
+import { sessionStorageKey } from "./session";
 
 const choices = [
   { id: "deepseek", label: "DeepSeek Flash", vision: false, available: true },
   { id: "glm", label: "GLM-5.3 Flash", vision: false, available: true },
   { id: "gpt", label: "GPT-6.1 Sol", vision: true, available: true, rates: { inputPointsPerMillion: "100", cachedInputPointsPerMillion: "10", outputPointsPerMillion: "400" } },
 ];
-type RequestBody = { model: string; images: string; messages: Array<{ parts: Array<{ type: string; mediaType?: string; url?: string }> }> };
+type RequestBody = { conversationId: string; cloudVersion?: number; model: string; images: string; messages: Array<{ parts: Array<{ type: string; mediaType?: string; url?: string }> }> };
 async function setup(page: Page, unavailableGpt = false, imageLimits = { maxImages: 4, maxImageBytes: 8 * 1024 * 1024, maxImagePixels: 16_000_000 }, plush = false) {
   await mockApis(page);
   await page.route("**/api/telemetry", route => route.fulfill({ json: { success: true, data: {} } }));
@@ -35,7 +36,9 @@ async function setup(page: Page, unavailableGpt = false, imageLimits = { maxImag
       { type: "text-delta", id: "text", delta: `回答 ${index}` }, { type: "text-end", id: "text" },
       { type: "finish-step" }, { type: "finish", finishReason: "stop" },
     ];
-    return route.fulfill({ contentType: "text/event-stream", headers: { "x-vercel-ai-ui-message-stream": "v1" }, body: chunks.map(chunk => `data: ${JSON.stringify(chunk)}\n\n`).join("") + "data: [DONE]\n\n" });
+    const headers: Record<string, string> = { "x-vercel-ai-ui-message-stream": "v1" };
+    if (body.cloudVersion !== undefined) headers["X-Agent-Thread-Version"] = String(body.cloudVersion + 1);
+    return route.fulfill({ contentType: "text/event-stream", headers, body: chunks.map(chunk => `data: ${JSON.stringify(chunk)}\n\n`).join("") + "data: [DONE]\n\n" });
   });
   return requests;
 }
@@ -448,7 +451,7 @@ function completedSchedule() {
     workbenchSession: {
       presetLabel: "243", layout: layout243, operbox: [], sourceName: "示例", boxSource: "sample",
       rotationProfile: "single_24", activeShift: 0, fiammettaEnabled: false,
-      result: { profile: { ...profile, rotation_profile: "single_24" }, schedule, durationMs: 12, diagnosticId },
+      result: { contractVersion: SOLVER_HTTP_CONTRACT_VERSION, profile: { ...profile, rotation_profile: "single_24" }, schedule, durationMs: 12, diagnosticId },
     },
   };
 }
@@ -476,7 +479,42 @@ test("operator tag, plush avatar, schedule card and calculator handoff survive c
   await expect(page.locator("[data-agent-artifact-applied-banner]")).toContainText("243", { timeout: 20000 });
   await expect(page.locator("[data-app-scroll-area=calculator]")).toBeVisible();
   expect(await page.evaluate(() => sessionStorage.getItem("riic-agent-artifact-handoff"))).toBeNull();
+  const savedOperator = () => page.evaluate(key => {
+    const session = JSON.parse(localStorage.getItem(key) || "{}");
+    return session.result?.schedule?.shifts?.[0]?.rooms?.[0]?.slots?.[0]?.operator;
+  }, sessionStorageKey);
+  await expect.poll(savedOperator).toBe("阿米娅");
   await page.reload();
   await expect(page.locator("[data-app-scroll-area=calculator]")).toBeVisible();
   await expect(page.locator("[data-agent-artifact-applied-banner]")).toHaveCount(0);
+  await expect.poll(savedOperator).toBe("阿米娅");
+});
+
+test("server admission advances the version and a reload recovers the full reply", async ({ page }) => {
+  const requests = await setup(page);
+  let writes = 0;
+  await page.route("**/api/agent/cloud", route => {
+    if (route.request().method() === "POST") writes++;
+    const last = requests.at(-1);
+    return route.fulfill({ json: { data: {
+      enabled: true, serverTurns: true, scope: "c".repeat(64), preferences: [],
+      conversations: !last ? [] : [{
+        id: last.conversationId, title: "云端提问", updatedAt: Date.now(), cloudVersion: 2,
+        messages: [...last.messages, { id: "answer-2", role: "assistant", parts: [{ type: "text", text: "回答 2 补全" }] }],
+      }],
+    } } });
+  });
+  await page.goto("/agent");
+  await expect(page.getByRole("combobox", { name: "助理模型" })).toContainText("DeepSeek Flash");
+  const input = page.locator("[data-agent-composer] textarea");
+  for (const [index, text] of ["云端提问", "新问题"].entries()) {
+    await input.fill(text);
+    await input.press("Enter");
+    await expect(page.getByText("回答 " + (index + 1), { exact: true })).toBeVisible();
+  }
+  expect(requests.map(r => r.cloudVersion)).toEqual([0, 1]);
+  await page.reload();
+  await openAgentHistory(page, "云端提问");
+  await expect(page.getByText("回答 2 补全", { exact: true })).toBeVisible();
+  expect(writes).toBe(0);
 });
