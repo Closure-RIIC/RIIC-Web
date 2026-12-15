@@ -49,6 +49,9 @@ function tool(name, input) {
   return { delta: { tool_calls: [{ index: 0, id: randomUUID(), type: "function",
     function: { name, arguments: JSON.stringify(input) } }] }, reason: "tool_calls" };
 }
+function parallel(...calls) {
+  return { delta: { tool_calls: calls.map((call, index) => ({ ...call.delta.tool_calls[0], index })) }, reason: "tool_calls" };
+}
 
 test("HTTP gateway, SDK tools, server-owned turns and the ledger stay aligned", async t => {
   const pool = getDatabasePool();
@@ -122,6 +125,8 @@ test("HTTP gateway, SDK tools, server-owned turns and the ledger stay aligned", 
       const response = await send(thread, 0, [question], { model });
       assert.equal(await answerText(response), explanation);
       const [initial, final] = requests.slice(offset);
+      assert.equal(initial.reasoning_effort, model === "gpt" ? "medium" : undefined);
+      assert.equal(final.reasoning_effort, initial.reasoning_effort);
       assert.ok(initial.tools.some(t => t.function.name === "preview_solve_defaults"));
       assert.ok(!final.tools?.some(t => t.function.name === "solve_schedule"));
       assert.match(initial.messages[0].content, /保持所选角色的表达习惯/);
@@ -131,18 +136,25 @@ test("HTTP gateway, SDK tools, server-owned turns and the ledger stay aligned", 
       assert.deepEqual(preview.factoryProducts.toSorted(), ["作战记录", "作战记录", "赤金", "赤金"]);
       assert.deepEqual(preview.tradingProducts, ["龙门商法", "龙门商法"]);
       assert.match(preview.layoutSource, /默认值/);
-      assert.match(preview.boxSourceNote, /示例/);
+      assert.match(preview.boxSourceNote, /全精二示例干员池/);
+      assert.doesNotMatch(preview.boxSourceNote, /\d/);
+      const schema = initial.tools.find(t => t.function.name === "preview_solve_defaults").function.parameters;
+      assert.doesNotMatch(schema.properties.boxSource.description, /243/);
+      assert.match(preview.note, /点击「确认并计算」才会求解/);
       assert.match(preview.rotationNote, /12\/12\/12.*一天两换/);
       assert.equal(preview.fiammettaEnable, false);
       assert.doesNotMatch(JSON.stringify(preview), /abc_12_12_12|balanced|battle_record/);
       assert.match(preview.instructions, /将采用的配置/);
+      assert.match(preview.instructions, /不猜.*日产量.*赤金/);
       const saved = (await load(thread)).messages[1];
       assert.ok(saved.parts.some(p => p.type === "text" && p.text === explanation));
       assert.ok(!JSON.stringify(saved).includes("instructions"));
       assert.equal((await billing(response)).tool_points, 0);
       assert.equal((await pool.query("SELECT 1 FROM app.agent_task_run WHERE user_id=$1 AND thread_id=$2", [userId, thread])).rowCount, 0);
       script.push(tool("solve_schedule", { layoutPreset: "243", boxSource: "sample" }));
-      const consent = await send(thread, 1, [question, saved, text("就按这个来")], { model, previousSchedulePreview: true });
+      const previewRef = saved.parts.find(p => p.type === "tool-preview_solve_defaults").output.previewRef;
+      assert.ok(previewRef);
+      const consent = await send(thread, 1, [question, saved, text("就按这个来")], { model, previousSchedulePreview: true, previewRef });
       assert.match(await consent.text(), /confirmationRequired/);
       assert.ok(!requests.at(-1).tools.some(t => t.function.name === "preview_solve_defaults"));
       assert.ok(requests.at(-1).tools.some(t => t.function.name === "solve_schedule"));
@@ -210,12 +222,149 @@ test("HTTP gateway, SDK tools, server-owned turns and the ledger stay aligned", 
     assert.deepEqual(preview.factoryProducts, ["赤金", "赤金", "源石碎片"]);
     assert.deepEqual(preview.tradingProducts, ["龙门商法", "龙门商法", "开采协力"]);
     const saved = (await load(thread)).messages[1];
-    script.push(tool("solve_schedule", settings));
-    const next = await send(thread, 1, [goal, saved, text("就这样")], { previousSchedulePreview: true });
+    const previewRef = saved.parts.find(p => p.type === "tool-preview_solve_defaults")?.output?.previewRef;
+    // A short confirmation need not repeat arguments. The model may even
+    // supply its own defaults instead of the plan that the user actually saw.
+    script.push(tool("solve_schedule", { layoutPreset: "243", rotation: "single_24" }));
+    const next = await send(thread, 1, [goal, saved, text("就这样")], { previousSchedulePreview: true, previewRef });
     assert.match(await next.text(), /confirmationRequired/);
     const card = (await load(thread)).messages.at(-1).parts.find(p => p.type === "tool-solve_schedule");
     for (const [key, value] of Object.entries(settings)) assert.equal(card.output.proposal[key], value);
+    assert.ok(previewRef);
+    assert.ok(!JSON.stringify(preview).includes(previewRef));
+    assert.ok(!JSON.stringify(requests.at(-1)).includes(previewRef));
     assert.equal((await billing(next)).tool_points, 0);
+  });
+
+  await t.test("editing a pending schedule keeps untouched settings and retires only the referenced card", async () => {
+    const goal = text("帮我排个333搓玉班，一天三换，开菲亚梅塔，用示例干员");
+    const settings = { layoutPreset: "333", scene: "orundum", boxSource: "sample", rotation: "abc_12_6_6", fiammettaEnable: true };
+    const pending = async thread => {
+      script.push(tool("solve_schedule", settings));
+      await (await send(thread, 0, [goal])).text();
+      return (await load(thread)).messages[1].parts[0].output.taskId;
+    };
+    const other = randomUUID(), thread = randomUUID();
+    const unrelated = await pending(other);
+    const previousScheduleId = await pending(thread);
+    script.push(tool("solve_schedule", { rotation: "abc_12_12_12" }));
+    const next = await send(thread, 1, [goal, text("改成一天两换，其余不变")], { previousScheduleId });
+    const stream = await next.text();
+    assert.match(stream, /confirmationRequired/);
+    assert.ok(stream.includes('"replacesTaskId":"' + previousScheduleId + '"'));
+    const after = (await load(thread)).messages.flatMap(m => m.parts)
+      .filter(p => p.type === "tool-solve_schedule").map(p => p.output);
+    const current = after.find(output => output.taskId !== previousScheduleId);
+    assert.equal(after.find(output => output.taskId === previousScheduleId).taskState, "cancelled");
+    assert.equal(after.find(output => output.taskId === previousScheduleId).replaced, true);
+    assert.equal(current.taskState, "pending");
+    assert.equal(current.proposal.rotation, "abc_12_12_12");
+    assert.equal(current.proposal.layoutPreset, "333");
+    assert.equal(current.proposal.scene, "orundum");
+    assert.equal(current.proposal.fiammettaEnable, true);
+    assert.deepEqual(current.proposal.tradeOrders, ["gold", "gold", "originium"]);
+    assert.deepEqual(current.proposal.manufactureRecipes, ["gold", "gold", "originium"]);
+    assert.equal((await billing(next)).tool_points, 0);
+    assert.equal((await load(other)).messages[1].parts[0].output.taskId, unrelated);
+    assert.equal((await load(other)).messages[1].parts[0].output.taskState, "pending");
+    await assert.rejects(resumeTask(new globalThis.Request("http://localhost/api/agent/runs"), userId,
+      previousScheduleId, { idempotencyKey: randomUUID(), decision: "confirm" }, randomUUID()), { code: "AIC-DATA-8005" });
+  });
+
+  await t.test("a moderated revision leaves the previous approval usable and creates no hidden task", async () => {
+    const thread = randomUUID(), goal = text("帮我排个243班，示例干员");
+    script.push(tool("solve_schedule", { layoutPreset: "243", boxSource: "sample" }));
+    await (await send(thread, 0, [goal])).text();
+    const previousScheduleId = (await load(thread)).messages[1].parts[0].output.taskId;
+    policies.filter.policy.rules.push({ id: "blocked-card", text: '"replacesTaskId":', kind: "word", enabled: true });
+    try {
+      script.push(tool("solve_schedule", { rotation: "abc_12_6_6" }));
+      const next = await send(thread, 1, [goal, text("改成一天三换，其他不变")], { previousScheduleId });
+      const stream = await next.text();
+      assert.doesNotMatch(stream, /confirmationRequired|schedule_confirm/);
+      assert.equal((await billing(next)).tool_points, 0);
+      const rows = await pool.query(`SELECT task_id,state FROM app.agent_task_run
+        WHERE user_id=$1 AND thread_id=$2 AND kind='schedule'`, [userId, thread]);
+      assert.deepEqual(rows.rows, [{ task_id: previousScheduleId, state: "pending" }]);
+      const audit = await pool.query("SELECT stage FROM app.agent_filter_event WHERE user_id=$1 AND request_id=$2",
+        [userId, next.headers.get("X-Request-Id")]);
+      assert.deepEqual(audit.rows, [{ stage: "tool_output" }]);
+    } finally { policies.filter.policy.rules.pop(); }
+  });
+
+  await t.test("the isolated planner suspends on the same SDK approval as normal chat", async () => {
+    const thread = randomUUID(), offset = requests.length;
+    script.push(tool("solve_schedule", { layoutPreset: "333", scene: "orundum", boxSource: "sample" }));
+    const response = await send(thread, 0, [text("帮我排个333搓玉班，用示例干员")], { deepPlan: true });
+    const stream = await response.text();
+    assert.match(stream, /confirmationRequired/);
+    assert.doesNotMatch(stream, /tool-approval-request|tool-approval-response/);
+    assert.equal(requests.length - offset, 1);
+    const cards = (await load(thread)).messages.at(-1).parts.filter(p => p.type === "tool-solve_schedule");
+    assert.equal(cards.length, 1);
+    assert.equal(cards[0].output.taskState, "pending");
+    assert.equal(cards[0].output.proposal.layoutPreset, "333");
+    assert.equal((await billing(response)).tool_points, 0);
+  });
+
+  await t.test("a read-only revision keeps its original task until the updated card is issued", async () => {
+    const thread = randomUUID(), goal = text("排个333搓玉班，一天三换，开菲亚梅塔，用示例干员");
+    script.push(tool("solve_schedule", { layoutPreset: "333", scene: "orundum", rotation: "abc_12_6_6",
+      fiammettaEnable: true, boxSource: "sample" }));
+    await (await send(thread, 0, [goal])).text();
+    const original = (await load(thread)).messages[1].parts[0].output;
+    const edit = text("改成一天两换，先看看配置，先别算");
+    script.push(tool("preview_solve_defaults", { rotation: "abc_12_12_12" }), reply("改成两换，其他不变。"));
+    const preview = await send(thread, 1, [goal, edit], { previousScheduleId: original.taskId });
+    assert.match(await answerText(preview), /改成两换/);
+    assert.ok(!requests.at(-1).tools.some(t => t.function.name === "solve_schedule"));
+    const middle = (await load(thread)).messages;
+    assert.equal(middle[1].parts[0].output.taskState, "pending");
+    const previewRef = middle.at(-1).parts.find(p => p.type === "tool-preview_solve_defaults").output.previewRef;
+    assert.ok(previewRef);
+    script.push(tool("solve_schedule", {}));
+    const accepted = await send(thread, 2, [...middle, text("就按这个来")], { previousSchedulePreview: true, previewRef });
+    assert.match(await accepted.text(), /confirmationRequired/);
+    const after = (await load(thread)).messages;
+    assert.equal(after[1].parts[0].output.replaced, true);
+    const current = after.at(-1).parts.find(p => p.type === "tool-solve_schedule").output;
+    assert.deepEqual(current.proposal, { ...original.proposal, rotation: "abc_12_12_12" });
+    assert.equal((await billing(accepted)).tool_points, 0);
+  });
+
+  await t.test("a missing orundum line cannot create a paid proposal or charge through an old card", async () => {
+    const thread = randomUUID();
+    const invalid = { layoutPreset: "153", scene: "orundum", boxSource: "sample" };
+    script.push(tool("solve_schedule", invalid));
+    const response = await send(thread, 0, [text("153搓玉排班，用示例干员")]);
+    const stream = await response.text();
+    assert.doesNotMatch(stream, /confirmationRequired|data-task-suspended/);
+    assert.match(stream, /源石碎片.*开采协力/);
+    assert.equal((await billing(response)).tool_points, 0);
+    const { agentScope } = await import("./cloud.ts");
+    const { propose } = await import("./tasks.ts");
+    const old = await propose(pool, await agentScope(userId), thread, { ...invalid, gateway: true, points: rates.toolPoints });
+    const before = await pool.query("SELECT count(*) FROM app.agent_run WHERE user_id=$1", [userId]);
+    await assert.rejects(resumeTask(new globalThis.Request("http://localhost/api/agent/runs"), userId, old.taskId,
+      { idempotencyKey: randomUUID(), decision: "confirm" }, randomUUID()),
+      error => error.code === "AIC-REQ-1001" && /源石碎片.*开采协力/.test(error.message));
+    assert.deepEqual((await pool.query("SELECT count(*) FROM app.agent_run WHERE user_id=$1", [userId])).rows, before.rows);
+  });
+
+  await t.test("unverifiable references require a fresh preview, not a guessed proposal", async () => {
+    const thread = randomUUID(), goal = text("就按这个来");
+    const invalid = "sp1." + "a".repeat(90);
+    const start = requests.length;
+    script.push(tool("preview_solve_defaults", { layoutPreset: "333" }), reply("我重新核对了配置，请确认。"));
+    const response = await send(thread, 0, [goal], { previousSchedulePreview: true, previewRef: invalid });
+    assert.match(await answerText(response), /重新核对/);
+    for (const request of requests.slice(start)) {
+      assert.ok(!JSON.stringify(request).includes(invalid));
+      assert.ok(request.tools?.some(t => t.function.name === "preview_solve_defaults"));
+      assert.ok(!request.tools.some(t => t.function.name === "solve_schedule"));
+    }
+    assert.equal((await pool.query("SELECT 1 FROM app.agent_task_run WHERE user_id=$1 AND thread_id=$2", [userId, thread])).rowCount, 0);
+    assert.equal((await billing(response)).tool_points, 0);
   });
 
   await t.test("follow-ups resolve only this thread’s task and never restart a cancelled solve", async () => {
@@ -242,6 +391,20 @@ test("HTTP gateway, SDK tools, server-owned turns and the ledger stay aligned", 
     assert.ok(!query.tools.some(tool => tool.function.name === "solve_schedule"));
     const tasks = await pool.query("SELECT state FROM app.agent_task_run WHERE user_id=$1 AND thread_id=$2 AND kind='schedule'", [userId,thread]);
     assert.deepEqual(tasks.rows, [{ state: "cancelled" }]);
+  });
+
+  await t.test("parallel SDK approval requests publish just one pending action", async () => {
+    const thread = randomUUID(), offset = requests.length;
+    const call = () => tool("solve_schedule", { layoutPreset: "333", scene: "orundum", boxSource: "sample" });
+    script.push(parallel(call(), call()));
+    const response = await send(thread, 0, [text("333搓玉排班，用示例干员")]);
+    const stream = await response.text();
+    assert.equal(requests.length - offset, 1);
+    assert.equal(stream.match(/data-task-suspended/g)?.length, 1);
+    assert.doesNotMatch(stream, /已有待确认的操作|tool-approval-request/);
+    assert.equal((await load(thread)).messages.at(-1).parts.filter(p => p.type === "tool-solve_schedule").length, 1);
+    assert.equal((await pool.query("SELECT 1 FROM app.agent_task_run WHERE user_id=$1 AND thread_id=$2", [userId, thread])).rowCount, 1);
+    assert.equal((await billing(response)).tool_points, 0);
   });
 
   await t.test("an unconfigured knowledge source does not expose unavailable tools", async () => {
@@ -741,6 +904,28 @@ test("HTTP gateway, SDK tools, server-owned turns and the ledger stay aligned", 
     assert.equal(Number(wallet.held_paid_points) + Number(wallet.held_monthly_points), 0);
   });
 
+  await t.test("a parallel preview takes precedence over a premature approval and still gets a natural answer", async () => {
+    for (const deepPlan of [false, true]) {
+      const thread = randomUUID(), offset = requests.length;
+      const proposal = { layoutPreset: "333", scene: "orundum", boxSource: "sample" };
+      script.push(parallel(tool("solve_schedule", proposal), tool("preview_solve_defaults", proposal)));
+      if (deepPlan) script.push(reply("private draft"));
+      script.push(reply("博士，先看看三座贸易站的方案。"));
+      const response = await send(thread, 0, [text("帮我排个333搓玉班")], { deepPlan });
+      assert.equal(await answerText(response), "博士，先看看三座贸易站的方案。");
+      const answer = (await load(thread)).messages.at(-1);
+      assert.ok(answer.parts.some(p => p.type === "tool-preview_solve_defaults"));
+      assert.ok(!answer.parts.some(p => p.type === "tool-solve_schedule"));
+      assert.equal((await pool.query("SELECT 1 FROM app.agent_task_run WHERE user_id=$1 AND thread_id=$2", [userId, thread])).rowCount, 0);
+      for (const request of requests.slice(offset + 1)) {
+        const toolCalls = request.messages.flatMap(m => m.tool_calls ?? []);
+        assert.deepEqual(toolCalls.map(c => c.function.name), ["preview_solve_defaults"]);
+        assert.ok(!request.tools?.some(t => t.function.name === "solve_schedule"));
+        assert.ok(!JSON.stringify(request).includes("private draft"));
+      }
+    }
+  });
+
   await t.test("revocation clears the native graph, stale local choices and late consent writes", async () => {
     const { revokeAccountDataConsentAndPurgeCloudData } = await import("@riic/platform-server/workspace");
     const { accountConsentGeneration } = await import("@riic/platform-server/data-consent");
@@ -758,7 +943,7 @@ test("HTTP gateway, SDK tools, server-owned turns and the ledger stay aligned", 
     await acceptAccountDataConsent(userId, { termsAccepted: true, privacyAccepted: true,
       termsVersion: TERMS_VERSION, privacyVersion: PRIVACY_VERSION });
     assert.notEqual(await accountConsentGeneration(pool, userId), before);
-    await assert.rejects(propose(pool, owner, randomUUID(), { layoutPreset: "243" }, before), /authorization changed/);
+    await assert.rejects(propose(pool, owner, randomUUID(), { layoutPreset: "243" }, { expectedGeneration: before }), /authorization changed/);
     for (const table of ["checkpoints", "checkpoint_blobs", "checkpoint_writes"]) assert.equal(await count(table), 0);
     for (const table of ["agent_thread", "agent_message", "agent_task_run", "agent_planning_session", "agent_user_memory"]) {
       assert.equal((await pool.query("SELECT 1 FROM app." + table + " WHERE user_id=$1", [userId])).rowCount, 0);

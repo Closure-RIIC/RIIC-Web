@@ -68,7 +68,7 @@ test("production feasibility stays read-only after earlier proposals and dynamic
 test("natural requests and short replies reach the original workflow without extra setup calls", () => {
   const route = (...questions: string[]) => requestedGroups(questions.map((text, index) =>
     ({ id: String(index), role: "user", parts: [{ type: "text", text }] })));
-  for (const query of ["帮我排个班", "给我搞一套纯产钱的", "我想合成玉，帮我安排一下", "帮我排個班"]) {
+  for (const query of ["帮我排个班", "给我搞一套纯产钱的", "我想合成玉，帮我安排一下", "帮我排個班", "帮我排个243班", "幫我排一個 333"]) {
     assert.deepEqual(route(query), { selected: ["schedule-workflow"], planning: false });
   }
   assert.deepEqual(route("阿米娅从未专精到专三", "那维娜呢？"), { selected: ["calculators"], planning: false });
@@ -90,7 +90,8 @@ test("default preview lets the assistant speak before a later turn can ask to so
   assert.match(session.rules, /preview_solve_defaults/);
   await session.tools.preview_solve_defaults.execute!({}, call);
   assert.ok(!session.prepareStep().activeTools.includes("solve_schedule"));
-  assert.ok("error" in (await session.tools.solve_schedule.execute!({}, call) as object));
+  assert.equal(session.tools.solve_schedule.execute, undefined);
+  assert.ok("error" in (await session.approvals.get("solve_schedule")!({}, call) as object));
   const next = await scopeTools(factories(tools), [message,
     { id: "follow", role: "user", parts: [{ type: "text", text: "就按这个来" }] }], { previousSchedulePreview: true });
   assert.ok(next.prepareStep().activeTools.includes("solve_schedule"));
@@ -104,6 +105,15 @@ test("default preview lets the assistant speak before a later turn can ask to so
   const unrelated = await scopeTools(factories(tools), [message,
     { id: "other", role: "user", parts: [{ type: "text", text: "可以算公招吗？" }] }], { previousSchedulePreview: true });
   assert.deepEqual(unrelated.activeGroups(), ["core-lookup", "calculators"]);
+  for (const text of ["就按这个来", "好的", "Yes!"]) {
+    const pending = await scopeTools(factories(tools), [message,
+      { id: "confirm", role: "user", parts: [{ type: "text", text }] }], { hasPendingSchedule: true });
+    assert.ok(!pending.prepareStep().activeTools.includes("solve_schedule"));
+    assert.ok(!pending.prepareStep().activeTools.includes("preview_solve_defaults"));
+  }
+  const preview = await scopeTools(factories(tools), [message,
+    { id: "again", role: "user", parts: [{ type: "text", text: "可以再预览一下吗？" }] }], { previousSchedulePreview: true });
+  assert.ok(!preview.prepareStep().activeTools.includes("solve_schedule"));
   assert.match(next.rules, /点击确认后才执行/);
 });
 
@@ -138,14 +148,17 @@ test("inactive and parallel interrupt calls cannot bypass the request-local tool
   } as unknown as ToolSet;
   const scoped = await scopeTools(factories(tools), []);
   const options = { context: {}, messages: [], toolCallId: "call" };
-  const solve = () => scoped.tools.solve_schedule.execute!({}, options);
+  const solve = () => scoped.approvals.get("solve_schedule")!({}, options);
   scoped.prepareStep();
   assert.ok(!Object.hasOwn(scoped.tools, "solve_schedule"));
   await scoped.tools.load_agent_skill.execute!({ id: "group:schedule-workflow" }, options);
+  assert.equal(scoped.tools.solve_schedule.execute, undefined, "SDK cannot execute a billable tool");
+  assert.ok(scoped.approvals.has("solve_schedule"));
   assert.ok("error" in (await solve() as object), "group activation takes effect in the next turn");
   scoped.addChoice({ inputSchema: z.unknown(), execute: async () => ({ choose: true }) });
   scoped.prepareStep();
-  const results = await Promise.all([solve(), solve(), scoped.tools.request_plan_choice.execute!({}, options)]);
+  assert.equal(scoped.tools.request_plan_choice.execute, undefined);
+  const results = await Promise.all([solve(), solve(), scoped.approvals.get("request_plan_choice")!({}, options)]);
   assert.equal(results.filter(output => "confirmationRequired" in (output as object)).length, 1);
   assert.equal(results.filter(output => "error" in (output as object)).length, 2);
 });

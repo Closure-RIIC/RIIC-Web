@@ -64,6 +64,19 @@ function applyScenario(
 
 export type ScheduleInput = z.infer<typeof definitions.solve_schedule.inputSchema>;
 
+/** Layout and scene own the preset products. Other edits keep any custom
+ * room assignments, including their order. Never mutate the earlier card. */
+export function reviseSchedule(previous: ScheduleInput, changes: ScheduleInput): ScheduleInput {
+  const reset = (changes.layoutPreset !== undefined && changes.layoutPreset !== previous.layoutPreset)
+    || (changes.scene !== undefined && changes.scene !== previous.scene);
+  const next = { ...previous };
+  if (reset) {
+    delete next.manufactureRecipes;
+    delete next.tradeOrders;
+  }
+  return { ...next, ...changes };
+}
+
 /** The card and the solver use the very same level corrections and room order. */
 export function schedulePreview(input: ScheduleInput) {
   const presetLabel = input.layoutPreset ?? "243";
@@ -93,5 +106,12 @@ export function schedulePreview(input: ScheduleInput) {
   const tradeOrders = layout.rooms
     .filter((room) => room.kind === "trade_post")
     .map((room) => tradeOrderFor(room));
-  return { layout, presetLabel, scenario, scenarioNote: applied.scenarioNote, recipes, tradeOrders };
+  // A room-level correction can reject an order. Check the effective rooms,
+  // including explicit overrides, before offering a paid solve.
+  const missingOrundum = scenario === "orundum" && (!recipes.includes("originium") || !tradeOrders.includes("originium"));
+  const scenarioNote = missingOrundum
+    ? "当前方案无法搓玉。请同时配置源石碎片和开采协力订单，或换用 243、333、342 的搓玉默认配置。"
+    : input.manufactureRecipes?.length || input.tradeOrders?.length
+      ? "已按指定配方或订单调整，以实际制造产物和贸易订单为准。" : applied.scenarioNote;
+  return { layout, presetLabel, scenario, scenarioNote, missingOrundum, recipes, tradeOrders };
 }

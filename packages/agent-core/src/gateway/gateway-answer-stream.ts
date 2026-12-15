@@ -7,8 +7,9 @@ import { createFilteredTextBuffer, type CompiledFilter } from "../safety/filter-
 import { createContinuableAgentAnswerBoundary } from "../safety/answer-boundary.ts";
 
 import type { Planner } from "../runtime/planner.ts";
+import { approvalForStep, approvalPolicy, type ApprovalHandlers } from "../runtime/approval.ts";
 
-import { waitingForApproval } from "../runtime/steps.ts";
+import { planningMessages, waitingForApproval } from "../runtime/steps.ts";
 
 type Outcome = "completed" | "failed" | "cancelled";
 type EndChunk = Extract<UIMessageChunk, { type: "text-end" }>;
@@ -27,6 +28,7 @@ export function createGatewayAnswerStream(input: {
   system: string;
   messages: ModelMessage[];
   tools: ToolSet;
+  approvals?: ApprovalHandlers;
   internalTools?: readonly string[];
   prepareStep?: PrepareStepFunction<ToolSet>;
   planner?: Planner;
@@ -105,7 +107,7 @@ export function createGatewayAnswerStream(input: {
         if (end) await send(end);
       };
 
-      async function generate(continuation: boolean, messages: ModelMessage[]) {
+      async function generate(continuation: boolean, messages: ModelMessage[], readOnly = false) {
         input.signal.throwIfAborted();
         const remaining = Math.floor(deadline - performance.now());
         if (remaining <= 0) throw new DOMException("Agent response timed out", "TimeoutError");
@@ -115,16 +117,25 @@ export function createGatewayAnswerStream(input: {
             ? input.system + "\n请仅根据已核实的依据交付最终答复。未核实处明确说明，不能补造工具结果。" +
               (progress?.status === "errors" || progress?.status === "limit" ? "规划已触发上限，简述已完成步骤和未完成项。" : "")
             : input.system,
-          ...(continuation || input.planner ? {} : { tools: input.tools, prepareStep: input.prepareStep }),
+          ...(continuation || input.planner || readOnly ? {} : {
+            tools: input.tools, prepareStep: input.prepareStep, toolApproval: approvalPolicy(input.approvals),
+          }),
           stopWhen: [stepCountIs(continuation || input.planner ? 1 : AGENT_MAX_MODEL_STEPS),
             ({ steps }) => waitingForApproval(steps.at(-1))],
         });
         let target = continuation ? pendingEnd?.id : undefined;
-        for await (const chunk of result.toUIMessageStream({ sendStart: !continuation && !input.planner, sendFinish: false, sendReasoning: false,
+        const pendingInputs = new Set<string>();
+        for await (const chunk of result.toUIMessageStream({ sendStart: !continuation && !input.planner && !readOnly, sendFinish: false, sendReasoning: false,
           messageMetadata: ({ part }) => part.type === "start" || part.type === "start-step" ? metadata() : undefined,
           onError: policy.errorText,
         })) {
           if (chunk.type === "error" || chunk.type === "abort") { terminalError ??= chunk; continue; }
+          // Do not display a half-written action or a duplicate approval.
+          // Emit the single validated proposal after all parallel reads finish.
+          if ((chunk.type === "tool-input-start" || chunk.type === "tool-input-available") &&
+              input.approvals?.has(chunk.toolName)) pendingInputs.add(chunk.toolCallId);
+          if (chunk.type === "tool-approval-request" || ("toolCallId" in chunk && pendingInputs.has(chunk.toolCallId)
+              && chunk.type !== "tool-input-error")) continue;
           if (continuation) {
             // Keep the existing text part open across the length boundary, so
             // split sentences, lists and Markdown all render as one body.
@@ -151,7 +162,7 @@ export function createGatewayAnswerStream(input: {
           writer.write({ type: "start", messageMetadata: metadata() });
           const plan = await runIsolatedPlan({
             model: input.model, messages: input.messages, tools: input.tools, system: input.system,
-            signal: input.signal, deadline, planner: input.planner,
+            signal: input.signal, deadline, planner: input.planner, approvals: input.approvals,
             async emit({ toolName, toolCallId, input, output }) {
               if (!progress) return;
               progress = { status: "planning", completed: [...progress.completed, toolName] };
@@ -174,7 +185,25 @@ export function createGatewayAnswerStream(input: {
           while (!terminalError && !input.signal.aborted) {
             const steps = await result.steps;
             const last = steps.at(-1);
-            if (waitingForApproval(last)) { outcome = "completed"; break; }
+            if (last && waitingForApproval(last)) {
+              const { action, deferred, responses } = await approvalForStep(last, input.approvals, initial, input.signal);
+              if (deferred) {
+                stepsUsed += steps.length;
+                if (stepsUsed >= AGENT_MAX_MODEL_STEPS) {
+                  terminalError = { type: "error", errorText: AGENT_STEP_LIMIT };
+                  break;
+                }
+                initial = planningMessages(initial, [...steps.slice(0, -1).flatMap(step => step.response.messages), ...responses]);
+                result = await generate(false, initial, true);
+                continue;
+              }
+              if (action) {
+                await send({ type: "tool-input-available", toolName: action.toolName, toolCallId: action.toolCallId, input: action.input });
+                await send({ type: "tool-output-available", toolCallId: action.toolCallId, output: action.output });
+              }
+              outcome = "completed";
+              break;
+            }
             if (!last || last.toolCalls.length) break;
             stepsUsed += steps.length;
             const reason = last.finishReason;

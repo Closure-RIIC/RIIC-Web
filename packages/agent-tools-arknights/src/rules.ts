@@ -39,7 +39,7 @@ export const groupRules = {
 
 // Only the model consuming a matching tool result needs its reporting rules.
 export const resultRules: Readonly<Record<string, string>> = {
-  preview_solve_defaults: `把配置报给博士：布局及来源、干员来源、换班方式和上线次数（按 rotationNote）、菲亚梅塔是否启用、制造配方与贸易订单（搓玉场景指出碎片线＋贸易线是否配齐）。用“项目 / 将采用的配置 / 来源”表格，设施数照录 layoutSummary，按 factoryProducts、tradingProducts 合并同类并计数。只在使用示例时说明局限，不猜测账号绑定状态。用当前角色的自然口吻问博士是否采用或调整，本轮到此为止，不调用求解器。`,
+  preview_solve_defaults: `用“项目 / 将采用的配置 / 来源”表格汇报布局（照录 layoutSummary）、干员来源、换班方式和上线次数（按 rotationNote）、菲亚梅塔、制造配方和贸易订单。按 factoryProducts、tradingProducts 合并计数，搓玉时核对碎片线和贸易线。使用示例池时说明局限，不猜账号状态、日产量或赤金能否自给。用当前角色的口吻问博士是否采用或调整，本轮不求解。`,
   calculate_mastery: `- 专精反馈保持简短：计算条件用一两句话概括，详细数值和快照时间以工具卡片为准；不逐条展开加工站覆盖、人间烟火推导、全程保持或可调整参数清单，用户追问时再解释。收尾用所选人格的自然语气提醒“环境加成变化时可以重新计算”，不强制使用特定角色的口癖，不再追加一段调整邀请。
 - 专精回复顺序：先给生成的方案、耗时和关键换人操作，保留减半启动/换人步骤；最后依据工具返回的 settings 汇报本次计算条件（起始及目标专精等级、中枢加成、环境参数、换人余量、干员池来源）。默认参数属于计算假设，不能表述为读取到的实际基建状态。后续调整只改用户指定项，保留其余已采用参数并重新计算。
 按 settingsSources 合并说明默认、手选和自动读取的条件。自动读取的快照可能有误差或延迟。`,

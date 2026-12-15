@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
-import { pause, resume, type Checkpoint, type Proposal } from "@riic/agent-core/runtime/approval";
+import { approvalCheckpoint, readApproval, type Checkpoint, type Proposal } from "@riic/agent-core/runtime/approval";
+import { reviseSchedule } from "@riic/agent-tools-arknights/schedule";
 import type { Scope } from "./cloud-store.ts";
 
 const match = "user_id=$1 AND game_id=$2 AND server_id=$3 AND role_id=$4 AND thread_id=$5 AND task_id=$6 AND kind='schedule'";
@@ -13,7 +14,7 @@ export interface TaskKey {
   id: string;
 }
 type Claim<E> = TaskKey & { owner: string; execution: E; remaining: number };
-type Status = { state: "pending" | "running" | "completed" | "failed" | "cancelled" | "unavailable"; result?: unknown; proposal?: Proposal };
+type Status = { state: "pending" | "running" | "completed" | "failed" | "cancelled" | "unavailable"; result?: unknown; proposal?: Proposal; replaced?: boolean };
 type WithCancellation = (cancel: () => Promise<void>, jobId?: string) => Promise<void>;
 
 export class TaskRetryError extends Error {}
@@ -56,10 +57,13 @@ async function transact<T>(pool: Pool, fn: (tx: PoolClient) => Promise<T>) {
   }
 }
 
-export async function propose(pool: Pool, scope: Scope, thread: string, input: Proposal, expectedGeneration?: string) {
+export async function propose(pool: Pool, scope: Scope, thread: string, input: Proposal, options: {
+  expectedGeneration?: string; replaces?: string; validate?: (card: Proposal) => void;
+} = {}) {
+  const { expectedGeneration, replaces } = options;
   const taskId = randomUUID();
-  const checkpoint = await pause(taskId, input);
-  const expiresAt = await transact(pool, async tx => {
+  const checkpoint = approvalCheckpoint(taskId, input);
+  return transact(pool, async tx => {
     await lockUser(tx, scope[0]);
     if (expectedGeneration !== undefined) {
       const { accountConsentGeneration } = await import("@riic/platform-server/data-consent");
@@ -67,13 +71,25 @@ export async function propose(pool: Pool, scope: Scope, thread: string, input: P
         throw new Error("Account data authorization changed. Please start a new request.");
       }
     }
+    // A revision and approval race for the same pending task. Never retire a
+    // running job, touch another conversation or issue two replacement cards.
+    if (replaces) {
+      const retired = await tx.query(`UPDATE app.agent_task_run SET state='cancelled',updated_at=now(),
+        checkpoint=checkpoint || '{"replaced":true}'::jsonb
+        WHERE ${match} AND state='pending' AND created_at > ${lifetime}`, [...scope, thread, replaces]);
+      if (!retired.rowCount) throw new TaskStateConflict("原排班状态已变更，请刷新对话后再调整。");
+    }
     const { rows: [task] } = await tx.query(`INSERT INTO app.agent_task_run
     (user_id,game_id,server_id,role_id,thread_id,task_id,state,checkpoint)
     VALUES ($1,$2,$3,$4,$5,$6,'pending',$7)
     RETURNING created_at + interval '7 days' AS expiry`, [...scope, thread, taskId, checkpoint]);
-    return task.expiry.toISOString();
+    const card = { taskId, confirmationRequired: true, proposal: input, expiresAt: task.expiry.toISOString(),
+      ...(replaces && { replacesTaskId: replaces }) };
+    // Validate the exact card before commit. A rejected revision must neither
+    // invalidate the old approval nor leave an invisible pending task.
+    options.validate?.(card);
+    return card;
   });
-  return { taskId, confirmationRequired: true, proposal: input, expiresAt };
 }
 
 const clear = "lease_owner=NULL,lease_expires_at=NULL,execution=NULL,updated_at=now()";
@@ -85,11 +101,11 @@ const cancellationDue = `${cancellationPending} AND lease_expires_at<=now()`;
 
 export async function taskStatus(db: Pool | PoolClient, key: TaskKey, recover?: () => Promise<Status | null>): Promise<Status> {
   const { rows: [task] } = await db.query<Status & { due: boolean | null }>(`SELECT state,result,
-    checkpoint->'proposal' AS proposal,(${recoveryDue}) AS due FROM app.agent_task_run
+    checkpoint->'proposal' AS proposal,checkpoint->'replaced' AS replaced,(${recoveryDue}) AS due FROM app.agent_task_run
     WHERE ${match} AND (${revoked}) IS NOT TRUE AND created_at > ${lifetime}`, params(key));
   if (!task) return { state: "unavailable" };
-  const { due, ...status } = task;
-  if (!due || !recover) return status;
+  const { due, replaced, ...status } = task;
+  if (!due || !recover) return replaced ? { ...status, replaced } : status;
   // A competing worker may already have changed the state under the lock.
   return await recover() ?? taskStatus(db, key);
 }
@@ -117,13 +133,16 @@ const retainReceipt = `lease_owner=NULL,updated_at=now(),
 async function execute<P, E, O>(pool: Pool, task: Claim<E>, runner: TaskRunner<P, E, O>): Promise<Status> {
   const args = [...params(task), task.owner];
   const owned = `${match} AND state='running' AND lease_owner=$7`;
-  const submitted = async (jobId: string) => {
-    const { rows: [saved] } = await pool.query<{ owned: boolean }>(`UPDATE app.agent_task_run
+  const saveReceipt = (jobId: string) => pool.query<{ owned: boolean }>(`UPDATE app.agent_task_run
       SET execution=coalesce(execution,'{}'::jsonb) || jsonb_build_object('jobId',$8::text),
           lease_expires_at=coalesce(lease_expires_at,now()),updated_at=now()
       WHERE ${match} AND (state='cancelled' OR (state='running' AND (lease_owner=$7 OR ${revoked})))
         AND (execution->>'jobId' IS NULL OR execution->>'jobId'=$8)
       RETURNING state='running' AND lease_owner=$7 AND lease_expires_at>now() AS owned`, [...args, jobId]);
+  const submitted = async (jobId: string) => {
+    // Losing the DB connection after the POST need not lose the receipt.
+    // Repeat only the conditional write, never the submission or claim.
+    const { rows: [saved] } = await saveReceipt(jobId).catch(() => saveReceipt(jobId));
     if (!saved?.owned) throw new Error("Task ownership or solver job changed");
   };
   // Hold the row lock through cancellation so recovery cannot adopt the same
@@ -176,7 +195,9 @@ async function execute<P, E, O>(pool: Pool, task: Claim<E>, runner: TaskRunner<P
     if (!current) return taskStatus(tx, task);
     if (output === undefined || !current.live) {
       await runner.release(tx, task.execution);
-      await tx.query(`UPDATE app.agent_task_run SET state='failed',${clear} WHERE ${owned}`, args);
+      // An inline DELETE is best effort. The cancellation worker verifies the
+      // receipt again and will not delete an unrelated or terminal job.
+      await tx.query(`UPDATE app.agent_task_run SET state='failed',${retainReceipt} WHERE ${owned}`, args);
       return { state: "failed" };
     }
     const result = await runner.commit(tx, task.execution, output, task);
@@ -210,8 +231,7 @@ export async function decide<P, E, O>(pool: Pool, key: TaskKey, patch: Proposal 
   const { rows: [row] } = await pool.query<{ checkpoint: Checkpoint }>(
     `SELECT checkpoint FROM app.agent_task_run WHERE ${pending}`, args);
   if (!row) return stale(pool);
-  if (row.checkpoint.taskId !== key.id) throw new Error("Invalid checkpoint");
-  const approved = await resume(row.checkpoint, patch);
+  const approved = reviseSchedule(readApproval(row.checkpoint, key.id), patch);
   const prepared = await runner.prepare(approved);
   const owner = randomUUID();
   const claimed = await transact(pool, async tx => {

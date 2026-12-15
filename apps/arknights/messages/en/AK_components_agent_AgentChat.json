@@ -101,6 +101,7 @@
   "confirmSolve": "Confirm and calculate",
   "cancelSolve": "Cancel",
   "solveCancelled": "Schedule cancelled.",
+  "solveReplaced": "Replaced by the updated schedule.",
   "approvalUnavailable": "Unable to retrieve the result. Check the task before retrying.",
   "rosterSkland": "Synced roster",
   "rosterMaa": "MAA upload",

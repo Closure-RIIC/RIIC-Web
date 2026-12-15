@@ -2,6 +2,7 @@ import "./i18n/test-setup.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { UIMessage } from "ai";
+import { cloudMessages } from "@riic/agent-core/memory/cloud-messages";
 import { agentRequestMessages, createAgentChatTransport, prepareAgentRequest, agentChatFetch } from "./agent-chat-transport.ts";
 import { AGENT_TEXT_PAYLOAD_BYTES, agentTextPayloadBytes } from "./agent-image-limits.ts";
 import { prepareAgentHistory } from "./server/agent/message-history.ts";
@@ -26,13 +27,28 @@ test("only a successful previous preview supplies a routing hint, never its sett
   messages[1].parts[1] = { ...preview, output: { layoutPreset: "243", boxSource: "sample" } };
   const body = await send();
   assert.equal(body.previousSchedulePreview, true);
+  assert.equal(body.previewRef, null);
   assert.doesNotMatch(JSON.stringify(body), /layoutPreset|boxSource|preview_solve_defaults|previousScheduleId/);
+  const ref = "sp1." + "e".repeat(96);
+  messages[1].parts[1] = { ...preview, output: { layoutPreset: "333", previewRef: ref, points: 0, boxSource: "maa" } };
+  const plain = cloudMessages(messages);
+  assert.deepEqual((plain[1].parts[1] as { output: unknown }).output, { previewRef: ref });
+  assert.equal((await send()).previewRef, ref);
+  assert.doesNotMatch(JSON.stringify((await send()).messages), /sp1\.|layoutPreset|boxSource|previewRef/);
+  messages[1] = plain[1];
+  assert.equal((await send()).previewRef, ref);
   messages[1].metadata = { answerStatus: "incomplete" };
   assert.equal((await send()).previousSchedulePreview, undefined);
+  assert.equal((await send()).previewRef, undefined);
   messages[1].metadata = undefined;
-  messages[1].parts[2] = { type: "text", text: "   " };
-  assert.equal((await send()).previousSchedulePreview, undefined);
+    for (const text of ["   ", "<think>internal draft</think>"]) {
+      messages[1].parts[2] = { type: "text", text };
+      assert.equal((await send()).previousSchedulePreview, undefined);
+    }
   messages[1].parts[2] = { type: "text", text: "需要修改吗？" };
+    messages[1].parts[1] = { ...preview, output: { previewRef: "damaged" } };
+    assert.equal((await send()).previewRef, null);
+    messages[1].parts[1] = { ...preview, output: { previewRef: ref } };
   messages[1].parts.push({ ...preview, toolCallId: "newer", output: { error: "unavailable" } });
   assert.equal((await send()).previousSchedulePreview, undefined);
   messages[1].parts.pop();

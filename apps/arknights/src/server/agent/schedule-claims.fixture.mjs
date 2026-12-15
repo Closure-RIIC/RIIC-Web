@@ -6,7 +6,7 @@ import { URL } from "node:url";
 import { PRIVACY_VERSION, TERMS_VERSION } from "@riic/arknights-domain/legal-policy";
 import { schedulePreview } from "@riic/agent-tools-arknights/schedule";
 import { activeAgentPolicies } from "../billing/agent-accounting.ts";
-import { propose, decide, recoverDueTasks, recoverTask, recoverTaskCancellation, taskStatus, TaskRetryError } from "./tasks.ts";
+import { propose, decide, recoverDueTasks, recoverTask, recoverTaskCancellation, taskStatus, TaskRetryError, TaskStateConflict } from "./tasks.ts";
 import { scheduleRunner } from "./schedule-runner.ts";
 
 export async function simulation() {
@@ -80,6 +80,22 @@ export async function verifyScheduleClaims({ pool, userId, getWallet }) {
   assert.equal((await decide(pool, cancel, null, runner)).state, "cancelled");
   assert.equal((await decide(pool, cancel, {}, runner)).state, "cancelled");
 
+  const editable = await create();
+  const replace = (target, rotation) => propose(pool, scope, target.thread,
+    { layoutPreset: "333", rotation }, { replaces: target.id });
+  const edited = await Promise.allSettled([replace(editable, "abc_12_6_6"), replace(editable, "abc_12_12_12")]);
+  const successful = edited.filter(item => item.status === "fulfilled");
+  assert.equal(successful.length, 1, "only one new card may replace the earlier one");
+  assert.ok(edited.find(item => item.status === "rejected").reason instanceof TaskStateConflict);
+  assert.equal((await decide(pool, editable, {}, runner)).state, "cancelled");
+  assert.equal((await taskStatus(pool, editable)).replaced, true);
+  assert.equal((await getWallet(userId)).reservedPoints, 0);
+  const replacement = { ...editable, id: successful[0].value.taskId };
+  assert.equal((await taskStatus(pool, replacement)).state, "pending");
+  await assert.rejects(replace({ ...replacement, thread: randomUUID() }, "single_24"));
+  assert.equal((await taskStatus(pool, replacement)).state, "pending");
+  await decide(pool, replacement, null, runner);
+
   const crash = await create();
   const child = `
     import { register, registerHooks } from "node:module";
@@ -102,6 +118,7 @@ export async function verifyScheduleClaims({ pool, userId, getWallet }) {
     ["--experimental-transform-types", "--input-type=module", "-e", child, JSON.stringify(key)],
     { cwd: new URL(".", import.meta.url), encoding: "utf8" });
   submitAndExit(crash);
+  await assert.rejects(replace(crash, "single_24"));
   assert.equal((await taskStatus(pool, crash)).state, "running");
   const storedExecution = (await pool.query("SELECT execution FROM app.agent_task_run WHERE task_id=$1", [crash.id])).rows[0].execution;
   assert.equal(storedExecution.input.encryptedSchedule, 1);
@@ -272,6 +289,21 @@ export async function verifyScheduleClaims({ pool, userId, getWallet }) {
   assert.equal((await taskStatus(pool, unreadable)).state, "failed");
   assert.equal(await artifacts(), 3);
 
+  // Failure after a verified POST must leave a retryable receipt even if
+  // the immediate cancellation failed. Revocation must erase the input,
+  // not the only handle that can stop the remote process.
+  const failedJob = await create();
+  const balance = (await getWallet(userId)).totalPoints;
+  const offline = await decide(pool, failedJob, {}, {
+    ...runner, run: async (_, key, _signal, submitted, withCancellation) => {
+      await submitted("job-" + key.id);
+      await withCancellation(async () => { throw new Error("offline"); }, "job-" + key.id);
+    },
+  });
+  assert.equal(offline.state, "failed");
+  assert.deepEqual((await taskRow(failedJob)).execution, { jobId: "job-" + failedJob.id });
+  assert.equal((await getWallet(userId)).totalPoints, balance);
+  assert.equal((await getWallet(userId)).reservedPoints, 0);
   const revoked = await create();
   submitAndExit(revoked);
   const runId = (await taskRow(revoked)).execution.runId;
@@ -282,6 +314,10 @@ export async function verifyScheduleClaims({ pool, userId, getWallet }) {
   await acceptAccountDataConsent(userId, { termsAccepted: true, privacyAccepted: true,
     termsVersion: TERMS_VERSION, privacyVersion: PRIVACY_VERSION });
   await revokeAccountDataConsentAndPurgeCloudData(userId);
+  assert.deepEqual((await taskRow(failedJob)).execution, { jobId: "job-" + failedJob.id, revoked: true });
+  await Promise.all([1, 2].map(() => recoverTaskCancellation(pool, runner, failedJob)));
+  assert.deepEqual(cancellations.pop(), ["job-" + failedJob.id, failedJob]);
+  assert.equal(await taskRow(failedJob), undefined);
   const retained = await taskRow(revoked);
   assert.deepEqual(retained.checkpoint, {});
   assert.deepEqual(retained.execution, { runId, jobId: "job-" + revoked.id, revoked: true });

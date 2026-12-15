@@ -873,7 +873,7 @@ export async function revokeAccountDataConsentAndPurgeCloudData(userId: string):
     await tx.execute(sql`DELETE FROM app.agent_task_run WHERE user_id=${userId}
       AND NOT (kind='schedule' AND (
         (state='running' AND (execution->>'runId' IS NOT NULL OR execution->>'jobId' IS NOT NULL))
-        OR (state='cancelled' AND execution->>'jobId' IS NOT NULL)
+        OR (state IN ('cancelled','failed') AND execution->>'jobId' IS NOT NULL)
       ))`);
     // Drop private input and invalidate the solver lease immediately. The
     // worker needs only the billing run and verified solver job handles.
@@ -882,7 +882,7 @@ export async function revokeAccountDataConsentAndPurgeCloudData(userId: string):
           execution=jsonb_strip_nulls(jsonb_build_object(
             'runId',execution->>'runId','jobId',execution->>'jobId','revoked',true
           )),updated_at=now()
-      WHERE user_id=${userId} AND kind='schedule' AND state IN ('running','cancelled')`);
+      WHERE user_id=${userId} AND kind='schedule' AND state IN ('running','cancelled','failed')`);
     await tx.update(planRun).set({
       calculationContext: null,
       publicResultSha256: null,

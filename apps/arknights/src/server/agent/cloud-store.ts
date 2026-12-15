@@ -117,7 +117,7 @@ export async function importConversation(pool: Pool, scope: Scope, entry: AgentC
 
 type StoredTask = {
   thread_id: string; task_id: string; kind: string; state: string;
-  proposal: Record<string, unknown>; artifact_id: string | null; selected: number | null; retryable: boolean;
+  proposal: Record<string, unknown>; artifact_id: string | null; selected: number | null; retryable: boolean; replaced: boolean | null;
 };
 
 const taskUnexpired = "r.created_at > now()-interval '7 days'";
@@ -132,6 +132,7 @@ function taskCard(task: StoredTask): UIMessage["parts"][number] {
     toolCallId: task.task_id, state: "output-available", input: {},
     output: {
       taskId: task.task_id, taskState: task.state, confirmationRequired: true, restore: true,
+      ...(task.replaced && { replaced: true }),
       ...(choice
         ? { question: task.proposal.question, options: task.proposal.options, basis: task.proposal.basis,
           selected: task.selected ?? undefined, retryable: task.retryable }
@@ -149,7 +150,7 @@ async function restoreThreadTasks(db: CloudQuery, scope: Scope, threads: Pick<Ag
   const { rows } = await db.query<StoredTask>(`SELECT r.thread_id,r.task_id,r.kind,
     CASE WHEN ${taskUnexpired} AND NOT (r.kind='schedule' AND r.state='completed'
       AND a.id IS NULL AND (r.result ? 'artifactId') IS TRUE) THEN r.state ELSE 'unavailable' END AS state,
-    r.checkpoint->'proposal' AS proposal,CASE WHEN ${taskUnexpired} THEN a.id END AS artifact_id,
+    r.checkpoint->'proposal' AS proposal,r.checkpoint->'replaced' AS replaced,CASE WHEN ${taskUnexpired} THEN a.id END AS artifact_id,
     CASE WHEN r.kind='choice' THEN (r.result->>'option')::int END AS selected,
     (${taskUnexpired} AND (${retryableChoice})) AS retryable
     FROM app.agent_task_run r LEFT JOIN app.agent_plan_artifact a

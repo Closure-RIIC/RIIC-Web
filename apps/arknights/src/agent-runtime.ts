@@ -1,5 +1,25 @@
 import type { Chat } from "@ai-sdk/react";
 import type { ChatRequestOptions, UIMessage } from "ai";
+import { taskReference } from "@riic/agent-core/memory/cloud-messages";
+
+// Apply a server-issued replacement before saving the turn, including when
+// the user navigated away from the chat while it was streaming.
+function retirePreviousSchedule(chat: Chat<UIMessage>) {
+  const last = chat.messages.at(-1);
+  if (last?.role !== "assistant") return;
+  for (const part of last.parts) {
+    if (part.type !== "tool-solve_schedule" || part.state !== "output-available" || !taskReference(part)) continue;
+    const output = part.output as { replacesTaskId?: string; confirmationRequired?: boolean } | null;
+    const id = output?.replacesTaskId;
+    if (!id || !output?.confirmationRequired || id === taskReference(part)) continue;
+    chat.messages = chat.messages.map(message => message.role !== "assistant" ? message : ({
+      ...message,
+      parts: message.parts.map(p => p.type === "tool-solve_schedule" && p.state === "output-available" && taskReference(p) === id
+        ? { ...p, output: { taskId: id, taskState: "cancelled", replaced: true } }
+        : p),
+    }));
+  }
+}
 
 export interface AgentRuntimeConversation {
   owner: string;
@@ -63,6 +83,7 @@ export class AgentRuntime {
       await pending;
     } finally {
       clearInterval(timer);
+      retirePreviousSchedule(entry.chat);
       this.checkpoint(entry);
       entry.running = false;
       this.publish();

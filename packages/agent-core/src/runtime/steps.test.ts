@@ -2,6 +2,17 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { adaptiveSteps,compactHistory,planningMessages } from "./steps.ts";
 import type { UIMessage } from "ai";
+import { approvalCheckpoint, readApproval, type Checkpoint } from "./approval.ts";
+
+test("old and current approvals use the same task-bound proposal without rebuilding a second graph", () => {
+  const proposal = { layoutPreset: "333", points: 1 };
+  const current = approvalCheckpoint("task", proposal);
+  const legacy = { version: 1, taskId: "task", proposal, snapshot: "legacy encrypted state" } as const;
+  assert.deepEqual(readApproval(legacy, "task"), readApproval(current, "task"));
+  assert.throws(() => readApproval(legacy, "other"));
+  assert.throws(() => readApproval({ ...current, version: 3 } as unknown as Checkpoint, "task"));
+  assert.throws(() => readApproval({ ...current, proposal: null } as unknown as Checkpoint, "task"));
+});
 
 test("planning removes drafts, retaining original tool calls",()=>{
   const tool = {type:"tool-call" as const,toolCallId:"c",toolName:"test",input:{}};

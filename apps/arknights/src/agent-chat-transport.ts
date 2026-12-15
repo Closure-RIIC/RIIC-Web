@@ -1,4 +1,4 @@
-import { hasIncompleteAgentAnswer, taskReference } from "@riic/agent-core/memory/cloud-messages";
+import { hasIncompleteAgentAnswer, previewReference, taskReference } from "@riic/agent-core/memory/cloud-messages";
 import { compactHistory } from "@riic/agent-core/memory/history";
 import { DefaultChatTransport, type PrepareSendMessagesRequest, type UIMessage } from "ai";
 import { agentPlanReferences } from "./agent-plan-reference.ts";
@@ -40,28 +40,31 @@ function previousScheduleId(messages: readonly UIMessage[]) {
   }
 }
 
-// A preview hint routes a follow-up. It carries no config, task ID or authority
-// to execute the schedule; the server still resolves and verifies the proposal.
-function followsSchedulePreview(messages: readonly UIMessage[]) {
+// Only hand off a preview that was followed by a complete, visible answer.
+// The opaque reference never authorizes execution.
+function previousPreview(messages: readonly UIMessage[], history: readonly UIMessage[]) {
   const previous = messages.at(-2);
-  if (previous?.role !== "assistant" || hasIncompleteAgentAnswer(previous)) return false;
-  let hasReply = false;
+  const visible = history.at(-2);
+  if (previous?.role !== "assistant" || hasIncompleteAgentAnswer(previous)
+      || visible?.role !== "assistant" || visible.id !== previous.id) return;
   for (let i = previous.parts.length - 1; i >= 0; i--) {
     const part = previous.parts[i];
-    if (part.type === "text" && part.text.trim()) hasReply = true;
     if (part.type === "tool-preview_solve_defaults") {
-      return hasReply && part.state === "output-available" && !!part.output
-        && typeof part.output === "object" && !("error" in part.output);
+      if (part.state !== "output-available" || !part.output || typeof part.output !== "object" || "error" in part.output) return;
+      // Legacy previews have no signed reference. Refresh those as well as
+      // damaged previews before allowing the model to propose a schedule.
+      return { ref: previewReference(part) ?? null };
     }
   }
-  return false;
 }
 
-export const prepareAgentRequest: PrepareSendMessagesRequest<UIMessage> = ({ id, messages, body, trigger, messageId }) => ({
-  body: { ...body, id, trigger, messageId, messages: agentRequestMessages(messages, body?.images === "exclude"),
-    previousSchedulePreview: followsSchedulePreview(messages) || undefined,
-    planArtifactIds: agentPlanReferences(messages), previousScheduleId: previousScheduleId(messages) },
-});
+export const prepareAgentRequest: PrepareSendMessagesRequest<UIMessage> = ({ id, messages, body, trigger, messageId }) => {
+  const history = agentRequestMessages(messages, body?.images === "exclude");
+  const preview = previousPreview(messages, history);
+  return { body: { ...body, id, trigger, messageId, messages: history,
+    previousSchedulePreview: preview ? true : undefined, previewRef: preview?.ref,
+    planArtifactIds: agentPlanReferences(messages), previousScheduleId: previousScheduleId(messages) } };
+};
 
 /** Public API envelopes are structured errors, not text to print verbatim in chat. */
 export async function agentChatFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {

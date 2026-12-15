@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { tool } from "ai";
 import type { Pool, PoolClient } from "pg";
 import { z } from "zod";
-import { pause, resume } from "@riic/agent-core/runtime/approval";
+import { approvalCheckpoint, readApproval } from "@riic/agent-core/runtime/approval";
 import type { PlanCursor } from "@riic/agent-core/runtime/planner";
 import { accountConsentGeneration } from "@riic/platform-server/data-consent";
 import { PublicApiError } from "@riic/platform-server/api-contract";
@@ -43,7 +43,7 @@ export async function saveChoice(pool: Pool, scope: Scope, thread: string, input
   const taskId = randomUUID();
   // Carry the user's choices and the names of checked sources, never the
   // planner's transcript, inventory, attachments or old numeric tool results.
-  const checkpoint = await pause(taskId, { ...parsed, completed: [...new Set(completed)].slice(0, 15), previous, cursor, modelId, goalHash });
+  const checkpoint = approvalCheckpoint(taskId, { ...parsed, completed: [...new Set(completed)].slice(0, 15), previous, cursor, modelId, goalHash });
   const tx = await pool.connect();
   let expiresAt: string;
   try {
@@ -77,7 +77,7 @@ export async function resumeChoice(pool: Pool, scope: Scope, thread: string, raw
   const args = [...scope, thread, taskId, option];
   const { rows: [row] } = await pool.query(`SELECT checkpoint FROM app.agent_task_run WHERE ${match}`, args);
   if (row?.checkpoint?.taskId !== taskId) throw new PublicApiError("AIC-DATA-8004");
-  const result = await resume(row.checkpoint, { option });
+  const result = readApproval(row.checkpoint, taskId);
   const { question: prompt, options } = question.parse({ question: result.question, options: result.options });
   if (!options[option]) throw new PublicApiError("AIC-REQ-1001");
   const previous: Decision[] = z.array(z.object({ question: z.string(), selected: z.string() })).max(4).parse(result.previous);

@@ -15,6 +15,16 @@ export function taskReference(part: UIMessage["parts"][number]) {
   return output.taskId;
 }
 
+// A preview can be handed back to its issuing server. No editable parameters
+// or account data from the browser become part of model history.
+export function previewReference(part: UIMessage["parts"][number]) {
+  if (part.type !== "tool-preview_solve_defaults" || part.state !== "output-available") return;
+  const value = part.output;
+  if (!value || typeof value !== "object" || "error" in value || !("previewRef" in value)) return;
+  const ref = value.previewRef;
+  if (typeof ref === "string" && /^sp1\.[A-Za-z0-9_-]{80,2048}$/.test(ref)) return ref;
+}
+
 export function hasIncompleteAgentAnswer(message: UIMessage): boolean {
   return message.role === "assistant" && (message.metadata as { answerStatus?: unknown } | null)?.answerStatus === "incomplete";
 }
@@ -39,7 +49,8 @@ export function cloudMessages(messages: UIMessage[]): UIMessage[] {
         || typeof p.toolCallId !== "string" || !/^[-_a-zA-Z0-9]{1,160}$/.test(p.toolCallId)) return [];
       const base = { type: p.type as `tool-${string}`, toolCallId: p.toolCallId, input: {} };
       if (p.state === "output-available" && !(p.output && typeof p.output === "object" && "error" in p.output)) {
-        return [{ ...base, state: "output-available", output: {} }];
+        const previewRef = previewReference(p);
+        return [{ ...base, state: "output-available", output: previewRef ? { previewRef } : {} }];
       }
       if (p.state === "output-error" || p.state === "output-available") {
         return [{ ...base, state: "output-error", errorText: "" }];

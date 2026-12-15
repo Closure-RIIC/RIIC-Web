@@ -2,6 +2,7 @@ import { Annotation, Command, END, interrupt, START, StateGraph, type BaseCheckp
 import { stepCountIs, streamText, type ModelMessage, type ToolSet } from "ai";
 import type { LanguageModelV4 } from "@ai-sdk/provider";
 import { planningMessages } from "./steps.ts";
+import { approvalForStep, approvalPolicy, type ApprovalHandlers } from "./approval.ts";
 
 export type Evidence = { toolName: string; toolCallId: string; input: unknown; output: unknown };
 export type PlanOutcome = "ready" | "waiting" | "errors" | "limit";
@@ -134,6 +135,7 @@ const instructions = [
 
 export async function runIsolatedPlan(input: {
   model: LanguageModelV4; system: string; messages: ModelMessage[]; tools: ToolSet;
+  approvals?: ApprovalHandlers;
   signal: AbortSignal; deadline: number; planner: Planner;
   emit: (evidence: Evidence) => Promise<void>;
 }) {
@@ -143,7 +145,7 @@ export async function runIsolatedPlan(input: {
     initial: input.messages, signal, deadline: input.deadline, maxRounds: 6, session: planner.session,
     async next(messages, remaining) {
       const result = streamText({
-        model, messages, tools, activeTools: planner.activeTools(),
+        model, messages, tools, activeTools: planner.activeTools(), toolApproval: approvalPolicy(input.approvals),
         system: input.system + "\n" + instructions,
         maxOutputTokens: 2048, abortSignal: signal, maxRetries: 0, timeout: { totalMs: remaining },
         stopWhen: stepCountIs(1), onError: () => {},
@@ -154,11 +156,13 @@ export async function runIsolatedPlan(input: {
       }
       const [step] = await result.steps;
       if (!step) throw new Error("Missing planning step");
-      const evidence = step.toolResults.map(({ toolName, toolCallId, input, output }) =>
+      const evidence: Evidence[] = step.toolResults.map(({ toolName, toolCallId, input, output }) =>
         ({ toolName, toolCallId, input, output }));
+      const { action, responses } = await approvalForStep(step, input.approvals, messages, signal);
+      if (action) evidence.push(action);
       const failed = step.content.some(p => p.type === "tool-error") ||
         evidence.some(({ output }) => !!output && typeof output === "object" && "error" in output);
-      return { responses: step.response.messages, evidence, failed };
+      return { responses, evidence, failed };
     },
     async publish(item, completed, cursor) {
       const output = await planner.publish(item, completed, cursor);

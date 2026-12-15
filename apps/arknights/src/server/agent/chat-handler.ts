@@ -74,7 +74,7 @@ export async function POST(request: Request) {
     type PersonaInput = { id?: unknown; kind?: unknown; name?: unknown; content?: unknown };
     const body = (await readJsonBody(request, bodyLimit)) as {
       expectedScope?: unknown; cloudVersion?: unknown; trigger?: unknown; cloudScope?: unknown; planChoice?: unknown;
-      deepPlan?: unknown; model?: unknown; images?: unknown; planArtifactIds?: unknown; previousScheduleId?: unknown; previousSchedulePreview?: unknown; id?: unknown; conversationId?: unknown;
+      deepPlan?: unknown; model?: unknown; images?: unknown; planArtifactIds?: unknown; previousScheduleId?: unknown; previousSchedulePreview?: unknown; previewRef?: unknown; id?: unknown; conversationId?: unknown;
       attemptId?: unknown; messages?: UIMessage[]; pageContext?: unknown;
       persona?: PersonaInput; threadId?: unknown; idempotencyKey?: unknown; mode?: unknown;
       modelId?: unknown; personaSelection?: PersonaInput;

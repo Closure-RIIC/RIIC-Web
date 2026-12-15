@@ -101,6 +101,7 @@
   "confirmSolve": "確認並計算",
   "cancelSolve": "取消",
   "solveCancelled": "排班已取消。",
+  "solveReplaced": "已換用新方案。",
   "approvalUnavailable": "暫時無法取得結果，請確認任務狀態後重試。",
   "rosterSkland": "已同步幹員池",
   "rosterMaa": "MAA 上傳",

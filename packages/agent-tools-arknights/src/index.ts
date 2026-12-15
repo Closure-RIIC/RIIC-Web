@@ -16,7 +16,7 @@ export type Group = keyof typeof groups;
 const hints: [Group, RegExp][] = [
   ["calculators", /[专專][精一二三123]|招募|公招|训练|訓練|养成|養成|培养|培養|精[一二12]|mastery|recruit|training/i],
   ["account-health", /库存|庫存|仓库|倉庫|体检|體檢|账号|帳號|干员池|幹員池|日产|日產|报表|報表|森空[岛島]|inventory|account|production|reports?/i],
-  ["schedule-workflow", /排(?:一?[个個]|一下|一套)?班|换班|換班|搓玉|合成玉|纯产钱|純產錢|搞钱|搞錢|布局|佈局|schedule|layout|rotation|shift/i],
+  ["schedule-workflow", /排(?:一?[个個]|一下|一套)?\s*(?:班|\d{3}(?!\d))|换班|換班|搓玉|合成玉|纯产钱|純產錢|搞钱|搞錢|布局|佈局|schedule|layout|rotation|shift/i],
   ["knowledge-rag", /机制|機制|技能|攻略|知识|知識|原文|skill|mechanic/i],
 ];
 
@@ -32,6 +32,16 @@ function productionIntent(query: string) {
 
 function questionText(message?: UIMessage) {
   return message?.role === "user" ? message.parts.filter(p => p.type === "text").map(p => p.text).join(" ").trim() : "";
+}
+
+// Reply intent only affects a previous schedule. It never authorizes a charge.
+export function scheduleReply(messages: UIMessage[]) {
+  const text = questionText(messages.at(-1)).replace(/[。！!.，,\s]+$/u, "");
+  if (productionIntent(text) === "question") return;
+  if (/^(?:好[啊的吧]?|行|可以|没问题|沒問題|确[认定]|確[認定]|就[这這][样樣](?:排|算)?|开始|開始|算吧|排吧|go ahead|yes|confirm)$/i.test(text)
+    || /^(?:就|直接)?(?:按|照)(?:[这這][个個](?:方案)?|原方案|默认配置|預設配置)(?:来|來|排|算|执行|執行)?[吧啊]?$/.test(text)) return "accept";
+  if (/预览|預覽|先看看|只看|(?:先?[别別]|先?不要)(?:计?算|計算|排班?)|\bpreview\b/i.test(text)) return "preview";
+  if (/改成|改[为為]|[换換]成|调整|調整|其[余餘]不[变變]|其他照[旧舊]|[两兩三][换換]|菲[亚亞]梅塔|\b(?:change|adjust|switch)\b/i.test(text)) return "edit";
 }
 
 // A short reply may inherit a tool group, never an action or a planning budget.
@@ -77,6 +87,8 @@ interface ScopeOptions {
   previousGroups?: readonly string[];
   hasScheduleReference?: boolean;
   previousSchedulePreview?: boolean;
+  refreshSchedulePreview?: boolean;
+  hasPendingSchedule?: boolean;
   wrap?: (execute: Execute) => Execute;
 }
 
@@ -85,15 +97,16 @@ const groupNames = Object.keys(groups) as Group[];
 /** Load the current turn's groups once. A model may request more for the next step. */
 export async function scopeTools(factories: ToolFactories, messages: UIMessage[], options: ScopeOptions = {}) {
   const { selected, planning, productionQuestion } = requestedGroups(messages, options.hasScheduleReference);
-  const query = questionText(messages.at(-1));
-  // Only unambiguous assent suppresses a second preview. A question starting
-  // with “可以…” may ask for a different preview or switch to another task.
-  const followUp = options.previousSchedulePreview && !productionQuestion;
-  const proceed = followUp && /^(?:好[啊的吧]?|行|可以|没问题|沒問題|确[认定]|確[認定]|(?:就|直接)?(?:按|照)(?:这个|這個|这个方案|這個方案|原方案|默认配置|預設配置)(?:来|來|排|算)?|就[这這][样樣]|开始|開始|算吧|排吧|go ahead|yes|confirm)[。！!.，,\s]*$/i.test(query);
-  if (followUp && !selected.length && (proceed || /预览|預覽|[一每天][两兩三]换|[两兩三]換|菲[亚亞]梅塔|改成|换成|換成|\bpreview\b/i.test(query))) {
+  const reply = scheduleReply(messages);
+  const followUp = options.previousSchedulePreview || options.hasPendingSchedule || options.refreshSchedulePreview;
+  const proceed = options.previousSchedulePreview && !options.refreshSchedulePreview && reply === "accept";
+  const alreadyPending = options.hasPendingSchedule && reply === "accept";
+  const previewOnly = options.refreshSchedulePreview || reply === "preview";
+  if (followUp && reply && !selected.includes("schedule-workflow")) {
     selected.push("schedule-workflow");
   }
   const tools: ToolSet = {};
+  const approvals = new Map<string, Execute>();
   const active = new Set<Group>();
   const loading = new Map<Group, Promise<void>>();
   let exposed = new Set<string>();
@@ -104,12 +117,15 @@ export async function scopeTools(factories: ToolFactories, messages: UIMessage[]
   function rulesFor(group: Group) {
     if (group !== "schedule-workflow") return groupRules[group];
     if (productionQuestion) return "本轮只评估收益。用 read_schedule 读取已有结果，不生成新方案。";
+    if (alreadyPending) return "上轮已有待确认排班，请博士点击该方案的确认按钮。不要新建任务或声称已经求解。";
+    if (previewOnly) return groupRules[group] + "\n本轮只预览排班。用 preview_solve_defaults 核对配置并汇报，等博士确认。";
     if (proceed) return "上一轮已预览排班。博士明确同意采用时，沿用刚才的配置调用 solve_schedule，不重复预览。点击确认后才执行。仅咨询或已取消时不提交。";
     return groupRules[group];
   }
 
   function register(name: string, tool: ToolSet[string]) {
-    if (productionQuestion && (name === "solve_schedule" || name === "preview_solve_defaults")) return;
+    if ((productionQuestion || alreadyPending) && (name === "solve_schedule" || name === "preview_solve_defaults")) return;
+    if (previewOnly && name === "solve_schedule") return;
     if (proceed && name === "preview_solve_defaults") return;
     const original = tool.execute;
     if (!original) {
@@ -126,18 +142,24 @@ export async function scopeTools(factories: ToolFactories, messages: UIMessage[]
     // Install host moderation for both initial and later groups. Check the
     // exact same step snapshot the SDK sent, including parallel tool calls.
     const run = options.wrap?.(execute) ?? execute;
-    tools[name] = { ...tool, execute: async (input, call) => {
+    const interrupt = name === "solve_schedule" || name === "request_plan_choice";
+    const guarded: Execute = async (input, call) => {
       if (!exposed.has(name)) return { error: "此工具尚未启用。请先加载所属工具组。" };
       if (name === "preview_solve_defaults") previewRequested = true;
-      if (name === "solve_schedule" && previewRequested) return { error: "请先把预览配置报给博士，等待确认。" };
-      const interrupt = name === "solve_schedule" || name === "request_plan_choice";
+      if (name === "solve_schedule" && previewRequested) return { deferred: true, error: "请先把预览配置报给博士，等待确认。" };
       if (interrupt && interruptRequested) return { error: "已有待确认的操作。" };
       if (interrupt) interruptRequested = true;
       const output = await run(input, call);
       if (interrupt && (!output || typeof output !== "object"
         || !("confirmationRequired" in output || "choose" in output))) interruptRequested = false;
       return output;
-    } };
+    };
+    // The SDK sees the schema but no executor for paid actions. Only the
+    // server's approval handler may turn a validated call into a pending card.
+    if (interrupt) {
+      approvals.set(name, guarded);
+      tools[name] = { ...tool, execute: undefined };
+    } else tools[name] = { ...tool, execute: guarded };
   }
 
   const enabled = (group: Group) => groups[group].filter(name =>
@@ -167,7 +189,7 @@ export async function scopeTools(factories: ToolFactories, messages: UIMessage[]
   }
   prepareStep();
   return {
-    tools, planning, activeGroups, prepareStep,
+    tools, approvals, planning, activeGroups, prepareStep,
     addChoice: (tool: ToolSet[string]) => register("request_plan_choice", tool),
     guidance: () => active.has("knowledge-rag") ? options.guidance?.() : undefined,
     rules: [...initial.map(rulesFor), productionQuestion &&

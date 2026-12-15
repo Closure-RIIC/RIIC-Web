@@ -296,7 +296,7 @@ export function AgentToolCard({ part, animate = false, active = true }: { part: 
   const interrupted = !active && pending;
   // Older local transcripts stored a user cancellation as a localized error.
   if (name === "solve_schedule" && (record?.taskState === "cancelled" || record?.error === uiText.text(rawLocale, "solveCancelled"))) {
-    return <p role="status" className="text-sm text-muted-foreground">{uiText.text(rawLocale, "solveCancelled")}</p>;
+    return <p role="status" className="text-sm text-muted-foreground">{uiText.text(rawLocale, record?.replaced === true ? "solveReplaced" : "solveCancelled")}</p>;
   }
   const failed = interrupted || part.state === "output-error" || !!record?.error;
   const knowledge = ["query_skills", "kb_route", "kb_read", "load_agent_skill"].includes(name);

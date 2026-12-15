@@ -4206,6 +4206,11 @@ export const references = [
     "source": "apps/arknights/src/components/agent/ScheduleApproval.tsx:113"
   },
   {
+    "key": "AK_components_agent_AgentChat.solveReplaced",
+    "prefix": false,
+    "source": "apps/arknights/src/components/agent/AgentChat.tsx:299"
+  },
+  {
     "key": "AK_components_agent_AgentChat.solveRunning",
     "prefix": false,
     "source": "apps/arknights/src/components/agent/ScheduleApproval.tsx:135"

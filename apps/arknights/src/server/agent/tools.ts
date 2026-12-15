@@ -1,12 +1,13 @@
-import { lookupTools, knowledgeTools, scheduleTools, type ToolFactories, type ToolGuard } from "@riic/agent-tools-arknights";
+import { definitions, lookupTools, knowledgeTools, scheduleTools, type ToolFactories, type ToolGuard } from "@riic/agent-tools-arknights";
 import "@tanstack/react-start/server-only";
 
 import { AGENT_PLAN_ID } from "../../agent-plan-reference.ts";
 
 import { PRESETS, productLabel, roomSummary } from "@riic/arknights-domain/blueprint";
 import { rotationOption } from "@riic/arknights-domain/rotation-settings";
-import { schedulePreview, type ScheduleInput } from "@riic/agent-tools-arknights/schedule";
+import { reviseSchedule, schedulePreview, type ScheduleInput } from "@riic/agent-tools-arknights/schedule";
 import { getSampleOperbox } from "@riic/platform-server/infra";
+import { PublicApiError } from "@riic/platform-server/api-contract";
 import { loadInventorySnapshot, loadStatusSnapshot } from "@riic/platform-server/skland/adapter";
 import { activeSklandAccount, readSklandAccountStore } from "@riic/platform-server/skland/http";
 import { sklandDataOwnerTag } from "@riic/platform-server/skland/session";
@@ -18,7 +19,7 @@ import { agentKnowledgeDir } from "./config.ts";
 import { queryAgentSkills, inspectAgentOperators, inspectMasteryTarget } from "./operator-tools.ts";
 import { observeMasteryEnvironment, type MasteryEnvironmentObservation } from "./mastery-environment.ts";
 import type { AgentOperatorPool, AgentTrainingResources } from "./calculator-tools.ts";
-import { SOLVE_TOOL_POINTS } from "@/server/billing/config";
+import { AgentFilterError } from "./filter-policy.ts";
 import { resourceSkill, type AgentResourcePolicy } from "./resource-policy.ts";
 import type { AgentScheduleContext } from "./schedule-context.ts";
 
@@ -26,11 +27,11 @@ export interface AgentToolContext {
   scheduleContext?: AgentScheduleContext;
   request: Request;
   userId: string;
-  gatewayBilling?: boolean;
-  solvePoints?: number;
   resourceId?: string;
   resources?: AgentResourcePolicy;
-  consentGeneration?: string;
+  savePreview?: (settings: ScheduleInput) => Promise<string>;
+  proposeSchedule?: (settings: ScheduleInput) => Promise<unknown>;
+  revision?: { base: ScheduleInput; unchanged: boolean };
 }
 
 function logToolCall(userId: string, name: string, input: unknown, startedAt: number, failed: boolean) {
@@ -53,6 +54,7 @@ async function guarded<T>(userId: string, name: string, input: unknown, run: () 
     return result;
   } catch (error) {
     logToolCall(userId, name, input, startedAt, true);
+    if (error instanceof AgentFilterError) throw error;
     return { error: error instanceof Error ? error.message : "工具执行失败。" };
   }
 }
@@ -190,26 +192,33 @@ const LAYOUT_SOURCE_LABELS: Record<SolveDefaults["layoutSource"], string> = {
 function boxSourceNote(boxSource: "skland" | "maa" | "sample"): string {
   if (boxSource === "skland") return "干员数据来自森空岛同步";
   if (boxSource === "maa") return "干员数据来自最近一次上传的 MAA 文件（云端工作区）";
-  return "使用 243 全精二示例 Box，不代表博士真实持有。需要个人干员池时请先同步森空岛或在工作台上传 MAA 文件。";
+  return "使用全精二示例干员池，不代表博士真实持有。需要个人干员池时请先同步森空岛或在工作台上传 MAA 文件。";
 }
 
 // Resolve the same defaults and apply room corrections for both the spoken
 // preview and the billable proposal. Only the proposal creates a task.
-async function resolveSchedule(ctx: AgentToolContext, input: ScheduleInput) {
-  const defaults = await resolveSolveDefaults(ctx);
-  const layoutPreset = input.layoutPreset ?? defaults.layoutPreset as ScheduleInput["layoutPreset"];
+async function resolveSchedule(ctx: AgentToolContext, changes: ScheduleInput) {
+  const input = !ctx.revision ? changes : ctx.revision.unchanged ? ctx.revision.base : reviseSchedule(ctx.revision.base, changes);
+  const defaults = input.layoutPreset && input.boxSource ? undefined : await resolveSolveDefaults(ctx);
+  const layoutPreset = input.layoutPreset ?? (defaults?.layoutPreset as ScheduleInput["layoutPreset"]);
   const preview = schedulePreview({ ...input, layoutPreset });
+  const boxSource = input.boxSource ?? defaults!.boxSource;
+  const rotation = input.rotation ?? DEFAULT_ROTATION;
+  const fiammettaEnable = input.fiammettaEnable ?? false;
+  const settings = definitions.solve_schedule.inputSchema.parse({
+    layoutPreset: preview.presetLabel, boxSource, rotation, fiammettaEnable, scene: preview.scenario,
+    manufactureRecipes: preview.recipes, tradeOrders: preview.tradeOrders,
+  });
   return {
-    ...preview,
-    layoutSource: input.layoutPreset ? "本次请求指定的布局" : LAYOUT_SOURCE_LABELS[defaults.layoutSource],
-    boxSource: input.boxSource ?? defaults.boxSource,
-    rotation: input.rotation ?? DEFAULT_ROTATION,
-    fiammettaEnable: input.fiammettaEnable ?? false,
+    ...preview, settings, boxSource, rotation, fiammettaEnable,
+    layoutSource: changes.layoutPreset ? "本次请求指定的布局"
+      : input.layoutPreset ? "沿用上次配置" : LAYOUT_SOURCE_LABELS[defaults!.layoutSource],
   };
 }
 
 export async function prepareSchedule(ctx: AgentToolContext, input: ScheduleInput) {
   const preview = schedulePreview(input);
+  if (preview.missingOrundum) throw new PublicApiError("AIC-REQ-1001", { message: preview.scenarioNote });
   const boxSource = input.boxSource ?? "sample";
   let operbox: OperBoxEntry[];
   let sourceName: string;
@@ -274,7 +283,6 @@ async function loadAgentTrainingResources(ctx: AgentToolContext): Promise<AgentT
 }
 
 export function buildAgentTools(ctx: AgentToolContext): ToolFactories {
-  let scheduleProposed = false;
   // No optional knowledge source means there is nothing to route or read.
   // A configured but unavailable index must still surface its actual error.
   const hasKnowledge = !!ctx.resources || !!agentKnowledgeDir() || !!(process.env.AGENT_KB_VECTOR_ENABLED && process.env.AGENT_KB_VECTOR_ENABLED !== "0");
@@ -360,42 +368,35 @@ export function buildAgentTools(ctx: AgentToolContext): ToolFactories {
         ? ctx.scheduleContext.read(artifactId)
         : { available: false, error: "当前对话没有可验证的排班引用，请重新生成后再问。" },
       preview_solve_defaults: async input => {
-        const { layout, presetLabel, layoutSource, boxSource, rotation, fiammettaEnable,
-          scenario, scenarioNote, recipes: factoryRecipes, tradeOrders } = await resolveSchedule(ctx, input);
+        const { layout, presetLabel, settings, layoutSource, boxSource, rotation, fiammettaEnable,
+          scenario, scenarioNote, missingOrundum, recipes: factoryRecipes, tradeOrders } = await resolveSchedule(ctx, input);
         const { durations, label } = rotationOption(rotation);
+        const previewRef = await ctx.savePreview?.(settings);
         return {
+          previewRef,
           layoutPreset: presetLabel,
           layoutSummary: roomSummary(layout),
           layoutSource,
           boxSource,
           boxSourceNote: boxSourceNote(boxSource),
           rotation,
-          rotationNote: `${input.rotation ? "指定" : "默认"} ${durations.join("/")} 小时，${label}`,
+          rotationNote: `${input.rotation ? "指定" : ctx.revision ? "沿用上次" : "默认"} ${durations.join("/")} 小时，${label}`,
           fiammettaEnable,
           scenario,
           factoryRecipes,
           tradeOrders,
           factoryProducts: layout.rooms.filter(room => room.kind === "factory").map(productLabel).map(label => label === "贵金属" ? "赤金" : label),
           tradingProducts: layout.rooms.filter(room => room.kind === "trade_post").map(productLabel),
-          scenarioNote: input.manufactureRecipes?.length || input.tradeOrders?.length
-            ? "已按指定配方或订单调整，以实际制造产物和贸易订单为准。" : scenarioNote,
-          note: "把以上配置报给博士确认；博士要调整哪项就改哪项，确认后再调 solve_schedule。",
+          scenarioNote,
+          note: missingOrundum ? "请先说明缺少的产线并询问如何调整，暂不提交求解。"
+            : "请博士确认或提出调整。文字同意后只发确认卡，点击「确认并计算」才会求解。",
         };
       },
       solve_schedule: async input => {
-        if (scheduleProposed) return { error: "本轮已生成排班确认卡，请等待用户操作。" };
-        scheduleProposed = true;
-        if (!ctx.scheduleContext) return { error: "请在新对话中发起排班。" };
-        const { propose } = await import("./tasks.ts");
-        const { agentScope } = await import("./cloud.ts");
-        const { getDatabasePool } = await import("@riic/platform-server/db");
-        const { presetLabel, recipes, tradeOrders, boxSource, scenario, rotation, fiammettaEnable } =
-          await resolveSchedule(ctx, input);
-        return propose(getDatabasePool(), await agentScope(ctx.userId), ctx.scheduleContext.conversationId, {
-          ...input, layoutPreset: presetLabel, manufactureRecipes: recipes, tradeOrders,
-          boxSource, scene: scenario, rotation, fiammettaEnable, points: ctx.solvePoints ?? SOLVE_TOOL_POINTS,
-          gateway: !!ctx.gatewayBilling,
-        }, ctx.consentGeneration);
+        if (!ctx.proposeSchedule) return { error: "请在新对话中发起排班。" };
+        const { settings, missingOrundum, scenarioNote } = await resolveSchedule(ctx, input);
+        if (missingOrundum) return { error: scenarioNote };
+        return ctx.proposeSchedule(settings);
       },
     }),
   };

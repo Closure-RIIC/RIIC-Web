@@ -37,16 +37,16 @@ export function ScheduleApproval({ thread, taskId, proposal, disabled, restored,
 }) {
   const locale = useLocale();
   const [settings, setSettings] = useState<ScheduleInput>(() => proposalSettings(proposal));
-  const { recipes, tradeOrders } = useMemo(() => schedulePreview(settings), [settings]);
+  const { recipes, tradeOrders, missingOrundum } = useMemo(() => schedulePreview(settings), [settings]);
   const [phase, setPhase] = useState<"verifying" | "pending" | "running">(restored ? "verifying" : "pending");
   const [submitting, setSubmitting] = useState<"approve" | "cancel" | null>(null);
   const [error, setError] = useState("");
   const checking = phase !== "pending" && !error;
   const pending = disabled || phase !== "pending" || !!submitting;
-  const handle = (state: string, result: unknown, savedProposal?: Record<string, unknown>) => {
+  const handle = (state: string, result: unknown, savedProposal?: Record<string, unknown>, replaced?: boolean) => {
     setError("");
     if (state === "completed") onDone(result);
-    else if (state === "cancelled") onDone({ taskId, taskState: "cancelled" });
+    else if (state === "cancelled") onDone({ taskId, taskState: "cancelled", replaced: replaced === true });
     else if (state === "failed") onDone({ error: ui.text(locale, "solveFailed") });
     else if (state === "unavailable") onDone({ error: ui.text(locale, "solveExpired") });
     else if (state !== "pending" && state !== "running") throw new Error("Invalid task state");
@@ -71,7 +71,7 @@ export function ScheduleApproval({ thread, taskId, proposal, disabled, restored,
         if (!response.ok) throw new Error("Could not read task");
         const { data } = await response.json();
         if (controller.signal.aborted) return;
-        updateStatus(data.state, data.result, data.proposal);
+        updateStatus(data.state, data.result, data.proposal, data.replaced);
         failures = 0;
         if (data.state !== "running") return;
       } catch {
@@ -103,7 +103,7 @@ export function ScheduleApproval({ thread, taskId, proposal, disabled, restored,
         setError(problem?.code === "AIC-BILLING-4101" ? ui.text(locale, "solveInsufficient") : ui.text(locale, "approvalUnavailable"));
         return;
       }
-      handle(data.state, data.result, data.proposal);
+      handle(data.state, data.result, data.proposal, data.replaced);
     } catch {
       setPhase("verifying");
     } finally { setSubmitting(null); }
@@ -123,9 +123,9 @@ export function ScheduleApproval({ thread, taskId, proposal, disabled, restored,
   return <div role="group" aria-label={ui.text(locale, "approveSolve")} aria-busy={checking || !!submitting}
     className="min-w-0 max-w-prose space-y-2 text-sm leading-6">
     <p className="whitespace-pre-line">{plan}{settings.fiammettaEnable && <><br />{ui.text(locale, "useFiammetta")}</>}</p>
-    {settings.scene === "orundum" && (!recipes.includes("originium") || !tradeOrders.includes("originium")) &&
+    {missingOrundum &&
       <p className="text-amber-800 dark:text-amber-300">{ui.text(locale, "noOrundum")}</p>}
-    {phase === "pending" && !submitting && <p className="text-muted-foreground">{ui.text(locale, "solveAsk", { points: String(proposal.points) })}</p>}
+    {phase === "pending" && !submitting && !missingOrundum && <p className="text-muted-foreground">{ui.text(locale, "solveAsk", { points: String(proposal.points) })}</p>}
     <div className="flex flex-wrap items-center gap-2">
       {phase !== "pending" && !checking
         ? <Button type="button" size="sm" onClick={() => setError("")}>{ui.text(locale, "solveCheck")}</Button>
@@ -135,7 +135,7 @@ export function ScheduleApproval({ thread, taskId, proposal, disabled, restored,
             {ui.text(locale, submitting === "cancel" ? "solveCancelling" : submitting === "approve" ? "solveSubmitting"
               : phase === "verifying" ? "solveVerifying" : "solveRunning")}
           </span>
-          : <Button type="button" size="sm" disabled={pending} onClick={() => void submit(true)}>{ui.text(locale, "confirmSolve")}</Button>}
+          : !missingOrundum && <Button type="button" size="sm" disabled={pending} onClick={() => void submit(true)}>{ui.text(locale, "confirmSolve")}</Button>}
       {!submitting && <Button type="button" size="sm" variant="ghost" disabled={disabled} onClick={() => void submit(false)}>{ui.text(locale, "cancelSolve")}</Button>}
     </div>
     {error && <p role="alert" className="text-destructive">{error}</p>}

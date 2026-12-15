@@ -15,7 +15,8 @@ export function planningMessages(initial: ModelMessage[], responses: ModelMessag
   return history;
 }
 
-export function waitingForApproval(step?: { toolResults: { output: unknown }[] }) {
+export function waitingForApproval(step?: { content?: { type: string }[]; toolResults: { output: unknown }[] }) {
+  if (step?.content?.some(part => part.type === "tool-approval-request")) return true;
   return step?.toolResults.some(({ output }) => !!output && typeof output === "object"
     && "confirmationRequired" in output && output.confirmationRequired === true) ?? false;
 }

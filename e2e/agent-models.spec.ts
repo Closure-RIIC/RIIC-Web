@@ -276,6 +276,7 @@ test("removing a blocked image clears its warning even after pressing Enter", as
 test("schedule preview keeps the model's Markdown and only the follow-up offers a paid action", async ({ page }) => {
   await setup(page);
   let previewed = false;
+  const previewRef = "sp1." + "x".repeat(96);
   let confirmations = 0;
   await page.route("**/api/agent/confirm", route => {
     confirmations++;
@@ -286,7 +287,8 @@ test("schedule preview keeps the model's Markdown and only the follow-up offers 
     if (previewed) {
       const body = route.request().postDataJSON();
       expect(body.previousSchedulePreview).toBe(true);
-      expect(JSON.stringify(body.messages)).not.toMatch(/factoryRecipes|toolCallId|preview_solve_defaults/);
+      expect(body.previewRef).toBe(previewRef);
+      expect(JSON.stringify(body.messages)).not.toMatch(/factoryRecipes|toolCallId|preview_solve_defaults|previewRef|sp1\./);
       return route.fulfill(toolReply("solve_schedule", { taskId, confirmationRequired: true, proposal: {
         layoutPreset: "243", scene: "orundum", rotation: "abc_12_6_6", boxSource: "sample", points: 1,
       } }));
@@ -295,7 +297,7 @@ test("schedule preview keeps the model's Markdown and only the follow-up offers 
     const chunks = [
       { type: "start", messageId: "read-defaults" }, { type: "start-step" },
       { type: "tool-input-available", toolName: "preview_solve_defaults", toolCallId: "preview", input: { scene: "orundum" } },
-      { type: "tool-output-available", toolCallId: "preview", output: { layoutPreset: "243", factoryRecipes: ["gold"] } },
+      { type: "tool-output-available", toolCallId: "preview", output: { layoutPreset: "243", factoryRecipes: ["gold"], previewRef } },
       { type: "finish-step" }, { type: "start-step" }, { type: "text-start", id: "answer" },
       { type: "text-delta", id: "answer", delta: "博士，您先过一眼——\n\n| 项目 | 将采用的配置 | 来源 |\n| --- | --- | --- |\n" },
       { type: "text-delta", id: "answer", delta: "| 基建布局 | 243 | 默认 |\n| [干员:菲亚梅塔] | 关闭 | 默认 |\n\n要调整换班节奏吗？" },
@@ -313,6 +315,7 @@ test("schedule preview keeps the model's Markdown and only the follow-up offers 
   await expect(turn.getByRole("columnheader")).toHaveText(["项目", "将采用的配置", "来源"]);
   await expect(turn.locator("table [data-agent-operator]")).toHaveText("菲亚梅塔");
   await expect(turn).toContainText("要调整换班节奏吗？");
+  await expect(turn).not.toContainText(previewRef);
   await expect(turn.getByRole("group", { name: "确认排班配置" })).toHaveCount(0);
   await input.fill("改成一天三换，其他照旧，就这样排吧");
   await input.press("Enter");
@@ -321,6 +324,73 @@ test("schedule preview keeps the model's Markdown and only the follow-up offers 
   await expect(plan).toContainText("12/6/6");
   await expect(plan).toContainText("计算成功扣 1 积分");
   expect(confirmations).toBe(0);
+});
+
+test("editing in chat retires the superseded card and only the new task can be confirmed", async ({ page }) => {
+  await setup(page);
+  const revisedId = "14fa78e6-6209-4b31-9fc4-bf3ec771f9f4";
+  const decisions: { taskId: string; patch?: unknown }[] = [];
+  let submitted = false;
+  const proposal = { layoutPreset: "333", scene: "orundum", rotation: "abc_12_6_6", fiammettaEnable: true, boxSource: "sample", points: 1 };
+  await page.route("**/api/agent/chat", route => {
+    if (route.request().method() !== "POST") return route.fallback();
+    if (submitted) {
+      expect(route.request().postDataJSON().previousScheduleId).toBe(taskId);
+      return route.fulfill(toolReply("solve_schedule", { taskId: revisedId, replacesTaskId: taskId,
+        confirmationRequired: true, proposal: { ...proposal, rotation: "abc_12_12_12" } }, "edited"));
+    }
+    submitted = true;
+    return route.fulfill(toolReply("solve_schedule", { taskId, confirmationRequired: true, proposal }));
+  });
+  await page.route("**/api/agent/confirm", route => {
+    const body = route.request().postDataJSON();
+    if ("patch" in body) decisions.push(body);
+    return route.fulfill({ json: { success: true, data: { state: "cancelled" } } });
+  });
+  await openAgent(page);
+  const input = page.locator("[data-agent-composer] textarea");
+  const card = page.getByRole("group", { name: "确认排班配置" });
+  await input.fill("我要 333 搓玉，一天三换，启用菲亚梅塔");
+  await input.press("Enter");
+  await expect(card).toContainText("12/6/6");
+  await input.fill("改为一天两换，其余不变");
+  await input.press("Enter");
+  await expect(page.getByText("已换用新方案。", { exact: true })).toBeVisible();
+  await expect(card).toHaveCount(1);
+  await expect(card).toContainText("12/12/12");
+  await expect(card).toContainText("启用菲亚梅塔");
+  await expect(card).toContainText("333 搓玉");
+  expect(decisions).toHaveLength(0);
+  await card.getByRole("button", { name: "取消" }).click();
+  await expect(page.getByText("排班已取消。", { exact: true })).toBeVisible();
+  await expect(page.getByText("已换用新方案。", { exact: true })).toBeVisible();
+  await expect(card).toHaveCount(0);
+  expect(decisions).toMatchObject([{ taskId: revisedId, patch: null }]);
+});
+
+test("an older incomplete orundum card can be cancelled but cannot spend points", async ({ page }) => {
+  await setup(page);
+  const patches: unknown[] = [];
+  await page.route("**/api/agent/chat", route => {
+    if (route.request().method() !== "POST") return route.fallback();
+    return route.fulfill(toolReply("solve_schedule", {
+      taskId, confirmationRequired: true, proposal: { layoutPreset: "153", scene: "orundum", boxSource: "sample", points: 1 },
+    }));
+  });
+  await page.route("**/api/agent/confirm", route => {
+    patches.push(route.request().postDataJSON().patch);
+    return route.fulfill({ json: { success: true, data: { state: "cancelled" } } });
+  });
+  await openAgent(page);
+  const input = page.locator("[data-agent-composer] textarea");
+  await input.fill("153 搓玉排班");
+  await input.press("Enter");
+  const card = page.getByRole("group", { name: "确认排班配置" });
+  await expect(card).toContainText("这个方案无法搓玉");
+  await expect(card.getByRole("button", { name: "确认并计算" })).toHaveCount(0);
+  await card.getByRole("button", { name: "取消" }).click();
+  await expect(page.getByText("排班已取消。", { exact: true })).toBeVisible();
+  expect(patches).toEqual([null]);
 });
 
 test("cancel is a normal decision, not a failed solve or an internal tool log", async ({ page }) => {
@@ -521,9 +591,9 @@ test("restoring a schedule on mobile polls status without authorizing a solve", 
   expect(await card.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(2);
 });
 
-function toolReply(toolName: string, output: unknown) {
+function toolReply(toolName: string, output: unknown, messageId = "proposal") {
   const chunks = [
-    { type: "start", messageId: "proposal" }, { type: "start-step" },
+    { type: "start", messageId }, { type: "start-step" },
     { type: "text-start", id: "intro" },
     { type: "text-delta", id: "intro", delta: "建议优先安排 [干员:阿米娅]。" },
     { type: "text-end", id: "intro" },
