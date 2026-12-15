@@ -22,10 +22,17 @@ const hints: [Group, RegExp][] = [
 
 // The last user turn determines the route. A previous complex task cannot
 // silently raise the cost of a later lookup in the same conversation.
-export function requestedGroups(messages: UIMessage[]) {
+export function requestedGroups(messages: UIMessage[], hasScheduleReference = false) {
   const last = [...messages].reverse().find(m => m.role === "user");
   const query = last?.parts.filter(p => p.type === "text").map(p => p.text).join(" ") ?? "";
   const selected = hints.filter(([, hint]) => hint.test(query)).map(([group]) => group);
+  // A short follow-up may omit "schedule" altogether. Keep stock queries on
+  // the account tools and avoid reviving a previous task for unrelated turns.
+  if (hasScheduleReference && !selected.includes("schedule-workflow") &&
+    /赤金|净收支|淨收支|日均收益|无人机产出|無人機產出|\bgold bars?\b|\bnet gold\b|\bdrone production\b/i.test(query) &&
+    !/库存|庫存|仓库|倉庫|\binventory\b|\bstockpile\b|\bwarehouse\b|\bdepot\b/i.test(query)) {
+    selected.push("schedule-workflow");
+  }
   const planning = /综合规划|綜合規劃|多步规划|多步規劃|全面规划|全面規劃|综合分析|綜合分析|comprehensive plan|multi[- ]step/i.test(query) ||
     (selected.length >= 2 && /规划|規劃|对比|對比|比較|比较|搭配|然后|然後|并且|同時|同时|最优|最優|优先级|優先級|顺序|順序|评估|評估|结合|結合|方案|compare|plan|prioriti[sz]e|evaluate|then/i.test(query));
   return { selected, planning };
@@ -39,6 +46,7 @@ type Execute = NonNullable<ToolSet[string]["execute"]>;
 interface ScopeOptions {
   guidance?: () => Promise<string>;
   previousGroups?: readonly string[];
+  hasScheduleReference?: boolean;
   wrap?: (execute: Execute) => Execute;
 }
 
@@ -46,7 +54,7 @@ const groupNames = Object.keys(groups) as Group[];
 
 /** Load the current turn's groups once. A model may request more for the next step. */
 export async function scopeTools(factories: ToolFactories, messages: UIMessage[], options: ScopeOptions = {}) {
-  const { selected, planning } = requestedGroups(messages);
+  const { selected, planning } = requestedGroups(messages, options.hasScheduleReference);
   const tools: ToolSet = {};
   const active = new Set<Group>();
   const loading = new Map<Group, Promise<void>>();

@@ -165,4 +165,4 @@ Magpie `prompt.go` 的通用图片估计是参照 Anthropic 的 1600 token，不
 
 赤金净收支按求解器价值域计算：`(production.pure_gold + production.equivalent_gold + drone_production.pure_gold - production.lmd - drone_production.lmd) / 500`。单位为枚/24 小时，未计日常赠送，不代表仓库库存；特殊贸易的等效赤金是补偿项，不是实物制造产量。缺少任一必需指标则明确不可计算。
 
-验证：`npm run test:agent-transport` 包括 SDK 模拟模型的“剩多少赤金”追问；`npm run test:agent-plan-context:integration` 要求本地 PostgreSQL，自动创建隔离测试库，验证持久化、刷新恢复、跨账号/对话及过期隔离。两者均无真实模型调用或费用。
+`npm test` 验证发送前的历史裁剪和工具选择。`npm run test:auth-integration` 在已迁移的隔离 PostgreSQL 中验证云端恢复、跨账号、角色、对话与过期隔离，并通过 SDK 调用 `read_schedule` 复核赤金净收支。恢复完成卡片可立即携带结果编号，无需等待状态轮询。引用会在服务端再次验证。

@@ -22,6 +22,21 @@ test("inventory/report/layout trade-offs plan in isolation, single mastery stays
   assert.deepEqual(route("帮我搓玉"), { selected: ["schedule-workflow"], planning: false });
 });
 
+test("short schedule follow-ups only preload the workflow with a current reference", async () => {
+  const ask = async (text: string, hasScheduleReference: boolean) => {
+    const session = await scopeTools(factories({}), [
+      { id: "question", role: "user", parts: [{ type: "text", text }] },
+    ], { hasScheduleReference });
+    return session.activeGroups();
+  };
+  for (const query of ["还剩多少赤金？", "等效赤金有算進去嗎？", "How many gold bars are left?"]) {
+    assert.deepEqual(await ask(query, true), ["core-lookup", "schedule-workflow"]);
+    assert.deepEqual(await ask(query, false), ["core-lookup"]);
+  }
+  assert.deepEqual(await ask("阿米娅是谁", true), ["core-lookup"]);
+  assert.deepEqual(await ask("我的库存有多少赤金", true), ["core-lookup", "account-health"]);
+});
+
 test("15 abilities, request-local activation and model-directed escalation",async () => {
   const names = Object.values(groups).flat();
   assert.equal(names.length,15);

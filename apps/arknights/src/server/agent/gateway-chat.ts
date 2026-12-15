@@ -75,6 +75,7 @@ export async function gatewayChat(request: Request, userId: string, requestId: s
   const sessionTools = await scopeTools(factories, messages, {
     guidance: async () => (await import("./persona.ts")).toolGuidance(resources?.policy),
     previousGroups: choice?.cursor?.groups,
+    hasScheduleReference: scheduleContext.hasReference,
     wrap: execute => async (input, options) => {
       await check(JSON.stringify(input), "tool_input");
       try {

@@ -1,5 +1,6 @@
 import process from "node:process";
 import { URL } from "node:url";
+import { agentPlanReferences } from "../../agent-plan-reference.ts";
 import { hybridSearch } from "./hybrid-search.ts";
 import { execFileSync } from "node:child_process";
 import { decide } from "./tasks.ts";
@@ -198,6 +199,7 @@ test("thread pagination, explicit local import and versioned L1 management", asy
     ] }, 1);
     const withTasks = await asUser(tx => readThread(tx, scope, "a"));
     const cards = new Map(withTasks.messages.flatMap(item => item.parts).flatMap(part => part.output?.taskId ? [[part.output.taskId, part.output]] : []));
+    assert.deepEqual(agentPlanReferences(withTasks.messages), [artifactId], "completed cloud cards carry a reference before status polling");
     assert.equal(cards.get(taskId).artifactId, artifactId);
     assert.equal(cards.get(taskId).taskState, "completed");
     assert.equal(cards.get(pendingId).taskState, "pending");

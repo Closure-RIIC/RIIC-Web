@@ -135,7 +135,7 @@ function taskCard(task: StoredTask): UIMessage["parts"][number] {
       ...(choice
         ? { question: task.proposal.question, options: task.proposal.options, basis: task.proposal.basis,
           selected: task.selected ?? undefined, retryable: task.retryable }
-        : { proposal: task.proposal, ...(task.artifact_id ? { artifactId: task.artifact_id } : {}) }),
+        : { proposal: task.proposal, ...(task.artifact_id ? { solved: true, artifactId: task.artifact_id } : {}) }),
     },
   };
 }

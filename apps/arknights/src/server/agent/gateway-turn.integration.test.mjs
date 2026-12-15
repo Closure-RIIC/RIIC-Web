@@ -347,6 +347,7 @@ test("HTTP gateway, SDK tools, server-owned turns and the ledger stay aligned", 
     assert.ok(!answer.includes('"type":"error"'), answer);
     const [initial, loaded, last] = requests.slice(offset);
     const names = request => request.tools.map(tool => tool.function.name);
+    assert.doesNotMatch(initial.messages[0].content, /服务端排班依据|netGoldBars/);
     assert.deepEqual(names(initial).sort(), ["load_agent_skill", "query_skills", "resolve_operator"]);
     assert.ok(names(loaded).includes("calculate_recruitment"));
     assert.ok(!names(loaded).includes("solve_schedule"));
@@ -357,6 +358,48 @@ test("HTTP gateway, SDK tools, server-owned turns and the ledger stay aligned", 
     assert.ok(payload.results.some(choice => choice.tags.includes("快速复活")));
     assert.equal(payload.ownershipKnown, false);
     assert.equal((await billing(response)).calls, 3);
+  });
+
+  await t.test("a gold follow-up verifies a stored schedule without running the solver again", async () => {
+    const { agentScope } = await import("./cloud.ts");
+    const { getAgentPlanArtifact, saveAgentPlanArtifact } = await import("./plan-artifact.ts");
+    const { restoreAgentScheduleContext } = await import("./schedule-context-service.ts");
+    const thread = randomUUID();
+    const owner = await agentScope(userId);
+    const plan = { diagnosticId: randomUUID(), plans: [], durationMs: 1 };
+    const session = {
+      operbox: [{ name: "private-box-never-forwarded" }],
+      result: { contractVersion: 2, profile: {}, diagnosticId: plan.diagnosticId,
+        schedule: { profile_key: "single_24", rotation_mode: "timed", execution_complete: true,
+          daily_is_estimate: false, shifts: [{ index: 0, duration_hours: 24, rooms: [] }], drone_accounting: {},
+          daily: {
+            production: { pure_gold: 48000, equivalent_gold: 1500, lmd: 30000 },
+            drone_production: { pure_gold: 500, lmd: 1000 },
+          },
+        } },
+    };
+    const save = roleScope => saveAgentPlanArtifact(pool, roleScope, plan, { layoutPreset: "243" }, session, thread);
+    const id = await save(owner);
+    const otherRole = await save([userId, owner[1], owner[2], randomUUID()]);
+    const context = (conversation, refs) => restoreAgentScheduleContext(userId, conversation, refs);
+    assert.equal(await getAgentPlanArtifact(id, randomUUID()), null);
+    assert.equal((await context(randomUUID(), [id]).read()).available, false);
+    assert.equal((await context(thread, [id, otherRole]).read()).available, false);
+    assert.equal((await context(thread, []).read(id)).available, false);
+    const verified = await context(thread, [id]).read();
+    assert.equal(verified.goldBalance?.netGoldBars, 38);
+    const offset = requests.length;
+    script.push(tool("read_schedule", {}), reply("本方案每天净增 38 枚赤金"));
+    const response = await send(thread, 0, [text("还剩多少赤金？")], { planArtifactIds: [id] });
+    const answer = await answerText(response);
+    const [initial, final] = requests.slice(offset);
+    assert.ok(initial.tools.some(t => t.function.name === "read_schedule"));
+    assert.doesNotMatch(JSON.stringify([initial, final]), /private-box-never-forwarded/);
+    assert.equal(JSON.parse(final.messages.at(-1).content).goldBalance.netGoldBars, 38);
+    assert.match(answer, /38/);
+    assert.equal((await billing(response)).tool_points, 0);
+    await pool.query("UPDATE app.agent_plan_artifact SET expires_at=now()-interval '1 day' WHERE id=$1", [id]);
+    assert.equal((await context(thread, [id]).read()).available, false);
   });
 
   await t.test("a stale device cannot replay preferences, and turning capture off still permits deletion", async () => {
