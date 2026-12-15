@@ -189,6 +189,28 @@ export async function runConsumerSmoke(baseUrl, { layout, operbox }, cases = [])
     assert.equal(response?.schedule?.shifts?.length, 1);
   });
 
+  await runCase(cases, "consumer:job-receipt-lookup", async () => {
+    const taskId = randomUUID();
+    const key = `task:${taskId}:attempt:1`;
+    const other = `task:${taskId}:attempt:2`;
+    assert.equal(await client.getJobByKey(key), null);
+    const request = { contract_version: 2, layout, operbox, options: { rotation: "single_24", fiammetta_enable: false } };
+    const submitted = await client.submitJob({ client_job_key: key, request });
+    try {
+      const found = await client.getJobByKey(key);
+      assert.equal(found?.job_id, submitted.job_id);
+      assert.deepEqual(Object.keys(found).sort(), ["attempt", "client_job_key", "job_id", "status", "task_id"]);
+      assert.equal(await client.getJobByKey(other), null);
+      await assert.rejects(client.getJobByKey("bad key"), { code: "INVALID_JOB_KEY" });
+      const rejected = await httpJson(baseUrl, "GET", "/v1/jobs?client_job_key=invalid");
+      assert.ok([400, 422].includes(rejected.status));
+      assert.equal((await client.getJobByKey(key))?.job_id, submitted.job_id);
+      assert.equal(await client.getJobByKey(other), null);
+    } finally {
+      await client.cancelJob(submitted.job_id, { expectedIdentity: { clientJobKey: key, taskId, attempt: 1 } });
+    }
+  });
+
   await runCase(cases, "consumer:job-receipt-recovery", async () => {
     const taskId = randomUUID();
     const clientJobKey = `task:${taskId}:attempt:1`;

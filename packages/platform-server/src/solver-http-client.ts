@@ -140,6 +140,7 @@ type JobWaitOptions = {
   timeoutMs?: number;
   pollIntervalMs?: number;
   signal?: AbortSignal;
+  beforeSubmit?: () => Promise<void>;
   onSubmitted?: (job: JobSubmitResponse) => void | Promise<void>;
   onIdentityMismatch?: (jobId: string) => void;
   withCancellation?: (cancel: () => Promise<void>, jobId?: string) => Promise<void>;
@@ -602,6 +603,42 @@ export class SolverHttpClient {
     return data;
   }
 
+  /** Resolve only the receipt. Replaying a POST to find a job could start a
+   * new solve or send the operator pool again after consent was revoked. */
+  async getJobByKey(
+    clientJobKey: string,
+    options?: { timeoutMs?: number; signal?: AbortSignal },
+  ): Promise<JobSubmitResponse | null> {
+    const parsed = parseClientJobKey(clientJobKey);
+    if (!parsed || /\s/.test(clientJobKey) || Buffer.byteLength(parsed.taskId) > 128
+      || clientJobKey !== `task:${parsed.taskId}:attempt:${parsed.attempt}`) {
+      throw new SolverHttpError({ message: "Invalid solver job key.", status: 400, code: "INVALID_JOB_KEY", retryable: false });
+    }
+    let receipt: JobSubmitResponse;
+    try {
+      receipt = await this.requestJson<JobSubmitResponse>("GET", "/v1/jobs?client_job_key=" + encodeURIComponent(clientJobKey), {
+        ...options, maxBytes: 16_384, headers: { "Cache-Control": "no-store" },
+      });
+    } catch (error) {
+      // Old solvers return 405. A routing/proxy error is not proof of absence.
+      if (error instanceof SolverHttpError && error.status === 404 && error.code === "JOB_NOT_FOUND") return null;
+      if (error instanceof SolverHttpError && error.status === 405) {
+        throw new SolverHttpError({ message: "Solver does not support job receipt lookup.",
+          status: 405, code: "JOB_LOOKUP_UNAVAILABLE", retryable: false, cause: error });
+      }
+      throw error;
+    }
+    if (!hasValidJobIdentityFields(receipt) || receipt.job_id !== receipt.job_id.trim()
+      || !isCrossProcessUniqueJobId(receipt.job_id)
+      || !["queued", "running", "failed", "succeeded", "cancelled"].includes(receipt.status)) {
+      throw new SolverHttpError({ message: "Invalid solver job receipt.", status: 502, code: "INVALID_RESPONSE", retryable: false });
+    }
+    if (!matchesExpectedJobIdentity(receipt, { clientJobKey, ...parsed })) {
+      throw new SolverHttpError({ message: "Solver receipt identity mismatch.", status: 409, code: "JOB_IDENTITY_MISMATCH", retryable: false });
+    }
+    return receipt;
+  }
+
   async cancelJob(
     jobId: string,
     options?: { timeoutMs?: number; signal?: AbortSignal; expectedIdentity?: ExpectedJobIdentity },
@@ -694,11 +731,8 @@ export class SolverHttpClient {
     const withCancellation = input.withCancellation ?? (async cancel => cancel());
     const reconcileAndCancelByKey = () => withCancellation(async () => {
       try {
-        const reconciled = await this.submitJob(
-          { client_job_key: input.clientJobKey, request: input.request },
-          { timeoutMs: 2_000 },
-        );
-        if (!matchesExpectedJobIdentity(reconciled, {
+        const reconciled = await this.getJobByKey(input.clientJobKey, { timeoutMs: 2_000 });
+        if (!reconciled || !matchesExpectedJobIdentity(reconciled, {
           clientJobKey: input.clientJobKey,
           taskId: expectedTaskId,
           attempt: expectedAttempt,
@@ -722,6 +756,9 @@ export class SolverHttpClient {
 
     let submitted: JobSubmitResponse | null = null;
     for (let submitAttempt = 0; submitAttempt < 2; submitAttempt += 1) {
+      // Check immediately before each transmission. A retry can beat the next
+      // lease heartbeat if the previous HTTP response was lost.
+      if (!input.signal?.aborted) await input.beforeSubmit?.();
       const remainingBeforeSubmit = Math.floor(deadline - performance.now());
       if (input.signal?.aborted) {
         if (submitAttempt > 0) await reconcileAndCancelByKey();

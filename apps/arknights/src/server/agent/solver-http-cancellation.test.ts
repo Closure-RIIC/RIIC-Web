@@ -11,6 +11,79 @@ const identity = {
 };
 const request: SolveRequest = { contract_version: SOLVER_HTTP_CONTRACT_VERSION, layout: { rooms: [] }, operbox: [] };
 
+test("losing the acknowledgement while cancelling looks up the receipt without replaying the Box", async () => {
+  const controller = new AbortController();
+  const calls: string[] = [];
+  const solver = new SolverHttpClient({
+    baseUrl: "https://solver.example.test",
+    fetchImpl: async (url, init) => {
+      const target = new URL(String(url));
+      calls.push(init?.method + " " + target.pathname);
+      if (init?.method === "POST") {
+        controller.abort();
+        throw new Error("connection lost after acceptance");
+      }
+      assert.equal(init?.body, undefined);
+      if (target.pathname === "/v1/jobs") {
+        assert.equal(target.searchParams.get("client_job_key"), identity.client_job_key);
+        return Response.json({ ...identity, status: "queued" });
+      }
+      if (init?.method === "GET") return Response.json({ ...identity, status: "running" });
+      assert.equal(new Headers(init?.headers).get("x-expected-client-job-key"), identity.client_job_key);
+      return Response.json({ ...identity, status: "cancelled" });
+    },
+  });
+  await assert.rejects(solver.runJobAndWait({ request, clientJobKey: identity.client_job_key, signal: controller.signal }));
+  assert.deepEqual(calls, ["POST /v1/jobs", "GET /v1/jobs", "GET /v1/jobs/" + identity.job_id, "DELETE /v1/jobs/" + identity.job_id]);
+});
+
+test("a lookup requires an exact identity, and only an explicit JOB_NOT_FOUND means absence", async () => {
+  let reply = () => Response.json({ ...identity, status: "queued" });
+  const calls: string[] = [];
+  const solver = new SolverHttpClient({
+    baseUrl: "https://solver.example.test",
+    fetchImpl: async (_url, init) => { calls.push(init!.method!); return reply(); },
+  });
+  const lookup = () => solver.getJobByKey(identity.client_job_key);
+  for (const key of ["invalid", "task:foo :attempt:1", "task:foo:attempt:01", "task:foo:attempt:1 ",
+    `task:${"舟".repeat(43)}:attempt:1`, "task:foo:attempt:9007199254740992"]) {
+    await assert.rejects(solver.getJobByKey(key), { code: "INVALID_JOB_KEY" });
+  }
+  assert.deepEqual(calls, []);
+  assert.deepEqual(await lookup(), { ...identity, status: "queued" });
+  for (const mismatch of [{ task_id: "else" }, { client_job_key: "task:else:attempt:1" }, { attempt: 2 },
+    { job_id: "job-1" }, { job_id: identity.job_id + " " }, { status: "unknown" }, { task_id: null }]) {
+    reply = () => Response.json({ ...identity, status: "queued", ...mismatch });
+    await assert.rejects(lookup());
+  }
+  reply = () => new Response("Method Not Allowed", { status: 405 });
+  await assert.rejects(lookup(), { status: 405, code: "JOB_LOOKUP_UNAVAILABLE" });
+  for (const status of [404, 503]) {
+    reply = () => new Response(null, { status });
+    await assert.rejects(lookup(), { status });
+  }
+  reply = () => Response.json({ code: "JOB_NOT_FOUND", message: "not retained", retryable: false }, { status: 404 });
+  assert.equal(await lookup(), null);
+  assert.ok(calls.every(method => method === "GET"));
+});
+
+test("a lost response cannot replay private input after ownership ends between attempts", async () => {
+  const methods: string[] = [];
+  const solver = new SolverHttpClient({
+    baseUrl: "https://solver.example.test",
+    fetchImpl: async (_url, init) => {
+      methods.push(init!.method!);
+      throw new TypeError("connection closed after acceptance");
+    },
+  });
+  const revoked = new Error("Task ownership ended");
+  await assert.rejects(solver.runJobAndWait({
+    request, clientJobKey: identity.client_job_key,
+    beforeSubmit: async () => { if (methods.length) throw revoked; },
+  }), error => error === revoked);
+  assert.deepEqual(methods, ["POST"]);
+});
+
 test("revocation during submit keeps the receipt and cancels without resending the private request", async () => {
   const controller = new AbortController();
   const methods: string[] = [];

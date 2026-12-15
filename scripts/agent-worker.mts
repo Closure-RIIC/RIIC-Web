@@ -4,6 +4,7 @@ async function main() {
   const { maintainAgentGateway, recordGatewayMaintenanceFailure } = await import("../apps/arknights/src/server/agent/gateway-maintenance.ts");
   const { agentGatewayEnabled } = await import("../apps/arknights/src/server/agent/gateway-config.ts");
   const { getDatabasePool } = await import("@riic/platform-server/db");
+  const { SolverHttpError } = await import("@riic/platform-server/solver-http-client");
   const { recoverScheduleTasks } = await import("../apps/arknights/src/server/agent/schedule-runner.ts");
   const { pruneKnowledgeIndexes } = await import("../apps/arknights/src/server/agent/hybrid-search.ts");
   const { recoverAgentRuns } = await import("../apps/arknights/src/server/billing/agent-accounting.ts");
@@ -23,8 +24,11 @@ async function main() {
         .catch(() => console.error(JSON.stringify({ event: "agent_planning_prune_failed" })));
     }
     // Do not block model usage or payment reconciliation while the solver runs.
-    cancellation ??= recoverScheduleTasks("cancel").catch(() => {
-      console.error(JSON.stringify({ event: "agent_schedule_cancellation_failed" }));
+    cancellation ??= recoverScheduleTasks("cancel").catch(error => {
+      // Never print request payloads or upstream error text when consent was withdrawn.
+      console.error(JSON.stringify({ event: "agent_schedule_cancellation_failed",
+        ...(error instanceof SolverHttpError && { status: error.status,
+          ...(error.code === "JOB_LOOKUP_UNAVAILABLE" && { code: error.code }) }) }));
     }).finally(() => { cancellation = undefined; });
     recovery ??= recoverScheduleTasks("solve").catch(() => {
       console.error(JSON.stringify({ event: "agent_schedule_recovery_failed" }));

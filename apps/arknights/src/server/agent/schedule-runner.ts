@@ -14,7 +14,7 @@ import { recoverDueTasks, TaskRetryError, type TaskRunner } from "./tasks.ts";
 import type { prepareSchedule } from "./tools.ts";
 
 type Prepared = { input: Awaited<ReturnType<typeof prepareSchedule>>; points: number };
-type Execution = Prepared & { runId: string; chargeId: string; filter: FilterPolicy; filterVersion?: string; jobId?: string };
+type Execution = Prepared & { runId: string; chargeId: string; filter: FilterPolicy; filterVersion?: string; jobId?: string; recovering?: boolean };
 type Output = ReturnType<typeof toPublicPlanData>;
 type Runner = TaskRunner<Prepared, Execution, Output>;
 
@@ -31,7 +31,7 @@ export function scheduleRunner(prepare: Runner["prepare"]): Runner {
     },
     restore(stored, { scope, id }) {
       const execution = stored as Execution;
-      return { ...execution, input: openSchedulePayload<Prepared["input"]>(scope[0], id, execution.input) };
+      return { ...execution, recovering: true, input: openSchedulePayload<Prepared["input"]>(scope[0], id, execution.input) };
     },
     async reserve(tx, { input, points }, { scope, thread, id }) {
       const { rates, filter } = await activeAgentPolicies(tx);
@@ -46,10 +46,26 @@ export function scheduleRunner(prepare: Runner["prepare"]): Runner {
       const chargeId = await beginToolCharge(runId, id, "solve_schedule", tx);
       return { runId, chargeId, input, points, filter: filter.policy, filterVersion: filter.id };
     },
-    async run({ input, filter, filterVersion, runId, jobId }, { id, scope }, signal, onJobSubmitted, withCancellation) {
+    async run({ input, filter, filterVersion, runId, jobId, recovering }, { id, scope }, signal, onJobSubmitted, withCancellation, beforeSubmit) {
+      const identity = scheduleJobIdentity(id);
+      if (recovering && !jobId) {
+        // A live, approved solve may have crashed before or after the POST.
+        // Prefer the existing receipt. Only an authoritative miss or a legacy
+        // server without lookup can use the original idempotent submission.
+        const solver = createSolverHttpClient({ defaultTimeoutMs: 5_000 });
+        const receipt = await solver.getJobByKey(identity.clientJobKey, { signal }).catch(error => {
+          if (error instanceof SolverHttpError && error.status === 405 && error.code === "JOB_LOOKUP_UNAVAILABLE") return null;
+          throw new TaskRetryError("Solver receipt lookup failed", { cause: error });
+        });
+        if (receipt) {
+          jobId = receipt.job_id;
+          await onJobSubmitted(jobId);
+        }
+        signal.throwIfAborted();
+      }
       const { layout, operbox, sourceName, rotation, fiammettaEnable, dataOwnerTag } = input;
       const result = await runPlan({ layout, operbox, sourceName, rotation, fiammettaEnable, dataOwnerTag }, {
-        runId: id, ...scheduleJobIdentity(id), resumeJobId: jobId, signal, onJobSubmitted, withCancellation,
+        runId: id, ...identity, resumeJobId: jobId, signal, beforeSubmit, onJobSubmitted, withCancellation,
       });
       const output = toPublicPlanData(result, { layoutLabel: input.presetLabel, sourceName, layout }, createRequestId());
       try {
@@ -67,6 +83,11 @@ export function scheduleRunner(prepare: Runner["prepare"]): Runner {
         throw error;
       }
       return output;
+    },
+    async findJob({ id }) {
+      const solver = createSolverHttpClient({ defaultTimeoutMs: 5_000 });
+      const receipt = await solver.getJobByKey(scheduleJobIdentity(id).clientJobKey);
+      return receipt?.status === "queued" || receipt?.status === "running" ? receipt.job_id : null;
     },
     async cancel(jobId, { id }) {
       const solver = createSolverHttpClient({ defaultTimeoutMs: 5_000 });

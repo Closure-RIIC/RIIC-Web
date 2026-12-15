@@ -1993,6 +1993,7 @@ export async function runPlan(
     clientJobKey?: string;
     signal?: AbortSignal;
     resumeJobId?: string;
+    beforeSubmit?: () => Promise<void>;
     onJobSubmitted?: (jobId: string) => void | Promise<void>;
     onIdentityMismatch?: (jobId: string) => void;
     withCancellation?: (cancel: () => Promise<void>, jobId?: string) => Promise<void>;
@@ -2140,6 +2141,7 @@ export async function runPlan(
           ...(options.resumeJobId === undefined ? { request: solveRequest } : { resumeJobId: options.resumeJobId }),
           timeoutMs,
           signal: options.signal,
+          beforeSubmit: options.beforeSubmit,
           onSubmitted: (job) => options.onJobSubmitted?.(job.job_id),
           onIdentityMismatch: options.onIdentityMismatch,
           withCancellation: options.withCancellation,
