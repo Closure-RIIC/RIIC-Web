@@ -47,8 +47,8 @@ const cases = [
   ["龙舌兰组", "龙舌兰组缺人时怎么替代"],
 ];
 
-// Evaluated separately. These questions were held back from the vocabulary
-// and document-fusion pass.
+// Historical split retained for comparison. Together with the initial and
+// multilingual sets this is now a regression suite, not an unseen sample.
 const holdout = [
   ["回收站机制", "回收站投料为什么会改善效率"],
   ["活动室", "活动室平时是怎么运作的"],
@@ -92,6 +92,31 @@ const localized = [
   ["自动轮换", "What are the limitations of automatic rotation?"],
 ];
 
+// Frozen after the title and vocabulary changes. Record every case, including
+// misses. Repeated target documents need distinct query identifiers.
+const followup = [
+  ["可露希尔基建终端使用问答", "明明没基建技能，为什么自动排出来还是让这个人进中枢？"],
+  ["可露希尔基建终端使用问答", "終端算出的班表要怎麼匯入 MAA？"],
+  ["可露希尔基建终端排班机制", "排班器分配工位之前先排哪些房间？"],
+  ["练卡取向", "想專門為了基建精二一個人，怎麼判斷多久能回本？"],
+  ["布局总表", "看到别人发的 252 和 243，这三个数字分别代表哪三种建筑？"],
+  ["产出常数表", "按一倍效率每天能产几本中级经验书？"],
+  ["干员升级与模组消耗", "干员把模组升到三级的素材消耗怎么查？"],
+  ["训练室机制", "精神锻炼的减半效果可以和专精加速叠在一起吗？"],
+  ["企鹅物流", "德克萨斯和拉普兰德进同一个贸易站还缺谁？"],
+  ["叙拉古", "伺夜和贝洛内一起工作，谁放中枢有额外订单加成？"],
+  ["孑", "孑的摊贩经济为什么要看订单库存？"],
+  ["配合意识", "槐琥在制造站能不能吃到另外两个人的加成？"],
+  ["投资", "龙舌兰的投资技能碰到几单赤金才有额外收入？"],
+  ["天真的谈判者", "U-Official 进贸易站会给其他人哪些影响？"],
+  ["家族认可", "八幡海铃精二后，对贸易站里不同阵营的加成怎么算？"],
+  ["违约索赔", "但書是怎麼把小訂單變成大訂單的？"],
+  ["慧眼独到", "佩佩的两个贸易技能各自影响什么？"],
+  ["丰富工作经验", "丰川祥子值班时对其他设施里的同伴有什么要求？"],
+  ["社群的意义", "结城理进厂，谁和他一起工作才有效率？"],
+  ["高效率散件", "没有成套的基建组合，谁可以单独上场补赤金站的空位？"],
+];
+
 const files = await Promise.all((await readdir(root, { recursive: true })).map(p => p.replaceAll("\\", "/"))
   .filter(p => p.startsWith("docs/") && p.endsWith(".md")).sort()
   .map(async p => ({ path: p, content: await readFile(path.join(root, p), "utf8") })));
@@ -101,7 +126,7 @@ const corpus: AgentResourcePolicy = {
   schema: 1, systemPrompt: "Check the source.", defaultPersona: "", personas: [], skills: [],
   knowledge: { version: "benchmark", policy: "", files: [...files, ...indexes] },
 };
-for (const [label] of [...cases, ...holdout, ...localized]) {
+for (const [label] of [...cases, ...holdout, ...localized, ...followup]) {
   if (!files.some(f => f.path.endsWith("/" + label + ".md"))) throw new Error("Missing evaluation target " + label);
 }
 
@@ -134,7 +159,7 @@ try {
     [id, version, JSON.stringify(corpus), contextId, version - 1, JSON.stringify(context)]);
   await storeKnowledgeIndex(pool, "arknights", id, index);
   await storeKnowledgeIndex(pool, "arknights", contextId, contextIndex);
-  for (const [sample, set] of [["initial", cases], ["holdout", holdout], ["localized", localized]] as const) {
+  for (const [sample, set] of [["initial", cases], ["holdout", holdout], ["localized", localized], ["followup", followup]] as const) {
     const measurements: number[] = [];
     let titleHits = 0, hybridHits = 0, firstHits = 0;
     for (const [name, query] of set) {
@@ -149,7 +174,7 @@ try {
       if (rank === 1) firstHits++;
       if (title) titleHits++;
       if (hybrid) hybridHits++;
-      console.log(JSON.stringify({ name, title, hybrid, rank: rank || null, ms: Math.round(measurements.at(-1)!) }));
+      console.log(JSON.stringify({ sample, name, query, title, hybrid, rank: rank || null, ms: Math.round(measurements.at(-1)!) }));
     }
     measurements.sort((a, b) => a - b);
     console.log(JSON.stringify({ sample, cases: set.length, titleHits, hybridHits, firstHits, model: index.model,
