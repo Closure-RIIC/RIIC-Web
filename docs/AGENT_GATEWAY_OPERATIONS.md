@@ -149,6 +149,8 @@ npm run worker:build
 
 脚本只使用动态回环端口、临时配置目录和合成模型响应。检查输入拦截、429 和超时切换、显式选择、工具续调、断流后禁止重放、Responses 识图与工具转换、缓存和推理计数，以及取消能否关闭上游连接。核账时比较 SSE 与账本中的响应编号，模型身份取最终流式元数据。默认首个有效内容的等待时间缩短为 1 秒。设置 `MAGPIE_CONTRACT_FIRST_TOKEN_SECONDS=10` 可复核部署默认值。单独的 20 秒用例用于触发网关提前发送 HTTP 响应头。
 
+DeepSeek、GLM 和 GPT 路由均验证两种终止方式。达到输出上限时，网关需保留 `length` 和已确认用量，应用才可在剩余预算内续写。首段已交付后连接提前结束时，网关不得重放请求、伪造正常结束或补填用量。数据库测试另覆盖跨设备恢复未完成状态、重试保护和按已核实用量单次结算。
+
 固定版本的依据是官方源码 tag `v0.1.1203`（commit `6c1c0a7472f98a8ae197de84708530bd1a47ad31`）：[`Provider.responses`](https://github.com/yetone/magpie/blob/v0.1.1203/internal/provider/provider.go) 定义原生 Responses base URL，[GPT 工具协议测试](https://github.com/yetone/magpie/blob/v0.1.1203/internal/gateway/tools_need_responses_test.go) 覆盖 GPT‑6.1 Sol 的工具调用。合同可验证网关转换，但不能证明供应商已开通该模型、图片质量或真实费率。真实模型冒烟另使用小输出上限与临时受限密钥，不修改真实用户余额。
 
 Magpie `prompt.go` 的通用图片估计是参照 Anthropic 的 1600 token，不是 GPT‑6.1 Sol 的可靠计费公式；它的 `/v1/messages/count_tokens` 在无 Anthropic 原生计数时也可能返回粗估，不能当作 GPT 图片实测。图片预算必须遵循应用的模型能力/预算策略；最终仍按真实 usage 结算，缺失用量保持待对账。

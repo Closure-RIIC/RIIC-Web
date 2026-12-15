@@ -46,6 +46,10 @@ function chat(res, body, id, name, firstToken) {
     res.once("close", () => globalThis.clearTimeout(timer));
     return;
   }
+  if (text === "stream-eof") {
+    chunk({ role: "assistant", content: "cut short" });
+    return res.end();
+  }
   const call = text === "tool" || text === "affinity-tool";
   if (call) {
     assert.equal(body.tools[0].function.name, "contract_tool");
@@ -55,7 +59,7 @@ function chat(res, body, id, name, firstToken) {
   } else {
     chunk({ role: "assistant", content: "contract ok" });
   }
-  chunk({}, call ? "tool_calls" : "stop", {
+  chunk({}, call ? "tool_calls" : text === "stream-limit" ? "length" : "stop", {
     prompt_tokens: 10, completion_tokens: 2, total_tokens: 12, prompt_tokens_details: { cached_tokens: 3 },
   });
   res.end("data: [DONE]\n\n");
@@ -72,7 +76,18 @@ function responses(res, body, id, state) {
     output_index: 0, content_index: 0, item_id: "msg-final", delta: text,
   });
   event("response.created", { response });
-  if (JSON.stringify(body.input).includes("cancel-contract")) {
+  const serialized = JSON.stringify(body.input);
+  if (serialized.includes("stream-limit") || serialized.includes("stream-eof")) {
+    delta("cut short");
+    if (serialized.includes("stream-limit")) {
+      event("response.incomplete", { response: {
+        ...response, status: "incomplete", incomplete_details: { reason: "max_output_tokens" },
+        usage: { input_tokens: 10, output_tokens: 2, total_tokens: 12 },
+      } });
+    }
+    return res.end();
+  }
+  if (serialized.includes("cancel-contract")) {
     res.once("close", () => { state.cancelled = true; });
     delta("waiting");
     return;

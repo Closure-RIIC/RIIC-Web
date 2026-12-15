@@ -244,6 +244,22 @@ test("Magpie v0.1.1203 with the deployed provider configuration", async t => {
       const next = await chat("vision-followup", gpt, { tools, messages: continuation(messages, "call-contract") });
       assert.match(next.text, /image understood/);
     });
+    for (const model of [primary, backup, gpt]) {
+      await t.test(model + " distinguishes the output limit from an unexpected end of stream", async () => {
+        const limit = await chat("stream-limit", model);
+        const finish = events => events.flatMap(e => e.choices ?? []).map(c => c.finish_reason).filter(Boolean);
+        assert.deepEqual(finish(limit.events), ["length"]);
+        const usage = limit.events.find(e => e.usage)?.usage;
+        assert.equal(usage?.prompt_tokens, 10);
+        assert.equal(usage?.completion_tokens, 2);
+        const before = Object.values(counts).reduce((n, count) => n + count, 0);
+        const eof = await chat("stream-eof", model);
+        assert.match(eof.text, /cut short/);
+        assert.deepEqual(finish(eof.events), []);
+        assert.equal(eof.events.some(e => e.usage != null), false);
+        assert.equal(Object.values(counts).reduce((n, count) => n + count, 0), before + 1);
+      });
+    }
     await t.test("downstream abort closes the Responses request", async () => {
       const controller = new globalThis.AbortController();
       const signal = globalThis.AbortSignal.any([controller.signal, globalThis.AbortSignal.timeout(10000)]);
