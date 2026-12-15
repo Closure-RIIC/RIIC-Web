@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
-import { chunks, distinctPassages, expandParentPassages, passageText, terms, vectorLiteral,
+import { chunks, distinctPassages, expandParentPassages, passageCount, passageText, terms, vectorLiteral,
   type Document, type Encoder, type Hit } from "@riic/agent-core/retrieval/hybrid";
 import { EmbeddingServiceUnavailable, knowledgeEncoder } from "./knowledge-embedding.ts";
 
@@ -54,17 +54,20 @@ export async function preparePublication(pool: Pool, files: Document[]) {
   return index;
 }
 
-async function readIndexState(db: Pool | PoolClient, gameId: string, id: string) {
+async function readIndexState(db: Pool | PoolClient, gameId: string, id: string, files?: Document[]) {
   const { rows } = await db.query<{ model: string; size: number; complete: boolean; embedded: boolean }>(
     `SELECT embedding_model AS model,count(*)::int AS size,
       min(ordinal)=0 AND max(ordinal)::bigint+1=count(*) AS complete,
       bool_and(embedding<>'') AS embedded
     FROM app.agent_knowledge_chunk WHERE ${match} GROUP BY embedding_model`, [gameId, id]);
-  if (rows.length !== 0 && (rows.length !== 1 || !rows[0].complete
-      || (semanticModel.test(rows[0].model) && !rows[0].embedded))) {
+  const [state] = rows;
+  if (!state) return undefined;
+  // The remaining ordinals can still be dense if the tail was truncated.
+  if (rows.length !== 1 || !state.complete || (semanticModel.test(state.model) && !state.embedded)
+      || (files?.length && state.model !== "legacy" && state.size !== passageCount(files))) {
     throw new Error("Incomplete knowledge index. Republish resources.");
   }
-  return rows[0];
+  return state;
 }
 
 export async function storeKnowledgeIndex(db: Pool | PoolClient, gameId: string, id: string, index: PreparedIndex) {
@@ -85,7 +88,7 @@ export async function storeKnowledgeIndex(db: Pool | PoolClient, gameId: string,
 }
 
 async function ensureIndex(pool: Pool, gameId: string, id: string, files: Document[], model: string) {
-  const existing = await readIndexState(pool, gameId, id);
+  const existing = await readIndexState(pool, gameId, id, files);
   if (existing?.model === model) return;
   if (existing && existing.model !== "legacy") {
     throw new Error("Knowledge index model mismatch. Republish the resource version.");
@@ -162,7 +165,7 @@ export async function hybridSearch(pool: Pool, gameId: string, policyId: string,
       await ensureIndex(pool, gameId, policyId, files, model);
     } catch (error) {
       if (options.requireSemantic || !(error instanceof EmbeddingServiceUnavailable)) throw error;
-      const existing = await readIndexState(pool, gameId, policyId);
+      const existing = await readIndexState(pool, gameId, policyId, files);
       if (!existing || !semanticModel.test(existing.model)) {
         throw new Error("Semantic resource index unavailable", { cause: error });
       }

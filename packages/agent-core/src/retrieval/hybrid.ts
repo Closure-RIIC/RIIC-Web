@@ -106,19 +106,33 @@ export function chunks(files:Document[]) {
   return rows;
 }
 
-// Resolve retained index snippets against the exact resource snapshot.
-// Heading/body boundaries remain compatible with already published indexes.
+// Resource arrays are reused for an active publication. Keep the parsed
+// snapshot only while its owner is reachable. Check the source as well for
+// editors reusing the same array with a different order or revised text.
+const snapshots = new WeakMap<Document[], { source: Document[]; rows: Hit[] }>();
+function snapshotRows(files: Document[]) {
+  const cached = snapshots.get(files);
+  if (cached && cached.source.length === files.length && cached.source.every((file, index) =>
+    file.path === files[index].path && file.content === files[index].content)) return cached.rows;
+  const rows = chunks(files);
+  snapshots.set(files, { source: files.map(({ path, content }) => ({ path, content })), rows });
+  return rows;
+}
+
+export function passageCount(files: Document[]) {
+  return snapshotRows(files).length;
+}
+
+// Ordinals distinguish identical excerpts under repeated headings. Never
+// borrow context from another section or trust a stale parent in the index.
 export function expandParentPassages(files: Document[], hits: Hit[]) {
-  const docs = new Map(files.map(file => [file.path, file]));
+  const rows = snapshotRows(files);
   return hits.map(hit => {
-    const file = docs.get(hit.path);
-    if (!file) throw new Error("Passage missing from the resource snapshot");
-    const matching = markdownSections(file).filter(section => section.heading === hit.heading && section.text.includes(hit.body));
-    if (!matching.length) throw new Error("Passage does not match the resource snapshot");
-    const contexts = new Set(matching.map(parentExcerpt));
-    // Equal headings and snippets can occur in separate branches. In that
-    // case the existing indexed context was recorded at the original offset.
-    return contexts.size === 1 ? { ...hit, parent: [...contexts][0] } : hit;
+    const row = rows[hit.ordinal];
+    if (!row || row.path !== hit.path || row.heading !== hit.heading || row.body !== hit.body) {
+      throw new Error("Passage does not match the resource snapshot");
+    }
+    return { ...row };
   });
 }
 

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import type { Pool } from "pg";
-import { chunks, distinctPassages, vectorLiteral } from "@riic/agent-core/retrieval/hybrid";
+import { chunks, distinctPassages, expandParentPassages, vectorLiteral } from "@riic/agent-core/retrieval/hybrid";
 import { hybridSearch, preparePublication } from "./hybrid-search.ts";
 
 const source = [{
@@ -63,14 +63,31 @@ test("top-level subject names contribute once without promoting mentions in nest
   assert.equal(distinctPassages([[mention, latin]], 2, [], "Blue")[0].path, latin.path);
 });
 
-function fixture(options: { stored?: string; available?: boolean; incomplete?: boolean } = {}) {
+test("identical snippets get the prerequisite at their own ordinal in the frozen snapshot", () => {
+  const files = [{ path: "docs/repeat.md", content: [
+    "# 说明", "仅适用早班", "## 操作", "核对工位", "# 说明", "仅适用晚班", "## 操作", "核对工位",
+  ].join("\n") }];
+  const [early, late] = chunks(files).filter(row => row.body === "核对工位");
+  const old = { ...late, parent: "旧索引没有保留正确前提" };
+  const [restored] = expandParentPassages(files, [old]);
+  assert.equal(restored.parent, "仅适用晚班");
+  restored.parent = "";
+  assert.equal(expandParentPassages(files, [old])[0].parent, "仅适用晚班");
+  assert.equal(expandParentPassages(files, [{ ...old, ordinal: early.ordinal }])[0].parent, "仅适用早班");
+  assert.throws(() => expandParentPassages(files, [{ ...late, ordinal: early.ordinal - 1 }]), /snapshot/);
+  assert.throws(() => expandParentPassages(files, [{ ...late, body: "工位" }]), /snapshot/);
+  files[0].content = files[0].content.replace("仅适用晚班", "仅适用夜班");
+  assert.equal(expandParentPassages(files, [old])[0].parent, "仅适用夜班");
+});
+
+function fixture(options: { stored?: string; available?: boolean; incomplete?: boolean; size?: number } = {}) {
   const requests: [string, unknown[] | undefined][] = [];
   const pool = { async query(sql: string, values?: unknown[]) {
     requests.push([sql, values]);
     if (sql.includes("to_regtype")) return { rows: [{ available: options.available ?? true }] };
     if (sql.includes("GROUP BY embedding_model")) return {
       rows: options.stored === "" ? [] :
-        [{ model: options.stored ?? model, complete: !options.incomplete, size: 4, embedded: true }],
+        [{ model: options.stored ?? model, complete: !options.incomplete, size: options.size ?? 4, embedded: true }],
     };
     if (sql.includes("best_passage")) return { rows: [{ ...passage, parent: "仅适用于固定班表。" }] };
     if (sql.includes("semantic <=>")) return { rows: [passage] };
@@ -148,7 +165,7 @@ test("connection failure during discovery degrades only if a complete semantic s
 
   assert.equal((await search(fixture().pool)).length, 1);
   assert.equal(JSON.parse(warning.mock.calls[0].arguments[0]).stage, "discovery");
-  for (const options of [{ stored: "" }, { incomplete: true }, { stored: "fts:v2" }]) {
+  for (const options of [{ stored: "" }, { incomplete: true }, { size: 3 }, { size: 5 }, { stored: "fts:v2" }]) {
     const { pool, requests } = fixture(options);
     await assert.rejects(search(pool), /知识库索引暂不可用/);
     assert.equal(requests.some(([sql]) => sql.includes("best_passage")), false);

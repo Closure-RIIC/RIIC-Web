@@ -97,6 +97,12 @@ test("publication and rollback switch whole indexes, and a failed semantic build
     assert.deepEqual(await hits(rollback, "经验"), []);
     await pruneKnowledgeIndexes(pool);
     assert.equal(await rows(first.id), 4);
+    // A missing tail still has dense ordinals starting at zero. Even a query
+    // matching an intact row must not publish a silently incomplete result.
+    await pool.query("DELETE FROM app.agent_knowledge_chunk WHERE game_id='arknights' AND policy_id=$1 AND ordinal=3", [first.id]);
+    assert.equal(await rows(first.id), 3);
+    await assert.rejects(hits(first, "赤金"), /知识库索引暂不可用/);
+    assert.equal((await hits(rollback, "赤金"))[0].body, "生产赤金");
     await pool.query("UPDATE app.agent_policy_version SET published_at=now()-interval '9 days' WHERE id=$1", [first.id]);
     await pool.query("UPDATE app.agent_policy_version SET published_at=now()-interval '8 days' WHERE id=$1", [second.id]);
     await pruneKnowledgeIndexes(pool);
