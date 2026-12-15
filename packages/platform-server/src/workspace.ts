@@ -26,6 +26,7 @@ import {
 } from "./business-config";
 import { requireAccountDataConsent } from "./data-consent";
 import { getDatabase } from "./db";
+import { AGENT_CANCELLATION_NOTIFY_CHANNEL } from "./db/task-notifications.ts";
 import {
   operboxSnapshot,
   planCache,
@@ -877,14 +878,13 @@ export async function revokeAccountDataConsentAndPurgeCloudData(userId: string):
       ))`);
     // Drop private input and invalidate the solver lease immediately. The
     // worker needs only the billing run, receipt or a pending lookup marker.
-    await tx.execute(sql`UPDATE app.agent_task_run
-      SET checkpoint='{}'::jsonb, result=NULL, lease_owner=NULL,
-          lease_expires_at=CASE WHEN state IN ('cancelled','failed') AND execution->>'jobId' IS NULL
-            THEN greatest(lease_expires_at,now()) ELSE now() END,
+    const cleanup = await tx.execute(sql`UPDATE app.agent_task_run
+      SET checkpoint='{}'::jsonb, result=NULL, lease_owner=NULL,lease_expires_at=now(),
           execution=jsonb_strip_nulls(jsonb_build_object(
             'runId',execution->>'runId','jobId',execution->>'jobId','revoked',true
           )),updated_at=now()
       WHERE user_id=${userId} AND kind='schedule' AND state IN ('running','cancelled','failed')`);
+    if (cleanup.rowCount) await tx.execute(sql`SELECT pg_notify(${AGENT_CANCELLATION_NOTIFY_CHANNEL}, '')`);
     await tx.update(planRun).set({
       calculationContext: null,
       publicResultSha256: null,

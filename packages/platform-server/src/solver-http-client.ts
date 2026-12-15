@@ -641,7 +641,7 @@ export class SolverHttpClient {
 
   async cancelJob(
     jobId: string,
-    options?: { timeoutMs?: number; signal?: AbortSignal; expectedIdentity?: ExpectedJobIdentity },
+    options?: { timeoutMs?: number; signal?: AbortSignal; expectedIdentity?: ExpectedJobIdentity; confirm?: boolean },
   ): Promise<JobStatusResponse | null> {
     const expectedIdentity = options?.expectedIdentity;
     const expectedClientJobKey = expectedIdentity?.clientJobKey?.trim();
@@ -710,15 +710,21 @@ export class SolverHttpClient {
         retryable: false,
       });
     }
-    if (!matchesExpectedJobIdentity(deleted, { jobId, ...expectedIdentity, clientJobKey: expectedClientJobKey })) {
-      throw new SolverHttpError({
-        message: `Solver backend DELETE /v1/jobs identity mismatch for ${expectedClientJobKey}.`,
-        status: 409,
-        code: "JOB_IDENTITY_MISMATCH",
-        retryable: false,
-      });
+    const expected = { jobId, ...expectedIdentity, clientJobKey: expectedClientJobKey };
+    // The solver acknowledges a cancellation before its running computation
+    // stops. Confirm with bounded reads only, never repeat DELETE in this call.
+    const delays = options?.confirm ? [50, 150, 400] : [];
+    for (let i = 0; ; i++) {
+      if (!matchesExpectedJobIdentity(deleted, expected)) {
+        throw new SolverHttpError({
+          message: "Solver cancellation receipt identity mismatch.",
+          status: 409, code: "JOB_IDENTITY_MISMATCH", retryable: false,
+        });
+      }
+      if (i >= delays.length || (deleted.status !== "queued" && deleted.status !== "running")) return deleted;
+      await sleepWithAbort(delays[i], options?.signal);
+      deleted = await this.getJob(jobId, { timeoutMs: Math.min(options?.timeoutMs ?? 1_000, 1_000), signal: options?.signal });
     }
-    return deleted;
   }
 
   private async submitForWait(

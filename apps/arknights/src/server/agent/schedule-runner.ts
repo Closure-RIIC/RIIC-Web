@@ -87,12 +87,12 @@ export function scheduleRunner(prepare: Runner["prepare"]): Runner {
     async findJob({ id }) {
       const solver = createSolverHttpClient({ defaultTimeoutMs: 5_000 });
       const receipt = await solver.getJobByKey(scheduleJobIdentity(id).clientJobKey);
-      return receipt?.status === "queued" || receipt?.status === "running" ? receipt.job_id : null;
+      return receipt && { jobId: receipt.job_id, active: receipt.status === "queued" || receipt.status === "running" };
     },
     async cancel(jobId, { id }) {
       const solver = createSolverHttpClient({ defaultTimeoutMs: 5_000 });
       try {
-        const job = await solver.cancelJob(jobId, { expectedIdentity: scheduleJobIdentity(id) });
+        const job = await solver.cancelJob(jobId, { expectedIdentity: scheduleJobIdentity(id), confirm: true });
         if (job?.status === "queued" || job?.status === "running") {
           throw new TaskRetryError("Solver cancellation is pending");
         }

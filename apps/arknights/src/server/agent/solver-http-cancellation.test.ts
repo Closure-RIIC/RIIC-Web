@@ -84,6 +84,23 @@ test("a lost response cannot replay private input after ownership ends between a
   assert.deepEqual(methods, ["POST"]);
 });
 
+test("a cancellation accepted while running is confirmed by read-only polling", async () => {
+  const methods: string[] = [];
+  const solver = new SolverHttpClient({
+    baseUrl: "https://solver.example.test",
+    fetchImpl: async (_url, init) => {
+      methods.push(init!.method!);
+      return Response.json({ ...identity, status: methods.length < 4 ? "running" : "cancelled" });
+    },
+  });
+  const job = await solver.cancelJob(identity.job_id, {
+    expectedIdentity: { clientJobKey: identity.client_job_key, taskId: identity.task_id, attempt: 1 },
+    confirm: true,
+  });
+  assert.equal(job?.status, "cancelled");
+  assert.deepEqual(methods, ["GET", "DELETE", "GET", "GET"]);
+});
+
 test("revocation during submit keeps the receipt and cancels without resending the private request", async () => {
   const controller = new AbortController();
   const methods: string[] = [];

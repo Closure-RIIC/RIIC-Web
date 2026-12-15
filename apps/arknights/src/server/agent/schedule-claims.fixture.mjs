@@ -2,12 +2,34 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import process from "node:process";
+import { clearTimeout, setTimeout } from "node:timers";
 import { URL } from "node:url";
 import { PRIVACY_VERSION, TERMS_VERSION } from "@riic/arknights-domain/legal-policy";
 import { schedulePreview } from "@riic/agent-tools-arknights/schedule";
+import { listenForTaskAvailability } from "@riic/platform-server/db/task-notifications";
 import { activeAgentPolicies } from "../billing/agent-accounting.ts";
 import { propose, decide, recoverDueTasks, recoverTask, recoverTaskCancellation, taskStatus, TaskRetryError, TaskStateConflict } from "./tasks.ts";
 import { scheduleRunner } from "./schedule-runner.ts";
+
+async function expectTaskNotice(pool, queue, action) {
+  const notice = Promise.withResolvers();
+  let connection;
+  const stop = await listenForTaskAvailability(queue, notice.resolve, {
+    connect: async () => { connection = await pool.connect(); return connection; }, reconnectDelayMs: 100,
+  });
+  let timeout;
+  try {
+    const channels = await connection.query("SELECT pg_listening_channels() AS channel");
+    assert.deepEqual(channels.rows, [{ channel: queue === "plan" ? "plan_task_available" : "agent_schedule_cancellation" }]);
+    const result = await action();
+    timeout = setTimeout(() => notice.reject(new Error("No task wakeup after commit")), 3_000);
+    await notice.promise;
+    return result;
+  } finally {
+    clearTimeout(timeout);
+    await stop();
+  }
+}
 
 export async function simulation() {
   const points = (await activeAgentPolicies()).rates.policy.toolPoints;
@@ -49,6 +71,8 @@ export async function verifyScheduleClaims({ pool, userId, getWallet }) {
   };
   const expire = key => pool.query(
     "UPDATE app.agent_task_run SET lease_expires_at=now()-interval '1 minute' WHERE task_id=$1", [key.id]);
+  const afterReceiptWindow = key => pool.query(
+    "UPDATE app.agent_task_run SET updated_at=now()-interval '21 seconds',lease_expires_at=now() WHERE task_id=$1", [key.id]);
   const taskRow = async key => (await pool.query(
     "SELECT execution, checkpoint, lease_owner FROM app.agent_task_run WHERE task_id=$1", [key.id])).rows[0];
   const before = (await getWallet(userId)).totalPoints;
@@ -170,21 +194,20 @@ export async function verifyScheduleClaims({ pool, userId, getWallet }) {
   const byKey = await create();
   const beforeLostReceipt = (await getWallet(userId)).totalPoints;
   submitAndExit(byKey, "lost");
-  assert.equal((await decide(pool, byKey, null, runner)).state, "cancelled");
+  await expectTaskNotice(pool, "plan", () => pool.query("SELECT pg_notify('plan_task_available', 'test')"));
+  const cancelled = await expectTaskNotice(pool, "agentCancellation", () => decide(pool, byKey, null, runner));
+  assert.equal(cancelled.state, "cancelled");
   assert.deepEqual((await taskRow(byKey)).execution, {}, "discard the Box but retain a cleanup marker");
   assert.equal((await getWallet(userId)).reservedPoints, 0);
   assert.equal((await getWallet(userId)).totalPoints, beforeLostReceipt);
   let lookups = 0;
   const recovering = {
-    ...runner, findJob: async key => { lookups++; assert.deepEqual(key, byKey); return "job-" + key.id; },
+    ...runner, findJob: async key => { lookups++; assert.deepEqual(key, byKey); return { jobId: "job-" + key.id, active: true }; },
     run: async () => assert.fail("cleanup must not resubmit"),
   };
-  await recoverTaskCancellation(pool, recovering, byKey);
-  assert.equal(lookups, 0, "give a late receipt its bounded arrival window");
-  await expire(byKey);
   await assert.rejects(recoverTaskCancellation(pool, {
     ...recovering, findJob: async () => { throw new Error("lookup unavailable"); },
-  }, byKey), /lookup unavailable/);
+  }, byKey), /lookup unavailable/, "try to find a live job immediately, before the grace period");
   assert.deepEqual((await taskRow(byKey)).execution, {});
   await expire(byKey);
   await assert.rejects(recoverTaskCancellation(pool, {
@@ -202,12 +225,23 @@ export async function verifyScheduleClaims({ pool, userId, getWallet }) {
   assert.equal((await decide(pool, notAccepted, {}, {
     ...runner, run: async () => { throw new Error("lost connection"); },
   })).state, "failed");
-  await expire(notAccepted);
+  await recoverTaskCancellation(pool, { ...runner, findJob: async () => null }, notAccepted);
+  assert.deepEqual((await taskRow(notAccepted)).execution, {}, "a quick lookup miss does not rule out an in-flight submission");
+  await recoverTaskCancellation(pool, { ...runner, findJob: async () => assert.fail("premature second lookup") }, notAccepted);
+  await afterReceiptWindow(notAccepted);
   await recoverTaskCancellation(pool, { ...runner, findJob: async () => null }, notAccepted);
   assert.equal((await taskRow(notAccepted)).execution, null);
   assert.equal((await taskStatus(pool, notAccepted)).state, "failed");
   assert.equal(cancellations.length, 0);
   assert.equal((await getWallet(userId)).totalPoints, beforeLostReceipt);
+
+  const terminal = await create();
+  await decide(pool, terminal, {}, { ...runner, run: async () => { throw new Error("lost response"); } });
+  await recoverTaskCancellation(pool, {
+    ...runner, findJob: async () => ({ jobId: "job-" + terminal.id, active: false }),
+  }, terminal);
+  assert.equal((await taskRow(terminal)).execution, null, "terminal receipt needs no second lookup");
+  assert.equal(cancellations.length, 0);
 
   // The lookup may start before the solver registers the job, then finish
   // after the original request delivers its receipt. Never clear that receipt.
@@ -344,7 +378,7 @@ export async function verifyScheduleClaims({ pool, userId, getWallet }) {
   assert.equal(retries, 1);
   assert.equal((await taskStatus(pool, neighbor)).state, "failed");
   for (const key of [failed, neighbor]) {
-    await expire(key);
+    await afterReceiptWindow(key);
     assert.deepEqual((await taskRow(key)).execution, {});
     await recoverTaskCancellation(pool, { ...runner, findJob: async () => null }, key);
     assert.equal((await taskRow(key)).execution, null);
@@ -394,8 +428,8 @@ export async function verifyScheduleClaims({ pool, userId, getWallet }) {
   process.env.ACCOUNT_CLOUD_SYNC_ENABLED = "1";
   await acceptAccountDataConsent(userId, { termsAccepted: true, privacyAccepted: true,
     termsVersion: TERMS_VERSION, privacyVersion: PRIVACY_VERSION });
-  await revokeAccountDataConsentAndPurgeCloudData(userId);
-  await recoverTaskCancellation(pool, runner, revokedBeforeReceipt);
+  await expectTaskNotice(pool, "agentCancellation", () => revokeAccountDataConsentAndPurgeCloudData(userId));
+  await recoverTaskCancellation(pool, { ...runner, findJob: async () => null }, revokedBeforeReceipt);
   for (const key of [revokedBeforeReceipt, cancelledBeforeRevoke]) {
     const row = await taskRow(key);
     assert.deepEqual(row.checkpoint, {});
@@ -403,7 +437,7 @@ export async function verifyScheduleClaims({ pool, userId, getWallet }) {
     await expire(key);
     const stopped = [];
     await Promise.all([1, 2].map(() => recoverTaskCancellation(pool, {
-      ...runner, findJob: async task => "job-" + task.id,
+      ...runner, findJob: async task => ({ jobId: "job-" + task.id, active: true }),
       cancel: async (jobId, task) => { stopped.push([jobId, task]); },
     }, key)));
     assert.deepEqual(stopped, [["job-" + key.id, key]]);
@@ -446,7 +480,7 @@ export async function verifyScheduleClaims({ pool, userId, getWallet }) {
   await accepting.promise;
   try {
     await revokeAccountDataConsentAndPurgeCloudData(userId);
-    await recoverTaskCancellation(pool, runner, delayed);
+    await recoverTaskCancellation(pool, { ...runner, findJob: async () => null }, delayed);
     assert.equal((await getWallet(userId)).reservedPoints, 0);
     assert.deepEqual((await taskRow(delayed)).execution, { revoked: true });
     assert.equal((await taskStatus(pool, delayed)).state, "unavailable");
@@ -454,7 +488,6 @@ export async function verifyScheduleClaims({ pool, userId, getWallet }) {
   assert.equal((await submitting).state, "unavailable");
   assert.equal(lateReceiptRejected, true);
   assert.deepEqual((await taskRow(delayed)).execution, { revoked: true, jobId: "job-" + delayed.id });
-  await expire(delayed);
   await recoverTaskCancellation(pool, runner, delayed);
   assert.deepEqual(cancellations.pop(), ["job-" + delayed.id, delayed]);
   assert.equal((await taskStatus(pool, delayed)).state, "unavailable");

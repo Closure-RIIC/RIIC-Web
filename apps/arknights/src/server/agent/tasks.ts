@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
+import { AGENT_CANCELLATION_NOTIFY_CHANNEL } from "@riic/platform-server/db/task-notifications";
 import { approvalCheckpoint, readApproval, type Checkpoint, type Proposal } from "@riic/agent-core/runtime/approval";
 import { reviseSchedule } from "@riic/agent-tools-arknights/schedule";
 import type { Scope } from "./cloud-store.ts";
@@ -27,7 +28,7 @@ export interface TaskRunner<P, E, O> {
   reserve(tx: PoolClient, prepared: P, key: TaskKey): Promise<E>;
   run(execution: E, key: TaskKey, signal: AbortSignal, submitted: (jobId: string) => Promise<void>,
     withCancellation: WithCancellation, beforeSubmit: () => Promise<void>): Promise<O>;
-  findJob(key: TaskKey): Promise<string | null>;
+  findJob(key: TaskKey): Promise<{ jobId: string; active: boolean } | null>;
   cancel(jobId: string, key: TaskKey): Promise<void>;
   commit(tx: PoolClient, execution: E, output: O, key: TaskKey): Promise<unknown>;
   release(tx: PoolClient, execution: E): Promise<void>;
@@ -100,6 +101,12 @@ const cancellationPending = `(state IN ('cancelled','failed')
 const recoveryDue = `state='running' AND execution IS NOT NULL AND (${revoked}) IS NOT TRUE AND lease_expires_at<=now()`;
 const cancellationDue = `${cancellationPending} AND lease_expires_at<=now()`;
 
+// Postgres delivers notifications only after commit. The durable row, never
+// the notification payload, determines which task a worker may claim.
+async function notifyCancellation(db: Pool | PoolClient) {
+  await db.query("SELECT pg_notify($1, '')", [AGENT_CANCELLATION_NOTIFY_CHANNEL]);
+}
+
 export async function taskStatus(db: Pool | PoolClient, key: TaskKey, recover?: () => Promise<Status | null>): Promise<Status> {
   const { rows: [task] } = await db.query<Status & { due: boolean | null }>(`SELECT state,result,
     checkpoint->'proposal' AS proposal,checkpoint->'replaced' AS replaced,(${recoveryDue}) AS due FROM app.agent_task_run
@@ -123,21 +130,23 @@ export async function recoverDueTasks<P, E, O>(pool: Pool, runner: TaskRunner<P,
     : recoverTask(pool, runner, key)));
   const failure = results.find(result => result.status === "rejected");
   if (failure) throw failure.reason;
+  return rows.length === 4;
 }
 
 // NULL means no cleanup. An empty object means the POST may have reached
 // the solver before its receipt reached us. Retain no Box or billing data.
 const retainReceipt = `lease_owner=NULL,updated_at=now(),
-  lease_expires_at=CASE WHEN execution->>'jobId' IS NOT NULL THEN now()
-    WHEN execution IS NOT NULL THEN now()+interval '20 seconds' END,
+  lease_expires_at=CASE WHEN execution IS NOT NULL THEN now() END,
   execution=CASE WHEN execution IS NOT NULL THEN jsonb_strip_nulls(jsonb_build_object('jobId',execution->>'jobId')) END`;
 
 async function execute<P, E, O>(pool: Pool, task: Claim<E>, runner: TaskRunner<P, E, O>): Promise<Status> {
   const args = [...params(task), task.owner];
   const owned = `${match} AND state='running' AND lease_owner=$7`;
+  const lateReceipt = `(${cancellationPending}) AND execution->>'jobId' IS NULL`;
   const saveReceipt = (jobId: string) => pool.query<{ owned: boolean }>(`UPDATE app.agent_task_run
       SET execution=coalesce(execution,'{}'::jsonb) || jsonb_build_object('jobId',$8::text),
-          lease_expires_at=coalesce(lease_expires_at,now()),updated_at=now()
+          lease_owner=CASE WHEN ${lateReceipt} THEN NULL ELSE lease_owner END,
+          lease_expires_at=CASE WHEN ${lateReceipt} THEN now() ELSE coalesce(lease_expires_at,now()) END,updated_at=now()
       WHERE ${match} AND (state IN ('cancelled','failed') OR (state='running' AND (lease_owner=$7 OR ${revoked})))
         AND (execution->>'jobId' IS NULL OR execution->>'jobId'=$8)
       RETURNING state='running' AND lease_owner=$7 AND lease_expires_at>now() AS owned`, [...args, jobId]);
@@ -145,7 +154,10 @@ async function execute<P, E, O>(pool: Pool, task: Claim<E>, runner: TaskRunner<P
     // Losing the DB connection after the POST need not lose the receipt.
     // Repeat only the conditional write, never the submission or claim.
     const { rows: [saved] } = await saveReceipt(jobId).catch(() => saveReceipt(jobId));
-    if (!saved?.owned) throw new Error("Task ownership or solver job changed");
+    if (!saved?.owned) {
+      if (saved) await notifyCancellation(pool);
+      throw new Error("Task ownership or solver job changed");
+    }
   };
   // Hold the row lock through cancellation so recovery cannot adopt the same
   // solver job between the ownership check and the DELETE.
@@ -204,6 +216,7 @@ async function execute<P, E, O>(pool: Pool, task: Claim<E>, runner: TaskRunner<P
       // An inline DELETE is best effort. The cancellation worker verifies the
       // receipt again and will not delete an unrelated or terminal job.
       await tx.query(`UPDATE app.agent_task_run SET state='failed',${retainReceipt} WHERE ${owned}`, args);
+      await notifyCancellation(tx);
       return { state: "failed" };
     }
     const result = await runner.commit(tx, task.execution, output, task);
@@ -230,6 +243,7 @@ export async function decide<P, E, O>(pool: Pool, key: TaskKey, patch: Proposal 
       if (task.execution) await runner.release(tx, task.execution);
       await tx.query(`UPDATE app.agent_task_run SET state='cancelled',${retainReceipt},
         checkpoint=checkpoint || $7::jsonb WHERE ${match}`, [...args, JSON.stringify({ resumeKey })]);
+      if (task.execution) await notifyCancellation(tx);
       return { state: "cancelled" };
     });
   }
@@ -269,6 +283,7 @@ export async function recoverTask<P, E, O>(pool: Pool, runner: TaskRunner<P, E, 
       // always release the hold, even if the old decryption key is missing.
       await runner.release(tx, row.execution);
       await tx.query(`UPDATE app.agent_task_run SET state='failed',${retainReceipt} WHERE ${match}`, params(taskKey));
+      await notifyCancellation(tx);
       return { expired: true };
     }
     let execution: E;
@@ -297,26 +312,29 @@ export async function recoverTaskCancellation<P, E, O>(pool: Pool, runner: TaskR
   const args = params(task);
   const claimed = await transact(pool, async tx => {
     await lockUser(tx, task.scope[0]);
-    const { rows: [row] } = await tx.query<{ execution: E & { runId?: string; jobId?: string }; revoked: boolean }>(`
-      SELECT execution, (${revoked}) IS TRUE AS revoked FROM app.agent_task_run
+    const { rows: [row] } = await tx.query<{ execution: E & { runId?: string; jobId?: string }; revoked: boolean; recent: boolean }>(`
+      SELECT execution, (${revoked}) IS TRUE AS revoked, updated_at>now()-interval '20 seconds' AS recent
+      FROM app.agent_task_run
       WHERE ${match} AND ${cancellationDue} FOR UPDATE`, args);
     if (!row) return null;
     if (row.execution.runId) await runner.release(tx, row.execution);
-    if (!row.execution.jobId && row.revoked && row.execution.runId) {
-      // Release the hold immediately, then allow the bounded POST to finish
-      // before treating a missing receipt as an authoritative lookup miss.
-      await tx.query(`UPDATE app.agent_task_run SET state='cancelled',execution='{"revoked":true}'::jsonb,
-        lease_owner=NULL,lease_expires_at=now()+interval '20 seconds',updated_at=now() WHERE ${match}`, args);
-      return null;
-    }
     // Release billing once and defer failed network cleanup so other tasks can proceed.
-    await tx.query(`UPDATE app.agent_task_run SET execution=execution-'runId',lease_owner=$7,
+    await tx.query(`UPDATE app.agent_task_run SET state=CASE WHEN state='running' THEN 'cancelled' ELSE state END,
+      execution=execution-'runId',lease_owner=$7,
       lease_expires_at=now()+interval '1 minute',updated_at=now() WHERE ${match}`, [...args, owner]);
-    return { jobId: row.execution.jobId, revoked: row.revoked };
+    return { jobId: row.execution.jobId, revoked: row.revoked, recent: row.recent };
   });
   if (!claimed) return;
   const owned = `${match} AND lease_owner=$7 AND ${cancellationPending}`;
-  const jobId = claimed.jobId ?? await runner.findJob(task);
+  const receipt = claimed.jobId ? { jobId: claimed.jobId, active: true } : await runner.findJob(task);
+  // An in-flight POST may not have registered the key yet. Delay only a miss,
+  // never a live job or a terminal receipt. A late callback supersedes this lease.
+  if (!receipt && claimed.recent) {
+    await pool.query(`UPDATE app.agent_task_run SET lease_owner=NULL,lease_expires_at=updated_at+interval '20 seconds'
+      WHERE ${owned} AND execution->>'jobId' IS NULL`, [...args, owner]);
+    return;
+  }
+  const jobId = receipt?.active ? receipt.jobId : null;
   if (jobId && !claimed.jobId) {
     const saved = await pool.query(`UPDATE app.agent_task_run SET execution=execution || jsonb_build_object('jobId',$8::text)
       WHERE ${owned} AND execution->>'jobId' IS NULL`, [...args, owner, jobId]);
