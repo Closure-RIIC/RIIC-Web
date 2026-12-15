@@ -6,7 +6,7 @@ import { URL } from "node:url";
 import { PRIVACY_VERSION, TERMS_VERSION } from "@riic/arknights-domain/legal-policy";
 import { schedulePreview } from "@riic/agent-tools-arknights/schedule";
 import { activeAgentPolicies } from "../billing/agent-accounting.ts";
-import { propose, decide, recoverTask, recoverTaskCancellation, taskStatus } from "./tasks.ts";
+import { propose, decide, recoverDueTasks, recoverTask, recoverTaskCancellation, taskStatus, TaskRetryError } from "./tasks.ts";
 import { scheduleRunner } from "./schedule-runner.ts";
 
 export async function simulation() {
@@ -43,9 +43,9 @@ export async function verifyScheduleClaims({ pool, userId, getWallet }) {
   const scope = [userId, "arknights", "official", "001"];
   const thread = randomUUID();
   const points = (await activeAgentPolicies()).rates.policy.toolPoints;
-  const create = async () => {
-    const pending = await propose(pool, scope, thread, { layoutPreset: "243", rotation: "single_24" });
-    return { scope, thread, id: pending.taskId };
+  const create = async (conversation = thread) => {
+    const pending = await propose(pool, scope, conversation, { layoutPreset: "243", rotation: "single_24" });
+    return { scope, thread: conversation, id: pending.taskId };
   };
   const expire = key => pool.query(
     "UPDATE app.agent_task_run SET lease_expires_at=now()-interval '1 minute' WHERE task_id=$1", [key.id]);
@@ -65,6 +65,9 @@ export async function verifyScheduleClaims({ pool, userId, getWallet }) {
   const wait = await create();
   assert.equal((await getWallet(userId)).totalPoints, before);
 
+  const passive = await taskStatus(pool, wait, () => assert.fail("poll must not activate a pending job"));
+  assert.equal(passive.state, "pending");
+  assert.equal("due" in passive, false);
   const approve = () => decide(pool, wait, {}, runner);
   await Promise.all([approve(), approve()]);
   const first = await approve();
@@ -233,8 +236,26 @@ export async function verifyScheduleClaims({ pool, userId, getWallet }) {
   const unreadable = await create();
   submitAndExit(unreadable);
   await expire(unreadable);
-  const unavailableKey = { ...runner, restore: () => { throw new Error("key unavailable"); } };
-  await assert.rejects(recoverTask(pool, unavailableKey, unreadable), /key unavailable/);
+  const neighbor = await create(randomUUID());
+  await assert.rejects(decide(pool, neighbor, {}, { ...runner, run: async () => {
+    throw new TaskRetryError("worker restarted");
+  } }), TaskRetryError);
+  await expire(neighbor);
+  let retries = 0;
+  const unavailableKey = {
+    ...runner,
+    restore: (execution, key) => {
+      if (key.id === unreadable.id) throw new Error("key unavailable");
+      return runner.restore(execution, key);
+    },
+    run: async () => { retries++; throw new Error("no result"); },
+  };
+  const batches = await Promise.allSettled([1, 2].map(() => recoverDueTasks(pool, unavailableKey, "solve")));
+  const errors = batches.filter(batch => batch.status === "rejected");
+  assert.equal(errors.length, 1);
+  assert.match(errors[0].reason.message, /key unavailable/);
+  assert.equal(retries, 1);
+  assert.equal((await taskStatus(pool, neighbor)).state, "failed");
   assert.equal(await recoverTask(pool, unavailableKey, unreadable), null);
   assert.equal((await taskStatus(pool, unreadable)).state, "running");
   assert.equal((await getWallet(userId)).reservedPoints, points);
@@ -245,7 +266,7 @@ export async function verifyScheduleClaims({ pool, userId, getWallet }) {
   assert.equal((await getWallet(userId)).reservedPoints, 0);
   assert.equal((await getWallet(userId)).totalPoints, before - 3 * points);
   assert.deepEqual((await taskRow(unreadable)).execution, { jobId: "job-" + unreadable.id });
-  await recoverTaskCancellation(pool, runner, unreadable);
+  await Promise.all([1, 2].map(() => recoverDueTasks(pool, runner, "cancel")));
   assert.deepEqual(cancellations.pop(), ["job-" + unreadable.id, unreadable]);
   assert.equal((await taskRow(unreadable)).execution, null);
   assert.equal((await taskStatus(pool, unreadable)).state, "failed");

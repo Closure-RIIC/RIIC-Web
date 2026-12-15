@@ -10,7 +10,7 @@ import { AgentFilterError, compileFilterPolicy, type FilterPolicy } from "./filt
 import { openSchedulePayload, sealSchedulePayload } from "./schedule-payload.ts";
 import { projectPlanResult, saveAgentPlanArtifact } from "./plan-artifact.ts";
 import { scheduleGoldBalance } from "./schedule-context.ts";
-import { recoverTask, recoverTaskCancellation, TaskRetryError, type TaskRunner } from "./tasks.ts";
+import { recoverDueTasks, TaskRetryError, type TaskRunner } from "./tasks.ts";
 import type { prepareSchedule } from "./tools.ts";
 
 type Prepared = { input: Awaited<ReturnType<typeof prepareSchedule>>; points: number };
@@ -103,20 +103,15 @@ export function scheduleRunner(prepare: Runner["prepare"]): Runner {
   };
 }
 
-export async function recoverScheduleTasks() {
+export async function recoverScheduleTasks(queue: "solve" | "cancel") {
   const pool = getDatabasePool();
   const runner = scheduleRunner(async () => { throw new Error("Recovery cannot create a new approval"); });
+  if (queue === "cancel") return recoverDueTasks(pool, runner, queue);
   // Pre-migration in-flight operations have no immutable input. Never resubmit them.
   await pool.query(`UPDATE app.agent_task_run SET state='failed',updated_at=now()
     WHERE kind='schedule' AND state='running' AND execution IS NULL AND updated_at < now()-interval '15 minutes'`);
   await pool.query("DELETE FROM app.agent_plan_artifact WHERE expires_at <= now()");
   await pool.query(`DELETE FROM app.agent_task_run WHERE kind IN ('schedule','choice')
     AND state<>'running' AND execution IS NULL AND created_at < now()-interval '7 days'`);
-  const [cancelled, recovered] = await Promise.allSettled([
-    recoverTaskCancellation(pool, runner),
-    recoverTask(pool, runner),
-  ]);
-  if (cancelled.status === "rejected") throw cancelled.reason;
-  if (recovered.status === "rejected") throw recovered.reason;
-  return recovered.value;
+  await recoverDueTasks(pool, runner, queue);
 }

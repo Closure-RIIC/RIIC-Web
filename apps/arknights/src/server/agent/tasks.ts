@@ -76,16 +76,38 @@ export async function propose(pool: Pool, scope: Scope, thread: string, input: P
   return { taskId, confirmationRequired: true, proposal: input, expiresAt };
 }
 
-export async function taskStatus(db: Pool | PoolClient, key: TaskKey): Promise<Status> {
-  const { rows: [task] } = await db.query<Status>(`SELECT state,result,checkpoint->'proposal' AS proposal FROM app.agent_task_run
-    WHERE ${match} AND (${revoked}) IS NOT TRUE AND created_at > ${lifetime}`, params(key));
-  return task ?? { state: "unavailable" };
-}
-
 const clear = "lease_owner=NULL,lease_expires_at=NULL,execution=NULL,updated_at=now()";
 const revoked = "execution->>'revoked'='true'";
 const cancellationPending = `(state='cancelled' OR (state='failed' AND execution->>'jobId' IS NOT NULL)
   OR (state='running' AND ${revoked})) AND execution IS NOT NULL`;
+const recoveryDue = `state='running' AND execution IS NOT NULL AND (${revoked}) IS NOT TRUE AND lease_expires_at<=now()`;
+const cancellationDue = `${cancellationPending} AND lease_expires_at<=now()`;
+
+export async function taskStatus(db: Pool | PoolClient, key: TaskKey, recover?: () => Promise<Status | null>): Promise<Status> {
+  const { rows: [task] } = await db.query<Status & { due: boolean | null }>(`SELECT state,result,
+    checkpoint->'proposal' AS proposal,(${recoveryDue}) AS due FROM app.agent_task_run
+    WHERE ${match} AND (${revoked}) IS NOT TRUE AND created_at > ${lifetime}`, params(key));
+  if (!task) return { state: "unavailable" };
+  const { due, ...status } = task;
+  if (!due || !recover) return status;
+  // A competing worker may already have changed the state under the lock.
+  return await recover() ?? taskStatus(db, key);
+}
+
+// Bound each queue independently. The candidate list is only a hint; ownership
+// is checked under the user and task locks, including across worker replicas.
+export async function recoverDueTasks<P, E, O>(pool: Pool, runner: TaskRunner<P, E, O>, queue: "solve" | "cancel") {
+  const due = queue === "cancel" ? cancellationDue : recoveryDue;
+  const { rows } = await pool.query<TaskKey>(`SELECT ARRAY[user_id,game_id,server_id,role_id] AS scope,
+    thread_id AS thread, task_id AS id FROM app.agent_task_run WHERE kind='schedule' AND ${due}
+    ORDER BY lease_expires_at,task_id LIMIT 4`);
+  const results = await Promise.allSettled(rows.map(key => queue === "cancel"
+    ? recoverTaskCancellation(pool, runner, key)
+    : recoverTask(pool, runner, key)));
+  const failure = results.find(result => result.status === "rejected");
+  if (failure) throw failure.reason;
+}
+
 // Release the reservation in the same transaction. Only the remote receipt
 // needs to survive for the cancellation worker, never the encrypted Box.
 const retainReceipt = `lease_owner=NULL,updated_at=now(),
@@ -207,23 +229,13 @@ export async function decide<P, E, O>(pool: Pool, key: TaskKey, patch: Proposal 
 }
 
 // No new billing reservation, no changed Box and no new solver key on restart.
-export async function recoverTask<P, E, O>(pool: Pool, runner: TaskRunner<P, E, O>, key?: TaskKey) {
+export async function recoverTask<P, E, O>(pool: Pool, runner: TaskRunner<P, E, O>, taskKey: TaskKey) {
   const owner = randomUUID();
-  const { rows: [candidate] } = await pool.query(`SELECT user_id,game_id,server_id,role_id,thread_id,task_id
-    FROM app.agent_task_run WHERE kind='schedule' AND state='running'
-      AND execution IS NOT NULL AND (${revoked}) IS NOT TRUE AND lease_expires_at<=now() ${key ? "AND " + match : ""}
-    ORDER BY lease_expires_at LIMIT 1`, key ? params(key) : []);
-  if (!candidate) return null;
-  const taskKey: TaskKey = {
-    scope: [candidate.user_id, candidate.game_id, candidate.server_id, candidate.role_id],
-    id: candidate.task_id, thread: candidate.thread_id,
-  };
   const claimed = await transact(pool, async tx => {
     await lockUser(tx, taskKey.scope[0]);
     const { rows: [row] } = await tx.query(`SELECT execution,
       extract(epoch FROM started_at + interval '10 minutes' - now())*1000 AS remaining
-      FROM app.agent_task_run WHERE ${match} AND state='running' AND (${revoked}) IS NOT TRUE
-        AND lease_expires_at<=now() FOR UPDATE`, params(taskKey));
+      FROM app.agent_task_run WHERE ${match} AND ${recoveryDue} FOR UPDATE`, params(taskKey));
     if (!row) return null;
     const remaining = Number(row.remaining);
     if (!(remaining > 0)) {
@@ -254,20 +266,14 @@ export async function recoverTask<P, E, O>(pool: Pool, runner: TaskRunner<P, E, 
   return execute(pool, claimed.task, runner);
 }
 
-export async function recoverTaskCancellation<P, E, O>(pool: Pool, runner: TaskRunner<P, E, O>, key?: TaskKey) {
+export async function recoverTaskCancellation<P, E, O>(pool: Pool, runner: TaskRunner<P, E, O>, task: TaskKey) {
   const owner = randomUUID();
-  const due = `${cancellationPending} AND lease_expires_at<=now()`;
-  const { rows: [task] } = await pool.query<TaskKey>(`SELECT
-    ARRAY[user_id,game_id,server_id,role_id] AS scope, thread_id AS thread, task_id AS id
-    FROM app.agent_task_run WHERE kind='schedule' AND ${due} ${key ? "AND " + match : ""}
-    ORDER BY lease_expires_at LIMIT 1`, key ? params(key) : []);
-  if (!task) return;
   const args = params(task);
   const claimed = await transact(pool, async tx => {
     await lockUser(tx, task.scope[0]);
     const { rows: [row] } = await tx.query<{ execution: E & { runId?: string; jobId?: string }; revoked: boolean }>(`
       SELECT execution, (${revoked}) IS TRUE AS revoked FROM app.agent_task_run
-      WHERE ${match} AND ${due} FOR UPDATE`, args);
+      WHERE ${match} AND ${cancellationDue} FOR UPDATE`, args);
     if (!row) return null;
     if (row.execution.runId) await runner.release(tx, row.execution);
     if (!row.execution.jobId) {

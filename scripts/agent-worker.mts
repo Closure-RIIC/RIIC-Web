@@ -11,6 +11,7 @@ async function main() {
   let stopped = false;
   process.once("SIGTERM", () => { stopped = true; }); process.once("SIGINT", () => { stopped = true; });
   let recovery: Promise<void> | undefined;
+  let cancellation: Promise<void> | undefined;
   let gateway: Promise<void> | undefined;
   let nextPrune = 0;
   while (!stopped) {
@@ -22,7 +23,10 @@ async function main() {
         .catch(() => console.error(JSON.stringify({ event: "agent_planning_prune_failed" })));
     }
     // Do not block model usage or payment reconciliation while the solver runs.
-    recovery ??= recoverScheduleTasks().then(() => {}, () => {
+    cancellation ??= recoverScheduleTasks("cancel").catch(() => {
+      console.error(JSON.stringify({ event: "agent_schedule_cancellation_failed" }));
+    }).finally(() => { cancellation = undefined; });
+    recovery ??= recoverScheduleTasks("solve").catch(() => {
       console.error(JSON.stringify({ event: "agent_schedule_recovery_failed" }));
     }).finally(() => { recovery = undefined; });
     // A direct-only installation has no gateway. A slow usage endpoint must
@@ -45,7 +49,7 @@ async function main() {
     }
     for (let i=0;i<30&&!stopped;i++) await new Promise(resolve=>setTimeout(resolve,1000));
   }
-  await Promise.all([recovery, gateway]);
+  await Promise.all([recovery, cancellation, gateway]);
   await getDatabasePool().end();
 }
 void main().catch(()=>{console.error("Agent worker failed to start");process.exitCode=1;});

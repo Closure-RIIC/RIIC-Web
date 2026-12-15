@@ -38,7 +38,7 @@ export async function confirmSchedule(request: Request, userId: string, body: un
 
   try {
     const status = patch === undefined
-      ? await recoverTask(pool, runner, key) ?? await taskStatus(pool, key)
+      ? await taskStatus(pool, key, () => recoverTask(pool, runner, key))
       : await decide(pool, key, patch && (patch.layoutPreset !== undefined || patch.scene !== undefined)
         ? { ...patch, manufactureRecipes: patch.manufactureRecipes, tradeOrders: patch.tradeOrders } : patch, runner, resumeKey);
     if (status.state !== "completed") return status;
