@@ -399,6 +399,38 @@ export async function verifyScheduleClaims({ pool, userId, getWallet }) {
   assert.equal((await taskStatus(pool, unreadable)).state, "failed");
   assert.equal(await artifacts(), 3);
 
+  // A single notification can cover several batches. Four deferred lookups
+  // must not strand a fifth receipt until the next periodic worker poll.
+  const backlog = [];
+  for (let i = 0; i < 5; i++) {
+    const task = await create(randomUUID());
+    assert.equal((await decide(pool, task, {}, {
+      ...runner, run: async (_, key, _signal, submitted) => {
+        if (i === 4) await submitted("job-" + key.id);
+        throw new Error("submission interrupted");
+      },
+    })).state, "failed");
+    backlog.push(task);
+  }
+  const last = backlog.pop();
+  await pool.query("UPDATE app.agent_task_run SET lease_expires_at=now()-interval '1 second' WHERE task_id=ANY($1)",
+    [backlog.map(key => key.id)]);
+  const deferred = [];
+  const offlineLookup = { ...runner, findJob: async () => { throw new Error("lookup unavailable"); } };
+  const drain = () => recoverDueTasks(pool, offlineLookup, "cancel", error => deferred.push(error.message));
+  assert.equal(await drain(), true);
+  assert.equal(await drain(), false);
+  assert.deepEqual(deferred, Array(4).fill("lookup unavailable"));
+  assert.deepEqual(cancellations.pop(), ["job-" + last.id, last]);
+  assert.equal((await taskRow(last)).execution, null);
+  for (const key of backlog) {
+    assert.deepEqual((await taskRow(key)).execution, {});
+    await afterReceiptWindow(key);
+    await recoverTaskCancellation(pool, { ...runner, findJob: async () => null }, key);
+  }
+  assert.equal((await getWallet(userId)).reservedPoints, 0);
+  assert.equal((await getWallet(userId)).totalPoints, before - 3 * points);
+
   // Failure after a verified POST must leave a retryable receipt even if
   // the immediate cancellation failed. Revocation must erase the input,
   // not the only handle that can stop the remote process.
@@ -452,6 +484,16 @@ export async function verifyScheduleClaims({ pool, userId, getWallet }) {
   assert.deepEqual(retained.execution, { runId, jobId: "job-" + revoked.id, revoked: true });
   assert.equal(retained.lease_owner, null);
   assert.equal(await recoverTask(pool, runner, revoked), null);
+  // A failed claim has no committed retry delay. Stop the scan and roll
+  // back the hold release instead of repeatedly claiming the same row.
+  await assert.rejects(recoverDueTasks(pool, {
+    ...runner, release: async (tx, execution) => {
+      await runner.release(tx, execution);
+      throw new Error("claim rolled back");
+    },
+  }, "cancel", () => assert.fail("uncommitted claim reported as deferred")), /claim rolled back/);
+  assert.deepEqual(await taskRow(revoked), retained);
+  assert.equal((await getWallet(userId)).reservedPoints, points);
   await assert.rejects(recoverTaskCancellation(pool, {
     ...runner, cancel: async () => { throw new Error("solver temporarily offline"); },
   }, revoked), /solver temporarily offline/);

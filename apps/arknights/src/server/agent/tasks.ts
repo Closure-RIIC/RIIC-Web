@@ -120,13 +120,14 @@ export async function taskStatus(db: Pool | PoolClient, key: TaskKey, recover?: 
 
 // Bound each queue independently. The candidate list is only a hint; ownership
 // is checked under the user and task locks, including across worker replicas.
-export async function recoverDueTasks<P, E, O>(pool: Pool, runner: TaskRunner<P, E, O>, queue: "solve" | "cancel") {
+export async function recoverDueTasks<P, E, O>(pool: Pool, runner: TaskRunner<P, E, O>, queue: "solve" | "cancel",
+  onDeferred?: (error: unknown) => void) {
   const due = queue === "cancel" ? cancellationDue : recoveryDue;
   const { rows } = await pool.query<TaskKey>(`SELECT ARRAY[user_id,game_id,server_id,role_id] AS scope,
     thread_id AS thread, task_id AS id FROM app.agent_task_run WHERE kind='schedule' AND ${due}
     ORDER BY lease_expires_at,task_id LIMIT 4`);
   const results = await Promise.allSettled(rows.map(key => queue === "cancel"
-    ? recoverTaskCancellation(pool, runner, key)
+    ? recoverTaskCancellation(pool, runner, key, onDeferred)
     : recoverTask(pool, runner, key)));
   const failure = results.find(result => result.status === "rejected");
   if (failure) throw failure.reason;
@@ -307,7 +308,8 @@ export async function recoverTask<P, E, O>(pool: Pool, runner: TaskRunner<P, E, 
   return execute(pool, claimed.task, runner);
 }
 
-export async function recoverTaskCancellation<P, E, O>(pool: Pool, runner: TaskRunner<P, E, O>, task: TaskKey) {
+export async function recoverTaskCancellation<P, E, O>(pool: Pool, runner: TaskRunner<P, E, O>, task: TaskKey,
+  onDeferred?: (error: unknown) => void) {
   const owner = randomUUID();
   const args = params(task);
   const claimed = await transact(pool, async tx => {
@@ -325,25 +327,32 @@ export async function recoverTaskCancellation<P, E, O>(pool: Pool, runner: TaskR
     return { jobId: row.execution.jobId, revoked: row.revoked, recent: row.recent };
   });
   if (!claimed) return;
-  const owned = `${match} AND lease_owner=$7 AND ${cancellationPending}`;
-  const receipt = claimed.jobId ? { jobId: claimed.jobId, active: true } : await runner.findJob(task);
-  // An in-flight POST may not have registered the key yet. Delay only a miss,
-  // never a live job or a terminal receipt. A late callback supersedes this lease.
-  if (!receipt && claimed.recent) {
-    await pool.query(`UPDATE app.agent_task_run SET lease_owner=NULL,lease_expires_at=updated_at+interval '20 seconds'
-      WHERE ${owned} AND execution->>'jobId' IS NULL`, [...args, owner]);
-    return;
+  // Only a committed lease guarantees the next scan will skip this failure.
+  // Claim or billing errors above must stop the drain to avoid a tight loop.
+  try {
+    const owned = `${match} AND lease_owner=$7 AND ${cancellationPending}`;
+    const receipt = claimed.jobId ? { jobId: claimed.jobId, active: true } : await runner.findJob(task);
+    // An in-flight POST may not have registered the key yet. Delay only a miss,
+    // never a live job or a terminal receipt. A late callback supersedes this lease.
+    if (!receipt && claimed.recent) {
+      await pool.query(`UPDATE app.agent_task_run SET lease_owner=NULL,lease_expires_at=updated_at+interval '20 seconds'
+        WHERE ${owned} AND execution->>'jobId' IS NULL`, [...args, owner]);
+      return;
+    }
+    const jobId = receipt?.active ? receipt.jobId : null;
+    if (jobId && !claimed.jobId) {
+      const saved = await pool.query(`UPDATE app.agent_task_run SET execution=execution || jsonb_build_object('jobId',$8::text)
+        WHERE ${owned} AND execution->>'jobId' IS NULL`, [...args, owner, jobId]);
+      if (!saved.rowCount) return;
+    }
+    if (jobId) await runner.cancel(jobId, task);
+    // A delayed callback may have attached a receipt while lookup was in flight.
+    const done = `${owned} AND (execution->>'jobId') IS NOT DISTINCT FROM $8::text`;
+    await pool.query(claimed.revoked
+      ? `DELETE FROM app.agent_task_run WHERE ${done}`
+      : `UPDATE app.agent_task_run SET ${clear} WHERE ${done}`, [...args, owner, jobId]);
+  } catch (error) {
+    if (!onDeferred) throw error;
+    onDeferred(error);
   }
-  const jobId = receipt?.active ? receipt.jobId : null;
-  if (jobId && !claimed.jobId) {
-    const saved = await pool.query(`UPDATE app.agent_task_run SET execution=execution || jsonb_build_object('jobId',$8::text)
-      WHERE ${owned} AND execution->>'jobId' IS NULL`, [...args, owner, jobId]);
-    if (!saved.rowCount) return;
-  }
-  if (jobId) await runner.cancel(jobId, task);
-  // A delayed callback may have attached a receipt while lookup was in flight.
-  const done = `${owned} AND (execution->>'jobId') IS NOT DISTINCT FROM $8::text`;
-  await pool.query(claimed.revoked
-    ? `DELETE FROM app.agent_task_run WHERE ${done}`
-    : `UPDATE app.agent_task_run SET ${clear} WHERE ${done}`, [...args, owner, jobId]);
 }

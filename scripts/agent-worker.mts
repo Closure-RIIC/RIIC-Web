@@ -15,6 +15,12 @@ async function main() {
   let recovery: Promise<boolean | void> | undefined;
   let cancellation: Promise<void> | undefined;
   let cancellationRequested = false;
+  const reportCancellationFailure = (error: unknown) => {
+    // Never log upstream text or request data after consent is withdrawn.
+    console.error(JSON.stringify({ event: "agent_schedule_cancellation_failed",
+      status: error instanceof SolverHttpError ? error.status : undefined,
+      code: error instanceof SolverHttpError && error.code === "JOB_LOOKUP_UNAVAILABLE" ? error.code : undefined }));
+  };
   // NOTIFY can coalesce a burst of cancellations or arrive during a lookup.
   // Drain full batches and remember a wakeup without starting a second scan.
   const requestCancellation = () => {
@@ -24,12 +30,9 @@ async function main() {
       while (cancellationRequested && !stopped) {
         cancellationRequested = false;
         try {
-          if (await recoverScheduleTasks("cancel")) cancellationRequested = true;
+          if (await recoverScheduleTasks("cancel", reportCancellationFailure)) cancellationRequested = true;
         } catch (error) {
-          // Don't log upstream text or request data after consent is withdrawn.
-          console.error(JSON.stringify({ event: "agent_schedule_cancellation_failed",
-            status: error instanceof SolverHttpError ? error.status : undefined,
-            code: error instanceof SolverHttpError && error.code === "JOB_LOOKUP_UNAVAILABLE" ? error.code : undefined }));
+          reportCancellationFailure(error);
         }
       }
     })().finally(() => { cancellation = undefined; });

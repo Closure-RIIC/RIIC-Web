@@ -124,10 +124,10 @@ export function scheduleRunner(prepare: Runner["prepare"]): Runner {
   };
 }
 
-export async function recoverScheduleTasks(queue: "solve" | "cancel") {
+export async function recoverScheduleTasks(queue: "solve" | "cancel", onDeferred?: (error: unknown) => void) {
   const pool = getDatabasePool();
   const runner = scheduleRunner(async () => { throw new Error("Recovery cannot create a new approval"); });
-  if (queue === "cancel") return recoverDueTasks(pool, runner, queue);
+  if (queue === "cancel") return recoverDueTasks(pool, runner, queue, onDeferred);
   // Pre-migration in-flight operations have no immutable input. Never resubmit them.
   await pool.query(`UPDATE app.agent_task_run SET state='failed',updated_at=now()
     WHERE kind='schedule' AND state='running' AND execution IS NULL AND updated_at < now()-interval '15 minutes'`);
