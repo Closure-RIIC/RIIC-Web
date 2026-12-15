@@ -109,7 +109,7 @@ for (const width of [1440, 390, 320]) {
     expect(requests[1].images).toBe("exclude");
     expect(requests[1].messages.some(message => message.parts.some(part => part.mediaType?.startsWith("image/")))).toBe(false);
     await expect(page.getByAltText("pixel.png")).toBeVisible();
-    await page.reload();
+    await openAgent(page, "reload");
     await openAgentHistory(page, "识别图片");
     await expect(selector).toContainText("GLM-5.3 Flash");
     await expect(page.getByText("本轮仅携带文字上下文；历史原图仍保留在本地，切换到识图模型可再次使用。")).toBeVisible();
@@ -184,7 +184,7 @@ test("restoring a disabled preference selects an available model without showing
   await page.route("**/api/agent/chat", route => route.request().method() !== "GET" ? route.fallback() : route.fulfill({ json: { success: true, data: {
     enabled: true, defaultModel: "deepseek", models: choices.map(choice => choice.id === "gpt" ? { ...choice, available: false, reason: "disabled" } : choice),
   } } }));
-  await page.reload();
+  await openAgent(page, "reload");
   await openAgentHistory(page, "保存模型偏好");
   await expect(selector).toContainText("DeepSeek Flash");
   await expect(page.locator("[data-agent-reply-model]")).toHaveCount(0);
@@ -215,6 +215,15 @@ test("admin image limits allow more than four images and more than eight MiB wit
   const pixel = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9ZQmcAAAAASUVORK5CYII=", "base64");
   await upload.setInputFiles({ name: "too-large.png", mimeType: "image/png", buffer: Buffer.alloc(10 * 1024 * 1024 + 1) });
   await expect(page.getByRole("alert")).toContainText("超过 10 MiB");
+  // Hold one real FileReader so the upload cannot finish before the user sends.
+  await page.evaluate(() => {
+    const read = FileReader.prototype.readAsDataURL;
+    FileReader.prototype.readAsDataURL = function (blob) {
+      if (!(blob instanceof File) || blob.name !== "picture-0.png") return read.call(this, blob);
+      FileReader.prototype.readAsDataURL = read;
+      window.addEventListener("finish-test-read", () => read.call(this, blob), { once: true });
+    };
+  });
   const large = Buffer.concat([pixel, Buffer.alloc(9 * 1024 * 1024)]);
   await upload.setInputFiles([
     ...Array.from({ length: 5 }, (_, index) => ({ name: `picture-${index}.png`, mimeType: "image/png", buffer: index < 2 ? large : pixel })),
@@ -223,7 +232,14 @@ test("admin image limits allow more than four images and more than eight MiB wit
   await expect(page.getByRole("alert")).toHaveCount(0);
   const input = page.locator("[data-agent-composer] textarea");
   await input.fill("读取五张图片和笔记");
-  await page.getByRole("button", { name: "发送", exact: true }).click();
+  const send = page.getByRole("button", { name: "发送", exact: true });
+  await expect(send).toBeDisabled();
+  await expect(page.getByText("正在读取附件…", { exact: true })).toBeVisible();
+  await input.press("Enter");
+  await expect(input).toHaveValue("读取五张图片和笔记");
+  expect(requests).toHaveLength(0);
+  await page.evaluate(() => window.dispatchEvent(new Event("finish-test-read")));
+  await send.click();
   await expect(page.getByText("回答 1", { exact: true })).toBeVisible();
   const files = requests[0].messages.flatMap(message => message.parts).filter(part => part.type === "file");
   expect(files.filter(part => part.mediaType === "image/png")).toHaveLength(5);
@@ -575,7 +591,7 @@ test("server admission advances the version and a reload recovers the full reply
     await expect(page.getByText("回答 " + (index + 1), { exact: true })).toBeVisible();
   }
   expect(requests.map(r => r.cloudVersion)).toEqual([0, 1]);
-  await page.reload();
+  await openAgent(page, "reload");
   await openAgentHistory(page, "云端提问");
   await expect(page.getByText("回答 2 补全", { exact: true })).toBeVisible();
   expect(writes).toBe(0);

@@ -89,7 +89,7 @@ test("an older imported snapshot reopens the authoritative conversation and pres
       });
     } finally { database.close(); }
   }, { owner, id, attachment, original });
-  await page.reload();
+  await openAgent(page, "reload");
   const legacyHistory = page.locator("[data-agent-legacy-history]");
   const toggle = page.locator("[data-agent-history-toggle]");
   if (await toggle.getAttribute("aria-expanded") !== "true") await toggle.click();

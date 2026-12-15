@@ -427,6 +427,8 @@ function ActiveAgentChat({ conversationId, initialMessages, openedCloudMessages,
   const [pendingModel, setPendingModel] = useState<AgentModelId>();
   const [draft, setDraft] = useState("");
   const [attachments, setAttachments] = useState<FileUIPart[]>([]);
+  const [pendingAttachmentReads, setPendingAttachmentReads] = useState(0);
+  const readingAttachments = pendingAttachmentReads > 0;
   const { selectedPersona, uploadedPersonas } = useAgentPersona();
   const [appearance, setAppearance] = useAgentAppearance();
   const pureMode = appearance === "glow-cloud";
@@ -607,6 +609,7 @@ function ActiveAgentChat({ conversationId, initialMessages, openedCloudMessages,
 
   const submit = async (text: string, files = attachments, planChoice?: { taskId: string; option: number }) => {
     const trimmed = text.trim();
+    if (readingAttachments && !planChoice) return;
     if (!historyStore.isCurrent() || scopeChanged || !userId || !expectedScope) return;
     if (!personaHydrated || personaUnavailable || (!trimmed && files.length === 0) || busy || runtimeConversation.running || agentStatus !== "ready") return;
     if (currentModel?.available === false) { setUploadError(modelAvailabilityText(currentModel, en)); return; }
@@ -682,6 +685,8 @@ function ActiveAgentChat({ conversationId, initialMessages, openedCloudMessages,
       setUploadError(rawText.text(rawLocale, "attachmentUnsupported", { name: invalid.name, limit: byteLimit(invalid) / 1024 / 1024 }));
       return;
     }
+    // File selection and drop can overlap. Keep the draft unsent until both finish.
+    setPendingAttachmentReads(count => count + 1);
     try {
       const next = await convertFileListToFileUIParts(fileList);
       for (const [index, part] of next.entries()) {
@@ -692,6 +697,8 @@ function ActiveAgentChat({ conversationId, initialMessages, openedCloudMessages,
       setAttachments((current) => [...current, ...next]);
     } catch {
       setUploadError(rawText.text(rawLocale, "attachmentReadFailed"));
+    } finally {
+      setPendingAttachmentReads(count => count - 1);
     }
   };
 
@@ -800,7 +807,7 @@ function ActiveAgentChat({ conversationId, initialMessages, openedCloudMessages,
           </Button> : null}
           <PromptBar
             busy={busy}
-            disabled={!!scopeChanged || !userId || !expectedScope || !personaHydrated || personaUnavailable || currentModel?.available === false || newImagesNeedVision || (!draft.trim() && attachments.length === 0)}
+            disabled={readingAttachments || !!scopeChanged || !userId || !expectedScope || !personaHydrated || personaUnavailable || currentModel?.available === false || newImagesNeedVision || (!draft.trim() && attachments.length === 0)}
             sendLabel={uiText.text(en, "sendMessage")}
             stopLabel={uiText.text(en, "stopGenerating")}
             onSend={() => void submit(draft)}
@@ -835,6 +842,7 @@ function ActiveAgentChat({ conversationId, initialMessages, openedCloudMessages,
               <Button type="button" variant="ghost" size="sm" disabled={busy} className={compact ? dialogueStyles.compactPersonaButton : "hidden md:inline-flex max-w-40 rounded-lg text-xs text-muted-foreground"} aria-label={compact ? `${uiText.text(en, "persona")}：${personaName}` : undefined} onClick={() => setPersonaOpen(true)}>{compact ? null : <Settings2 className="size-3.5 shrink-0" aria-hidden="true" />}<span className="truncate">{compact ? personaName : `${uiText.text(en, "persona")}：${personaName}`}</span>{compact ? <ChevronDown className="size-3 shrink-0" aria-hidden="true" /> : null}</Button>
             </>}
           />
+          {readingAttachments && <p className="mt-1 text-xs text-muted-foreground" role="status">{uiText.text(en, "readingAttachments")}</p>}
           {deepPlan && <p className="mt-1 text-xs text-muted-foreground" role="status">{uiText.text(en, "deepPlanHint")}</p>}
           {newImagesNeedVision ? <div role="status" className="mt-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground"><span>{uiText.text(en, "newImagesNeedVision")}</span>{visionModel ? <Button size="sm" variant="outline" disabled={busy} onClick={() => applyModel(visionModel.id, "include")}>{uiText.text(en, "switchToVision")}</Button> : <span>{uiText.text(en, "visionUnavailable")}</span>}</div> : null}
           {historyHasImages && imageMode === "exclude" ? <p role="status" className="mt-2 text-xs text-muted-foreground">{uiText.text(en, "imagesExcluded")}</p> : null}

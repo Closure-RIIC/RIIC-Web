@@ -28,6 +28,13 @@ export async function mockAgentHost(page: Page, { userId, cloud }: { userId: str
   } }));
   await page.route("**/api/account/feature-access", route => route.fulfill({ json: { agent: true, billing: true } }));
   await page.route("**/api/account/data-consent", route => route.fulfill(ok({ current: cloud, cloudSyncEnabled: cloud })));
+  await page.route("**/api/workspace", route => {
+    if (route.request().method() !== "GET") return route.fallback();
+    return route.fulfill(ok({
+      exists: false, revision: 0, state: null, operbox: null, result: null,
+      resultStatus: "none", updatedAt: null, syncedAt: null, revisions: [],
+    }));
+  });
   await page.route("**/api/billing", route => route.fulfill(ok({ wallet: { totalPoints: 1234 } })));
   await page.route("**/api/referral", route => route.fulfill(ok(null)));
   await page.route("**/api/releases*", route => route.fulfill(ok({ environment: "local", releases: [] })));

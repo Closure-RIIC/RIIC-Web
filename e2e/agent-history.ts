@@ -1,10 +1,15 @@
 import { expect, type Page } from "@playwright/test";
 
-export async function openAgent(page: Page) {
-  await page.goto("/agent");
-  // The Vite dev server still transforms lazy modules after navigation.
-  // Only initial hydration gets this allowance, never later interactions.
-  await expect(page.locator('[data-workbench-hydrated="true"]')).toBeVisible({ timeout: 25_000 });
+export async function openAgent(page: Page, action: "open" | "reload" = "open") {
+  // SSR initially renders a guest. The scoped history GET only runs after
+  // the test session and role resolve, even when cloud sync is disabled.
+  const [history] = await Promise.all([
+    page.waitForResponse(response => response.request().method() === "GET"
+      && new URL(response.url()).pathname === "/api/agent/cloud", { timeout: 25_000 }),
+    action === "reload" ? page.reload() : page.goto("/agent"),
+  ]);
+  expect(history.status()).toBe(200);
+  await expect(page.locator('[data-workbench-hydrated="true"]')).toBeVisible();
 }
 
 export async function openAgentHistory(page: Page, title: string) {
