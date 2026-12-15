@@ -1,0 +1,27 @@
+{
+  "name": "@riic/agent-tools-arknights",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Arknights deterministic agent tools (AI SDK 7 tool() + zod), grouped into 5 on-demand toolsets. Host-agnostic: all I/O is injected through ArknightsToolDependencies.",
+  "exports": {
+    ".": "./src/index.ts",
+    "./core-lookup": "./src/core-lookup.ts",
+    "./knowledge-rag": "./src/knowledge-rag.ts",
+    "./calculators": "./src/calculators.ts",
+    "./account-health": "./src/account-health.ts",
+    "./schedule-workflow": "./src/schedule-workflow.ts",
+    "./types": "./src/types.ts"
+  },
+  "scripts": {
+    "test": "node --experimental-strip-types --test tests/*.test.ts",
+    "check:types": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "@riic/agent-core": "*",
+    "@riic/arknights-domain": "*",
+    "@riic/contracts": "*",
+    "ai": "^7.0.149",
+    "zod": "^4.6.7"
+  }
+}

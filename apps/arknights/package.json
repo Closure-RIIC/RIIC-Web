@@ -67,7 +67,9 @@
     "@riic/endfield-skland": "*",
     "@riic/arknights-domain": "*",
     "@riic/platform-server": "*",
-    "@riic/contracts": "*"
+    "@riic/contracts": "*",
+    "@riic/agent-core": "*",
+    "@riic/agent-tools-arknights": "*"
   },
   "devDependencies": {
     "vite": "^8.3.5",

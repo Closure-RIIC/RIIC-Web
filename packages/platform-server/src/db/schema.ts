@@ -572,7 +572,7 @@ export const agentPolicyVersion = appSchema.table("agent_policy_version", {
   publishedAt: timestamp("published_at", { withTimezone: true }),
 }, table => [uniqueIndex("agent_policy_version_kind_version").on(table.kind, table.version),
   uniqueIndex("agent_policy_one_active").on(table.kind).where(sql`${table.status} = 'active'`),
-  check("agent_policy_kind", sql`${table.kind} in ('rates','filter','resources')`),
+  check("agent_policy_kind", sql`${table.kind} in ('rates','filter','resources','models','model-settings')`),
   check("agent_policy_status", sql`${table.status} in ('draft','active','retired')`)]);
 
 export const agentRun = appSchema.table("agent_run", {
@@ -586,6 +586,7 @@ export const agentRun = appSchema.table("agent_run", {
   policy: jsonb("policy").notNull(),
   rateVersion: text("rate_version").notNull(),
   filterVersion: text("filter_version").notNull(),
+  modelSelection: jsonb("model_selection"),
   heldPaid: numeric("held_paid", { precision: 15, scale: 4, mode: "number" }).notNull().default(0),
   heldMonthly: numeric("held_monthly", { precision: 15, scale: 4, mode: "number" }).notNull().default(0),
   monthlyExpiresAt: timestamp("monthly_expires_at", { withTimezone: true }),
@@ -599,6 +600,25 @@ export const agentRun = appSchema.table("agent_run", {
   index("agent_run_owner_created").on(table.userId, table.createdAt), index("agent_run_settlement_heartbeat").on(table.settlement, table.heartbeatAt),
   check("agent_run_nonnegative", sql`${table.heldPaid} >= 0 and ${table.heldMonthly} >= 0 and ${table.chargedPoints} >= 0 and ${table.toolPoints} >= 0`)]);
 
+/** A user decision is separate from a model call and from the wallet reservation. */
+export const agentTaskRun = appSchema.table("agent_task_run", {
+  id: text("id").primaryKey(),
+  userId: text("user_id").notNull().references(() => user.id, { onDelete: "cascade" }),
+  conversationId: text("conversation_id").notNull(),
+  gateway: boolean("gateway").notNull(),
+  modelId: text("model_id").notNull(),
+  planArtifactIds: jsonb("plan_artifact_ids").notNull(),
+  actionId: text("action_id").notNull(),
+  status: text("status").notNull(),
+  decisions: jsonb("decisions").notNull().default([]),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+}, table => [
+  check("agent_task_run_status", sql`${table.status} in ('suspended','running','completed','failed','cancelled')`),
+  index("agent_task_expiry").on(table.status, table.expiresAt),
+  index("agent_task_owner").on(table.userId, table.conversationId),
+]);
+
 export const agentModelCall = appSchema.table("agent_model_call", {
   id: text("id").primaryKey(),
   runId: text("run_id").notNull().references(() => agentRun.id),
@@ -606,6 +626,7 @@ export const agentModelCall = appSchema.table("agent_model_call", {
   provider: text("provider"), model: text("model"), gatewayRequestId: text("gateway_request_id"),
   status: text("status").notNull().default("started"),
   inputTokens: integer("input_tokens"), outputTokens: integer("output_tokens"), cachedInputTokens: integer("cached_input_tokens"),
+  cacheWriteTokens: integer("cache_write_tokens"),
   upstreamRmb: numeric("upstream_rmb", { precision: 24, scale: 12 }),
   chargedRmb: numeric("charged_rmb", { precision: 24, scale: 12 }),
   budgetPoints: numeric("budget_points", { precision: 15, scale: 4, mode: "number" }).notNull(),
@@ -731,6 +752,7 @@ export const agentUsage = appSchema.table("agent_usage", {
   inputTokens: integer("input_tokens"),
   outputTokens: integer("output_tokens"),
   cachedInputTokens: integer("cached_input_tokens"),
+  cacheWriteTokens: integer("cache_write_tokens"),
   upstreamCostRmbFen: numeric("upstream_cost_rmb_fen", { precision: 24, scale: 10, mode: "number" }),
   chargedCostRmbFen: numeric("charged_cost_rmb_fen", { precision: 24, scale: 10, mode: "number" }),
   idempotencyKey: text("idempotency_key").notNull(),
