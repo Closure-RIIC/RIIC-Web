@@ -423,6 +423,13 @@ test("HTTP gateway, SDK tools, server-owned turns and the ledger stay aligned", 
     const names = request => request.tools.map(tool => tool.function.name);
     assert.doesNotMatch(initial.messages[0].content, /服务端排班依据|netGoldBars/);
     assert.deepEqual(names(initial).sort(), ["load_agent_skill", "query_skills", "resolve_operator"]);
+    // Measure the SDK's HTTP payload before activation. The 871e7259 baseline
+    // used 10,075 UTF-16 units for rules/descriptions and 20,666 with schemas.
+    const system = initial.messages.filter(m => m.role === "system").map(m => m.content).join("\n");
+    assert.ok(system.length > 0);
+    const descriptions = initial.tools.reduce((sum, tool) => sum + tool.function.description.length, 0);
+    assert.ok(system.length + descriptions <= 10_075 / 2, "normal-turn instructions exceed half the baseline");
+    assert.ok(system.length + JSON.stringify(initial.tools).length <= 20_666 / 2, "tool schemas exceed half the baseline");
     assert.ok(names(loaded).includes("calculate_recruitment"));
     assert.ok(!names(loaded).includes("solve_schedule"));
     const result = last.messages.at(-1);
