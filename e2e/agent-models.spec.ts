@@ -1,10 +1,11 @@
 import { expect, test, type Page } from "@playwright/test";
 import { createHash } from "node:crypto";
 import { SOLVER_HTTP_CONTRACT_VERSION, type ContractScheduleModel } from "@riic/contracts/solver-http";
-import { diagnosticId, layout243, mockApis, profile } from "./production-readiness.fixture";
+import { PRESETS } from "@riic/arknights-domain/blueprint";
+import { SESSION_KEY_V5 as sessionStorageKey } from "@riic/arknights-domain/persistence";
+import { mockAgentHost } from "./agent-fixture";
 import { createAgentDailyProduction } from "../apps/arknights/src/agent-plan-production.ts";
 import { openAgent, openAgentHistory } from "./agent-history";
-import { sessionStorageKey } from "./session";
 
 const scope = createHash("sha256").update(JSON.stringify(["model-user","arknights","unbound","unbound"])).digest("hex");
 const choices = [
@@ -14,16 +15,9 @@ const choices = [
 ];
 type RequestBody = { conversationId: string; cloudVersion?: number; model: string; images: string; messages: Array<{ parts: Array<{ type: string; mediaType?: string; url?: string }> }> };
 async function setup(page: Page, unavailableGpt = false, imageLimits = { maxImages: 4, maxImageBytes: 8 * 1024 * 1024, maxImagePixels: 16_000_000 }, plush = false) {
-  await mockApis(page);
-  await page.route("**/api/telemetry", route => route.fulfill({ json: { success: true, data: {} } }));
-  await page.route("**/api/referral", route => route.fulfill({ json: { success: true, data: null } }));
+  await mockAgentHost(page, { userId: "model-user", cloud: false });
   await page.route("**/api/agent/cloud", route => route.fulfill({json:{data:{enabled:false,localScope:scope}}}));
   if (!plush) await page.addInitScript(() => localStorage.setItem("riic.agent.appearance.v1", "glow-cloud"));
-  await page.route("**/api/account/data-consent", route => route.fulfill({ json: { success: true, data: { current: false, cloudSyncEnabled: false } } }));
-  await page.route("**/api/billing", route => route.fulfill({ json: { data: { wallet: { totalPoints: 1234 } } } }));
-  await page.route("**/api/auth/get-session", route => route.fulfill({ json: {
-    user: { id: "model-user", name: "博士", email: "models@example.test" }, session: { expiresAt: "2099-01-01T00:00:00Z" },
-  } }));
   const requests: RequestBody[] = [];
   await page.route("**/api/agent/chat", route => {
     if (route.request().method() === "GET") return route.fulfill({ json: { success: true, data: {
@@ -461,6 +455,14 @@ test("preferences are refreshed from the server after a turn and pausing stops l
 });
 
 function completedSchedule() {
+  const layout243 = PRESETS.find(preset => preset.label === "243")!.layout;
+  const diagnosticId = "22222222-2222-4222-8222-222222222222";
+  const profile = {
+    schema_version: 4, rotation_profile: "single_24", layout_label: "243", operbox_label: "示例",
+    baseline_label: "产品推荐基准", domains: [], rotation: {}, baseline_rotation: {},
+    summary: { owned: 1, tier_up_owned: 1, trade_pool_ready: 1, manufacture_pool_ready: 1 },
+    actions: [], flags: [], narration_hints: [],
+  };
   const schedule: ContractScheduleModel = {
     rotation_mode: "timed", profile_key: "single_24", daily_is_estimate: false, execution_complete: true,
     drone_accounting: { per_shift: [], total_battle_records_per_day: 0, total_lmd_per_day: 0, total_pure_gold_per_day: 0 },
@@ -474,13 +476,14 @@ function completedSchedule() {
   };
   return {
     taskId, operatorCount: 1,
-    plan: { layoutLabel: "243", operboxLabel: "示例", diagnosticId, summary: profile.summary,
+    plan: { layoutLabel: "243", operboxLabel: "示例", diagnosticId,
+      summary: profile.summary,
       dailyProduction: createAgentDailyProduction({ layout: layout243, schedule }),
       plans: [{ shift: 1, name: "交接测试班次", rooms: [{ room: "workshop", operators: ["阿米娅"] }] }] },
     workbenchSession: {
       presetLabel: "243", layout: layout243, operbox: [], sourceName: "示例", boxSource: "sample",
       rotationProfile: "single_24", activeShift: 0, fiammettaEnabled: false,
-      result: { contractVersion: SOLVER_HTTP_CONTRACT_VERSION, profile: { ...profile, rotation_profile: "single_24" }, schedule, durationMs: 12, diagnosticId },
+      result: { contractVersion: SOLVER_HTTP_CONTRACT_VERSION, profile, schedule, durationMs: 12, diagnosticId },
     },
   };
 }

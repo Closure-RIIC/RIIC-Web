@@ -1,25 +1,21 @@
 import { createHash } from "node:crypto";
 import type { UIMessage } from "ai";
 import { expect, test, type Page } from "@playwright/test";
-import { mockApis } from "./production-readiness.fixture";
+import { mockAgentHost } from "./agent-fixture";
 import { openAgent, openAgentHistory } from "./agent-history";
 
 const owner = "cloud-history-user";
 const scope = createHash("sha256").update(JSON.stringify([owner, "arknights", "unbound", "unbound"])).digest("hex");
-const message = (id: string, text: string, role: UIMessage["role"] = "user"): UIMessage => ({ id, role, parts: [{ type: "text", text }] });
+const message = (id: string, text: string, role: UIMessage["role"] = "user") =>
+  ({ id, role, parts: [{ type: "text", text }] } satisfies UIMessage);
 const recent = Array.from({ length: 5 }, (_, index) => ({
   id: "recent-" + index, title: "近期记录 " + index, updatedAt: 100 - index,
   messages: [message("question-" + index, "近期记录 " + index)], cloudVersion: 1,
 }));
 
 async function setup(page: Page) {
-  await mockApis(page);
+  await mockAgentHost(page, { userId: owner, cloud: true });
   await page.addInitScript(() => localStorage.setItem("riic.agent.appearance.v1", "glow-cloud"));
-  await page.route("**/api/auth/get-session", route => route.fulfill({ json: {
-    user: { id: owner, name: "博士", email: "history@example.test" }, session: { expiresAt: "2099-01-01T00:00:00Z" },
-  } }));
-  await page.route("**/api/account/data-consent", route => route.fulfill({ json: { data: { current: true, cloudSyncEnabled: true } } }));
-  await page.route("**/api/billing", route => route.fulfill({ json: { data: { wallet: { totalPoints: 1234 } } } }));
   await page.route("**/api/agent/cloud", route => route.fulfill({ json: {
     data: { enabled: true, scope, serverTurns: true, preferences: [], conversations: recent },
   } }));
