@@ -38,12 +38,15 @@ export async function loadPersonaBody(override?: string): Promise<string> {
 
 // Older resource snapshots stored the entire built-in template. Suppress
 // only its exact normalized digest. Preserve all administrator-written rules.
-const legacyTemplate = "0a1f2ead679feeb7a1d13782eaf703fd8270a343b35d10acfd24287b74ed3aa8";
+const legacyTemplates = new Set([
+  "0a1f2ead679feeb7a1d13782eaf703fd8270a343b35d10acfd24287b74ed3aa8",
+  "7bc737171cd19de75646008bff22ab0cb51a1ed15d5e7347e2258feffb05b1e4",
+]);
 
 export async function buildAgentSystemPrompt(personaOverride?: string | null, resources?: AgentResourcePolicy) {
   const persona = personaOverride === null ? "" : personaOverride?.trim() || (resources ? resources.defaultPersona : await loadPersonaBody());
   const configured = resources?.systemPrompt.replaceAll("\r\n", "\n").trim();
-  const custom = configured && configured !== baseRules && createHash("sha256").update(configured).digest("hex") !== legacyTemplate
+  const custom = configured && configured !== baseRules && !legacyTemplates.has(createHash("sha256").update(configured).digest("hex"))
     ? "\n" + configured : "";
   return assemblePrompt({ core: baseRules + custom, persona });
 }
@@ -54,6 +57,6 @@ export async function toolGuidance(resources?: AgentResourcePolicy) {
     resources ? resources.knowledge.policy : loadKnowledgePolicy(root).catch(() => "知识服务暂不可用。需要知识核实的问题只说明暂时无法核实。"),
     resources ? resources.skills.filter(skill => skill.enabled) : loadAgentSkillManifest(root).catch(() => []),
   ]);
-  const directory = manifest.map(skill => skill.id + "（" + skill.title + "）").join("、");
-  return directory ? policy + "\n可用任务指引（通过 load_agent_skill 按 id 加载）" + directory : policy;
+  const directory = manifest.map(skill => `- ${skill.id}（${skill.title}）：${skill.purpose}`).join("\n");
+  return directory ? `${policy}\n\n## 按需任务指引\n${directory}\n使用 load_agent_skill 按 id 加载，流程不作为事实来源；简单计算无需加载。` : policy;
 }

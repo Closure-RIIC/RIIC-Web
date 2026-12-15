@@ -5,6 +5,7 @@ import { masteryInstructions } from "../../mastery-presentation.ts";
 import { loadMessages } from "../../i18n/messages.ts";
 import { calculateRecruitment, RECRUITMENT_TAGS, RECRUITMENT_SOURCE } from "../../recruitment.ts";
 import type { MasteryEnvironmentObservation } from "./mastery-environment.ts";
+import type { AgentResourcePolicy } from "./resource-policy.ts";
 import type { OperBoxEntry, SklandInventoryItem, SklandOperatorStatus } from "@riic/arknights-domain/types";
 import { OPERATOR_CATALOG } from "../../operatorPortraits.ts";
 import { manualLevelFor, maxEliteForRarity } from "@riic/arknights-domain/manual-operbox";
@@ -38,11 +39,12 @@ export function buildCalculatorTools(
   loadPool: () => Promise<AgentOperatorPool>,
   guard: ToolGuard,
   loadTrainingResources?: () => Promise<AgentTrainingResources>,
+  policy?: AgentResourcePolicy,
 ) {
   return calculatorTools(MASTERY_ENVIRONMENTS, RECRUITMENT_TAGS)(guard, {
     calculate_mastery: async input => {
       const pool = await loadPool();
-      const identity = await inspectMasteryTarget(pool, input.targetOperator);
+      const identity = await inspectMasteryTarget(pool, input.targetOperator, policy);
       if ("error" in identity) return identity;
       const target = identity.operator;
       const settings = {
@@ -72,7 +74,7 @@ export function buildCalculatorTools(
       };
     },
     calculate_training: async input => {
-      const resolution = await resolveAgentOperator(input.operator);
+      const resolution = await resolveAgentOperator(input.operator, policy);
       if (resolution.status !== "resolved") {
         const candidates = resolution.candidates.map((operator) => ({ id: operator.id, name: operator.name }));
         if (resolution.status === "unknown") return { error: `站内目录未识别「${input.operator}」，请提供完整干员名或 ID。`, code: "identity_unknown", candidates };

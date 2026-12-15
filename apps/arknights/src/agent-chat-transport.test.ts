@@ -18,6 +18,30 @@ function history(output: object): UIMessage[] {
     ] }, question,
   ];
 }
+test("only a successful previous preview supplies a routing hint, never its settings", async () => {
+  const messages = history({});
+  const send = async () => (await prepareAgentRequest({ id: "chat", messages, body: {}, trigger: "submit-message",
+    messageId: undefined, api: "/api/agent/chat", requestMetadata: undefined, headers: undefined, credentials: undefined })).body as Record<string, unknown>;
+  const preview = { type: "tool-preview_solve_defaults", toolCallId: "preview", state: "output-available", input: {} } as const;
+  messages[1].parts[1] = { ...preview, output: { layoutPreset: "243", boxSource: "sample" } };
+  const body = await send();
+  assert.equal(body.previousSchedulePreview, true);
+  assert.doesNotMatch(JSON.stringify(body), /layoutPreset|boxSource|preview_solve_defaults|previousScheduleId/);
+  messages[1].metadata = { answerStatus: "incomplete" };
+  assert.equal((await send()).previousSchedulePreview, undefined);
+  messages[1].metadata = undefined;
+  messages[1].parts[2] = { type: "text", text: "   " };
+  assert.equal((await send()).previousSchedulePreview, undefined);
+  messages[1].parts[2] = { type: "text", text: "需要修改吗？" };
+  messages[1].parts.push({ ...preview, toolCallId: "newer", output: { error: "unavailable" } });
+  assert.equal((await send()).previousSchedulePreview, undefined);
+  messages[1].parts.pop();
+  messages[1].parts[1] = { ...preview, output: { error: "unavailable" } };
+  assert.equal((await send()).previousSchedulePreview, undefined);
+  messages.push({ id: "answer", role: "assistant", parts: [{ type: "text", text: "你好" }] }, question);
+  assert.equal((await send()).previousSchedulePreview, undefined);
+});
+
 test("oversized local schedule snapshots are removed before encoding the follow-up", async () => {
   const output = { workbenchSession: { result: "x".repeat(17 * 1024 * 1024) } };
   const messages = history(output);

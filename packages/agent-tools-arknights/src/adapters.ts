@@ -1,6 +1,7 @@
 import { tool, type ToolSet } from "ai";
 import type { z } from "zod";
 import { definitions } from "./definitions.ts";
+import { resultRules } from "./rules.ts";
 
 export type ToolGuard = <T>(name: string, input: unknown, run: () => Promise<T>) => Promise<T | { error: string }>;
 type Specs<Inputs> = {
@@ -9,6 +10,17 @@ type Specs<Inputs> = {
 type Handlers<Inputs> = {
   [Key in keyof Inputs]: (input: Inputs[Key]) => Promise<unknown>;
 };
+
+function modelResult(name: string, output: unknown, instructions: string) {
+  if (!output || typeof output !== "object" || "error" in output) return output;
+  if (name !== "preview_solve_defaults") return { ...output, instructions };
+  // Keep protocol enums in the tool result but report the actual room labels
+  // to the model. Layout 243 means two trading posts, not two factories.
+  const { layoutPreset, layoutSummary, layoutSource, boxSourceNote, rotationNote,
+    fiammettaEnable, scenarioNote, factoryProducts, tradingProducts, note } = output as Record<string, unknown>;
+  return { layoutPreset, layoutSummary, layoutSource, boxSourceNote, rotationNote,
+    fiammettaEnable, scenarioNote, factoryProducts, tradingProducts, note, instructions };
+}
 
 // The host supplies TS functions and account access. SDK tool contracts and
 // the projection sent to the model stay identical across adapters.
@@ -21,6 +33,15 @@ function bind<S extends Record<string, unknown>>(specs: Specs<S>) {
         ...specs[name],
         execute: async input => guard(name, input, () => execute(input)),
       });
+      const instructions = resultRules[name];
+      if (instructions) {
+        // Preserve the original response guidance without sending it on unrelated
+        // turns or storing it in UI tool cards and conversation history.
+        tools[name].toModelOutput = ({ output }: { output: unknown }) => ({
+          type: "text",
+          value: JSON.stringify(modelResult(name, output, instructions)),
+        });
+      }
     }
     return tools;
   };

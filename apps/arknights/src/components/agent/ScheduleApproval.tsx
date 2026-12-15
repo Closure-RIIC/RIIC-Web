@@ -122,7 +122,7 @@ export function ScheduleApproval({ thread, taskId, proposal, disabled, restored,
 
   return <div role="group" aria-label={ui.text(locale, "approveSolve")} aria-busy={checking || !!submitting}
     className="min-w-0 max-w-prose space-y-2 text-sm leading-6">
-    <p>{plan} {settings.fiammettaEnable && ui.text(locale, "useFiammetta")}</p>
+    <p className="whitespace-pre-line">{plan}{settings.fiammettaEnable && <><br />{ui.text(locale, "useFiammetta")}</>}</p>
     {settings.scene === "orundum" && (!recipes.includes("originium") || !tradeOrders.includes("originium")) &&
       <p className="text-amber-800 dark:text-amber-300">{ui.text(locale, "noOrundum")}</p>}
     {phase === "pending" && !submitting && <p className="text-muted-foreground">{ui.text(locale, "solveAsk", { points: String(proposal.points) })}</p>}

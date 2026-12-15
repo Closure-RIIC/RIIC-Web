@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import type { ToolSet } from "ai";
 import { z } from "zod";
 import { definitions, expandTerms, operatorSearchTerms, groups, requestedGroups, scopeTools, type ToolFactories } from "./index.ts";
-import { baseRules,groupRules } from "./rules.ts";
+import { AGENT_ANSWER_RULES, baseRules, groupRules } from "./rules.ts";
 
 function factories(tools: ToolSet): ToolFactories {
   const build = () => tools;
@@ -65,6 +65,48 @@ test("production feasibility stays read-only after earlier proposals and dynamic
   }
 });
 
+test("natural requests and short replies reach the original workflow without extra setup calls", () => {
+  const route = (...questions: string[]) => requestedGroups(questions.map((text, index) =>
+    ({ id: String(index), role: "user", parts: [{ type: "text", text }] })));
+  for (const query of ["帮我排个班", "给我搞一套纯产钱的", "我想合成玉，帮我安排一下", "帮我排個班"]) {
+    assert.deepEqual(route(query), { selected: ["schedule-workflow"], planning: false });
+  }
+  assert.deepEqual(route("阿米娅从未专精到专三", "那维娜呢？"), { selected: ["calculators"], planning: false });
+  assert.deepEqual(route("帮我排个班", "你好"), { selected: [], planning: false });
+  assert.deepEqual(route("我当前的基建布局是什么"), { selected: ["account-health"], planning: false });
+  assert.deepEqual(route("帮我调整我的布局"), { selected: ["schedule-workflow"], planning: false });
+  assert.deepEqual(route("我适合搓玉吗？"), { selected: ["account-health"], planning: false });
+  assert.deepEqual(route("公招，治疗、远程位"), { selected: ["calculators"], planning: false });
+});
+
+test("default preview lets the assistant speak before a later turn can ask to solve", async () => {
+  const tools = {
+    preview_solve_defaults: { execute: async () => ({ layoutPreset: "243" }) },
+    solve_schedule: { execute: async () => ({ confirmationRequired: true }) },
+  } as unknown as ToolSet;
+  const message = { id: "request", role: "user" as const, parts: [{ type: "text" as const, text: "帮我排个班" }] };
+  const session = await scopeTools(factories(tools), [message]);
+  const call = { context: {}, messages: [], toolCallId: "call" };
+  assert.match(session.rules, /preview_solve_defaults/);
+  await session.tools.preview_solve_defaults.execute!({}, call);
+  assert.ok(!session.prepareStep().activeTools.includes("solve_schedule"));
+  assert.ok("error" in (await session.tools.solve_schedule.execute!({}, call) as object));
+  const next = await scopeTools(factories(tools), [message,
+    { id: "follow", role: "user", parts: [{ type: "text", text: "就按这个来" }] }], { previousSchedulePreview: true });
+  assert.ok(next.prepareStep().activeTools.includes("solve_schedule"));
+  assert.ok(!next.prepareStep().activeTools.includes("preview_solve_defaults"));
+  for (const text of ["可以再预览一下吗？", "好奇一天三换怎么样", "可以改成一天三换先看看吗？"]) {
+    const followUp = await scopeTools(factories(tools), [message,
+      { id: "follow", role: "user", parts: [{ type: "text", text }] }], { previousSchedulePreview: true });
+    assert.ok(followUp.prepareStep().activeTools.includes("preview_solve_defaults"), text);
+    assert.doesNotMatch(followUp.rules, /博士明确同意采用/, text);
+  }
+  const unrelated = await scopeTools(factories(tools), [message,
+    { id: "other", role: "user", parts: [{ type: "text", text: "可以算公招吗？" }] }], { previousSchedulePreview: true });
+  assert.deepEqual(unrelated.activeGroups(), ["core-lookup", "calculators"]);
+  assert.match(next.rules, /点击确认后才执行/);
+});
+
 test("15 abilities, request-local activation and model-directed escalation",async () => {
   const names = Object.values(groups).flat();
   assert.equal(names.length,15);
@@ -116,7 +158,7 @@ test("a simple follow-up resets complex routing and all built-in group rules fit
   const next = await scopeTools(factories(tools), [last, turn("你好")]);
   assert.equal(next.planning, false);
   assert.deepEqual(next.prepareStep().activeTools, groups["core-lookup"]);
-  assert.ok([baseRules, ...Object.values(groupRules)].join("\n").length < 5338 / 2);
+  assert.ok([baseRules, AGENT_ANSWER_RULES, ...Object.values(groupRules)].join("\n").length < 5338 / 2);
 });
 
 test("a final answer disables execution and group escalation even for a stale tool call", async () => {

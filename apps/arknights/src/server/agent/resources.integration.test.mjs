@@ -17,6 +17,9 @@ const { changeAgentPolicy } = await import("../billing/admin.ts");
 const { activeAgentResources } = await import("./resources.ts");
 const { hybridSearch, pruneKnowledgeIndexes } = await import("./hybrid-search.ts");
 const { searchKnowledgeBase } = await import("./knowledge.ts");
+const { buildAgentTools } = await import("./tools.ts");
+const { toolGuidance } = await import("./persona.ts");
+const { scopeTools } = await import("@riic/agent-tools-arknights");
 
 function snapshot(text) {
   const content = [
@@ -30,7 +33,8 @@ function snapshot(text) {
     "临时取消时保留原班次。",
   ].join("\n\n");
   return {
-    schema: 1, systemPrompt: "rules", defaultPersona: "", personas: [], skills: [],
+    schema: 1, systemPrompt: "rules", defaultPersona: "", personas: [],
+    skills: [{ id: "team", title: "组合", purpose: "核对组合条件", content: "先查技能原文，再读条件", enabled: true }],
     knowledge: { version: text, policy: "Check the source.", files: [
       {path: "index/标题清单.md", content: "- `docs/sample.md` 测试"},
       {path: "index/消歧字典.json", content: JSON.stringify({ combination_aliases: {
@@ -60,6 +64,18 @@ test("publication and rollback switch whole indexes, and a failed semantic build
     const draft = await stage("赤金", old?.id);
     await action("publish", { id: draft.id, expectedActive: old?.id });
     const first = await activeAgentResources();
+    const session = await scopeTools(buildAgentTools({
+      request: new globalThis.Request("http://localhost/api/agent/chat"), userId: player, resourceId: first.id, resources: first.policy,
+    }), [{ role: "user", id: "lookup", parts: [{ type: "text", text: "查阿米娅的基建技能和组合机制" }] }],
+    { guidance: () => toolGuidance(first.policy) });
+    assert.match(await session.guidance(), /team（组合）：核对组合条件/);
+    const call = (name, input) => session.tools[name].execute(input, { toolCallId: randomUUID(), messages: [], context: {} });
+    assert.equal((await call("load_agent_skill", { id: "team" })).content, "先查技能原文，再读条件");
+    const skills = await call("query_skills", { query: "阿米娅" });
+    assert.ok(skills.skills.some(skill => skill.operator === "阿米娅" && skill.description));
+    const route = await call("kb_route", { question: "小队" });
+    assert.equal(route.matched[0].path, "docs/sample.md");
+    assert.match((await call("kb_read", { path: route.matched[0].path })).content, /生产赤金/);
     const match = await searchKnowledgeBase("小队", first.policy);
     assert.deepEqual(match.exactPaths, ["docs/sample.md"]);
     assert.match(match.expandedQuery, /测试队/);
@@ -87,6 +103,7 @@ test("publication and rollback switch whole indexes, and a failed semantic build
     await action("publish", { id: next.id, expectedActive: first.id });
     const second = await activeAgentResources();
     assert.notEqual(second.id, first.id);
+    assert.match((await call("kb_read", { path: route.matched[0].path })).content, /生产赤金/, "in-flight tools keep their pinned version");
     assert.equal((await hits(second, "经验"))[0].body, "生产经验");
     assert.deepEqual(await hits(second, "赤金"), []);
     assert.equal((await hits(first, "赤金"))[0].body, "生产赤金");

@@ -105,9 +105,9 @@ test("HTTP gateway, SDK tools, server-owned turns and the ledger stay aligned", 
     rates: { id: "rates-fixture", policy: rates }, models: { id: "model-fixture", policy: models },
     filter: { id: "filter-fixture", policy: { rules: [], allow: [] } },
   };
-  const send = (thread, version, messages, options) => gatewayChat(new globalThis.Request("http://localhost/api/agent/chat"),
+  const send = (thread, version, messages, options, resources, persona = null) => gatewayChat(new globalThis.Request("http://localhost/api/agent/chat"),
     userId, randomUUID(), { conversationId: thread, attemptId: randomUUID(), messages, model: "deepseek",
-      cloudScope: scope, cloudVersion: version, ...options }, null, undefined, policies);
+      cloudScope: scope, cloudVersion: version, ...options }, persona, resources, policies);
   const load = async thread => (await readCloud(userId)).conversations.find(c => c.id === thread);
   const billing = async response => (await pool.query(`SELECT state,settlement,tool_points,
     (SELECT count(*)::int FROM app.agent_model_call WHERE run_id=r.id) AS calls,
@@ -115,6 +115,42 @@ test("HTTP gateway, SDK tools, server-owned turns and the ledger stay aligned", 
     FROM app.agent_run r WHERE id=$1`, [response.headers.get("X-Agent-Run-Id")])).rows[0];
 
   for (const model of ["deepseek", "glm", "gpt"]) {
+    await t.test(model + " reads defaults first and streams the model's own explanation", async () => {
+      const thread = randomUUID(), question = text("帮我排个班"), offset = requests.length;
+      const explanation = "博士，这是我的建议。\n\n| 项目 | 将采用的配置 | 来源 |\n| --- | --- | --- |\n| 基建布局 | 243 | 默认 |\n\n要调换班节奏吗？";
+      script.push(tool("preview_solve_defaults", {}), reply(explanation));
+      const response = await send(thread, 0, [question], { model });
+      assert.equal(await answerText(response), explanation);
+      const [initial, final] = requests.slice(offset);
+      assert.ok(initial.tools.some(t => t.function.name === "preview_solve_defaults"));
+      assert.ok(!final.tools?.some(t => t.function.name === "solve_schedule"));
+      assert.match(initial.messages[0].content, /保持所选角色的表达习惯/);
+      assert.match(initial.messages[0].content, /统一回答约束/);
+      const preview = JSON.parse(final.messages.at(-1).content);
+      assert.equal(preview.layoutSummary, "2 贸易 / 4 制造 / 3 发电");
+      assert.deepEqual(preview.factoryProducts.toSorted(), ["作战记录", "作战记录", "赤金", "赤金"]);
+      assert.deepEqual(preview.tradingProducts, ["龙门商法", "龙门商法"]);
+      assert.match(preview.layoutSource, /默认值/);
+      assert.match(preview.boxSourceNote, /示例/);
+      assert.match(preview.rotationNote, /12\/12\/12.*一天两换/);
+      assert.equal(preview.fiammettaEnable, false);
+      assert.doesNotMatch(JSON.stringify(preview), /abc_12_12_12|balanced|battle_record/);
+      assert.match(preview.instructions, /将采用的配置/);
+      const saved = (await load(thread)).messages[1];
+      assert.ok(saved.parts.some(p => p.type === "text" && p.text === explanation));
+      assert.ok(!JSON.stringify(saved).includes("instructions"));
+      assert.equal((await billing(response)).tool_points, 0);
+      assert.equal((await pool.query("SELECT 1 FROM app.agent_task_run WHERE user_id=$1 AND thread_id=$2", [userId, thread])).rowCount, 0);
+      script.push(tool("solve_schedule", { layoutPreset: "243", boxSource: "sample" }));
+      const consent = await send(thread, 1, [question, saved, text("就按这个来")], { model, previousSchedulePreview: true });
+      assert.match(await consent.text(), /confirmationRequired/);
+      assert.ok(!requests.at(-1).tools.some(t => t.function.name === "preview_solve_defaults"));
+      assert.ok(requests.at(-1).tools.some(t => t.function.name === "solve_schedule"));
+      assert.equal((await billing(consent)).tool_points, 0);
+      const jobs = await pool.query("SELECT state FROM app.agent_task_run WHERE user_id=$1 AND thread_id=$2", [userId, thread]);
+      assert.deepEqual(jobs.rows, [{ state: "pending" }]);
+    });
+
     const thread = randomUUID(), question = text("请生成排班方案");
     script.push(tool("solve_schedule", { layoutPreset: "243", boxSource: "sample", rotation: "single_24" }));
     const response = await send(thread, 0, [question], { model });
@@ -156,6 +192,31 @@ test("HTTP gateway, SDK tools, server-owned turns and the ledger stay aligned", 
     await assert.rejects(resume(userId, { ...cancel, idempotencyKey: randomUUID() }), { code: "AIC-DATA-8005" });
     assert.deepEqual(await billing(response), charge);
   }
+
+  await t.test("a partial request keeps the specified rotation, operators and recipes in the preview and proposal", async () => {
+    const thread = randomUUID();
+    const goal = text("帮我排个333搓玉班，示例干员，一天三换，开菲亚梅塔");
+    const settings = { layoutPreset: "333", scene: "orundum", boxSource: "sample", rotation: "abc_12_6_6", fiammettaEnable: true };
+    script.push(tool("preview_solve_defaults", settings), reply("按三班 12/6/6 小时排，可以吗？"));
+    const response = await send(thread, 0, [goal]);
+    assert.equal(await answerText(response), "按三班 12/6/6 小时排，可以吗？");
+    const preview = JSON.parse(requests.at(-1).messages.at(-1).content);
+    assert.match(preview.rotationNote, /12\/6\/6/);
+    assert.match(preview.rotationNote, /一天三换/);
+    assert.doesNotMatch(JSON.stringify(preview), /一天两换|12\/12\/12|abc_12_6_6/);
+    assert.equal(preview.fiammettaEnable, true);
+    assert.match(preview.layoutSource, /指定/);
+    assert.match(preview.boxSourceNote, /示例/);
+    assert.deepEqual(preview.factoryProducts, ["赤金", "赤金", "源石碎片"]);
+    assert.deepEqual(preview.tradingProducts, ["龙门商法", "龙门商法", "开采协力"]);
+    const saved = (await load(thread)).messages[1];
+    script.push(tool("solve_schedule", settings));
+    const next = await send(thread, 1, [goal, saved, text("就这样")], { previousSchedulePreview: true });
+    assert.match(await next.text(), /confirmationRequired/);
+    const card = (await load(thread)).messages.at(-1).parts.find(p => p.type === "tool-solve_schedule");
+    for (const [key, value] of Object.entries(settings)) assert.equal(card.output.proposal[key], value);
+    assert.equal((await billing(next)).tool_points, 0);
+  });
 
   await t.test("follow-ups resolve only this thread’s task and never restart a cancelled solve", async () => {
     const thread = randomUUID(), goal = text("帮我生成一个搓玉的排班");
@@ -491,6 +552,83 @@ test("HTTP gateway, SDK tools, server-owned turns and the ledger stay aligned", 
     assert.equal((await billing(response)).calls, 3);
   });
 
+  await t.test("published rules, selected persona and on-demand guidance reach the model in separate layers", async () => {
+    const resources = { id: randomUUID(), policy: {
+      schema: 1, systemPrompt: "后台补充守则", defaultPersona: "默认人格", personas: [],
+      skills: [
+        { id: "team", title: "组合", purpose: "核对组合条件", content: "先查技能原文，再读条件", enabled: true },
+        { id: "old", title: "停用任务", purpose: "隐藏指引", content: "未发布内容", enabled: false },
+      ],
+      knowledge: { version: "test", policy: "资料优先级", files: [] },
+    } };
+    script.push(reply("你好，博士。"));
+    await (await send(randomUUID(), 0, [text("你好")], {}, resources)).text();
+    const neutral = requests.at(-1).messages[0].content;
+    assert.match(neutral, /后台补充守则/);
+    assert.match(neutral, /统一回答约束/);
+    assert.doesNotMatch(neutral, /表达风格|默认人格|资料优先级|核对组合条件/);
+
+    const start = requests.length;
+    const answer = "博士，先看这两位干员的配合条件。";
+    script.push(tool("load_agent_skill", { id: "team" }), reply(answer));
+    const response = await send(randomUUID(), 0, [text("基建技能组合如何判断？")], {}, resources, "用工程师的口吻");
+    assert.equal(await answerText(response), answer);
+    const [initial, final] = requests.slice(start);
+    const system = initial.messages[0].content;
+    assert.match(system, /后台补充守则[\s\S]*用工程师的口吻[\s\S]*资料优先级[\s\S]*team（组合）：核对组合条件[\s\S]*统一回答约束/);
+    assert.doesNotMatch(system, /默认人格|隐藏指引|未发布内容|先查技能原文，再读条件/);
+    assert.equal(JSON.parse(final.messages.at(-1).content).content, "先查技能原文，再读条件");
+    assert.equal((await billing(response)).tool_points, 0);
+  });
+
+  await t.test("the original TS calculators, roster lookup and health reports reach the model", async () => {
+    const resources = { id: randomUUID(), policy: {
+      schema: 1, systemPrompt: "测试守则", defaultPersona: "", personas: [], skills: [],
+      knowledge: { version: "test", policy: "按原文回答", files: [
+        { path: "index/标题清单.md", content: "- `docs/operator.md` 干员" },
+        { path: "docs/operator.md", content: "# 干员" },
+        { path: "index/消歧字典.json", content: JSON.stringify({ operator_aliases: { 维娜: { targets: ["维娜·维多利亚"] } } }) },
+      ] },
+    } };
+    const call = async (question, name, input) => {
+      const start = requests.length;
+      script.push(tool(name, input), reply("已核对"));
+      const response = await send(randomUUID(), 0, [text(question)], {}, resources);
+      assert.equal(await answerText(response), "已核对");
+      const [initial, final] = requests.slice(start);
+      assert.ok(initial.tools.some(t => t.function.name === name), name);
+      assert.equal(final.messages.at(-1).role, "tool", name);
+      assert.equal((await billing(response)).tool_points, 0);
+      return JSON.parse(final.messages.at(-1).content);
+    };
+    const identity = await call("维娜是谁", "resolve_operator", { query: "维娜" });
+    assert.equal(identity.operator.name, "维娜·维多利亚");
+    assert.equal(identity.aliasSource, "available");
+    assert.equal(identity.ownershipKnown, false);
+    const mastery = await call("维娜从未专精到专三", "calculate_mastery", { targetOperator: "维娜", target: 3 });
+    assert.equal(mastery.settings.current, 0);
+    assert.equal(mastery.settings.bufferMinutes, 1);
+    assert.equal(mastery.settingsSources.controlBonus, "默认值");
+    assert.ok(mastery.simple.totalSeconds >= mastery.fast.totalSeconds && mastery.fast.totalSeconds > 0);
+    assert.match(mastery.instructions, /关键换人操作/);
+    assert.ok(mastery.warnings.some(w => w.code === "ownership_unknown"));
+    const training = await call("维娜升精二60缺多少材料", "calculate_training",
+      { operator: "维娜", targetElite: 2, targetLevel: 60 });
+    assert.match(training.error, /森空岛|库存/);
+    const diagnosis = await call("我的干员池里有维娜吗", "diagnose_account", { operators: ["维娜"] });
+    assert.equal(diagnosis.operatorPool.isSample, true);
+    const stock = await call("库存里有多少赤金", "analyze_stock_and_training", {});
+    assert.equal(stock.dataSources.inventory.available, false);
+    const reportDays = [51_000, 52_000, 53_000].map(lmd => ({ lmd, goldValue: 55_000, experience: 40_000 }));
+    const production = await call("帮我读一下三日报表", "analyze_daily_production", { reportDays });
+    assert.equal(production.dataSources.report.source, "conversation");
+    assert.equal(production.dataSources.report.days, 3);
+    const health = await call("做一次账号体检", "diagnose_account_health", { demand: { loginCadence: "daily" }, reportDays });
+    assert.equal(health.dataSources.inventory.available, false);
+    assert.equal(health.dataSources.report.source, "conversation");
+    assert.ok(health.recommendation);
+  });
+
   await t.test("a gold follow-up verifies a stored schedule without running the solver again", async () => {
     const { agentScope } = await import("./cloud.ts");
     const { getAgentPlanArtifact, saveAgentPlanArtifact } = await import("./plan-artifact.ts");
@@ -526,7 +664,8 @@ test("HTTP gateway, SDK tools, server-owned turns and the ledger stay aligned", 
     const [initial, final] = requests.slice(offset);
     assert.ok(initial.tools.some(t => t.function.name === "read_schedule"));
     assert.doesNotMatch(JSON.stringify([initial, final]), /private-box-never-forwarded/);
-    const { goldBalance } = JSON.parse(final.messages.at(-1).content);
+    const { goldBalance, instructions } = JSON.parse(final.messages.at(-1).content);
+    assert.match(instructions, /不再加无人机/);
     assert.equal(goldBalance.netGoldBars, 38);
     assert.equal(goldBalance.netGoldBarsWithDaily, 48);
     assert.match(answer, /38/);

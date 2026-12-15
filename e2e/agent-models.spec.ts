@@ -273,6 +273,56 @@ test("removing a blocked image clears its warning even after pressing Enter", as
   await expect(warning).toHaveCount(0);
 });
 
+test("schedule preview keeps the model's Markdown and only the follow-up offers a paid action", async ({ page }) => {
+  await setup(page);
+  let previewed = false;
+  let confirmations = 0;
+  await page.route("**/api/agent/confirm", route => {
+    confirmations++;
+    return route.fulfill({ json: { data: { state: "cancelled" } } });
+  });
+  await page.route("**/api/agent/chat", route => {
+    if (route.request().method() !== "POST") return route.fallback();
+    if (previewed) {
+      const body = route.request().postDataJSON();
+      expect(body.previousSchedulePreview).toBe(true);
+      expect(JSON.stringify(body.messages)).not.toMatch(/factoryRecipes|toolCallId|preview_solve_defaults/);
+      return route.fulfill(toolReply("solve_schedule", { taskId, confirmationRequired: true, proposal: {
+        layoutPreset: "243", scene: "orundum", rotation: "abc_12_6_6", boxSource: "sample", points: 1,
+      } }));
+    }
+    previewed = true;
+    const chunks = [
+      { type: "start", messageId: "read-defaults" }, { type: "start-step" },
+      { type: "tool-input-available", toolName: "preview_solve_defaults", toolCallId: "preview", input: { scene: "orundum" } },
+      { type: "tool-output-available", toolCallId: "preview", output: { layoutPreset: "243", factoryRecipes: ["gold"] } },
+      { type: "finish-step" }, { type: "start-step" }, { type: "text-start", id: "answer" },
+      { type: "text-delta", id: "answer", delta: "博士，您先过一眼——\n\n| 项目 | 将采用的配置 | 来源 |\n| --- | --- | --- |\n" },
+      { type: "text-delta", id: "answer", delta: "| 基建布局 | 243 | 默认 |\n| [干员:菲亚梅塔] | 关闭 | 默认 |\n\n要调整换班节奏吗？" },
+      { type: "text-end", id: "answer" }, { type: "finish-step" }, { type: "finish", finishReason: "stop" },
+    ];
+    return route.fulfill({ contentType: "text/event-stream", headers: { "x-vercel-ai-ui-message-stream": "v1" },
+      body: chunks.map(chunk => "data: " + JSON.stringify(chunk) + "\n\n").join("") + "data: [DONE]\n\n" });
+  });
+  await openAgent(page);
+  const input = page.locator("[data-agent-composer] textarea");
+  await input.fill("我要243搓玉，给我安排一个");
+  await input.press("Enter");
+  const turn = page.locator("[data-agent-assistant-turn]").first();
+  await expect(turn).toContainText("博士，您先过一眼——");
+  await expect(turn.getByRole("columnheader")).toHaveText(["项目", "将采用的配置", "来源"]);
+  await expect(turn.locator("table [data-agent-operator]")).toHaveText("菲亚梅塔");
+  await expect(turn).toContainText("要调整换班节奏吗？");
+  await expect(turn.getByRole("group", { name: "确认排班配置" })).toHaveCount(0);
+  await input.fill("改成一天三换，其他照旧，就这样排吧");
+  await input.press("Enter");
+  const plan = page.getByRole("group", { name: "确认排班配置" });
+  await expect(plan).toContainText("243 搓玉");
+  await expect(plan).toContainText("12/6/6");
+  await expect(plan).toContainText("计算成功扣 1 积分");
+  expect(confirmations).toBe(0);
+});
+
 test("cancel is a normal decision, not a failed solve or an internal tool log", async ({ page }) => {
   await setup(page);
   const calls: unknown[] = [];

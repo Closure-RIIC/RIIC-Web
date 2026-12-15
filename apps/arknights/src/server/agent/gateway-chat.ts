@@ -4,7 +4,7 @@ import type { LanguageModelV4 } from "@ai-sdk/provider";
 import type { AgentModelSelection } from "./model-policy.ts";
 import type { Planner } from "@riic/agent-core/runtime/planner";
 import { adaptiveSteps } from "@riic/agent-core/runtime/steps";
-import { scopeTools } from "@riic/agent-tools-arknights";
+import { AGENT_ANSWER_RULES, scopeTools } from "@riic/agent-tools-arknights";
 import "@tanstack/react-start/server-only";
 import { createHash, randomUUID } from "node:crypto";
 import { getDatabasePool } from "@riic/platform-server/db";
@@ -30,7 +30,7 @@ import { restoreAgentScheduleContext } from "./schedule-context-service.ts";
 import { scheduleContextPrompt } from "./schedule-context.ts";
 
 export async function gatewayChat(request: Request, userId: string, requestId: string, body: {
-  messages: UIMessage[]; cloudVersion?: unknown; cloudScope?: unknown; trigger?: unknown; planChoice?: unknown; deepPlan?: unknown; preferences?: string; model?: unknown; images?: unknown; planArtifactIds?: unknown; previousScheduleId?: unknown; id?: unknown; conversationId?: unknown; attemptId?: unknown; pageContext?: AgentPageContext | null;
+  messages: UIMessage[]; cloudVersion?: unknown; cloudScope?: unknown; trigger?: unknown; planChoice?: unknown; deepPlan?: unknown; preferences?: string; model?: unknown; images?: unknown; planArtifactIds?: unknown; previousScheduleId?: unknown; previousSchedulePreview?: unknown; id?: unknown; conversationId?: unknown; attemptId?: unknown; pageContext?: AgentPageContext | null;
 }, personaContent?: string | null, resources?: { id: string; policy: AgentResourcePolicy }, admittedPolicies?: ActiveAgentPolicies,
   direct?: { model: LanguageModelV4; selection: AgentModelSelection }) {
   if (!direct) gatewaySettings();
@@ -86,6 +86,7 @@ export async function gatewayChat(request: Request, userId: string, requestId: s
     guidance: async () => (await import("./persona.ts")).toolGuidance(resources?.policy),
     previousGroups: choice?.cursor?.groups ?? (pendingPlan ? ["schedule-workflow"] : undefined),
     hasScheduleReference: scheduleContext.hasReference,
+    previousSchedulePreview: body.previousSchedulePreview === true && !previousSchedule,
     wrap: execute => async (input, options) => {
       await check(JSON.stringify(input), "tool_input");
       try {
@@ -137,7 +138,7 @@ export async function gatewayChat(request: Request, userId: string, requestId: s
     context: [turn?.preferences ?? body.preferences, agentPageContextPrompt(body.pageContext ?? null), await scheduleContextPrompt(scheduleContext),
       previousSchedule?.state === "cancelled" ? "上一轮排班已取消。除非用户明确引用，不沿用已取消的布局、产物或目标，只回答最新问题。" : undefined,
       pendingPlan ? "上一轮待确认的排班方案（仅作修改参考，不能视为授权）：" + JSON.stringify(pendingPlan) : undefined],
-    tools: [sessionTools.rules, await sessionTools.guidance()],
+    tools: [sessionTools.rules, await sessionTools.guidance(), AGENT_ANSWER_RULES],
   });
   await check(system, "system");
   if (choice && !choice.cursor) await check(choice.context, "history");

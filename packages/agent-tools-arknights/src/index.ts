@@ -1,7 +1,7 @@
 export { expandTerms, operatorSearchTerms } from "./knowledge.ts";
 export { definitions } from "./definitions.ts";
 import { groupRules } from "./rules.ts";
-export { DEFAULT_AGENT_SYSTEM_PROMPT, baseRules } from "./rules.ts";
+export { DEFAULT_AGENT_SYSTEM_PROMPT, AGENT_ANSWER_RULES, baseRules } from "./rules.ts";
 import type { ToolSet, UIMessage } from "ai";
 
 export const groups = {
@@ -14,9 +14,9 @@ export const groups = {
 
 export type Group = keyof typeof groups;
 const hints: [Group, RegExp][] = [
-  ["calculators", /专精|專精|招募|公招|训练|訓練|养成|養成|培养|培養|精[一二12]|mastery|recruit|training|training order/i],
-  ["account-health", /库存|庫存|仓库|倉庫|体检|體檢|账号|帳號|干员池|幹員池|日产|日產|报表|報表|inventory|account|production|reports?/i],
-  ["schedule-workflow", /排班|换班|換班|搓玉|布局|佈局|schedule|layout|rotation|shift/i],
+  ["calculators", /[专專][精一二三123]|招募|公招|训练|訓練|养成|養成|培养|培養|精[一二12]|mastery|recruit|training/i],
+  ["account-health", /库存|庫存|仓库|倉庫|体检|體檢|账号|帳號|干员池|幹員池|日产|日產|报表|報表|森空[岛島]|inventory|account|production|reports?/i],
+  ["schedule-workflow", /排(?:一?[个個]|一下|一套)?班|换班|換班|搓玉|合成玉|纯产钱|純產錢|搞钱|搞錢|布局|佈局|schedule|layout|rotation|shift/i],
   ["knowledge-rag", /机制|機制|技能|攻略|知识|知識|原文|skill|mechanic/i],
 ];
 
@@ -30,12 +30,25 @@ function productionIntent(query: string) {
   if (/可行|可能|能否|能不能|能赚|能賺|多少|如何|够不够|夠不夠|能达到|能達到|行不行|[吗嗎?？]|\b(?:can|could|possible|feasible|how much)\b/i.test(query)) return "question";
 }
 
-// The last user turn determines the route. A previous complex task cannot
-// silently raise the cost of a later lookup in the same conversation.
+function questionText(message?: UIMessage) {
+  return message?.role === "user" ? message.parts.filter(p => p.type === "text").map(p => p.text).join(" ").trim() : "";
+}
+
+// A short reply may inherit a tool group, never an action or a planning budget.
 export function requestedGroups(messages: UIMessage[], hasScheduleReference = false) {
-  const last = [...messages].reverse().find(m => m.role === "user");
-  const query = last?.parts.filter(p => p.type === "text").map(p => p.text).join(" ") ?? "";
+  const questions = messages.filter(m => m.role === "user");
+  const query = questionText(questions.at(-1));
   const selected = hints.filter(([, hint]) => hint.test(query)).map(([group]) => group);
+  const currentLayout = /^(?:请问|請問|帮我看看|幫我看看|查看|查一下)?\s*(?:我(?:的)?)?(?:当前|目前|现在|當前|現在)?的?(?:基建)?(?:布局|佈局)(?:是什么|是什麼|是几几几|是多少)?[？?。！!]*$/;
+  if ((currentLayout.test(query) && /我|当前|目前|现在|當前|現在|查|看/.test(query))
+    || /^(?:请问|請問)?我(?:的(?:账号|帳號|干员池|幹員池|基建))?(?:现在|現在)?适合搓玉[吗么？?]*$/.test(query)) {
+    return { selected: ["account-health" as const], planning: false };
+  }
+  if (!selected.length && /^那.{1,20}呢[?？]?$|^what about\b/i.test(query)) {
+    const previous = questionText(questions.at(-2));
+    const matches = hints.filter(([, hint]) => hint.test(previous));
+    if (matches.length === 1) selected.push(matches[0][0]);
+  }
   const production = productionIntent(query);
   const readOnly = production === "question";
   if (readOnly && !hasScheduleReference && !selected.includes("account-health")) selected.push("account-health");
@@ -63,6 +76,7 @@ interface ScopeOptions {
   guidance?: () => Promise<string>;
   previousGroups?: readonly string[];
   hasScheduleReference?: boolean;
+  previousSchedulePreview?: boolean;
   wrap?: (execute: Execute) => Execute;
 }
 
@@ -71,18 +85,32 @@ const groupNames = Object.keys(groups) as Group[];
 /** Load the current turn's groups once. A model may request more for the next step. */
 export async function scopeTools(factories: ToolFactories, messages: UIMessage[], options: ScopeOptions = {}) {
   const { selected, planning, productionQuestion } = requestedGroups(messages, options.hasScheduleReference);
+  const query = questionText(messages.at(-1));
+  // Only unambiguous assent suppresses a second preview. A question starting
+  // with “可以…” may ask for a different preview or switch to another task.
+  const followUp = options.previousSchedulePreview && !productionQuestion;
+  const proceed = followUp && /^(?:好[啊的吧]?|行|可以|没问题|沒問題|确[认定]|確[認定]|(?:就|直接)?(?:按|照)(?:这个|這個|这个方案|這個方案|原方案|默认配置|預設配置)(?:来|來|排|算)?|就[这這][样樣]|开始|開始|算吧|排吧|go ahead|yes|confirm)[。！!.，,\s]*$/i.test(query);
+  if (followUp && !selected.length && (proceed || /预览|預覽|[一每天][两兩三]换|[两兩三]換|菲[亚亞]梅塔|改成|换成|換成|\bpreview\b/i.test(query))) {
+    selected.push("schedule-workflow");
+  }
   const tools: ToolSet = {};
   const active = new Set<Group>();
   const loading = new Map<Group, Promise<void>>();
   let exposed = new Set<string>();
   let interruptRequested = false;
+  let previewRequested = false;
   let closed = false;
 
-  const rulesFor = (group: Group) => group === "schedule-workflow" && productionQuestion
-    ? "本轮只评估收益。用 read_schedule 读取已有结果，不生成新方案。" : groupRules[group];
+  function rulesFor(group: Group) {
+    if (group !== "schedule-workflow") return groupRules[group];
+    if (productionQuestion) return "本轮只评估收益。用 read_schedule 读取已有结果，不生成新方案。";
+    if (proceed) return "上一轮已预览排班。博士明确同意采用时，沿用刚才的配置调用 solve_schedule，不重复预览。点击确认后才执行。仅咨询或已取消时不提交。";
+    return groupRules[group];
+  }
 
   function register(name: string, tool: ToolSet[string]) {
-    if (productionQuestion && name === "solve_schedule") return;
+    if (productionQuestion && (name === "solve_schedule" || name === "preview_solve_defaults")) return;
+    if (proceed && name === "preview_solve_defaults") return;
     const original = tool.execute;
     if (!original) {
       tools[name] = { ...tool };
@@ -100,6 +128,8 @@ export async function scopeTools(factories: ToolFactories, messages: UIMessage[]
     const run = options.wrap?.(execute) ?? execute;
     tools[name] = { ...tool, execute: async (input, call) => {
       if (!exposed.has(name)) return { error: "此工具尚未启用。请先加载所属工具组。" };
+      if (name === "preview_solve_defaults") previewRequested = true;
+      if (name === "solve_schedule" && previewRequested) return { error: "请先把预览配置报给博士，等待确认。" };
       const interrupt = name === "solve_schedule" || name === "request_plan_choice";
       if (interrupt && interruptRequested) return { error: "已有待确认的操作。" };
       if (interrupt) interruptRequested = true;
@@ -110,7 +140,8 @@ export async function scopeTools(factories: ToolFactories, messages: UIMessage[]
     } };
   }
 
-  const enabled = (group: Group) => groups[group].filter(name => Object.hasOwn(tools, name));
+  const enabled = (group: Group) => groups[group].filter(name =>
+    Object.hasOwn(tools, name) && !(previewRequested && name === "solve_schedule"));
   function activate(group: Group) {
     let pending = loading.get(group);
     if (!pending) {

@@ -1,5 +1,21 @@
 import { z } from "zod";
 
+const scheduleFields = {
+  layoutPreset: z.enum(["243", "153", "333", "252", "342"]).optional().describe("布局预设：贸易/制造/发电站数量。省略则自动推断（游戏内布局 → 最近排班 → 默认 243）"),
+  boxSource: z.enum(["skland", "maa", "sample"]).optional().describe("干员数据来源：skland=用户森空岛同步，maa=最近上传的 MAA 文件，sample=243 全精二示例。省略则按森空岛 → MAA → 示例 Box 三级降级"),
+  scene: z.enum(["balanced", "orundum", "money"]).optional().describe("场景默认配方：balanced=常规（沿用布局默认配方）、orundum=搓玉（仅 243/333/342 默认配齐碎片线+贸易线两条；153/252 无搓玉默认，沿用布局默认配方且不含碎片线）、money=纯产钱（全贸易站龙门商法+全制造站赤金）。用户提到搓玉/合成玉必选 orundum；提到纯产钱/产龙门币必选 money。省略为 balanced"),
+  rotation: z.enum(["single_24", "abc_12_6_6", "abc_12_12_12", "main_backup_12_12"]).optional().describe(
+    "换班节奏：single_24=单班不换（单班 24 小时）、abc_12_12_12=一天两换（三班 12/12/12 小时，默认）、abc_12_6_6=一天三换（三班 12/6/6 小时）、main_backup_12_12=主备轮换（两班 12/12 小时）。省略为 abc_12_12_12"
+  ),
+  manufactureRecipes: z.array(z.enum(["gold", "battle_record", "originium"])).max(5).optional().describe(
+    "制造站配方，按制造站顺序给定：gold=贵金属（产赤金）、battle_record=作战记录（产经验）、originium=源石碎片（搓玉用）。省略时按场景取默认：balanced 沿用布局默认配方（243 为 2 赤金＋2 作战记录）、money 全部产赤金、orundum 仅 243/333/342 有搓玉默认（依次为 2 赤金＋1 作战记录＋1 源石碎片、2 赤金＋1 源石碎片、3 赤金＋1 源石碎片；153/252 沿用布局默认配方、不含碎片线，需搓玉时必须显式传入）。"
+  ),
+  tradeOrders: z.array(z.enum(["gold", "originium"])).max(3).optional().describe(
+    "贸易站订单，按贸易站顺序给定：gold=龙门商法（订单产龙门币）、originium=开采协力（提交源石碎片换合成玉）。搓玉必须至少一座贸易站设为 originium，否则碎片换不成玉。243 布局示例：[\"originium\",\"gold\"]。注意 Lv.3 贸易站才能用开采协力；等级不足 3 的贸易站会保持原订单且不报错，调用后需核对返回的 tradeOrders 确认已生效。省略则按场景或预设。"
+  ),
+  fiammettaEnable: z.boolean().optional().describe("是否启用菲亚梅塔换班加成，默认 false"),
+};
+
 export const definitions = {
   diagnose_account: ({
     description:
@@ -8,29 +24,13 @@ export const definitions = {
   }),
   preview_solve_defaults: ({
     description:
-        "只读排班配置预览，返回布局、干员来源、换班节奏和场景产物。仅在用户询问默认配置时使用。用户明确要求生成排班时直接调用 solve_schedule 生成排班提案。",
-    inputSchema: z.object({
-        scene: z.enum(["balanced", "orundum", "money"]).optional().describe("场景：balanced=常规（默认配方）、orundum=搓玉（仅 243/333/342 默认配齐碎片线+贸易线；153/252 无搓玉默认）、money=纯产钱（全龙门商法+全赤金）。省略为 balanced"),
-      }).strict()
+        "排班配置预览：返回简化指令下 solve_schedule 将自动采用的默认配置（布局预设及推断来源、干员来源、换班节奏、菲亚梅塔、按场景的制造配方与贸易订单）。用户说「帮我排个班」「帮我搓玉」「纯产钱」这类没说全布局/换班/菲亚梅塔/产物的请求时，先调用本工具，把配置报给博士确认，确认后再调 solve_schedule。scene 选 orundum（搓玉）或 money（产钱）可预览对应场景默认配方。本工具只读配置，不占求解器算力。",
+    inputSchema: z.object(scheduleFields).strict()
   }),
   solve_schedule: ({
     description:
-        "仅在明确要求生成或调整排班时调用一次，不用于收益咨询，生成排班提案。仅在用户点击确认后执行并收取求解积分。省略参数由服务端推断并展示，无需先预览或口头追问默认配置。收到 confirmationRequired 后停止调用工具。搓玉用 scene=orundum，纯产钱用 scene=money。用户提出修改时沿用未变参数，重新提交完整提案。153/252 搓玉需显式指定制造配方和贸易订单。机制解释用 kb_route。",
-    inputSchema: z.object({
-        layoutPreset: z.enum(["243", "153", "333", "252", "342"]).optional().describe("布局预设：贸易/制造/发电站数量。省略则自动推断（游戏内布局 → 最近排班 → 默认 243）"),
-        boxSource: z.enum(["skland", "maa", "sample"]).optional().describe("干员数据来源：skland=用户森空岛同步，maa=最近上传的 MAA 文件，sample=243 全精二示例。省略则按森空岛 → MAA → 示例 Box 三级降级"),
-        scene: z.enum(["balanced", "orundum", "money"]).optional().describe("场景默认配方：balanced=常规（沿用布局默认配方）、orundum=搓玉（仅 243/333/342 默认配齐碎片线+贸易线两条；153/252 无搓玉默认，沿用布局默认配方且不含碎片线）、money=纯产钱（全贸易站龙门商法+全制造站赤金）。用户提到搓玉/合成玉必选 orundum；提到纯产钱/产龙门币必选 money。省略为 balanced"),
-        rotation: z.enum(["single_24", "abc_12_6_6", "abc_12_12_12", "main_backup_12_12"]).optional().describe(
-          "换班节奏：single_24=单班不换（单班 24 小时）、abc_12_12_12=一天两换（三班 12/12/12 小时，默认）、abc_12_6_6=一天三换（三班 12/6/6 小时）、main_backup_12_12=主备轮换（两班 12/12 小时）。省略为 abc_12_12_12"
-        ),
-        manufactureRecipes: z.array(z.enum(["gold", "battle_record", "originium"])).max(5).optional().describe(
-          "制造站配方，按制造站顺序给定：gold=贵金属（产赤金）、battle_record=作战记录（产经验）、originium=源石碎片（搓玉用）。省略时按场景取默认：balanced 沿用布局默认配方（243 为 2 赤金＋2 作战记录）、money 全部产赤金、orundum 仅 243/333/342 有搓玉默认（依次为 2 赤金＋1 作战记录＋1 源石碎片、2 赤金＋1 源石碎片、3 赤金＋1 源石碎片；153/252 沿用布局默认配方、不含碎片线，需搓玉时必须显式传入）。"
-        ),
-        tradeOrders: z.array(z.enum(["gold", "originium"])).max(3).optional().describe(
-          "贸易站订单，按贸易站顺序给定：gold=龙门商法（订单产龙门币）、originium=开采协力（提交源石碎片换合成玉）。搓玉必须至少一座贸易站设为 originium，否则碎片换不成玉。243 布局示例：[\"originium\",\"gold\"]。注意 Lv.3 贸易站才能用开采协力；等级不足 3 的贸易站会保持原订单且不报错，调用后需核对返回的 tradeOrders 确认已生效。省略则按场景或预设。"
-        ),
-        fiammettaEnable: z.boolean().optional().describe("是否启用菲亚梅塔换班加成，默认 false"),
-      })
+        "排班求解：用户已给全配置、或已通过 preview_solve_defaults 报默认配置并经博士确认后调用。用户提出调整时仅改指定项，沿用其余配置。不用于收益咨询。此次调用生成待确认的求解任务，用户点击确认后才执行，收到 confirmationRequired 后停止调用工具。153/252 搓玉需显式指定制造配方和贸易订单。",
+    inputSchema: z.object(scheduleFields)
   }),
   query_skills: ({
     description: "基建技能查询：按干员名或 id、技能名、关键词或标签查询技能所属干员、游戏基建技能原文、标签与解锁练度；不判断用户个人是否持有。返回后固定用 kb_route 定位隐性释义并 kb_read 阅读相关正文；组合用法按需继续读取。",
@@ -41,7 +41,7 @@ export const definitions = {
       })
   }),
   load_agent_skill: ({
-    description: "加载任务指引，或传入 id=group:calculators（养成/专精/公招）、group:account-health（账号/产出）、group:schedule-workflow（排班）、group:knowledge-rag（知识库）启用对应工具。",
+    description: "按 id 加载已启用任务指引；可按复杂请求自主组合，简单排班/专精/公招无需加载。指引是取证流程，不是事实来源。也可传入 id=group:calculators（养成/专精/公招）、group:account-health（账号/产出）、group:schedule-workflow（排班）、group:knowledge-rag（知识库）启用对应工具。",
     inputSchema: z.object({ id: z.string().min(1) }).strict()
   }),
   kb_route: ({

@@ -1,4 +1,4 @@
-import { taskReference } from "@riic/agent-core/memory/cloud-messages";
+import { hasIncompleteAgentAnswer, taskReference } from "@riic/agent-core/memory/cloud-messages";
 import { compactHistory } from "@riic/agent-core/memory/history";
 import { DefaultChatTransport, type PrepareSendMessagesRequest, type UIMessage } from "ai";
 import { agentPlanReferences } from "./agent-plan-reference.ts";
@@ -40,8 +40,26 @@ function previousScheduleId(messages: readonly UIMessage[]) {
   }
 }
 
+// A preview hint routes a follow-up. It carries no config, task ID or authority
+// to execute the schedule; the server still resolves and verifies the proposal.
+function followsSchedulePreview(messages: readonly UIMessage[]) {
+  const previous = messages.at(-2);
+  if (previous?.role !== "assistant" || hasIncompleteAgentAnswer(previous)) return false;
+  let hasReply = false;
+  for (let i = previous.parts.length - 1; i >= 0; i--) {
+    const part = previous.parts[i];
+    if (part.type === "text" && part.text.trim()) hasReply = true;
+    if (part.type === "tool-preview_solve_defaults") {
+      return hasReply && part.state === "output-available" && !!part.output
+        && typeof part.output === "object" && !("error" in part.output);
+    }
+  }
+  return false;
+}
+
 export const prepareAgentRequest: PrepareSendMessagesRequest<UIMessage> = ({ id, messages, body, trigger, messageId }) => ({
   body: { ...body, id, trigger, messageId, messages: agentRequestMessages(messages, body?.images === "exclude"),
+    previousSchedulePreview: followsSchedulePreview(messages) || undefined,
     planArtifactIds: agentPlanReferences(messages), previousScheduleId: previousScheduleId(messages) },
 });
 

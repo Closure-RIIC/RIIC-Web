@@ -128,7 +128,7 @@ export async function planLoop(input: {
 
 const instructions = [
   "本轮在独立规划流程中收集依据。按需并行调用只读工具，不输出给用户的草稿。",
-  "需要用户选择方案时仅调用 request_plan_choice，basis 简述已核实的阶段判断和下一步，排除账号数值和推理草稿。排班仅调用一次 solve_schedule 生成确认卡。",
+  "需要用户选择方案时仅调用 request_plan_choice，basis 简述已核实的阶段判断和下一步，排除账号数值和推理草稿。排班遵循本轮工具的预览与确认流程。",
   "已有足够依据时结束工具调用，最终答复由下一步根据工具返回生成。",
 ].join("\n");
 
