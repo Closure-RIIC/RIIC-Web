@@ -31,61 +31,86 @@ export function requestedGroups(messages: UIMessage[]) {
   return { selected, planning };
 }
 
-/** One closure per request. A model can expand the shortlist even when the initial hint misses. */
-export function scopeTools(tools: ToolSet, messages: UIMessage[], rules: Partial<Record<Group, string>> = groupRules,
-  guidance?: () => Promise<string>, previousGroups: readonly string[] = []) {
+export { lookupTools, knowledgeTools, calculatorTools, healthTools, scheduleTools,
+  type ToolGuard, type AccountDiagnosis } from "./adapters.ts";
+
+export type ToolFactories = Record<Group, () => ToolSet | Promise<ToolSet>>;
+type Execute = NonNullable<ToolSet[string]["execute"]>;
+interface ScopeOptions {
+  guidance?: () => Promise<string>;
+  previousGroups?: readonly string[];
+  wrap?: (execute: Execute) => Execute;
+}
+
+const groupNames = Object.keys(groups) as Group[];
+
+/** Load the current turn's groups once. A model may request more for the next step. */
+export async function scopeTools(factories: ToolFactories, messages: UIMessage[], options: ScopeOptions = {}) {
   const { selected, planning } = requestedGroups(messages);
-  const active = new Set<Group>(["core-lookup", ...selected]);
-  for (const key of Object.keys(groups) as Group[]) if (previousGroups.includes(key)) active.add(key);
-  const loader = tools.load_agent_skill;
-  const execute = loader?.execute;
-  if (execute) {
-    loader.description = "加载任务指引，或传入 id=group:calculators（养成/专精/公招）、group:account-health（账号/产出）、group:schedule-workflow（排班）、group:knowledge-rag（知识库）启用对应工具。";
-    loader.execute = async (input, options) => {
-        const group = (Object.keys(groups) as Group[]).find(k => input.id === "group:" + k);
-        if (!group) return execute(input, options);
-        const extra = group === "knowledge-rag" ? await guidance?.() : undefined;
-        active.add(group);
-        return { enabled: groups[group].filter(name => Object.hasOwn(tools, name)), instructions: [rules[group], extra].filter(Boolean).join("\n") };
-    };
-  }
-  const names = () => [...active].flatMap(group => [...groups[group]]).filter(name => Object.hasOwn(tools, name));
-  // AI SDK's activeTools limits the schemas sent to the provider. Enforce
-  // the exact same list again at execution, including malformed parallel calls.
-  let exposed = new Set<string>(names());
+  const tools: ToolSet = {};
+  const active = new Set<Group>();
+  const loading = new Map<Group, Promise<void>>();
+  let exposed = new Set<string>();
   let interruptRequested = false;
-  function protect(name: string) {
-    const tool = tools[name];
-    const execute = tool?.execute;
-    if (!execute) return;
-    tool.execute = async (input, options) => {
-      if (!exposed.has(name)) return { error: "此工具尚未启用。请先加载所属工具组。" };
-      if (name === "solve_schedule" || name === "request_plan_choice") {
-        if (interruptRequested) return { error: "已有待确认的操作。" };
-        interruptRequested = true;
-      }
-      const output = await execute(input, options);
-      if (name === "solve_schedule" && (!output || typeof output !== "object" || !("confirmationRequired" in output))) {
-        interruptRequested = false;
-      }
-      return output;
+  let closed = false;
+
+  function register(name: string, tool: ToolSet[string]) {
+    const original = tool.execute;
+    if (!original) {
+      tools[name] = { ...tool };
+      return;
+    }
+    const execute: Execute = name !== "load_agent_skill" ? original : async (input, call) => {
+      const group = groupNames.find(key => input.id === "group:" + key);
+      if (!group) return original(input, call);
+      const extra = group === "knowledge-rag" ? await options.guidance?.() : undefined;
+      await activate(group);
+      return { enabled: enabled(group), instructions: [groupRules[group], extra].filter(Boolean).join("\n") };
     };
+    // Install host moderation for both initial and later groups. Check the
+    // exact same step snapshot the SDK sent, including parallel tool calls.
+    const run = options.wrap?.(execute) ?? execute;
+    tools[name] = { ...tool, execute: async (input, call) => {
+      if (!exposed.has(name)) return { error: "此工具尚未启用。请先加载所属工具组。" };
+      const interrupt = name === "solve_schedule" || name === "request_plan_choice";
+      if (interrupt && interruptRequested) return { error: "已有待确认的操作。" };
+      if (interrupt) interruptRequested = true;
+      const output = await run(input, call);
+      if (interrupt && (!output || typeof output !== "object"
+        || !("confirmationRequired" in output || "choose" in output))) interruptRequested = false;
+      return output;
+    } };
   }
-  for (const name of Object.keys(tools)) protect(name);
+
+  const enabled = (group: Group) => groups[group].filter(name => Object.hasOwn(tools, name));
+  function activate(group: Group) {
+    let pending = loading.get(group);
+    if (!pending) {
+      pending = Promise.resolve().then(() => factories[group]()).then(loaded => {
+        for (const name of groups[group]) if (loaded[name]) register(name, loaded[name]);
+        active.add(group);
+      });
+      loading.set(group, pending);
+    }
+    return pending;
+  }
+
+  const initial = groupNames.filter(g =>
+    g === "core-lookup" || selected.includes(g) || options.previousGroups?.includes(g));
+  await Promise.all(initial.map(activate));
+  const activeGroups = () => groupNames.filter(g => active.has(g));
+  function prepareStep({ allowTools = true } = {}) {
+    closed ||= !allowTools;
+    const activeTools: string[] = closed ? [] : activeGroups().flatMap(enabled);
+    if (!closed && tools.request_plan_choice) activeTools.push("request_plan_choice");
+    exposed = new Set(activeTools);
+    return { activeTools };
+  }
+  prepareStep();
   return {
-    planning,
-    activeGroups: () => [...active],
-    addChoice(tool: ToolSet[string]) {
-      tools.request_plan_choice = tool;
-      protect("request_plan_choice");
-    },
-    guidance: () => active.has("knowledge-rag") ? guidance?.() : undefined,
-    rules: [...active].map(group => rules[group]).filter(Boolean).join("\n"),
-    prepareStep: () => {
-      const activeTools: string[] = names();
-      if (tools.request_plan_choice) activeTools.push("request_plan_choice");
-      exposed = new Set(activeTools);
-      return { activeTools };
-    },
+    tools, planning, activeGroups, prepareStep,
+    addChoice: (tool: ToolSet[string]) => register("request_plan_choice", tool),
+    guidance: () => active.has("knowledge-rag") ? options.guidance?.() : undefined,
+    rules: initial.map(group => groupRules[group]).filter(Boolean).join("\n"),
   };
 }

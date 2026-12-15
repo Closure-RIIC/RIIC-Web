@@ -1,4 +1,3 @@
-import { entrypoint } from "@langchain/langgraph";
 import type { ModelMessage, PrepareStepFunction, ToolSet } from "ai";
 
 export { compactHistory, rollingSummary } from "../memory/history.ts";
@@ -21,29 +20,22 @@ export function waitingForApproval(step?: { toolResults: { output: unknown }[] }
     && "confirmationRequired" in output && output.confirmationRequired === true) ?? false;
 }
 
-type Step = { failed:boolean; pending:boolean; calls:number };
-const decide = entrypoint({name:"agent-step-policy"},async ({steps,tools}:{steps:Step[];tools:string[]}) => {
-  const last = steps.at(-1);
-  if (last?.pending || (last?.failed && steps.at(-2)?.failed)) return {tools:[],final:true};
-  return {tools,final:false};
-});
-
-export function adaptiveSteps(active: () => {activeTools:string[]}): PrepareStepFunction<ToolSet> {
-  return async ({steps,initialMessages,responseMessages,stepNumber}) => {
-    const {activeTools} = active();
-    if (stepNumber === 0) return {activeTools};
-    const facts = steps.map(step => ({
-      calls:step.toolCalls.length,
-      failed:step.content.some(p=>p.type === "tool-error") || step.toolResults.some(({output}) =>
-        !!output && typeof output === "object" && "error" in output),
-      pending: waitingForApproval(step),
-    }));
-    const decision = await decide.invoke({steps:facts,tools:activeTools});
-    const isolated = stepNumber > 1 || facts.some(f => f.calls > 1);
+// The regular chat path needs only the last two outcomes. Durable planning
+// and its independent loop live in planner.ts.
+export function adaptiveSteps(
+  prepare: (options: { allowTools: boolean }) => { activeTools: string[] },
+): PrepareStepFunction<ToolSet> {
+  return ({ steps, initialMessages, responseMessages, stepNumber }) => {
+    const consecutiveErrors = steps.length >= 2 && steps.slice(-2).every(step =>
+      step.content.some(part => part.type === "tool-error") || step.toolResults.some(({ output }) =>
+        !!output && typeof output === "object" && "error" in output));
+    const final = waitingForApproval(steps.at(-1)) || consecutiveErrors;
+    const { activeTools } = prepare({ allowTools: !final });
+    const isolated = stepNumber > 1 || steps.some(step => step.toolCalls.length > 1);
     return {
-      activeTools:decision.tools,
-      ...(decision.final ? {toolChoice:"none" as const} : {}),
-      ...(isolated ? {messages:planningMessages(initialMessages,responseMessages)} : {}),
+      activeTools: final ? [] : activeTools,
+      ...(final ? { toolChoice: "none" as const } : {}),
+      ...(isolated ? { messages: planningMessages(initialMessages, responseMessages) } : {}),
     };
   };
 }

@@ -1,7 +1,6 @@
-import { definitions } from "@riic/agent-tools-arknights";
+import { healthTools, type ToolGuard, type AccountDiagnosis } from "@riic/agent-tools-arknights";
 import "@tanstack/react-start/server-only";
 
-import { tool } from "ai";
 import { z } from "zod";
 
 import { loadStatusSnapshot, loadInventorySnapshot } from "@riic/platform-server/skland/adapter";
@@ -15,7 +14,6 @@ import {
   type LoadedInventory, type LoadedOperators, type LoadedReport,
 } from "./health-bundle.ts";
 
-type Guard = <T>(name: string, input: unknown, run: () => Promise<T>) => Promise<T | { error: string }>;
 type HealthToolContext = { userId: string };
 
 async function loadHealthInventory(ctx: HealthToolContext): Promise<LoadedInventory> {
@@ -65,35 +63,27 @@ async function loadHealthReport(ctx: HealthToolContext, overrideDays?: Array<z.i
   }
 }
 
-export function buildHealthTools(ctx: HealthToolContext, guard: Guard) {
-  return {
-    analyze_stock_and_training: tool({
-      ...definitions.analyze_stock_and_training,
-      execute: async (input) => guard("analyze_stock_and_training", input, async () => {
-        const [inventory, operators] = await Promise.all([loadHealthInventory(ctx), loadHealthOperators(ctx)]);
-        return stockProfilePayload(buildHealthBundle({ inventory, operators }));
-      }),
-    }),
-    analyze_daily_production: tool({
-      ...definitions.analyze_daily_production(reportDaySchema),
-      execute: async (input) => guard("analyze_daily_production", input, async () => {
-        const report = await loadHealthReport(ctx, input.reportDays);
-        // 净流方向依赖库存缺口与需求比，一并拉取；任一来源失败不阻断产出计算。
-        const [inventory, operators] = await Promise.all([loadHealthInventory(ctx), loadHealthOperators(ctx)]);
-        return productionPayload(buildHealthBundle({ inventory, operators, report }));
-      }),
-    }),
-    diagnose_account_health: tool({
-      ...definitions.diagnose_account_health(reportDaySchema,healthDemandSchema),
-      execute: async (input) => guard("diagnose_account_health", input, async () => {
-        const [inventory, operators, report] = await Promise.all([
-          loadHealthInventory(ctx), loadHealthOperators(ctx), loadHealthReport(ctx, input.reportDays),
-        ]);
-        const bundle = buildHealthBundle({ inventory, operators, report, demand: input.demand });
-        const payload = healthDiagnosisPayload(bundle);
-        return Object.keys(input.demand).length ? payload
-          : { ...payload, demandNote: "未提供基建使用偏好，布局与换班按默认口径推荐；询问用户后带 demand 重调可得个性化结果。" };
-      }),
-    }),
-  };
+export function buildHealthTools(ctx: HealthToolContext, guard: ToolGuard, diagnose: AccountDiagnosis) {
+  return healthTools(reportDaySchema, healthDemandSchema)(guard, {
+    diagnose_account: diagnose,
+    analyze_stock_and_training: async () => {
+      const [inventory, operators] = await Promise.all([loadHealthInventory(ctx), loadHealthOperators(ctx)]);
+      return stockProfilePayload(buildHealthBundle({ inventory, operators }));
+    },
+    analyze_daily_production: async input => {
+      const report = await loadHealthReport(ctx, input.reportDays);
+      // 净流方向依赖库存缺口与需求比，一并拉取；任一来源失败不阻断产出计算。
+      const [inventory, operators] = await Promise.all([loadHealthInventory(ctx), loadHealthOperators(ctx)]);
+      return productionPayload(buildHealthBundle({ inventory, operators, report }));
+    },
+    diagnose_account_health: async input => {
+      const [inventory, operators, report] = await Promise.all([
+        loadHealthInventory(ctx), loadHealthOperators(ctx), loadHealthReport(ctx, input.reportDays),
+      ]);
+      const bundle = buildHealthBundle({ inventory, operators, report, demand: input.demand });
+      const payload = healthDiagnosisPayload(bundle);
+      return Object.keys(input.demand).length ? payload
+        : { ...payload, demandNote: "未提供基建使用偏好，布局与换班按默认口径推荐；询问用户后带 demand 重调可得个性化结果。" };
+    },
+  });
 }

@@ -10,7 +10,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { getDatabasePool } from "@riic/platform-server/db";
 import { accountConsentGeneration } from "@riic/platform-server/data-consent";
 import type { Scope } from "./cloud-store.ts";
-import { convertToModelMessages, createUIMessageStreamResponse, type ToolSet, type UIMessage } from "ai";
+import { convertToModelMessages, createUIMessageStreamResponse, type UIMessage } from "ai";
 import { PublicApiError } from "@riic/platform-server/api-contract";
 import { activeAgentPolicies, agentSessionId, beginAgentRun, recordFilterEvent, settleAgentRun, type ActiveAgentPolicies } from "../billing/agent-accounting.ts";
 import { AgentFilterError, compileFilterPolicy } from "./filter-policy.ts";
@@ -65,15 +65,30 @@ export async function gatewayChat(request: Request, userId: string, requestId: s
   const scheduleContext = restoreAgentScheduleContext(userId, conversationId, body.planArtifactIds);
   const pool = getDatabasePool();
   const consentGeneration = await accountConsentGeneration(pool, userId);
-  const tools: ToolSet = buildAgentTools({ request, userId, consentGeneration, gatewayBilling: !direct, solvePoints: policies.rates.policy.toolPoints, scheduleContext, resourceId: resources?.id, resources: resources?.policy });
+  const factories = buildAgentTools({ request, userId, consentGeneration, gatewayBilling: !direct, solvePoints: policies.rates.policy.toolPoints, scheduleContext, resourceId: resources?.id, resources: resources?.policy });
   const choice = body.planChoice === undefined ? undefined : await (async () => {
     const { agentScope } = await import("./cloud.ts");
     const { resumeChoice } = await import("./plan-choice.ts");
     const scope = turn?.scope ?? await agentScope(userId);
     return { ...await resumeChoice(pool, scope, conversationId, body.planChoice), scope };
   })();
-  const sessionTools = scopeTools(tools, messages, undefined, async () => (await import("./persona.ts")).toolGuidance(resources?.policy),
-    choice?.cursor?.groups);
+  const sessionTools = await scopeTools(factories, messages, {
+    guidance: async () => (await import("./persona.ts")).toolGuidance(resources?.policy),
+    previousGroups: choice?.cursor?.groups,
+    wrap: execute => async (input, options) => {
+      await check(JSON.stringify(input), "tool_input");
+      try {
+        const output = await execute(input, options);
+        // RIIC tools return promises, never async iterators.
+        await check(JSON.stringify(output), "tool_output");
+        return output;
+      } catch (error) {
+        if (error instanceof AgentFilterError) return { error: "工具结果未通过内容检查。" };
+        throw error;
+      }
+    },
+  });
+  const { tools } = sessionTools;
   let planner: Planner | undefined;
   let planScope: Scope | undefined;
   if (body.deepPlan === true || sessionTools.planning || choice) {
@@ -137,22 +152,6 @@ export async function gatewayChat(request: Request, userId: string, requestId: s
     throw error;
   }
   try {
-    for (const tool of Object.values(tools)) {
-      const execute = tool.execute;
-      if (!execute) continue;
-      tool.execute = async (input, options) => {
-        await check(JSON.stringify(input), "tool_input");
-        try {
-          const output = await execute(input, options);
-          // RIIC tools return promises, never async iterators.
-          await check(JSON.stringify(output), "tool_output");
-          return output;
-        } catch (error) {
-          if (error instanceof AgentFilterError) return { error: "工具结果未通过内容检查。" };
-          throw error;
-        }
-      };
-    }
     const initial = await convertToModelMessages(messages, { tools });
     if (choice && !choice.cursor) initial.push({ role: "user", content: choice.context });
     const stream = createGatewayAnswerStream({ signal: request.signal, planner,

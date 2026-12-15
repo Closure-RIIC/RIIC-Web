@@ -53,10 +53,10 @@ test("direct requests preserve all seven gateway filter stages before delivery o
     [new URL("../../../../../packages/platform-server/src/data-consent.ts", import.meta.url), { accountConsentGeneration: async () => "test" }],
     [new URL("../../../../../packages/platform-server/src/api-contract.ts", import.meta.url), { PublicApiError: class extends Error {} }],
     [new URL("./persona.ts", import.meta.url), { buildAgentSystemPrompt: async () => system }],
-    [new URL("./tools.ts", import.meta.url), { buildAgentTools: () => ({
+    [new URL("./tools.ts", import.meta.url), { buildAgentTools: () => ({ "core-lookup": () => ({
       resolve_operator: tool({ inputSchema: jsonSchema<{ text: string }>({ type: "object", properties: { text: { type: "string" } }, required: ["text"] }),
         execute: async () => { executed++; return { result: toolOutput }; } }),
-    }) }],
+    }) }) }],
     [new URL("./plan-artifact.ts", import.meta.url), { getAgentPlanArtifact: async () => { throw new Error("Unexpected plan lookup"); } }],
     [new URL("./cloud.ts", import.meta.url), { prepareCloudTurn: async () => ({ summary }) }],
     [new URL("../billing/agent-accounting.ts", import.meta.url), {

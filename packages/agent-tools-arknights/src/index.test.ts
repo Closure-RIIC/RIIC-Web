@@ -2,8 +2,16 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import type { ToolSet } from "ai";
 import { z } from "zod";
-import { definitions,groups,requestedGroups,scopeTools } from "./index.ts";
+import { definitions, groups, requestedGroups, scopeTools, type ToolFactories } from "./index.ts";
 import { baseRules,groupRules } from "./rules.ts";
+
+function factories(tools: ToolSet): ToolFactories {
+  const build = () => tools;
+  return {
+    "core-lookup": build, "knowledge-rag": build, calculators: build,
+    "account-health": build, "schedule-workflow": build,
+  };
+}
 
 test("inventory/report/layout trade-offs plan in isolation, single mastery stays on the calculator", () => {
   const route = (text: string) => requestedGroups([{ id: "test", role: "user", parts: [{ type: "text", text }] }]);
@@ -21,19 +29,19 @@ test("15 abilities, request-local activation and model-directed escalation",asyn
   assert.equal(new Set(names).size,15);
   const make = () => Object.fromEntries(names.map(name=>[name,{inputSchema:z.unknown(),execute:async()=>name}])) as ToolSet;
   const tools = make();
-  const first = scopeTools(tools,[]);
-  const other = scopeTools(make(),[]);
+  const first = await scopeTools(factories(tools), []);
+  const other = await scopeTools(factories(tools), []);
   assert.deepEqual(first.prepareStep().activeTools,groups["core-lookup"]);
-  const execute = tools.load_agent_skill.execute!;
+  const execute = first.tools.load_agent_skill.execute!;
   await execute({id:"group:schedule-workflow"},{context:{},messages:[],toolCallId:"test"});
   assert.ok(first.prepareStep().activeTools.includes("solve_schedule"));
   assert.ok(!other.prepareStep().activeTools.includes("solve_schedule"));
   assert.ok(baseRules.length+groupRules["core-lookup"].length < 5338 / 2, "less than half of the legacy built-in rules alone");
 });
 
-test("multi-intent requests activate calculator and health tools together",()=>{
+test("multi-intent requests activate calculator and health tools together",async()=>{
   const tools = Object.fromEntries(Object.values(groups).flat().map(name=>[name,{}])) as ToolSet;
-  const session = scopeTools(tools,[{id:"a",role:"user",parts:[{type:"text",text:"查库存和专精耗时"}]}]);
+  const session = await scopeTools(factories(tools),[{id:"a",role:"user",parts:[{type:"text",text:"查库存和专精耗时"}]}]);
   assert.ok(session.prepareStep().activeTools.includes("calculate_mastery"));
   assert.ok(session.prepareStep().activeTools.includes("analyze_stock_and_training"));
 });
@@ -43,27 +51,76 @@ test("inactive and parallel interrupt calls cannot bypass the request-local tool
     load_agent_skill: { execute: async () => ({}) },
     solve_schedule: { execute: async () => ({ confirmationRequired: true }) },
   } as unknown as ToolSet;
-  const scoped = scopeTools(tools, []);
+  const scoped = await scopeTools(factories(tools), []);
   const options = { context: {}, messages: [], toolCallId: "call" };
-  const solve = () => tools.solve_schedule.execute!({}, options);
+  const solve = () => scoped.tools.solve_schedule.execute!({}, options);
   scoped.prepareStep();
-  assert.ok("error" in (await solve() as object));
-  await tools.load_agent_skill.execute!({ id: "group:schedule-workflow" }, options);
+  assert.ok(!Object.hasOwn(scoped.tools, "solve_schedule"));
+  await scoped.tools.load_agent_skill.execute!({ id: "group:schedule-workflow" }, options);
   assert.ok("error" in (await solve() as object), "group activation takes effect in the next turn");
   scoped.addChoice({ inputSchema: z.unknown(), execute: async () => ({ choose: true }) });
   scoped.prepareStep();
-  const results = await Promise.all([solve(), solve(), tools.request_plan_choice.execute!({}, options)]);
+  const results = await Promise.all([solve(), solve(), scoped.tools.request_plan_choice.execute!({}, options)]);
   assert.equal(results.filter(output => "confirmationRequired" in (output as object)).length, 1);
   assert.equal(results.filter(output => "error" in (output as object)).length, 2);
 });
 
-test("a simple follow-up resets complex routing and all built-in group rules fit the prompt budget", () => {
+test("a simple follow-up resets complex routing and all built-in group rules fit the prompt budget", async () => {
   const tools = Object.fromEntries(Object.values(groups).flat().map(name => [name, {}])) as ToolSet;
   const turn = (text: string) => ({ id: text, role: "user" as const, parts: [{ type: "text" as const, text }] });
   const last = turn("综合规划排班和库存");
-  assert.ok(scopeTools(tools, [last]).planning);
-  const next = scopeTools(tools, [last, turn("你好")]);
+  assert.ok((await scopeTools(factories(tools), [last])).planning);
+  const next = await scopeTools(factories(tools), [last, turn("你好")]);
   assert.equal(next.planning, false);
   assert.deepEqual(next.prepareStep().activeTools, groups["core-lookup"]);
   assert.ok([baseRules, ...Object.values(groupRules)].join("\n").length < 5338 / 2);
+});
+
+test("a final answer disables execution and group escalation even for a stale tool call", async () => {
+  let executed = 0;
+  const tools: ToolSet = {
+    load_agent_skill: { inputSchema: z.unknown(), execute: async () => ++executed },
+    resolve_operator: { inputSchema: z.unknown(), execute: async () => ++executed },
+    solve_schedule: { inputSchema: z.unknown(), execute: async () => ++executed },
+  };
+  const session = await scopeTools(factories(tools), []);
+  const options = { context: {}, messages: [], toolCallId: "stale" };
+  const resolve = session.tools.resolve_operator.execute!;
+  await resolve({}, options);
+  assert.equal(executed, 1);
+  assert.deepEqual(session.prepareStep({ allowTools: false }).activeTools, []);
+  await resolve({}, options);
+  await session.tools.load_agent_skill.execute!({ id: "group:schedule-workflow" }, options);
+  assert.deepEqual(session.activeGroups(), ["core-lookup"]);
+  assert.deepEqual(session.prepareStep().activeTools, []);
+  assert.equal(executed, 1);
+});
+
+test("on-demand groups initialize once and cannot skip moderation or the next-step boundary", async () => {
+  const calls: string[] = [];
+  const available = factories({ load_agent_skill: { inputSchema: z.unknown(), execute: async () => ({}) } });
+  available.calculators = async () => {
+    calls.push("load");
+    return { calculate_training: { inputSchema: z.unknown(), execute: async () => { calls.push("run"); return 1; } } };
+  };
+  const session = await scopeTools(available, [], {
+    wrap: execute => async (input, call) => {
+      calls.push("before " + call.toolCallId);
+      const result = await execute(input, call);
+      calls.push("after " + call.toolCallId);
+      return result;
+    },
+  });
+  assert.equal(calls.length, 0);
+  const options = { context: {}, messages: [], toolCallId: "compute" };
+  const load = session.tools.load_agent_skill.execute!;
+  await Promise.all(["load1", "load2"].map(toolCallId =>
+    load({ id: "group:calculators" }, { ...options, toolCallId })));
+  assert.equal(calls.filter(c => c === "load").length, 1);
+  const compute = session.tools.calculate_training.execute!;
+  assert.ok("error" in (await compute({}, options) as object));
+  assert.ok(!calls.includes("run"));
+  session.prepareStep();
+  assert.equal(await compute({}, options), 1);
+  assert.deepEqual(calls.slice(-3), ["before compute", "run", "after compute"]);
 });

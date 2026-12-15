@@ -41,7 +41,7 @@ export const definitions = {
       })
   }),
   load_agent_skill: ({
-    description: "按 id 加载已启用任务指引；可按复杂请求自主组合，简单排班/专精/公招无需加载。指引是取证流程，不是事实来源。",
+    description: "加载任务指引，或传入 id=group:calculators（养成/专精/公招）、group:account-health（账号/产出）、group:schedule-workflow（排班）、group:knowledge-rag（知识库）启用对应工具。",
     inputSchema: z.object({ id: z.string().min(1) }).strict()
   }),
   kb_route: ({

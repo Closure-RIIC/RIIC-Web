@@ -85,7 +85,7 @@ test("chat API validates model selection while preserving the authenticated gate
       listBuiltinAgentPersonas: async () => [], resolveAgentPersonaContent: async () => undefined,
     }],
     [new URL("./plan-artifact.ts", import.meta.url), { getAgentPlanArtifact: async () => { throw new Error("Unexpected schedule lookup"); } }],
-    [new URL("./tools.ts", import.meta.url), { buildAgentTools: () => ({}) }],
+    [new URL("./tools.ts", import.meta.url), { buildAgentTools: () => ({ "core-lookup": () => ({}) }) }],
     [new URL("../billing/agent-accounting.ts", import.meta.url), {
       AgentAccountingError: class extends Error {},
       activeAgentPolicies: async () => { policyReads++; if (!configuredRates) throw new Error("Pricing not configured"); return { rates: structuredClone(rates), models }; },

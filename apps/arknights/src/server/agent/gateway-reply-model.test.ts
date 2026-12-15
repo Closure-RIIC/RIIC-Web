@@ -35,7 +35,7 @@ test("gateway replies and accounting use verified stream member identity instead
     [new URL("../../../../../packages/platform-server/src/data-consent.ts", import.meta.url), { accountConsentGeneration: async () => "test" }],
     [new URL("../../../../../packages/platform-server/src/api-contract.ts", import.meta.url), { PublicApiError: class extends Error {} }],
     [new URL("./persona.ts", import.meta.url), { buildAgentSystemPrompt: async () => "You are a helpful assistant." }],
-    [new URL("./tools.ts", import.meta.url), { buildAgentTools: () => ({}) }],
+    [new URL("./tools.ts", import.meta.url), { buildAgentTools: () => ({ "core-lookup": () => ({}) }) }],
     [new URL("./plan-artifact.ts", import.meta.url), {
       getAgentPlanArtifact: async (id: string, owner: string) => id === artifactId && owner === "user:test" ? {
         id, conversationId: "conversation:test", createdAt: new Date(0), plan: { diagnosticId: "verified-schedule-fixture" }, meta: { layoutPreset: "243" }, session: null,

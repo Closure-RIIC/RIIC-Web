@@ -1,7 +1,7 @@
-import { definitions } from "@riic/agent-tools-arknights";
+import { lookupTools, knowledgeTools, scheduleTools, type ToolFactories, type ToolGuard } from "@riic/agent-tools-arknights";
 import "@tanstack/react-start/server-only";
 
-import { tool } from "ai";
+import { AGENT_PLAN_ID } from "../../agent-plan-reference.ts";
 
 import { PRESETS } from "@riic/arknights-domain/blueprint";
 import { schedulePreview, type ScheduleInput } from "@riic/agent-tools-arknights/schedule";
@@ -14,13 +14,12 @@ import type { OperBoxEntry } from "@riic/arknights-domain/types";
 import { readKnowledgeDoc, searchKnowledgeBase } from "./knowledge.ts";
 import { readAgentSkill } from "./knowledge-policy.ts";
 import { agentKnowledgeDir } from "./config.ts";
-import { queryAgentSkills, inspectAgentOperators } from "./operator-tools.ts";
+import { queryAgentSkills, inspectAgentOperators, inspectMasteryTarget } from "./operator-tools.ts";
 import { observeMasteryEnvironment, type MasteryEnvironmentObservation } from "./mastery-environment.ts";
-import { buildCalculatorTools, type AgentOperatorPool, type AgentTrainingResources } from "./calculator-tools.ts";
-import { buildHealthTools } from "./health-tools.ts";
+import type { AgentOperatorPool, AgentTrainingResources } from "./calculator-tools.ts";
 import { SOLVE_TOOL_POINTS } from "@/server/billing/config";
 import { resourceSkill, type AgentResourcePolicy } from "./resource-policy.ts";
-import { buildScheduleContextTools, type AgentScheduleContext } from "./schedule-context.ts";
+import type { AgentScheduleContext } from "./schedule-context.ts";
 
 export interface AgentToolContext {
   scheduleContext?: AgentScheduleContext;
@@ -258,21 +257,26 @@ async function loadAgentTrainingResources(ctx: AgentToolContext): Promise<AgentT
   };
 }
 
-export function buildAgentTools(ctx: AgentToolContext) {
+export function buildAgentTools(ctx: AgentToolContext): ToolFactories {
   let scheduleProposed = false;
   let operatorPool: Promise<AgentOperatorPool> | undefined;
   const loadPool = () => operatorPool ??= loadAgentOperatorPool(ctx);
+  const guard: ToolGuard = (name, input, run) => guarded(ctx.userId, name, input, run);
   return {
-    ...buildScheduleContextTools(ctx.scheduleContext),
-    ...buildCalculatorTools(
-      loadPool,
-      (name, input, run) => guarded(ctx.userId, name, input, run),
-      () => loadAgentTrainingResources(ctx),
-    ),
-    ...buildHealthTools(ctx, (name, input, run) => guarded(ctx.userId, name, input, run)),
-    diagnose_account: tool({
-      ...definitions.diagnose_account,
-      execute: async (input) => guarded(ctx.userId, "diagnose_account", input, async () => {
+    "core-lookup": () => lookupTools(guard, {
+      resolve_operator: async input => inspectMasteryTarget(await loadPool(), input.query),
+      query_skills: async input => queryAgentSkills(input),
+      load_agent_skill: async input => ctx.resources
+        ? resourceSkill(ctx.resources, input.id)
+        : readAgentSkill(agentKnowledgeDir(), input.id),
+    }),
+    calculators: async () => {
+      const { buildCalculatorTools } = await import("./calculator-tools.ts");
+      return buildCalculatorTools(loadPool, guard, () => loadAgentTrainingResources(ctx));
+    },
+    "account-health": async () => {
+      const { buildHealthTools } = await import("./health-tools.ts");
+      return buildHealthTools(ctx, guard, async input => {
         let skland: Awaited<ReturnType<typeof loadSklandSnapshot>> | null = null;
         let sklandError: string | null = null;
         try {
@@ -306,75 +310,10 @@ export function buildAgentTools(ctx: AgentToolContext) {
             : { connected: false, reason: sklandError },
           savedPlans,
         };
-      }),
-    }),
-
-    preview_solve_defaults: tool({
-      ...definitions.preview_solve_defaults,
-      execute: async (input) => guarded(ctx.userId, "preview_solve_defaults", input, async () => {
-        const defaults = await resolveSolveDefaults(ctx);
-        const presetLabel = defaults.layoutPreset;
-        const { scenario, scenarioNote, recipes: factoryRecipes, tradeOrders } =
-          schedulePreview({ layoutPreset: presetLabel as ScheduleInput["layoutPreset"], scene: input.scene });
-        return {
-          layoutPreset: presetLabel,
-          layoutSource: LAYOUT_SOURCE_LABELS[defaults.layoutSource],
-          boxSource: defaults.boxSource,
-          boxSourceNote: boxSourceNote(defaults.boxSource),
-          rotation: DEFAULT_ROTATION,
-          rotationNote: "默认换班节奏 abc_12_12_12（三班 12/12/12 小时，一天两换）",
-          fiammettaEnable: false,
-          scenario,
-          factoryRecipes,
-          tradeOrders,
-          scenarioNote,
-          note: "需要排班时调用 solve_schedule 生成确认卡片，由博士在卡片中调整并确认。",
-        };
-      }),
-    }),
-
-    solve_schedule: tool({
-      toModelOutput: ({ output }) => {
-        const projection = { ...(output as Record<string, unknown>) };
-        delete projection.workbenchSession;
-        return { type: "text", value: JSON.stringify(projection) };
-      },
-      ...definitions.solve_schedule,
-      execute: async (input) => guarded(ctx.userId, "solve_schedule", input, async () => {
-        if (scheduleProposed) return { error: "本轮已生成排班确认卡，请等待用户操作。" };
-        scheduleProposed = true;
-        const defaults = await resolveSolveDefaults(ctx);
-        const presetLabel = input.layoutPreset ?? defaults.layoutPreset;
-        if (!ctx.scheduleContext) return { error: "请在新对话中发起排班。" };
-        const { propose } = await import("./tasks.ts");
-        const { agentScope } = await import("./cloud.ts");
-        const { getDatabasePool } = await import("@riic/platform-server/db");
-        const { recipes, tradeOrders } = schedulePreview({ ...input, layoutPreset: presetLabel as ScheduleInput["layoutPreset"] });
-        return propose(getDatabasePool(), await agentScope(ctx.userId), ctx.scheduleContext.conversationId, {
-          ...input, layoutPreset: presetLabel, manufactureRecipes: recipes, tradeOrders,
-          boxSource: input.boxSource ?? defaults.boxSource,
-          scene: input.scene ?? "balanced", rotation: input.rotation ?? DEFAULT_ROTATION,
-          fiammettaEnable: input.fiammettaEnable ?? false, points: ctx.solvePoints ?? SOLVE_TOOL_POINTS,
-          gateway: !!ctx.gatewayBilling,
-        }, ctx.consentGeneration);
-      }),
-    }),
-
-    query_skills: tool({
-      ...definitions.query_skills,
-      execute: async (input) => guarded(ctx.userId, "query_skills", input, async () => {
-        return queryAgentSkills(input);
-      }),
-    }),
-
-    load_agent_skill: tool({
-      ...definitions.load_agent_skill,
-      execute: async (input) => guarded(ctx.userId, "load_agent_skill", input, async () => ctx.resources ? resourceSkill(ctx.resources, input.id) : readAgentSkill(agentKnowledgeDir(), input.id)),
-    }),
-
-    kb_route: tool({
-      ...definitions.kb_route,
-      execute: async (input) => guarded(ctx.userId, "kb_route", input, async () => {
+      });
+    },
+    "knowledge-rag": () => knowledgeTools(guard, {
+      kb_route: async input => {
         if (!ctx.resourceId || !ctx.resources) {
           if (process.env.AGENT_KB_VECTOR_ENABLED && process.env.AGENT_KB_VECTOR_ENABLED !== "0") {
             const { knowledgeIndexUnavailable } = await import("./hybrid-search.ts");
@@ -394,12 +333,51 @@ export function buildAgentTools(ctx: AgentToolContext) {
         }
         for (const entry of exact.matched) if (!matched.some(m => m.path === entry.path)) matched.push(entry);
         return {...exact,matched:matched.slice(0,8),passages,hint:"按路径用 kb_read 核实正文、前提和例外。"};
-      }),
+      },
+      kb_read: async input => readKnowledgeDoc(input.path, input.offset, ctx.resources),
     }),
-
-    kb_read: tool({
-      ...definitions.kb_read,
-      execute: async (input) => guarded(ctx.userId, "kb_read", input, async () => readKnowledgeDoc(input.path, input.offset, ctx.resources)),
+    "schedule-workflow": () => scheduleTools(AGENT_PLAN_ID)(guard, {
+      read_schedule: async ({ artifactId }) => ctx.scheduleContext
+        ? ctx.scheduleContext.read(artifactId)
+        : { available: false, error: "当前对话没有可验证的排班引用，请重新生成后再问。" },
+      preview_solve_defaults: async input => {
+        const defaults = await resolveSolveDefaults(ctx);
+        const presetLabel = defaults.layoutPreset;
+        const { scenario, scenarioNote, recipes: factoryRecipes, tradeOrders } =
+          schedulePreview({ layoutPreset: presetLabel as ScheduleInput["layoutPreset"], scene: input.scene });
+        return {
+          layoutPreset: presetLabel,
+          layoutSource: LAYOUT_SOURCE_LABELS[defaults.layoutSource],
+          boxSource: defaults.boxSource,
+          boxSourceNote: boxSourceNote(defaults.boxSource),
+          rotation: DEFAULT_ROTATION,
+          rotationNote: "默认换班节奏 abc_12_12_12（三班 12/12/12 小时，一天两换）",
+          fiammettaEnable: false,
+          scenario,
+          factoryRecipes,
+          tradeOrders,
+          scenarioNote,
+          note: "需要排班时调用 solve_schedule 生成确认卡片，由博士在卡片中调整并确认。",
+        };
+      },
+      solve_schedule: async input => {
+        if (scheduleProposed) return { error: "本轮已生成排班确认卡，请等待用户操作。" };
+        scheduleProposed = true;
+        const defaults = await resolveSolveDefaults(ctx);
+        const presetLabel = input.layoutPreset ?? defaults.layoutPreset;
+        if (!ctx.scheduleContext) return { error: "请在新对话中发起排班。" };
+        const { propose } = await import("./tasks.ts");
+        const { agentScope } = await import("./cloud.ts");
+        const { getDatabasePool } = await import("@riic/platform-server/db");
+        const { recipes, tradeOrders } = schedulePreview({ ...input, layoutPreset: presetLabel as ScheduleInput["layoutPreset"] });
+        return propose(getDatabasePool(), await agentScope(ctx.userId), ctx.scheduleContext.conversationId, {
+          ...input, layoutPreset: presetLabel, manufactureRecipes: recipes, tradeOrders,
+          boxSource: input.boxSource ?? defaults.boxSource,
+          scene: input.scene ?? "balanced", rotation: input.rotation ?? DEFAULT_ROTATION,
+          fiammettaEnable: input.fiammettaEnable ?? false, points: ctx.solvePoints ?? SOLVE_TOOL_POINTS,
+          gateway: !!ctx.gatewayBilling,
+        }, ctx.consentGeneration);
+      },
     }),
   };
 }

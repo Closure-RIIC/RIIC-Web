@@ -18,10 +18,16 @@ test("long conversations preserve recent messages and remain unprivileged",()=>{
 });
 
 test("pending approvals and consecutive tool errors disable further calls",async()=>{
-  const prepare=adaptiveSteps(()=>({activeTools:["test"]}));
+  const flags: boolean[] = [];
+  const prepare=adaptiveSteps(({ allowTools }) => {
+    flags.push(allowTools);
+    return { activeTools: allowTools ? ["test"] : [] };
+  });
   const run=(outputs:object[])=>prepare({stepNumber:outputs.length,initialMessages:[],responseMessages:[],
     steps:outputs.map(output=>({content:[],toolCalls:[{}],toolResults:[{output}]}))} as unknown as Parameters<typeof prepare>[0]);
+  assert.deepEqual((await run([]))?.activeTools,["test"]);
   assert.deepEqual((await run([{error:"1"}]))?.activeTools,["test"]);
   assert.deepEqual((await run([{error:"1"},{error:"2"}]))?.activeTools,[]);
   assert.deepEqual((await run([{confirmationRequired:true}]))?.activeTools,[]);
+  assert.deepEqual(flags,[true,true,false,false]);
 });
