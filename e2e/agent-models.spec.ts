@@ -523,6 +523,32 @@ test("operator tag, plush avatar, schedule card and calculator handoff survive c
   await expect.poll(savedOperator).toBe("阿米娅");
 });
 
+test("a new device warns about a partial cloud answer without replaying a paid request", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const requests = await setup(page);
+  await page.route("**/api/agent/cloud", route => route.fulfill({ json: { data: {
+    enabled: true, serverTurns: true, scope, preferences: [],
+    conversations: [{
+      id: "partial-cloud", title: "未完成的云端问答", updatedAt: Date.now(), cloudVersion: 2,
+      messages: [
+        { id: "q0", role: "user", parts: [{ type: "text", text: "如何接单？" }] },
+        { id: "a0", role: "assistant", parts: [], metadata: { answerStatus: "incomplete" } },
+        { id: "q1", role: "user", parts: [{ type: "text", text: "如何交付订单？" }] },
+        { id: "a1", role: "assistant", parts: [{ type: "text", text: "订单收取到一半" }],
+          metadata: { answerStatus: "incomplete" } },
+      ],
+    }],
+  } } }));
+  await openAgent(page);
+  await openAgentHistory(page, "未完成的云端问答");
+  await expect(page.getByText("订单收取到一半", { exact: true })).toBeVisible();
+  const notices = page.getByRole("status").filter({ hasText: "回答未完成。" });
+  await expect(notices).toHaveCount(2);
+  await expect(notices.first()).toBeVisible();
+  await expect(notices.last()).toBeVisible();
+  expect(requests).toHaveLength(0);
+});
+
 test("server admission advances the version and a reload recovers the full reply", async ({ page }) => {
   const requests = await setup(page);
   let writes = 0;

@@ -1,4 +1,5 @@
 import type { UIMessage } from "ai";
+import { hasIncompleteAgentAnswer } from "./cloud-messages.ts";
 import { explicitPreferences } from "./preferences.ts";
 
 const keep = 24;
@@ -24,6 +25,7 @@ function withoutOldEdits(messages: UIMessage[]) {
 // recent exchanges. Never put an old preference command back into the prompt.
 export function rollingSummary(messages: UIMessage[]) {
   const entries = withoutOldEdits(messages).slice(0, -keep).flatMap(message => {
+    if (hasIncompleteAgentAnswer(message)) return [];
     const text = message.parts.flatMap(p => p.type === "text" ? [p.text] : []).join(" ").trim();
     if (!text || explicitPreferences(text).length || text.startsWith(summaryPrefix)) return [];
     return [message.role + ": " + [...text].slice(0, 140).join("")];

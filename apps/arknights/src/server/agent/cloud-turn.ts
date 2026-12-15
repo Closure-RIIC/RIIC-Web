@@ -68,9 +68,13 @@ export async function finishTurn(tx: PoolClient, turn: Turn, reply: UIMessage) {
   const { rows: [last] } = await tx.query(`SELECT position,payload->>'id' AS id FROM app.agent_message
     WHERE ${match} AND payload->>'role'='user' ORDER BY position DESC LIMIT 1`, args);
   if (last?.id !== turn.question.id) return false;
-  await tx.query(`INSERT INTO app.agent_message (${identity},position,payload)
+  // Record an early interruption even before any safe text was emitted.
+  // A retry with no visible parts must leave the previously delivered answer intact.
+  const saved = await tx.query(`INSERT INTO app.agent_message (${identity},position,payload)
     VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (${identity},position) DO UPDATE
-    SET payload=excluded.payload,updated_at=now()`, [...args, last.position + 1, message]);
+    SET payload=excluded.payload,updated_at=now()
+    WHERE jsonb_array_length(excluded.payload->'parts')>0`, [...args, last.position + 1, message]);
+  if (!saved.rowCount) return false;
   // Bounded work even after years of chat. Keep the opening goal as well as
   // recent milestones. The full log stays in agent_message.
   const { rows } = await tx.query<{ payload: UIMessage }>(`SELECT payload FROM app.agent_message

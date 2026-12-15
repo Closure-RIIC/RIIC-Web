@@ -20,6 +20,21 @@ test("a follow-up never turns browser tool snapshots into assistant prose", asyn
   assert.match(history, /制造站生产力提升30%/);
 });
 
+test("incomplete excerpts never enter a rolling summary but a recent fragment remains available", async () => {
+  const messages: UIMessage[] = Array.from({ length: 40 }, (_, i) => ({
+    role: "user", id: String(i), parts: [{ type: "text", text: "问题" + i }],
+  }));
+  for (const [id, text] of [[13, "早期半句"], [38, "最近半句"]] as const) {
+    messages[id] = { id: String(id), role: "assistant", parts: [{ type: "text", text }],
+      metadata: { answerStatus: "incomplete", raw: "private" } };
+  }
+  const seen: string[] = [];
+  const prepared = await prepareAgentHistory(messages, async text => { seen.push(text); });
+  assert.ok(seen.includes("早期半句"));
+  assert.doesNotMatch(JSON.stringify(prepared), /早期半句|private/);
+  assert.match(JSON.stringify(prepared), /最近半句/);
+});
+
 const selection: AgentModelSelection = { ...defaultModelPolicy().models[2], enabled: true, imageTokensPerImage: 5000,
   provider: "riic-gpt", model: "gpt-6.1-sol", vision: true, protocol: "responses", policyVersion: "models:2" };
 const fileMessage = (mediaType: string, bytes: Buffer): UIMessage[] => [{ id: "u1", role: "user", parts: [

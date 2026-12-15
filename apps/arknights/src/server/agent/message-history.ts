@@ -1,3 +1,4 @@
+import { answerStatusFields } from "@riic/agent-core/memory/cloud-messages";
 import { compactHistory } from "@riic/agent-core/runtime/steps";
 import type { UIMessage } from "ai";
 import { createInlineThinkingFilter, INTERNAL_ANSWER_MARKERS } from "../../agent-answer.ts";
@@ -74,9 +75,9 @@ export async function prepareAgentHistory(messages: UIMessage[], check: (text: s
           } catch { throw new AgentHistoryError("图片无法读取或尺寸过大，请上传有效的 PNG、JPEG、WebP 静态图片。"); }
         }
       }
-      // Browser tool results, reasoning, metadata and executable states are discarded.
+      // Ignore browser tool results, reasoning and executable states.
     }
-    if (parts.length) prepared.push({ id: message.id, role: message.role, parts });
+    if (parts.length) prepared.push({ id: message.id, role: message.role, parts, ...answerStatusFields(message) });
   }
   if (!prepared.length || prepared.at(-1)?.role !== "user") throw new AgentHistoryError("请发送新的问题后重试。");
   return compactHistory(prepared);

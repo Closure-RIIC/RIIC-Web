@@ -1,6 +1,9 @@
 import type { UIMessage } from "ai";
+import { hasIncompleteAgentAnswer } from "@riic/agent-core/memory/cloud-messages";
 import type { AgentPersona, BuiltinAgentPersona } from "./agent-personas.ts";
 import { parsePersonaAvatar } from "./agent-persona-avatar.ts";
+
+export { hasIncompleteAgentAnswer };
 
 export type AgentReplyPersona = { mode?: "pure"; name?: string; avatarUrl?: string; mascot?: BuiltinAgentPersona["avatar"] };
 
@@ -27,10 +30,6 @@ export function readAgentReplyPersona(metadata: unknown): AgentReplyPersona {
 export type AgentDisplayTurn =
   | { kind: "user"; key: string; message: UIMessage }
   | { kind: "response"; key: string; messages: UIMessage[]; pending: boolean; persona: AgentReplyPersona };
-
-export function hasIncompleteAgentAnswer(message: UIMessage): boolean {
-  return message.role === "assistant" && (message.metadata as { answerStatus?: unknown } | null)?.answerStatus === "incomplete";
-}
 
 export function hasVisibleAgentPart(part: UIMessage["parts"][number], active: boolean): boolean {
   if (part.type === "text") return Boolean(part.text.trim());

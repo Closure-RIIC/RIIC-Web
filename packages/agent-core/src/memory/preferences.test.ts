@@ -50,6 +50,23 @@ test("cloud stores only allowlisted tool card states and scoped task references"
   assert.deepEqual(cloudMessages([cloud]), [cloud]);
 });
 
+test("cloud history retains only the incomplete answer flag, even before the first visible token", () => {
+  const parts: UIMessage["parts"] = [{ type: "text", text: "partial" }];
+  const partial: UIMessage = { id: "partial", role: "assistant", parts,
+    metadata: { answerStatus: "incomplete", replyPersona: "private", trace: { raw: "private" } } };
+  const projected = cloudMessages([
+    partial, { ...partial, role: "user", id: "question" },
+    { ...partial, id: "other", metadata: { answerStatus: "untrusted" } },
+    { ...partial, id: "empty", parts: [{ type: "reasoning", text: "private" }] },
+  ]);
+  assert.deepEqual(projected, [
+    { id: "partial", role: "assistant", parts, metadata: { answerStatus: "incomplete" } },
+    { id: "question", role: "user", parts }, { id: "other", role: "assistant", parts },
+    { id: "empty", role: "assistant", parts: [], metadata: { answerStatus: "incomplete" } },
+  ]);
+  assert.deepEqual(cloudMessages(projected), projected);
+});
+
 test("unknown facts, deleted preferences and paused memory never enter the prompt", () => {
   const rows = [{ key: "roster", value: "999", revision: 1 }, { key: "layout", value: null, revision: 2 }];
   assert.equal(preferencePrompt(rows), "");
@@ -66,9 +83,11 @@ test("a long conversation preserves opening goals, recent turns and image billin
   }));
   messages[2].parts = [{ type: "file", mediaType: "image/png", url: "data:image/png;base64,AAA=" }];
   messages[284].parts = [{type: "text", text: "记住我用 252 布局"}];
+  messages[282] = { id: "cut", role: "assistant", metadata: { answerStatus: "incomplete" },
+    parts: [{ type: "text", text: "truncated result" }] };
   const summary = rollingSummary(messages);
   assert.match(summary, /opening goal/);
-  assert.doesNotMatch(summary, /252 布局/);
+  assert.doesNotMatch(summary, /252 布局|truncated result/);
   assert.ok(summary.length < 3000);
   const compact = compactHistory(messages);
   assert.equal(compact.length, 26);

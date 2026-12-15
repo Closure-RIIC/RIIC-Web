@@ -77,6 +77,7 @@ test("HTTP gateway, SDK tools, server-owned turns and the ledger stay aligned", 
       if (step.wait) await step.wait;
       const send = data => res.write("data: " + JSON.stringify({ ...base, ...data }) + "\n\n");
       send({ choices: [{ index: 0, delta: step.delta, finish_reason: null }] });
+      if (step.disconnect) return res.end();
       send({ choices: [{ index: 0, delta: {}, finish_reason: step.reason }],
         usage: { prompt_tokens: 2400, completion_tokens: 100, total_tokens: 2500, ...step.usage } });
       res.end("data: [DONE]\n\n");
@@ -155,6 +156,79 @@ test("HTTP gateway, SDK tools, server-owned turns and the ledger stay aligned", 
     await assert.rejects(resume(userId, { ...cancel, idempotencyKey: randomUUID() }), { code: "AIC-DATA-8005" });
     assert.deepEqual(await billing(response), charge);
   }
+
+  await t.test("length continuation persists one answer and settles both measured calls in a single debit", async () => {
+    const thread = randomUUID(), first = "贸易站接单后，", last = "交付赤金换取龙门币。";
+    script.push({ ...reply(first), reason: "length" }, reply(last));
+    const before = requests.length;
+    const response = await send(thread, 0, [text("请说明贸易站的作用")]);
+    assert.equal(await answerText(response), first + last);
+    assert.equal(requests.length - before, 2);
+    const continuation = requests.at(-1);
+    assert.ok(!continuation.tools?.length);
+    assert.equal(continuation.messages.at(-2).role, "assistant");
+    assert.equal(continuation.messages.at(-2).content, first);
+    const saved = await load(thread);
+    assert.equal(saved.messages.length, 2);
+    assert.deepEqual(saved.messages[1].parts, [{ type: "text", text: first + last }]);
+    const runId = response.headers.get("X-Agent-Run-Id");
+    const { rows } = await pool.query(`SELECT status,input_tokens,output_tokens,
+      details ? 'continuationLimitPoints' AS continued FROM app.agent_model_call WHERE run_id=$1 ORDER BY step`, [runId]);
+    assert.deepEqual(rows, [false, true].map(continued =>
+      ({ status: "measured", input_tokens: 2400, output_tokens: 100, continued })));
+    const bill = await billing(response);
+    assert.equal(bill.state, "completed");
+    assert.equal(bill.settlement, "settled");
+    assert.equal(bill.debits, 1);
+  });
+
+  await t.test("unexpected provider EOF preserves the incomplete marker and reviews unknown usage without charging it", async () => {
+    const thread = randomUUID(), partial = "这段回答只收到一部分";
+    script.push({ ...reply(partial), disconnect: true });
+    const response = await send(thread, 0, [text("请讲解订单类型")]);
+    const stream = await response.text();
+    assert.match(stream, /"answerStatus":"incomplete"/);
+    assert.doesNotMatch(stream, /"finishReason":"stop"/);
+    const bill = await billing(response);
+    assert.equal(bill.state, "failed");
+    assert.equal(bill.settlement, "needs_review");
+    assert.equal(bill.calls, 1);
+    assert.equal(bill.debits, 0);
+    const runId = response.headers.get("X-Agent-Run-Id");
+    const { rows: [usage] } = await pool.query(`SELECT input_tokens,output_tokens,points FROM app.agent_usage WHERE run_id=$1`, [runId]);
+    assert.equal(usage.input_tokens, null);
+    assert.equal(usage.output_tokens, null);
+    assert.equal(Number(usage.points), 0);
+    const saved = await load(thread);
+    assert.deepEqual(saved.messages[1].parts, [{ type: "text", text: partial }]);
+    assert.deepEqual(saved.messages[1].metadata, { answerStatus: "incomplete" });
+  });
+
+  await t.test("EOF before visible output is recoverable but an empty retry cannot replace the prior answer", async () => {
+    const thread = randomUUID(), question = text("制造站产出什么？");
+    const empty = async (version, options) => {
+      script.push({ ...reply(""), disconnect: true });
+      const response = await send(thread, version, [question], options);
+      assert.match(await response.text(), /"answerStatus":"incomplete"/);
+      assert.equal((await billing(response)).debits, 0);
+    };
+    await empty(0);
+    const pending = await load(thread);
+    assert.equal(pending.messages.length, 2);
+    assert.deepEqual(pending.messages[1].parts, []);
+    assert.deepEqual(pending.messages[1].metadata, { answerStatus: "incomplete" });
+    const retry = { trigger: "regenerate-message" };
+    script.push(reply("可生产作战记录。"));
+    const successful = await send(thread, 1, [question], retry);
+    assert.equal(await answerText(successful), "可生产作战记录。");
+    const delivered = await load(thread);
+    assert.equal(delivered.messages[1].metadata, undefined);
+    assert.equal((await billing(successful)).debits, 1);
+    await empty(2, retry);
+    const restored = await load(thread);
+    assert.equal(restored.cloudVersion, 3);
+    assert.deepEqual(restored.messages, delivered.messages);
+  });
 
   await t.test("vision reserves each transmitted image, settles inclusive usage once and keeps files local", async () => {
     const { default: sharp } = await import("sharp");

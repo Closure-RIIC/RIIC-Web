@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { rollingSummary } from "@riic/agent-core/memory/history";
-import { cloudMessages, taskReference } from "@riic/agent-core/memory/cloud-messages";
+import { cloudMessages, hasIncompleteAgentAnswer, taskReference } from "@riic/agent-core/memory/cloud-messages";
 import type { Pool, PoolClient } from "pg";
 import type { AgentConversation } from "../../agent-history.ts";
 import type { UIMessage } from "ai";
@@ -167,7 +167,7 @@ async function restoreThreadTasks(db: CloudQuery, scope: Scope, threads: Pick<Ag
         remaining.delete(id);
         return task ? [taskCard(task)] : [];
       }),
-    })).filter(message => message.parts.length);
+    })).filter(message => message.parts.length || hasIncompleteAgentAnswer(message));
     // The server may have committed the checkpoint before the client received a tool part.
     for (const task of remaining.values()) {
       if (task.state !== "pending" && task.state !== "running" && !task.retryable && !task.artifact_id) continue;

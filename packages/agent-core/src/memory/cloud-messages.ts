@@ -15,10 +15,21 @@ export function taskReference(part: UIMessage["parts"][number]) {
   return output.taskId;
 }
 
+export function hasIncompleteAgentAnswer(message: UIMessage): boolean {
+  return message.role === "assistant" && (message.metadata as { answerStatus?: unknown } | null)?.answerStatus === "incomplete";
+}
+
+// Preserve only the fixed completion status. Other SDK metadata can contain
+// local personas, pending choices and private provider details.
+export function answerStatusFields(message: UIMessage) {
+  return hasIncompleteAgentAnswer(message) ? { metadata: { answerStatus: "incomplete" as const } } : {};
+}
+
 /** Project identically on both sides. A task ID is a placeholder only. The
  * authenticated server re-resolves the actual card against the current scope. */
 export function cloudMessages(messages: UIMessage[]): UIMessage[] {
-  return messages.flatMap(({ id, role, parts }) => {
+  return messages.flatMap(message => {
+    const { id, role, parts } = message;
     if (role !== "user" && role !== "assistant") return [];
     const content = parts.flatMap<UIMessage["parts"][number]>(p => {
       if (p.type === "text" && typeof p.text === "string" && p.text.trim()) return [{ type: "text", text: p.text }];
@@ -35,6 +46,8 @@ export function cloudMessages(messages: UIMessage[]): UIMessage[] {
       }
       return [];
     });
-    return content.length ? [{ id, role, parts: content }] : [];
+    const status = answerStatusFields(message);
+    if (!content.length && !status.metadata) return [];
+    return [{ id, role, parts: content, ...status }];
   });
 }
