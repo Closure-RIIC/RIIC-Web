@@ -21,6 +21,16 @@ export function registerMessages(locale: AppLocale, messages: AbstractIntlMessag
   }
 }
 
+/** Dev client only. Never replace a shared server-side translation snapshot. */
+export function refreshDevCatalog(locale: AppLocale, namespace: string, catalog: AbstractIntlMessages) {
+  if (!import.meta.hot || import.meta.env.SSR) return;
+  const id = `${locale}:${namespace}`;
+  catalogs.set(id, catalog);
+  for (const key of translators.keys()) {
+    if (key === id || key.startsWith(id + ".")) translators.delete(key);
+  }
+}
+
 export function getCatalog<T = AbstractIntlMessages>(locale: AppLocale, namespace: string): T {
   const [root, ...parts] = namespace.split(".");
   let catalog = catalogs.get(`${locale}:${root}`);

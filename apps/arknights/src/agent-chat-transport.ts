@@ -1,3 +1,4 @@
+import { taskReference } from "@riic/agent-core/memory/cloud-messages";
 import { compactHistory } from "@riic/agent-core/memory/history";
 import { DefaultChatTransport, type PrepareSendMessagesRequest, type UIMessage } from "ai";
 import { agentPlanReferences } from "./agent-plan-reference.ts";
@@ -27,8 +28,21 @@ export function agentRequestMessages(messages: readonly UIMessage[], excludeImag
   }));
 }
 
+// Only an opaque reference survives projection. Never send an editable
+// proposal or replay historical tool calls as model messages.
+function previousScheduleId(messages: readonly UIMessage[]) {
+  const previous = messages.at(-2);
+  if (previous?.role !== "assistant") return;
+  for (const part of previous.parts) {
+    if (part.type !== "tool-solve_schedule" || part.state !== "output-available") continue;
+    const output = part.output as { confirmationRequired?: boolean; taskState?: string } | null;
+    if (output?.confirmationRequired || output?.taskState === "cancelled") return taskReference(part);
+  }
+}
+
 export const prepareAgentRequest: PrepareSendMessagesRequest<UIMessage> = ({ id, messages, body, trigger, messageId }) => ({
-  body: { ...body, id, trigger, messageId, messages: agentRequestMessages(messages, body?.images === "exclude"), planArtifactIds: agentPlanReferences(messages) },
+  body: { ...body, id, trigger, messageId, messages: agentRequestMessages(messages, body?.images === "exclude"),
+    planArtifactIds: agentPlanReferences(messages), previousScheduleId: previousScheduleId(messages) },
 });
 
 /** Public API envelopes are structured errors, not text to print verbatim in chat. */

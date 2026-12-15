@@ -259,6 +259,9 @@ async function loadAgentTrainingResources(ctx: AgentToolContext): Promise<AgentT
 
 export function buildAgentTools(ctx: AgentToolContext): ToolFactories {
   let scheduleProposed = false;
+  // No optional knowledge source means there is nothing to route or read.
+  // A configured but unavailable index must still surface its actual error.
+  const hasKnowledge = !!ctx.resources || !!agentKnowledgeDir() || !!(process.env.AGENT_KB_VECTOR_ENABLED && process.env.AGENT_KB_VECTOR_ENABLED !== "0");
   let operatorPool: Promise<AgentOperatorPool> | undefined;
   const loadPool = () => operatorPool ??= loadAgentOperatorPool(ctx);
   const guard: ToolGuard = (name, input, run) => guarded(ctx.userId, name, input, run);
@@ -312,7 +315,7 @@ export function buildAgentTools(ctx: AgentToolContext): ToolFactories {
         };
       });
     },
-    "knowledge-rag": () => knowledgeTools(guard, {
+    "knowledge-rag": () => !hasKnowledge ? {} : knowledgeTools(guard, {
       kb_route: async input => {
         if (!ctx.resourceId || !ctx.resources) {
           if (process.env.AGENT_KB_VECTOR_ENABLED && process.env.AGENT_KB_VECTOR_ENABLED !== "0") {
@@ -357,7 +360,7 @@ export function buildAgentTools(ctx: AgentToolContext): ToolFactories {
           factoryRecipes,
           tradeOrders,
           scenarioNote,
-          note: "需要排班时调用 solve_schedule 生成确认卡片，由博士在卡片中调整并确认。",
+          note: "需要排班时调用 solve_schedule 生成排班提案，博士可以用文字修改需求或点击确认。",
         };
       },
       solve_schedule: async input => {

@@ -48,7 +48,7 @@ import { useAgentAppearance } from "./agent-appearance-store";
 import { parsePersonaAvatar } from "@/agent-persona-avatar";
 import { builtinAgentPersona, type AgentPersona, type BuiltinAgentPersona, type UploadedAgentPersona } from "@/agent-personas";
 import { MAX_PERSONA_LENGTH, removeLocalPersona, saveLocalPersona, setAgentPersonaSelection, updateLocalPersonaAvatar, useAgentPersona } from "./agent-persona-store";
-import { buildAgentDisplayTurns, hasActiveAgentContent, hasIncompleteAgentAnswer, readAgentReplyPersona, snapshotAgentReplyPersona } from "@/agent-response-layout";
+import { buildAgentDisplayTurns, hasActiveAgentContent, hasVisibleAgentPart, hasIncompleteAgentAnswer, readAgentReplyPersona, snapshotAgentReplyPersona } from "@/agent-response-layout";
 import { agentRequestMessages, createAgentChatTransport } from "@/agent-chat-transport";
 import { AGENT_INCOMPLETE_ANSWER, agentChatErrorMessage } from "@/agent-chat-errors";
 import { useAgentRuntime } from "./AgentRuntimeProvider";
@@ -294,6 +294,10 @@ export function AgentToolCard({ part, animate = false, active = true }: { part: 
   const pending = part.state === "input-streaming" || part.state === "input-available";
   const running = active && pending;
   const interrupted = !active && pending;
+  // Older local transcripts stored a user cancellation as a localized error.
+  if (name === "solve_schedule" && (record?.taskState === "cancelled" || record?.error === uiText.text(rawLocale, "solveCancelled"))) {
+    return <p role="status" className="text-sm text-muted-foreground">{uiText.text(rawLocale, "solveCancelled")}</p>;
+  }
   const failed = interrupted || part.state === "output-error" || !!record?.error;
   const knowledge = ["query_skills", "kb_route", "kb_read", "load_agent_skill"].includes(name);
   const object = name === "query_skills" ? record?.query : name === "kb_route" ? "" : record?.title;
@@ -384,7 +388,7 @@ function LegacyAgentChat({ entry, history, compact, onClose }: {
             }
             return <p key={index}>{name}</p>;
           }
-          if (!isToolPart(part)) return null;
+          if (!isToolPart(part) || !hasVisibleAgentPart(part, false)) return null;
           const output = asRecord(part.output);
           if (output?.confirmationRequired === true &&
             (part.type === "tool-solve_schedule" || part.type === "tool-request_plan_choice")) {
@@ -485,9 +489,6 @@ function ActiveAgentChat({ conversationId, initialMessages, openedCloudMessages,
   };
   const selectModel = (choice: AgentModelChoice) => {
     if (!choice.available || busy || runtimeConversation.running) return;
-    if (!choice.vision && attachments.some(isImagePart)) {
-      setUploadError(uiText.text(en, "newImagesNeedVision")); return;
-    }
     if (!choice.vision && historyHasImages && imageMode !== "exclude") { setPendingModel(choice.id); return; }
     applyModel(choice.id, choice.vision ? "include" : imageMode);
   };
@@ -613,7 +614,7 @@ function ActiveAgentChat({ conversationId, initialMessages, openedCloudMessages,
     if (!historyStore.isCurrent() || scopeChanged || !userId || !expectedScope) return;
     if (!personaHydrated || personaUnavailable || (!trimmed && files.length === 0) || busy || runtimeConversation.running || agentStatus !== "ready") return;
     if (currentModel?.available === false) { setUploadError(modelAvailabilityText(currentModel, en)); return; }
-    if (files.some(isImagePart) && !currentModel?.vision) { setUploadError(uiText.text(en, "newImagesNeedVision")); return; }
+    if (files.some(isImagePart) && !currentModel?.vision) return;
     if (historyNeedsDecision && selectedModel) { setPendingModel(selectedModel); return; }
     const requestMessages = agentRequestMessages([...messages, { id: "draft", role: "user", parts: [{ type: "text", text: trimmed }, ...files] }], imageMode === "exclude");
     const requestFiles = requestMessages.filter(message => message.role === "user").flatMap(message => message.parts).filter(part => part.type === "file");
@@ -628,7 +629,7 @@ function ActiveAgentChat({ conversationId, initialMessages, openedCloudMessages,
       setUploadError(uiText.text(en, "messagePayloadTooLarge")); return;
     }
     historyStore.setPreferences(conversationId, { selectedModel, imageMode });
-    if (!planChoice) { setDraft(""); setAttachments([]); setDeepPlan(false); }
+    if (!planChoice) { setUploadError(null); setDraft(""); setAttachments([]); setDeepPlan(false); }
     followLatest();
     runtime.setRequestOptions(runtimeConversation, { body: {
       model: selectedModel, images: imageMode, expectedScope, cloudScope, cloudVersion: historyStore.cloudVersion(conversationId),
@@ -665,6 +666,11 @@ function ActiveAgentChat({ conversationId, initialMessages, openedCloudMessages,
       pageContext: compact && sharePageContext ? pageContext ?? null : null,
     } });
     await runtime.run(runtimeConversation, () => regenerate({ messageId: question.id, ...runtimeConversation.requestOptions }));
+  };
+
+  const removeAttachment = (index: number) => {
+    setUploadError(null);
+    setAttachments(current => current.filter((_, i) => i !== index));
   };
 
   const addFiles = async (fileList: FileList | null) => {
@@ -818,7 +824,7 @@ function ActiveAgentChat({ conversationId, initialMessages, openedCloudMessages,
               placeholder: isMobile ? (uiText.text(en, "askYourAssistant")) : (uiText.text(en, "askAboutYourBaseOperatorsOrNextUpgrade")),
               rows: 1,
               value: draft,
-              onChange: (event) => setDraft(event.target.value),
+              onChange: (event) => { setDraft(event.target.value); setUploadError(null); },
               onCompositionStart: () => { composing.current = true; },
               onCompositionEnd: () => { composing.current = false; },
               onBlur: () => { composing.current = false; },
@@ -829,10 +835,10 @@ function ActiveAgentChat({ conversationId, initialMessages, openedCloudMessages,
                 }
               },
             }}
-            attachments={attachments.length ? <div className="flex flex-wrap gap-2 p-1">{attachments.map((file, index) => <AttachmentPreview key={`${file.filename}-${index}`} file={file} onRemove={() => setAttachments((current) => current.filter((_, itemIndex) => itemIndex !== index))} />)}</div> : undefined}
+            attachments={attachments.length ? <div className="flex flex-wrap gap-2 p-1">{attachments.map((file, index) => <AttachmentPreview key={`${file.filename}-${index}`} file={file} onRemove={() => removeAttachment(index)} />)}</div> : undefined}
             toolbar={<>
               <AgentComposerMenu compact={compact} en={en} personaName={personaName} onAttach={() => fileInputRef.current?.click()} onPersona={() => setPersonaOpen(true)} attachmentCount={attachments.length}>
-                {attachments.map((file, index) => <AttachmentPreview key={`${file.filename}-${index}`} file={file} onRemove={() => setAttachments((current) => current.filter((_, itemIndex) => itemIndex !== index))} />)}
+                {attachments.map((file, index) => <AttachmentPreview key={`${file.filename}-${index}`} file={file} onRemove={() => removeAttachment(index)} />)}
               </AgentComposerMenu>
               <Button type="button" size="sm" disabled={busy} variant={deepPlan ? "default" : "ghost"}
                 aria-pressed={deepPlan} title={uiText.text(en, "deepPlanHint")} className={dialogueStyles.deepPlan}
@@ -914,6 +920,7 @@ function ActiveAgentChat({ conversationId, initialMessages, openedCloudMessages,
                 if (part.type === "text") return part.text.trim() ? <ChatBubble key={key} speaker="assistant" eagerAvatar={latestReply} name={personaName} label={uiText.text(en, "reply", { value1: personaName })} avatar={<PersonaAvatar name={personaName} src={personaAvatar} mascot={personaMascot} appearance={replyAppearance} active={partIndex === activeAvatarIndex} />}><StreamingText content={INTERNAL_ANSWER_MARKERS.test(part.text) ? (uiText.text(en, "thisSavedReplyContainsInvalidFormattingPleaseAsk")) : part.text} running={active && part.state === "streaming"} animate={animate} previousParts={message.parts.slice(0, partIndex).flatMap((previous) => previous.type === "text" && !INTERNAL_ANSWER_MARKERS.test(previous.text) ? [previous.text] : [])} /></ChatBubble> : null;
                 if (part.type === "reasoning") return part.text.trim() || (active && part.state === "streaming") ? <div key={key} className={dialogueStyles.activity}><ThinkingState label={uiText.text(en, "thinking")} activeLabel={uiText.text(en, "thinking2")} running={active && part.state === "streaming"} animate={animate}>{part.text}</ThinkingState></div> : null;
                 if (isToolPart(part)) {
+                  if (!hasVisibleAgentPart(part, active)) return null;
                   // Keep every completed schedule in its original conversation position,
                   // including restored history, with an action that can be used again.
                   const output = asRecord(part.output);
@@ -934,14 +941,17 @@ function ActiveAgentChat({ conversationId, initialMessages, openedCloudMessages,
                     </fieldset>;
                   }
                   const proposal = asRecord(output?.proposal);
-                  if (part.type === "tool-solve_schedule" && output?.confirmationRequired === true && typeof output.taskId === "string" && proposal) {
-                    return <ScheduleApproval key={key} thread={conversationId} taskId={output.taskId} proposal={proposal} disabled={busy} restored={!animate || output.restore === true}
-                      onDone={result => {
-                        setMessages(current => current.map(m => m.id !== message.id ? m : {
-                          ...m, parts:m.parts.map((p,i) => i === partIndex && isToolPart(p) ? { ...p, output:result } : p),
-                        }) as UIMessage[]);
-                        runtime.flush();
-                      }} />;
+                  if (part.type === "tool-solve_schedule" && output?.confirmationRequired === true && output.taskState !== "cancelled" && typeof output.taskId === "string" && proposal) {
+                    return <ChatBubble key={key} speaker="assistant" eagerAvatar={latestReply} name={personaName} label={uiText.text(en, "reply", { value1: personaName })}
+                      avatar={<PersonaAvatar name={personaName} src={personaAvatar} mascot={personaMascot} appearance={replyAppearance} active={false} />}>
+                      <ScheduleApproval key={output.taskId} thread={conversationId} taskId={output.taskId} proposal={proposal} disabled={busy} restored={!animate || output.restore === true}
+                        onDone={result => {
+                          setMessages(current => current.map(m => m.id !== message.id ? m : {
+                            ...m, parts: m.parts.map((p, i) => i === partIndex && isToolPart(p) ? { ...p, output: result } : p),
+                          }) as UIMessage[]);
+                          runtime.flush();
+                        }} />
+                    </ChatBubble>;
                   }
                   const handoff = part.type === "tool-solve_schedule" && part.state === "output-available" && !output?.error && output?.plan ? agentArtifactFromOutput(part.output) : null;
                   if (handoff) {

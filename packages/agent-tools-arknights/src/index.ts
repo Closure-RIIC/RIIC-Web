@@ -20,12 +20,28 @@ const hints: [Group, RegExp][] = [
   ["knowledge-rag", /机制|機制|技能|攻略|知识|知識|原文|skill|mechanic/i],
 ];
 
+// A yield question can mention a layout or a schedule without asking for
+// another solve. Explicit requests to create or revise one take precedence.
+function productionIntent(query: string) {
+  const yieldTerms = /龙门币|龍門幣|产钱|產錢|日赚|日賺|日产|日產|收益|产量|產量|\bLMD\b|\bdaily (?:income|production|yield)\b/i;
+  if (!yieldTerms.test(query)) return;
+  const request = /(?:帮我|幫我|给我|給我|请|請)\s*(?:安排|排班|排一|排个|排個|重排)|(?:生成|重排|重新|优化|優化|做).{0,18}(?:排班|方案|换班|換班)|改成|换成|換成|排一套|排一个|排一個/;
+  if (request.test(query) || /\b(?:make|create|generate|build|adjust|change)\b.{0,32}\b(?:schedule|shifts?|layout)\b/i.test(query)) return "schedule";
+  if (/可行|可能|能否|能不能|能赚|能賺|多少|如何|够不够|夠不夠|能达到|能達到|行不行|[吗嗎?？]|\b(?:can|could|possible|feasible|how much)\b/i.test(query)) return "question";
+}
+
 // The last user turn determines the route. A previous complex task cannot
 // silently raise the cost of a later lookup in the same conversation.
 export function requestedGroups(messages: UIMessage[], hasScheduleReference = false) {
   const last = [...messages].reverse().find(m => m.role === "user");
   const query = last?.parts.filter(p => p.type === "text").map(p => p.text).join(" ") ?? "";
   const selected = hints.filter(([, hint]) => hint.test(query)).map(([group]) => group);
+  const production = productionIntent(query);
+  const readOnly = production === "question";
+  if (readOnly && !hasScheduleReference && !selected.includes("account-health")) selected.push("account-health");
+  if ((production === "schedule" || (readOnly && hasScheduleReference)) && !selected.includes("schedule-workflow")) {
+    selected.push("schedule-workflow");
+  }
   // A short follow-up may omit "schedule" altogether. Keep stock queries on
   // the account tools and avoid reviving a previous task for unrelated turns.
   if (hasScheduleReference && !selected.includes("schedule-workflow") &&
@@ -35,7 +51,7 @@ export function requestedGroups(messages: UIMessage[], hasScheduleReference = fa
   }
   const planning = /综合规划|綜合規劃|多步规划|多步規劃|全面规划|全面規劃|综合分析|綜合分析|comprehensive plan|multi[- ]step/i.test(query) ||
     (selected.length >= 2 && /规划|規劃|对比|對比|比較|比较|搭配|然后|然後|并且|同時|同时|最优|最優|优先级|優先級|顺序|順序|评估|評估|结合|結合|方案|compare|plan|prioriti[sz]e|evaluate|then/i.test(query));
-  return { selected, planning };
+  return { selected, planning, ...(readOnly && { productionQuestion: true }) };
 }
 
 export { lookupTools, knowledgeTools, calculatorTools, healthTools, scheduleTools,
@@ -54,7 +70,7 @@ const groupNames = Object.keys(groups) as Group[];
 
 /** Load the current turn's groups once. A model may request more for the next step. */
 export async function scopeTools(factories: ToolFactories, messages: UIMessage[], options: ScopeOptions = {}) {
-  const { selected, planning } = requestedGroups(messages, options.hasScheduleReference);
+  const { selected, planning, productionQuestion } = requestedGroups(messages, options.hasScheduleReference);
   const tools: ToolSet = {};
   const active = new Set<Group>();
   const loading = new Map<Group, Promise<void>>();
@@ -62,7 +78,11 @@ export async function scopeTools(factories: ToolFactories, messages: UIMessage[]
   let interruptRequested = false;
   let closed = false;
 
+  const rulesFor = (group: Group) => group === "schedule-workflow" && productionQuestion
+    ? "本轮只评估收益。用 read_schedule 读取已有结果，不生成新方案。" : groupRules[group];
+
   function register(name: string, tool: ToolSet[string]) {
+    if (productionQuestion && name === "solve_schedule") return;
     const original = tool.execute;
     if (!original) {
       tools[name] = { ...tool };
@@ -73,7 +93,7 @@ export async function scopeTools(factories: ToolFactories, messages: UIMessage[]
       if (!group) return original(input, call);
       const extra = group === "knowledge-rag" ? await options.guidance?.() : undefined;
       await activate(group);
-      return { enabled: enabled(group), instructions: [groupRules[group], extra].filter(Boolean).join("\n") };
+      return { enabled: enabled(group), instructions: [rulesFor(group), extra].filter(Boolean).join("\n") };
     };
     // Install host moderation for both initial and later groups. Check the
     // exact same step snapshot the SDK sent, including parallel tool calls.
@@ -119,6 +139,7 @@ export async function scopeTools(factories: ToolFactories, messages: UIMessage[]
     tools, planning, activeGroups, prepareStep,
     addChoice: (tool: ToolSet[string]) => register("request_plan_choice", tool),
     guidance: () => active.has("knowledge-rag") ? options.guidance?.() : undefined,
-    rules: initial.map(group => groupRules[group]).filter(Boolean).join("\n"),
+    rules: [...initial.map(rulesFor), productionQuestion &&
+      "本轮只回答最新的产量问题。先说能否达到，说明假设和依据，无个人数据时按通用条件分析，不声称已实测，不发起排班或解释工具限制。"].filter(Boolean).join("\n"),
   };
 }

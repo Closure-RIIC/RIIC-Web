@@ -254,8 +254,75 @@ test("admin image limits allow more than four images and more than eight MiB wit
   expect(requests).toHaveLength(1);
 });
 
+test("removing a blocked image clears its warning even after pressing Enter", async ({ page }) => {
+  const requests = await setup(page);
+  await openAgent(page);
+  await expect(page.getByRole("combobox", { name: "助理模型" })).toContainText("DeepSeek Flash");
+  const input = page.locator("[data-agent-composer] textarea");
+  await input.fill("一天赚六万龙门币可行吗");
+  await page.getByLabel("上传附件", { exact: true }).setInputFiles({ name: "sample.png", mimeType: "image/png",
+    buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9ZQmcAAAAASUVORK5CYII=", "base64") });
+  const warning = page.getByText(/新上传的图片需要识图模型/);
+  await expect(warning).toBeVisible();
+  await input.press("Enter");
+  expect(requests).toHaveLength(0);
+  await page.getByRole("button", { name: "移除 sample.png" }).first().click();
+  await expect(warning).toHaveCount(0);
+  await input.press("Enter");
+  await expect(page.getByText("回答 1", { exact: true })).toBeVisible();
+  await expect(warning).toHaveCount(0);
+});
+
+test("cancel is a normal decision, not a failed solve or an internal tool log", async ({ page }) => {
+  await setup(page);
+  const calls: unknown[] = [];
+  const taskId = "853c7c98-928a-4d8c-ab16-fb821aab9971";
+  let followUp: Record<string, unknown> | undefined;
+  await page.route("**/api/agent/confirm", async route => {
+    calls.push(route.request().postDataJSON().patch);
+    await route.fulfill({ json: { success: true, data: { state: "cancelled" } } });
+  });
+  await page.route("**/api/agent/chat", route => {
+    if (route.request().method() !== "POST") return route.fallback();
+    if (calls.length) {
+      followUp = route.request().postDataJSON();
+      return route.fallback();
+    }
+    const chunks = [
+      { type: "start", messageId: "proposal" }, { type: "start-step" },
+      ...["account-health", "schedule-workflow"].flatMap(group => [
+        { type: "tool-input-available", toolName: "load_agent_skill", toolCallId: group, input: { id: "group:" + group } },
+        { type: "tool-output-available", toolCallId: group, output: { enabled: [] } },
+      ]),
+      { type: "tool-input-available", toolName: "solve_schedule", toolCallId: "schedule", input: {} },
+      { type: "tool-output-available", toolCallId: "schedule", output: { confirmationRequired: true, taskId,
+        proposal: { layoutPreset: "243", scene: "money", points: 1 } } },
+      { type: "finish-step" }, { type: "finish", finishReason: "stop" },
+    ];
+    return route.fulfill({ contentType: "text/event-stream", headers: { "x-vercel-ai-ui-message-stream": "v1" },
+      body: chunks.map(chunk => "data: " + JSON.stringify(chunk) + "\n\n").join("") + "data: [DONE]\n\n" });
+  });
+  await openAgent(page);
+  await page.locator("[data-agent-composer] textarea").fill("帮我安排一个产钱方案");
+  await page.getByRole("button", { name: "发送", exact: true }).click();
+  const plan = page.getByRole("group", { name: "确认排班配置" });
+  await expect(plan).toContainText("243 产钱");
+  await expect(plan).not.toContainText(/solveProposal|solveAsk/);
+  await plan.getByRole("button", { name: "取消" }).click();
+  await expect(page.getByText("排班已取消。", { exact: true })).toBeVisible();
+  await expect(page.getByText(/排班求解 出错|任务指引加载 完成/)).toHaveCount(0);
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  const input = page.locator("[data-agent-composer] textarea");
+  await input.fill("一天赚六万龙门币可行吗");
+  await input.press("Enter");
+  await expect(page.getByText("回答 1", { exact: true })).toBeVisible();
+  expect(followUp?.previousScheduleId).toBe(taskId);
+  expect(JSON.stringify(followUp)).not.toMatch(/layoutPreset|tool-load_agent_skill/);
+  expect(calls).toEqual([null]);
+});
+
 for (const choice of choices) {
-  test("approval card requires an explicit click for " + choice.id, async ({page}) => {
+  test("schedule proposal requires an explicit click for " + choice.id, async ({page}) => {
     await setup(page);
     const updates: unknown[] = [];
     await page.route("**/api/agent/cloud", route => route.fulfill({json:{data:{enabled:false,localScope:scope}}}));
@@ -267,7 +334,7 @@ for (const choice of choices) {
       if (route.request().method() !== "POST") return route.fallback();
       expect(route.request().postDataJSON().model).toBe(choice.id);
       const output = {confirmationRequired:true,taskId:"test-task",proposal:{
-        layoutPreset:"243",rotation:"single_24",boxSource:"sample",scene:"balanced",points:1,fiammettaEnable:false,
+        layoutPreset:"243",rotation:"single_24",boxSource:"sample",scene:"orundum",points:1,fiammettaEnable:true,
       }};
       const chunks = [{type:"start",messageId:"proposal"},{type:"start-step"},
         {type:"tool-input-available",toolName:"solve_schedule",toolCallId:"solve",input:{}},
@@ -287,21 +354,41 @@ for (const choice of choices) {
     const card = page.getByRole("group",{name:"确认排班配置"});
     await expect(card).toBeVisible();
     expect(updates).toHaveLength(0);
-    await card.getByRole("combobox", {name: "生产目标"}).selectOption("orundum");
-    const rotation = card.getByRole("combobox", { name: "换班方式" });
-    await expect(rotation.locator('option[value="abc_12_12_12"]')).toHaveText("一天两换三班倒 · 12/12/12");
-    const sections = card.locator("details");
-    await expect(sections.locator("select:visible")).toHaveCount(0);
-    await sections.nth(0).locator("summary").click();
-    await sections.nth(1).locator("summary").click();
-    await expect(card.getByRole("combobox", {name:"制造配方 4"})).toHaveValue("originium");
-    await expect(card.getByRole("combobox", {name:"贸易订单 2"})).toHaveValue("originium");
-    await card.getByRole("checkbox").check();
+    await expect(card.locator("select, input, details")).toHaveCount(0);
+    await expect(card).toContainText("243 搓玉");
+    await expect(card).toContainText("赤金 × 2 · 作战记录 · 源石碎片");
+    await expect(card).toContainText("龙门商法 · 开采协力");
+    await expect(card).toContainText("24 小时");
+    await expect(card).toContainText("计算成功扣 1 积分");
+    await expect(card).toContainText("启用菲亚梅塔");
     await card.getByRole("button",{name:"确认并计算"}).click();
     await expect.poll(()=>updates.length).toBe(1);
     expect(updates[0]).toMatchObject({taskId:"test-task",patch:{rotation:"single_24",fiammettaEnable:true,
       tradeOrders:["gold","originium"], manufactureRecipes:["gold","gold","battle_record","originium"]}});
     await expect(card).not.toBeVisible();
+  });
+}
+
+for (const [locale, label, roster, charge] of [
+  ["zh-TW", "確認排班設定", "範例幹員池", "計算成功扣 1 點數"],
+  ["en", "Review schedule", "Sample roster", "costs 1 credit."],
+] as const) {
+  test("schedule text and price are translated on mobile in " + locale, async ({ page, baseURL }) => {
+    await page.setViewportSize({ width: 320, height: 700 });
+    await page.context().addCookies([{ name: "riic-locale", value: locale, url: baseURL! }]);
+    await setup(page);
+    await page.route("**/api/agent/chat", route => route.request().method() === "GET" ? route.fallback()
+      : route.fulfill(toolReply("solve_schedule", { confirmationRequired: true, taskId: "test-schedule",
+          proposal: { layoutPreset: "243", scene: "orundum", boxSource: "sample", points: 1 } })));
+    await openAgent(page);
+    const input = page.locator("[data-agent-composer] textarea");
+    await input.fill("243");
+    await input.press("Enter");
+    const plan = page.getByRole("group", { name: label });
+    await expect(plan).toContainText(roster);
+    await expect(plan).toContainText(charge);
+    await expect(plan).not.toContainText(/solveAsk|solveProposal|undefined/);
+    expect(await plan.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(2);
   });
 }
 

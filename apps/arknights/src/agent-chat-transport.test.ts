@@ -31,6 +31,22 @@ test("oversized local schedule snapshots are removed before encoding the follow-
   assert.equal((messages[1]!.parts[1] as { output: unknown }).output, output);
   assert.equal((output.workbenchSession.result).length, 17 * 1024 * 1024);
 });
+test("only the last schedule task ID accompanies a follow-up, never the client proposal", async () => {
+  const taskId = "11111111-2222-4333-8444-555555555555";
+  const messages = history({ confirmationRequired: true, taskId, proposal: { layoutPreset: "333", secret: "untrusted" } });
+  const prepare = async () => (await prepareAgentRequest({ id: "chat", messages, body: {}, trigger: "submit-message",
+    messageId: undefined, api: "/api/agent/chat", requestMetadata: undefined, headers: undefined, credentials: undefined })).body as Record<string, unknown>;
+  const body = await prepare();
+  assert.equal(body.previousScheduleId, taskId);
+  assert.doesNotMatch(JSON.stringify(body), /untrusted|layoutPreset|toolCallId/);
+  messages.push({ id: "another", role: "assistant", parts: [{ type: "text", text: "新问题" }] }, question);
+  assert.equal((await prepare()).previousScheduleId, undefined);
+  messages.splice(-2);
+  messages[1]!.parts[1] = { type: "tool-solve_schedule", state: "output-available", input: {}, toolCallId: "closed",
+    output: { taskId, taskState: "cancelled" } };
+  assert.equal((await prepare()).previousScheduleId, taskId);
+});
+
 test("outgoing history agrees with the server's existing model context policy", async () => {
   const messages = history({ result: "private schedule card" });
   assert.deepEqual(agentRequestMessages(messages), await prepareAgentHistory(messages, async () => {}));

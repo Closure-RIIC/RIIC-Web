@@ -157,6 +157,55 @@ test("HTTP gateway, SDK tools, server-owned turns and the ledger stay aligned", 
     assert.deepEqual(await billing(response), charge);
   }
 
+  await t.test("follow-ups resolve only this thread’s task and never restart a cancelled solve", async () => {
+    const thread = randomUUID(), goal = text("帮我生成一个搓玉的排班");
+    script.push(tool("solve_schedule", { layoutPreset: "243", boxSource: "sample", scene: "orundum" }));
+    await (await send(thread, 0, [goal])).text();
+    const previousScheduleId = (await load(thread)).messages[1].parts[0].output.taskId;
+    const ask = async (id, version, question) => {
+      script.push(reply("已收到问题"));
+      const response = await send(id, version, [goal, text(question)], { previousScheduleId });
+      assert.equal(await answerText(response), "已收到问题");
+      return requests.at(-1);
+    };
+    const other = await ask(randomUUID(), 0, "如何换班");
+    assert.doesNotMatch(other.messages[0].content, /上一轮待确认的排班方案/);
+    const follow = await ask(thread, 1, "改成一天三换");
+    assert.match(follow.messages[0].content, /上一轮待确认的排班方案.*"scene":"orundum"/);
+    assert.ok(follow.tools.some(tool => tool.function.name === "solve_schedule"));
+    await resumeTask(new globalThis.Request("http://localhost/api/agent/runs"), userId, previousScheduleId,
+      { idempotencyKey: randomUUID(), decision: "cancel" }, randomUUID());
+    const query = await ask(thread, 2, "一天赚六万龙门币可行吗");
+    assert.match(query.messages[0].content, /上一轮排班已取消/);
+    assert.doesNotMatch(query.messages[0].content, /上一轮待确认的排班方案/);
+    assert.ok(!query.tools.some(tool => tool.function.name === "solve_schedule"));
+    const tasks = await pool.query("SELECT state FROM app.agent_task_run WHERE user_id=$1 AND thread_id=$2 AND kind='schedule'", [userId,thread]);
+    assert.deepEqual(tasks.rows, [{ state: "cancelled" }]);
+  });
+
+  await t.test("an unconfigured knowledge source does not expose unavailable tools", async () => {
+    const start = requests.length;
+    script.push(tool("load_agent_skill", { id: "group:knowledge-rag" }), reply("暂时无法核实"));
+    const response = await send(randomUUID(), 0, [text("请核实搓玉机制")]);
+    assert.equal(await answerText(response), "暂时无法核实");
+    assert.equal(requests.length, start + 2);
+    for (const request of requests.slice(start)) {
+      assert.ok(!request.tools.some(tool => ["kb_route", "kb_read"].includes(tool.function.name)));
+    }
+  });
+
+  await t.test("internal tool activation alone is neither a delivered answer nor a debit", async () => {
+    script.push(tool("load_agent_skill", { id: "group:calculators" }), reply(""));
+    const response = await send(randomUUID(), 0, [text("看看这道题")]);
+    const stream = await response.text();
+    assert.doesNotMatch(stream, /load_agent_skill|group:calculators/);
+    const { rows: [run] } = await pool.query("SELECT delivered,charged_points FROM app.agent_run WHERE id=$1",
+      [response.headers.get("X-Agent-Run-Id")]);
+    assert.equal(run.delivered, false);
+    assert.equal(Number(run.charged_points), 0);
+    assert.equal((await billing(response)).calls, 2);
+  });
+
   await t.test("length continuation persists one answer and settles both measured calls in a single debit", async () => {
     const thread = randomUUID(), first = "贸易站接单后，", last = "交付赤金换取龙门币。";
     script.push({ ...reply(first), reason: "length" }, reply(last));
@@ -419,6 +468,7 @@ test("HTTP gateway, SDK tools, server-owned turns and the ledger stay aligned", 
     const response = await send(randomUUID(), 0, [text("帮我核对这组词条")]);
     const answer = await response.text();
     assert.ok(!answer.includes('"type":"error"'), answer);
+    assert.doesNotMatch(answer, /load_agent_skill|group:calculators/);
     const [initial, loaded, last] = requests.slice(offset);
     const names = request => request.tools.map(tool => tool.function.name);
     assert.doesNotMatch(initial.messages[0].content, /服务端排班依据|netGoldBars/);

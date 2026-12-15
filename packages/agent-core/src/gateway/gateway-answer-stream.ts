@@ -27,6 +27,7 @@ export function createGatewayAnswerStream(input: {
   system: string;
   messages: ModelMessage[];
   tools: ToolSet;
+  internalTools?: readonly string[];
   prepareStep?: PrepareStepFunction<ToolSet>;
   planner?: Planner;
   enterContinuation?: () => void;
@@ -53,10 +54,16 @@ export function createGatewayAnswerStream(input: {
       const metadata = () => ({ replyModel: input.replyModel(), ...(progress ? { planning: progress } : {}) });
       const buffers = new Map<string, ReturnType<typeof createFilteredTextBuffer>>();
       const hits = new Set<string>();
+      const internalCalls = new Set<string>();
       let delivered = false;
       let stepHasText = false;
       const write = async (chunk: UIMessageChunk) => {
         if (input.signal.aborted && (chunk.type === "text-delta" || chunk.type === "tool-output-available")) return;
+        // Model-only setup must neither leak instructions into the UI nor
+        // mark a failed turn as delivered before the user sees any result.
+        if ((chunk.type === "tool-input-start" || chunk.type === "tool-input-available") &&
+            input.internalTools?.includes(chunk.toolName)) internalCalls.add(chunk.toolCallId);
+        if ("toolCallId" in chunk && internalCalls.has(chunk.toolCallId)) return;
         const visibleText = chunk.type === "text-delta" && Boolean(chunk.delta.trim());
         const toolResult = chunk.type === "tool-output-available" && !chunk.preliminary && chunk.output != null
           && !(typeof chunk.output === "object" && ("error" in chunk.output || ("ok" in chunk.output && chunk.output.ok === false)));

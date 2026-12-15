@@ -34,6 +34,11 @@ export type AgentDisplayTurn =
 export function hasVisibleAgentPart(part: UIMessage["parts"][number], active: boolean): boolean {
   if (part.type === "text") return Boolean(part.text.trim());
   if (part.type === "reasoning") return Boolean(part.text.trim()) || (active && part.state === "streaming");
+  // Group activation is internal. Preserve named guides and actual failures.
+  if (part.type === "tool-load_agent_skill" && part.state === "output-available") {
+    const output = part.output;
+    return !!output && typeof output === "object" && ("error" in output || "title" in output);
+  }
   return part.type.startsWith("tool-");
 }
 

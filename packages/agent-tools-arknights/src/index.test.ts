@@ -37,6 +37,34 @@ test("short schedule follow-ups only preload the workflow with a current referen
   assert.deepEqual(await ask("我的库存有多少赤金", true), ["core-lookup", "account-health"]);
 });
 
+test("production feasibility stays read-only after earlier proposals and dynamic activation", async () => {
+  const tools = Object.fromEntries(Object.values(groups).flat().map(name => [name, {
+    inputSchema: z.unknown(), execute: async () => name,
+  }])) as ToolSet;
+  const ask = (text: string, reference = false) => scopeTools(factories(tools), [
+    { id: "first", role: "user", parts: [{ type: "text", text: "帮我排个搓玉的班" }] },
+    { id: "next", role: "user", parts: [{ type: "text", text }] },
+  ], { hasScheduleReference: reference });
+  for (const query of [
+    "一天赚六万龙门币可行吗", "这套排班一天能产6万龙门币吗？", "日產六萬龍門幣有可能嗎？",
+    "帮我看看这个排班一天能赚多少龙门币？", "请问搓玉时的收益如何？", "Can I earn 60k LMD a day?",
+  ]) {
+    const session = await ask(query);
+    assert.ok(session.prepareStep().activeTools.includes("analyze_daily_production"));
+    await session.tools.load_agent_skill.execute!({ id: "group:schedule-workflow" }, { context: {}, messages: [], toolCallId: "check" });
+    assert.ok(session.prepareStep().activeTools.includes("read_schedule"));
+    assert.ok(!session.prepareStep().activeTools.includes("solve_schedule"));
+    assert.equal(session.tools.solve_schedule, undefined);
+    const existing = await ask(query, true);
+    assert.ok(existing.prepareStep().activeTools.includes("read_schedule"));
+    assert.ok(!existing.prepareStep().activeTools.includes("solve_schedule"));
+  }
+  for (const query of ["帮我排一套日产六万龙门币的方案", "能不能帮我安排一个日赚6万龙门币的排班？",
+    "把排班改成纯产钱可以吗", "Can you generate a schedule for 60k LMD per day?"]) {
+    assert.ok((await ask(query)).prepareStep().activeTools.includes("solve_schedule"), query);
+  }
+});
+
 test("15 abilities, request-local activation and model-directed escalation",async () => {
   const names = Object.values(groups).flat();
   assert.equal(names.length,15);
