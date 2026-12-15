@@ -45,6 +45,21 @@ export function readRuntimeCacheWriteTokens(usage: unknown): number | undefined 
   return write;
 }
 
+// Magpie may keep either Chat or Responses detail names. These counters
+// describe part of total input, so never add them to each other or to the bill.
+export function readRuntimeImageTokens(usage: unknown): number | undefined {
+  const raw = record(record(usage)?.raw);
+  let measured: number | undefined;
+  for (const field of ["prompt_tokens_details", "input_tokens_details"]) {
+    const value = record(raw?.[field])?.image_tokens;
+    if (value == null) continue;
+    if (!tokenCount(value)) throw new Error("Invalid image token usage");
+    if (measured !== undefined && measured !== value) throw new Error("Conflicting image token usage");
+    measured = value;
+  }
+  return measured;
+}
+
 export type GatewayUsageCounts = {
   inputTokens: number;
   outputTokens: number;

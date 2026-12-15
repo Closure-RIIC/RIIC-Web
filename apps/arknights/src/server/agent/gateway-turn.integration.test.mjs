@@ -4,10 +4,12 @@ import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { register, registerHooks } from "node:module";
 import process from "node:process";
+import { ReadableStream } from "node:stream/web";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, URL } from "node:url";
 import { promisify } from "node:util";
+import { readUIMessageStream } from "ai";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 
 register("../../../../../scripts/ts-path-loader.mjs", import.meta.url);
@@ -32,6 +34,14 @@ const { defaultModelPolicy } = await import("./model-policy.ts");
 const { readCloud } = await import("./cloud.ts");
 const { gatewayChat } = await import("./gateway-chat.ts");
 const { resumeTask } = await import("./resume-task.ts");
+
+async function answerText(response) {
+  const chunks = (await response.text()).split("\n").filter(line => line.startsWith("data: {"))
+    .map(line => JSON.parse(line.slice(6)));
+  let last;
+  for await (const message of readUIMessageStream({ stream: ReadableStream.from(chunks), terminateOnError: true })) last = message;
+  return last.parts.filter(p => p.type === "text").map(p => p.text).join("");
+}
 
 const text = content => ({ id: randomUUID(), role: "user", parts: [{ type: "text", text: content }] });
 const reply = content => ({ delta: { content }, reason: "stop" });
@@ -68,7 +78,7 @@ test("HTTP gateway, SDK tools, server-owned turns and the ledger stay aligned", 
       const send = data => res.write("data: " + JSON.stringify({ ...base, ...data }) + "\n\n");
       send({ choices: [{ index: 0, delta: step.delta, finish_reason: null }] });
       send({ choices: [{ index: 0, delta: {}, finish_reason: step.reason }],
-        usage: { prompt_tokens: 2400, completion_tokens: 100, total_tokens: 2500 } });
+        usage: { prompt_tokens: 2400, completion_tokens: 100, total_tokens: 2500, ...step.usage } });
       res.end("data: [DONE]\n\n");
     })().catch(error => res.destroy(error));
   });
@@ -145,6 +155,48 @@ test("HTTP gateway, SDK tools, server-owned turns and the ledger stay aligned", 
     await assert.rejects(resume(userId, { ...cancel, idempotencyKey: randomUUID() }), { code: "AIC-DATA-8005" });
     assert.deepEqual(await billing(response), charge);
   }
+
+  await t.test("vision reserves each transmitted image, settles inclusive usage once and keeps files local", async () => {
+    const { default: sharp } = await import("sharp");
+    const { priceModelCall } = await import("../billing/rate-policy.ts");
+    const question = text("请比较这两张图片");
+    for (const background of ["red", "blue"]) {
+      const bytes = await sharp({ create: { width: 32, height: 24, channels: 3, background } }).png().toBuffer();
+      question.parts.push({ type: "file", mediaType: "image/png", url: "data:image/png;base64," + bytes.toString("base64") });
+    }
+    const start = requests.length;
+    for (const model of ["deepseek", "glm"]) {
+      await assert.rejects(send(randomUUID(), 0, [question], { model }), /不支持图片/);
+    }
+    assert.equal(requests.length, start);
+    const thread = randomUUID();
+    script.push({ ...reply("已比较两张图片"), usage: { prompt_tokens_details: { cached_tokens: 120, image_tokens: 700 } } });
+    const response = await send(thread, 0, [question], { model: "gpt" });
+    assert.equal(await answerText(response), "已比较两张图片");
+    const sent = requests.at(-1);
+    assert.equal(sent.model, "riic-gpt/gpt-6.1-sol");
+    assert.equal(sent.reasoning_effort, "medium");
+    const images = sent.messages.flatMap(m => Array.isArray(m.content) ? m.content : []).filter(p => p.type === "image_url");
+    assert.equal(images.length, 2);
+    assert.ok(images.every(p => p.image_url.url.startsWith("data:image/png;base64,")));
+    const { rows: [call] } = await pool.query(`SELECT status,details,input_tokens,cached_input_tokens,charged_rmb,created_at
+      FROM app.agent_model_call WHERE run_id=$1`, [response.headers.get("X-Agent-Run-Id")]);
+    assert.equal(call.status, "measured");
+    assert.equal(call.input_tokens, 2400);
+    assert.equal(call.cached_input_tokens, 120);
+    assert.equal(call.details.budget.imageCount, 2);
+    assert.equal(call.details.budget.imageTokensPerImage, models.models.find(m => m.id === "gpt").imageTokensPerImage);
+    assert.equal(call.details.imageTokens, 700);
+    assert.equal(Number(call.charged_rmb), Number(priceModelCall(rates, "riic-gpt", "gpt-6.1-sol",
+      { inputTokens: 2400, cachedInputTokens: 120, outputTokens: 100 }, call.created_at).chargedRmb));
+    assert.equal((await billing(response)).debits, 1);
+    assert.doesNotMatch(JSON.stringify([await load(thread), call.details]), /base64|image_url/);
+    script.push(reply("仅文本续聊"));
+    const next = await send(thread, 1, [question, text("改用文字继续")], { model: "glm", images: "exclude" });
+    assert.equal(await answerText(next), "仅文本续聊");
+    assert.doesNotMatch(JSON.stringify(requests.at(-1).messages), /image_url|base64/);
+    assert.equal((await billing(next)).debits, 1);
+  });
 
   const thread = randomUUID();
   for (const [provider, modelId] of [["deepseek", "deepseek-v4.1-flash"], ["glm", "glm-5.3-flash"]]) {

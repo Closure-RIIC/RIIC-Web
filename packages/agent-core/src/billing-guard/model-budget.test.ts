@@ -14,6 +14,9 @@ test("each image reserves its configured cost independently of transport size", 
   const higher = modelCallBudget({ ...route, imageTokensPerImage: 2048 }, request(10));
   assert.equal(higher.inputTokens - budget.inputTokens, 2048);
   assert.equal(budget.maxOutputTokens, 800);
+  assert.equal(budget.imageCount, 2);
+  assert.equal(budget.imageTokensPerImage, 1024);
+  assert.equal(modelCallBudget(route, request(1, 0)).imageCount, undefined);
 });
 
 test("reject unsupported files, excessive images and invalid image policies", () => {

@@ -27,5 +27,9 @@ export function modelCallBudget(selection: BudgetSelection, params: Pick<Languag
     || !Number.isSafeInteger(selection.imageTokensPerImage) || selection.imageTokensPerImage <= 0)) throw new Error("Image budget is not configured");
   const inputTokens = textTokens + (images ? images * selection.imageTokensPerImage : 0);
   if (!Number.isSafeInteger(inputTokens)) throw new Error("Invalid model token reservation");
-  return { provider: selection.provider, model: selection.model, ...(selection.routes ? { routes: selection.routes } : {}), inputTokens, maxOutputTokens: params.maxOutputTokens ?? AGENT_MAX_OUTPUT_TOKENS };
+  return {
+    provider: selection.provider, model: selection.model, ...(selection.routes ? { routes: selection.routes } : {}),
+    ...(images ? { imageCount: images, imageTokensPerImage: selection.imageTokensPerImage } : {}),
+    inputTokens, maxOutputTokens: params.maxOutputTokens ?? AGENT_MAX_OUTPUT_TOKENS,
+  };
 }

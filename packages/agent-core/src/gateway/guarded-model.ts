@@ -2,7 +2,7 @@ import { wrapLanguageModel } from "ai";
 import type { LanguageModelV4, LanguageModelV4StreamPart } from "@ai-sdk/provider";
 import { findModelRate, type MeasuredUsage, type ModelCallBudget, type RatePolicy } from "../billing-guard/rate-policy.ts";
 import { modelCallBudget } from "../billing-guard/model-budget.ts";
-import { readRuntimeCacheWriteTokens } from "../billing-guard/gateway-usage.ts";
+import { readRuntimeCacheWriteTokens, readRuntimeImageTokens } from "../billing-guard/gateway-usage.ts";
 import { sumAgentCacheWriteTokens } from "../billing-guard/pricing.ts";
 import { AgentFilterError, createFilteredTextBuffer, type CompiledFilter } from "../safety/filter-policy.ts";
 import { withAgentModelTimeout } from "../safety/stream-policy.ts";
@@ -134,7 +134,9 @@ export function createGuardedAgentModel(input: {
               }
               if (value.type === "finish") {
                 let measured = value.usage.inputTokens.total !== undefined && value.usage.outputTokens.total !== undefined;
-                let cacheWriteTokens: number | undefined; let usageError: string | undefined;
+                let cacheWriteTokens: number | undefined;
+                let imageTokens: number | undefined;
+                let usageError: string | undefined;
                 if (measured) {
                   try {
                     cacheWriteTokens = readRuntimeCacheWriteTokens(value.usage);
@@ -150,10 +152,15 @@ export function createGuardedAgentModel(input: {
                   }
                   catch { measured = false; usageError = "invalid_cache_write_usage"; }
                 }
+                if (measured && selection.vision) {
+                  try { imageTokens = readRuntimeImageTokens(value.usage); }
+                  catch { measured = false; usageError = "invalid_image_usage"; }
+                }
                 await finishModelCall({ id: call!.id, provider: providerId, model: actualModel, gatewayRequestId,
                   ...(usageError ? { error: usageError } : {}),
                   usage: measured ? { inputTokens: value.usage.inputTokens.total!, outputTokens: value.usage.outputTokens.total!, cachedInputTokens: value.usage.inputTokens.cacheRead ?? 0,
                     ...(cacheWriteTokens === undefined ? {} : { cacheWriteTokens }),
+                    ...(imageTokens === undefined ? {} : { imageTokens }),
                     ...(value.usage.outputTokens.reasoning === undefined ? {} : { reasoningTokens: value.usage.outputTokens.reasoning }) } : undefined });
                 finished = true;
               }

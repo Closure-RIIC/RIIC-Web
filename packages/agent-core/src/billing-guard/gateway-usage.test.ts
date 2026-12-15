@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { normalizeGatewayUsageCounts, readRuntimeCacheWriteTokens } from "./gateway-usage.ts";
+import { normalizeGatewayUsageCounts, readRuntimeCacheWriteTokens, readRuntimeImageTokens } from "./gateway-usage.ts";
 
 const sdkUsage = (write: unknown) => ({ inputTokens: { total: 110, cacheRead: 30, cacheWrite: write } });
 const rawUsage = (write: unknown) => ({ raw: { prompt_tokens: 110, prompt_tokens_details: { cached_tokens: 30, cache_write_tokens: write } } });
@@ -62,4 +62,20 @@ test("gateway invalid, missing, overflowing or unsupported counts remain unmeasu
       assert.equal(normalizeGatewayUsageCounts({ in: 110, out: 12, [field]: count }), undefined, `${field} must reject ${String(count)}`);
     }
   }
+});
+
+test("image token details preserve zero and missing counts without summing two protocol aliases", () => {
+  const chat = (value: unknown) => ({ prompt_tokens_details: { image_tokens: value } });
+  const responses = (value: unknown) => ({ input_tokens_details: { image_tokens: value } });
+  assert.equal(readRuntimeImageTokens({}), undefined);
+  assert.equal(readRuntimeImageTokens({ raw: chat(null) }), undefined);
+  for (const value of [0, 250]) {
+    assert.equal(readRuntimeImageTokens({ raw: chat(value) }), value);
+    assert.equal(readRuntimeImageTokens({ raw: responses(value) }), value);
+    assert.equal(readRuntimeImageTokens({ raw: { ...chat(value), ...responses(value) } }), value);
+  }
+  for (const value of [-1, 0.5, "50", false, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+    assert.throws(() => readRuntimeImageTokens({ raw: chat(value) }), /Invalid/);
+  }
+  assert.throws(() => readRuntimeImageTokens({ raw: { ...chat(1), ...responses(2) } }), /Conflicting/);
 });

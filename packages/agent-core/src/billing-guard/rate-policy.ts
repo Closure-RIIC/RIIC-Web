@@ -23,7 +23,14 @@ export type MeasuredUsage = {
   reasoningTokens?: number; imageTokens?: number;
 };
 export type ModelRoute = { provider: string; model: string };
-export type ModelCallBudget = ModelRoute & { inputTokens: number; maxOutputTokens: number; routes?: ModelRoute[] };
+export type ModelCallBudget = ModelRoute & {
+  inputTokens: number;
+  maxOutputTokens: number;
+  routes?: ModelRoute[];
+  // Reservation evidence only. The inclusive measured input is priced once.
+  imageCount?: number;
+  imageTokensPerImage?: number;
+};
 export const SUPPLEMENTAL_MODEL_PROVIDER = "riic-deepseek-official";
 export const SUPPLEMENTAL_MODEL_ID = "deepseek-flash";
 
