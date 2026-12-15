@@ -397,6 +397,36 @@ test("durable reservations, settlement, refunds and policy concurrency", async (
       await missing.runtime.finalize("failed");
       assert.equal((await admin.billingRunDetail(missing.id)).run.settlement, "needs_review");
       assert.equal((await getWallet(userId)).reservedPoints, 0);
+
+      // A wallet that covers the full prompt plus a short reply need not
+      // reserve the default maximum output. Never discount the input or
+      // borrow the other conversation's hold, even when a plan can resume.
+      const chinese = { prompt: [{ role: "user", content: [{ type: "text", text: "请看看基建产量。".repeat(180) }] }],
+        maxOutputTokens: AGENT_MAX_OUTPUT_TOKENS };
+      const request = modelCallBudget(selection, chinese);
+      const short = budgetPoints(policy, { ...request, maxOutputTokens: 512 });
+      assert.ok(short < budgetPoints(policy, request));
+      await pool.query("UPDATE app.billing_wallet SET paid_points=$2,monthly_points=1,monthly_expires_at=now()-interval '1 day' WHERE user_id=$1",
+        [userId, short]);
+      const limited = await runBudgeted();
+      budgetedResponse = { output: 10 };
+      await Array.fromAsync((await limited.runtime.model.doStream(chinese)).stream);
+      const actual = budgetedRequests.at(-1).max_tokens;
+      assert.ok(actual >= 512 && actual < AGENT_MAX_OUTPUT_TOKENS);
+      assert.equal((await getWallet(userId)).reservedPoints, short);
+      const record = (await admin.billingRunDetail(limited.id)).calls[0];
+      assert.deepEqual(record.details.budget, { ...request, maxOutputTokens: actual });
+      assert.ok(budgetPoints(policy, { ...request, maxOutputTokens: actual + 1 }) > short);
+      const competingCall = await runBudgeted();
+      const count = budgetedRequests.length;
+      await assert.rejects(competingCall.runtime.model.doStream(chinese), { code: "insufficient_points" });
+      assert.equal(budgetedRequests.length, count);
+      await competingCall.runtime.finalize("failed");
+      await limited.runtime.deliver();
+      await limited.runtime.finalize("completed");
+      const remainingWallet = await getWallet(userId);
+      assert.equal(remainingWallet.reservedPoints, 0);
+      assert.equal(remainingWallet.paidPoints, sumPoints(short, -tokenPoints(policy, [String(record.charged_rmb)])));
     } finally { await new Promise(resolve=>gateway.close(resolve)); if(path.dirname(policyDir)===path.resolve(tmpdir())&&path.basename(policyDir).startsWith("riic-gateway-test-"))await rm(policyDir,{recursive:true,force:true}); }
     // The direct-provider rollback path must retain fractional fees and refund failed solvers.
     await pool.query("UPDATE app.billing_wallet SET paid_points=2,monthly_points=0.1234,monthly_expires_at=now()+interval '1 day' WHERE user_id=$1",[userId]);
@@ -629,7 +659,7 @@ test("durable reservations, settlement, refunds and policy concurrency", async (
     assert.equal((await getWallet(userId)).reservedPoints,0);
     // The new per-image reservation admits a small wallet and releases unused holds.
     const imageSelection = { ...defaultModelPolicy().models[2], id: "gpt", enabled: true,
-      provider: "riic-gpt", model: "gpt-6.1-sol", vision: true, protocol: "responses", policyVersion: "test-image-models" };
+      provider: "riic-gpt", model: "gpt-6.1-sol", vision: true, protocol: "chat", upstreamProtocol: "responses", policyVersion: "test-image-models" };
     const imageBudget = modelCallBudget(imageSelection, { prompt: [{ role: "user", content: [
       { type: "text", text: "read this" }, { type: "file", mediaType: "image/png", data: { type: "data", data: new Uint8Array(1) } },
     ] }], maxOutputTokens: 2048 });

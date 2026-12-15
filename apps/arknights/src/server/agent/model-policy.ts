@@ -8,7 +8,10 @@ export type AgentModelEntry = {
 export type AgentModelPolicy = { schema: 1; defaultModel: AgentModelId; models: AgentModelEntry[] };
 export type AgentModelRoute = { provider: string; model: string };
 export type AgentModelSelection = AgentModelEntry & {
-  provider: string; model: string; vision: boolean; protocol: "chat" | "responses"; policyVersion: string;
+  provider: string; model: string; vision: boolean; policyVersion: string;
+  /** The SDK talks Chat Completions. Only Magpie selects the upstream API. */
+  protocol: "chat";
+  upstreamProtocol?: (typeof AGENT_MODELS)[AgentModelId]["upstreamProtocol"];
   routes?: AgentModelRoute[];
   gatewayModel?: string;
 };

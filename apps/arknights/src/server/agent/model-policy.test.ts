@@ -51,7 +51,7 @@ test("administrators can raise image limits above the old constants, with intege
 
 test("image budgets count each transmitted image without treating transport bytes as tokens", () => {
   const selection: AgentModelSelection = { ...defaultModelPolicy().models[2], enabled: true, imageTokensPerImage: 5000,
-    provider: "riic-gpt", model: "gpt-6.1-sol", vision: true, protocol: "responses", policyVersion: "models:2" };
+    provider: "riic-gpt", model: "gpt-6.1-sol", vision: true, protocol: "chat", upstreamProtocol: "responses", policyVersion: "models:2" };
   const request = (size: number) => ({ prompt: [{ role: "user" as const, content: [
     { type: "text" as const, text: "Read this image" },
     { type: "file" as const, mediaType: "image/png", data: { type: "data" as const, data: new Uint8Array(size) } },
@@ -70,7 +70,7 @@ test("image budgets count each transmitted image without treating transport byte
 
 test("text plus each image is reserved, including requests exceeding the old shared cap", () => {
   const selection: AgentModelSelection = { ...defaultModelPolicy().models[2], enabled: true, maxImages: 8,
-    provider: "riic-gpt", model: "gpt-6.1-sol", vision: true, protocol: "responses", policyVersion: "models:3" };
+    provider: "riic-gpt", model: "gpt-6.1-sol", vision: true, protocol: "chat", upstreamProtocol: "responses", policyVersion: "models:3" };
   const request = (count: number, text = "read this") => ({ prompt: [{ role: "user" as const, content: [
     { type: "text" as const, text },
     ...Array.from({ length: count }, () => ({ type: "file" as const, mediaType: "image/png", data: { type: "data" as const, data: new Uint8Array(1) } })),

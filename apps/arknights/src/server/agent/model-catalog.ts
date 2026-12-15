@@ -34,6 +34,7 @@ export function selectAgentModel(value: unknown, catalog: { id: string; policy: 
   if (!isAgentModelId(id)) throw new Error("请选择可用的模型。");
   if (!configuredAgentChoices(catalog.policy, rates).find(choice => choice.id === id)?.available) throw new Error("所选模型暂不可用，请选择其他模型或联系管理员完成配置。");
   return { ...catalog.policy.models.find(row => row.id === id)!, provider: AGENT_MODELS[id].provider,
-    model: agentLlmSettings(id).model, vision: AGENT_MODELS[id].vision, protocol: AGENT_MODELS[id].protocol, policyVersion: catalog.id,
+    model: agentLlmSettings(id).model, vision: AGENT_MODELS[id].vision, policyVersion: catalog.id,
+    protocol: "chat", upstreamProtocol: AGENT_MODELS[id].upstreamProtocol,
     routes: configuredAgentRoutes(id), gatewayModel: id === "deepseek" ? "group/riic-agent" : `${AGENT_MODELS[id].provider}/${agentLlmSettings(id).model}` };
 }

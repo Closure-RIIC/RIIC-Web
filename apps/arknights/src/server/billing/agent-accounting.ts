@@ -71,15 +71,20 @@ async function lockRun(client: PoolClient, id: string) {
   const { rows: [run] } = await client.query<Run>("SELECT *,(monthly_expires_at IS NOT NULL AND monthly_expires_at<=clock_timestamp()) AS monthly_expired FROM app.agent_run WHERE id=$1 FOR UPDATE", [id]);
   return { run: { ...run, held_paid: Number(run.held_paid), held_monthly: Number(run.held_monthly), monthly_expired: Boolean(run.monthly_expired) }, wallet };
 }
+function freeMonthlyPoints(wallet: Wallet) {
+  const active = wallet.monthly_expires_at && !(wallet.monthly_expired ?? (wallet.monthly_expires_at <= new Date()));
+  return active ? Math.max(0, sumPoints(wallet.monthly_points, -wallet.held_monthly_points)) : 0;
+}
+function insufficientPoints() {
+  return new AgentAccountingError("insufficient_points", "可用积分不足以继续本次请求，请充值或缩短对话后重试。");
+}
 async function ensureHold(client: PoolClient, run: Run, wallet: Wallet, target: number) {
   if (!validPoints(target)) throw new AgentAccountingError("budget_limit", "本次请求预算超出限制，请检查模型费率。");
   if (run.settlement !== "reserved" || run.state !== "running") throw new AgentAccountingError("run_closed", "本次请求已结束，请重新发送。");
   const extra = Math.max(0, sumPoints(target, -run.held_paid, -run.held_monthly));
   if (!extra) return;
-  const monthlyActive = Boolean(wallet.monthly_expires_at) && !(wallet.monthly_expired ?? (wallet.monthly_expires_at! <= new Date()));
-  const monthlyAvailable = monthlyActive ? Math.max(0, sumPoints(wallet.monthly_points, -wallet.held_monthly_points)) : 0;
-  const monthly = Math.min(extra, monthlyAvailable); const paid = sumPoints(extra, -monthly);
-  if (sumPoints(wallet.paid_points, -wallet.held_paid_points) < paid) throw new AgentAccountingError("insufficient_points", "可用积分不足以继续本次请求，请充值或缩短对话后重试。");
+  const monthly = Math.min(extra, freeMonthlyPoints(wallet)); const paid = sumPoints(extra, -monthly);
+  if (sumPoints(wallet.paid_points, -wallet.held_paid_points) < paid) throw insufficientPoints();
   await client.query("UPDATE app.billing_wallet SET held_paid_points=held_paid_points+$2,held_monthly_points=held_monthly_points+$3,updated_at=now() WHERE user_id=$1", [run.user_id, paid, monthly]);
   await client.query("UPDATE app.agent_run SET held_paid=held_paid+$2,held_monthly=held_monthly+$3,monthly_expires_at=coalesce(monthly_expires_at,$4),heartbeat_at=now() WHERE id=$1", [run.id, paid, monthly, monthly ? wallet.monthly_expires_at : null]);
 }
@@ -117,18 +122,8 @@ export async function beginModelCall(runId: string, step: number, request: numbe
     // actual wallet hold (which can still include earlier worst-case calls).
     const limit = calls.find(call => call.continuation_limit_points !== null)?.continuation_limit_points;
     const firstContinuation = limit === undefined && typeof options === "object" && options.continuation;
-    let budget: number;
-    let outputTokenOverride: number | undefined;
-    if (limit !== undefined) {
-      if (!validPoints(limit) || typeof request === "number") throw new Error("Invalid continuation reservation");
-      const fitted = fitModelCallBudget(run.policy, request, sumPoints(limit, -spent));
-      if (!fitted) throw new AgentAccountingError("continuation_budget", "本次回复的续写预算已用尽。");
-      budget = fitted.points;
-      if (fitted.maxOutputTokens !== request.maxOutputTokens) outputTokenOverride = fitted.maxOutputTokens;
-    } else {
-      budget = typeof request === "number" ? budgetPoints(run.policy, request, typeof options === "number" ? options : AGENT_MAX_OUTPUT_TOKENS) : budgetPoints(run.policy, request);
-    }
-    const target = sumPoints(spent, budget);
+    if (limit !== undefined && (!validPoints(limit) || typeof request === "number")) throw new Error("Invalid continuation reservation");
+    let planLimit: number | undefined;
     if (run.planning_session_id) {
       // The wallet is already locked. A resume may create a new run, never a
       // new allowance. Include interrupted and waived attempts in the step cap.
@@ -143,10 +138,29 @@ export async function beginModelCall(runId: string, step: number, request: numbe
         [run.planning_session_id, run.user_id, runId]);
       if (!plan || plan.pending) throw new AgentAccountingError("usage_pending", "规划已过期或前序用量尚未确认。");
       if (Number(plan.calls) >= AGENT_MAX_MODEL_STEPS) throw new AgentAccountingError("step_limit", "本次规划已达总步数上限。");
-      if (sumPoints(Number(plan.charged), target) > Number(plan.budget_points)) {
-        throw new AgentAccountingError("insufficient_points", "本次规划的初始积分预算已用尽。");
-      }
+      planLimit = sumPoints(plan.budget_points, -Number(plan.charged));
     }
+    let budget: number;
+    let outputTokenOverride: number | undefined;
+    if (typeof request === "number") {
+      budget = budgetPoints(run.policy, request, typeof options === "number" ? options : AGENT_MAX_OUTPUT_TOKENS);
+    } else {
+      // Reuse this run's own hold. Never count another run's reservation or
+      // discount the input, fallback rates or per-image cost to make it fit.
+      const walletLimit = sumPoints(wallet.paid_points, -wallet.held_paid_points, freeMonthlyPoints(wallet),
+        run.held_paid, run.held_monthly);
+      const ceiling = Math.min(walletLimit, planLimit ?? Infinity, limit ?? Infinity);
+      const fitted = fitModelCallBudget(run.policy, request, sumPoints(ceiling, -spent));
+      if (!fitted) {
+        if (ceiling === limit) throw new AgentAccountingError("continuation_budget", "本次回复的续写预算已用尽。");
+        if (ceiling === planLimit) throw new AgentAccountingError("insufficient_points", "本次规划的初始积分预算已用尽。");
+        throw insufficientPoints();
+      }
+      budget = fitted.points;
+      if (fitted.maxOutputTokens !== request.maxOutputTokens) outputTokenOverride = fitted.maxOutputTokens;
+    }
+    const target = sumPoints(spent, budget);
+    if (planLimit !== undefined && target > planLimit) throw new AgentAccountingError("insufficient_points", "本次规划的初始积分预算已用尽。");
     await ensureHold(client, run, wallet, target);
     const id = randomUUID();
     const details = typeof request === "number" ? {} : {

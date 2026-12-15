@@ -31,6 +31,7 @@ test("real SDK streaming preserves cache writes for accounting without inventing
     void (async () => {
       let raw = ""; for await (const chunk of request) raw += chunk;
       const body = JSON.parse(raw);
+      assert.equal(request.url, "/v1/chat/completions");
       assert.equal(body.model, "riic-gpt/gpt-6.1-sol");
       assert.equal(body.reasoning_effort, "medium");
       assert.equal(request.headers["x-magpie-response-model"], "member");
@@ -48,7 +49,7 @@ test("real SDK streaming preserves cache writes for accounting without inventing
   t.after(async () => { gateway.closeAllConnections(); await new Promise<void>(resolve => gateway.close(() => resolve())); });
   const address = gateway.address(); assert.ok(address && typeof address !== "string");
   process.env.AGENT_GATEWAY_URL = `http://127.0.0.1:${address.port}/v1`;
-  const selection: AgentModelSelection = { id: "gpt", label: "GPT", enabled: true, provider: "riic-gpt", model: "gpt-6.1-sol", protocol: "responses", vision: true, policyVersion: "models:test", maxImages: 1, maxImageBytes: 1024, maxImagePixels: 1024, imageTokensPerImage: 100 };
+  const selection: AgentModelSelection = { id: "gpt", label: "GPT", enabled: true, provider: "riic-gpt", model: "gpt-6.1-sol", protocol: "chat", upstreamProtocol: "responses", vision: true, policyVersion: "models:test", maxImages: 1, maxImageBytes: 1024, maxImagePixels: 1024, imageTokensPerImage: 100 };
   for (const [name, cacheDetails, expected, invalid] of [
     ["nonzero", { cached_tokens: 12000, cache_write_tokens: 3000 }, 3000, false],
     ["explicit zero", { cached_tokens: 12000, cache_write_tokens: 0 }, 0, false],

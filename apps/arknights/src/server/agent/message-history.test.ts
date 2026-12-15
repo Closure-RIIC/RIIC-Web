@@ -36,7 +36,7 @@ test("incomplete excerpts never enter a rolling summary but a recent fragment re
 });
 
 const selection: AgentModelSelection = { ...defaultModelPolicy().models[2], enabled: true, imageTokensPerImage: 5000,
-  provider: "riic-gpt", model: "gpt-6.1-sol", vision: true, protocol: "responses", policyVersion: "models:2" };
+  provider: "riic-gpt", model: "gpt-6.1-sol", vision: true, protocol: "chat", upstreamProtocol: "responses", policyVersion: "models:2" };
 const fileMessage = (mediaType: string, bytes: Buffer): UIMessage[] => [{ id: "u1", role: "user", parts: [
   { type: "text", text: "read this" }, { type: "file", mediaType, url: `data:${mediaType};base64,${bytes.toString("base64")}` },
 ] }];
