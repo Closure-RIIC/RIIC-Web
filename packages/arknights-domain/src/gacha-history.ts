@@ -1,6 +1,6 @@
 import gachaUpJson from "./generated/gacha-up.json" with { type: "json" };
 
-const GACHA_UP_BY_POOL_ID = gachaUpJson as Record<string, { six: string[]; five: string[]; openTime?: number; endTime?: number }>;
+const GACHA_UP_BY_POOL_ID = gachaUpJson as Record<string, { six: string[]; five: string[]; openTime?: number; endTime?: number; ruleType?: string; name?: string }>;
 
 /** Pool schedules use the CN server timezone, independently of the browser timezone. */
 export function formatGachaPoolPeriod(openTime?: number, endTime?: number): string | null {
@@ -52,6 +52,148 @@ export function parseGachaRecord(raw: unknown, category: string): GachaRecord | 
     category, poolId, poolName, charId, charName, stars: rarity + 1,
     isNew: value.isNew === true, timestamp, pos,
   };
+}
+
+export type GachaRecordSource = "official" | "browser" | "import";
+
+export type StoredGachaRecord = GachaRecord & {
+  source: GachaRecordSource;
+};
+
+export type GachaSummaryCache = {
+  schemaVersion: 1;
+  computedAt: string;
+  totalDraws: number;
+  orundumEquivalent: number;
+  startedAt: number | null;
+  latestAt: number | null;
+  starCounts: {
+    six: number;
+    five: number;
+    four: number;
+    three: number;
+  };
+  career: {
+    draws: number;
+    sixCount: number;
+    upCount: number;
+    offCount: number;
+    unknownSixCount: number;
+    sixAverage: number | null;
+    upAverage: number | null;
+    offRate: number | null;
+    luckScore: number | null;
+    luckLabel: string | null;
+  };
+  kinds: Array<{
+    id: "limited" | "standard" | "classic" | "other";
+    label: string;
+    draws: number;
+    sixCount: number;
+    upCount: number;
+    offCount: number;
+    sixAverage: number | null;
+    upAverage: number | null;
+    offRate: number | null;
+    pity: number;
+    pityAtLeast: boolean;
+  }>;
+  achievements: {
+    multiSix: Array<[number, number]>;
+    longestUpStreak: number;
+    fullSparks: number;
+  };
+  recentSixStars: Array<{
+    charId: string;
+    charName: string;
+    poolId: string;
+    poolName: string;
+    poolKind: "limited" | "standard" | "classic" | "linkage" | "other";
+    timestamp: number;
+    drawCount: number;
+    offBanner: boolean;
+    isNew: boolean;
+  }>;
+};
+
+export type GachaMergeResult = {
+  records: StoredGachaRecord[];
+  addedCount: number;
+  skippedDuplicateCount: number;
+  upgradedCount: number;
+};
+
+const SOURCE_PRIORITY: Record<GachaRecordSource, number> = {
+  import: 1,
+  browser: 2,
+  official: 3,
+};
+
+function exactDrawKey(record: GachaRecord): string {
+  return `${record.category}:${record.timestamp}:${record.pos}`;
+}
+
+function secondDrawKey(record: GachaRecord): string {
+  const actor = record.charId || record.charName;
+  return `${Math.floor(record.timestamp / 1000)}:${record.pos}:${actor}`;
+}
+
+/**
+ * Merge stored gacha records across official (ms-precision) and imported (sec-precision) sources.
+ * Priority: official > browser > import.
+ */
+export function mergeStoredGachaRecords(
+  existing: readonly StoredGachaRecord[],
+  incoming: readonly StoredGachaRecord[],
+): GachaMergeResult {
+  const merged: StoredGachaRecord[] = [];
+  const byExact = new Map<string, number>();
+  const bySecond = new Map<string, number>();
+
+  const register = (record: StoredGachaRecord, index: number) => {
+    byExact.set(exactDrawKey(record), index);
+    bySecond.set(secondDrawKey(record), index);
+  };
+
+  for (const record of existing) {
+    const idx = byExact.get(exactDrawKey(record)) ?? bySecond.get(secondDrawKey(record));
+    if (idx !== undefined) {
+      if (SOURCE_PRIORITY[record.source] > SOURCE_PRIORITY[merged[idx].source]) {
+        merged[idx] = record;
+        register(record, idx);
+      }
+      continue;
+    }
+    const nextIdx = merged.length;
+    merged.push(record);
+    register(record, nextIdx);
+  }
+
+  let addedCount = 0;
+  let skippedDuplicateCount = 0;
+  let upgradedCount = 0;
+
+  for (const record of incoming) {
+    const idx = byExact.get(exactDrawKey(record)) ?? bySecond.get(secondDrawKey(record));
+    if (idx !== undefined) {
+      const current = merged[idx];
+      if (SOURCE_PRIORITY[record.source] > SOURCE_PRIORITY[current.source]) {
+        merged[idx] = record;
+        register(record, idx);
+        upgradedCount += 1;
+      } else {
+        skippedDuplicateCount += 1;
+      }
+      continue;
+    }
+    const nextIdx = merged.length;
+    merged.push(record);
+    register(record, nextIdx);
+    addedCount += 1;
+  }
+
+  merged.sort((a, b) => b.timestamp - a.timestamp || b.pos - a.pos);
+  return { records: merged, addedCount, skippedDuplicateCount, upgradedCount };
 }
 
 export function mergeGachaRecords(existing: GachaRecord[], incoming: GachaRecord[]): GachaRecord[] {

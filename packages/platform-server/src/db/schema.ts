@@ -2,18 +2,27 @@ import {
   bigint,
   boolean,
   check,
+  customType,
   index,
   integer,
   jsonb,
   numeric,
   pgSchema,
   pgTable,
+  smallint,
   text,
   timestamp,
   uniqueIndex,
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
 import type { ReleaseDraft, ReleaseEnvironment } from "@riic/arknights-domain/releases/types";
+import type { GachaSummaryCache } from "@riic/arknights-domain/gacha-history";
+
+const bytea = customType<{ data: Buffer; driverData: Buffer }>({
+  dataType() {
+    return "bytea";
+  },
+});
 
 export const user = pgTable("user", {
   id: text("id").primaryKey(),
@@ -104,7 +113,16 @@ export const gachaArchive = appSchema.table("gacha_archive", {
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   savedAt: timestamp("saved_at", { withTimezone: true }),
   warnings: jsonb("warnings").$type<string[]>().default([]).notNull(),
-}, (table) => [index("gacha_archive_user_idx").on(table.userId)]);
+  storageVersion: smallint("storage_version").default(0).notNull(),
+  recordsEncoding: text("records_encoding"),
+  recordsBlob: bytea("records_blob"),
+  recordCount: integer("record_count").default(0).notNull(),
+  summaryCache: jsonb("summary_cache").$type<GachaSummaryCache>(),
+}, (table) => [
+  index("gacha_archive_user_idx").on(table.userId),
+  check("gacha_archive_storage_version_check", sql`${table.storageVersion} IN (0, 1)`),
+  check("gacha_archive_record_count_check", sql`${table.recordCount} >= 0`),
+]);
 
 export const gachaDraw = appSchema.table("gacha_draw", {
   uid: text("uid").notNull().references(() => gachaArchive.uid, { onDelete: "cascade" }),

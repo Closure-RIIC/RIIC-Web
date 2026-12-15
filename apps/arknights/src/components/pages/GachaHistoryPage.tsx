@@ -26,6 +26,7 @@ import titleManifest from "@/generated/gacha-titles.json";
 import { analyzeGachaHistory } from "@/gacha-analytics";
 import { GachaAnalysisOverview, GachaAnalysisRules, GachaRating } from "./GachaStatistics";
 import { GachaScreenshotButton } from "./GachaScreenshotButton";
+import { GachaDataTransferButton } from "./GachaDataTransferButton";
 
 import type { AppLocale } from "@riic/contracts/locale";
 import { useGameCatalog } from "@/i18n/game-data-client";
@@ -396,6 +397,7 @@ export default function GachaHistoryPage({ uid, accountId, player, syncedAt = nu
       actions={
       <div className={`${styles.actionToolbar} ml-auto flex min-w-0 max-w-full flex-wrap items-center justify-end gap-1.5 max-lg:ml-0 max-lg:w-full max-lg:justify-start`} role="group" aria-label={rawText.text(rawLocale, "headhuntingRecordActions")} data-expanded={toolbarExpanded} data-html2canvas-ignore>
         <div id={toolbarActionsId} className={`${styles.toolbarActions} flex min-w-0 max-w-full flex-wrap items-center justify-end gap-1.5 max-lg:w-full max-lg:justify-start`}>
+        {selectedUid && <GachaDataTransferButton uid={selectedUid} history={history} className={gachaToolbarActionClassName} disabled={busy || loading} onImported={(next) => { setHistory(next); setError(null); }} />}
         {history && <SetupActionButton type="button" variant="outline" className={`${gachaToolbarActionClassName} ${styles.fiveStarToggle}`} data-gacha-action="five-stars" aria-label={rawText.text(rawLocale, "show5Operators")} aria-pressed={showFiveStars} title={rawText.text(rawLocale, "show5Operators")} onClick={() => setShowFiveStars(current => !current)}><Star /><span className={styles.actionLabel}>{rawText.text(rawLocale, "show5Operators")}</span></SetupActionButton>}
         {history && <GachaScreenshotButton className={gachaToolbarActionClassName} />}
         {authorizedUids.length > 0 && <SetupActionButton type="button" variant="ghost" className={`${gachaToolbarActionClassName} text-muted-foreground`} data-gacha-action="disconnect" aria-label={rawText.text(rawLocale, "revokeAuthorization")} title={rawText.text(rawLocale, "revokeAuthorization")} disabled={busy} onClick={() => void disconnect()}><Unlink className="sm:hidden" /><span className={styles.actionLabel}>{rawText.text(rawLocale, "revokeAuthorization")}</span></SetupActionButton>}

@@ -32,11 +32,12 @@ for (const pool of data.gachaPoolClient) {
 }
 if (pools.size < 300) throw new Error(`Only ${pools.size} pools have explicit UP data; refusing an incomplete update`);
 for (const pool of calendar.gachaPoolClient) {
-  const { gachaPoolId: id, gachaRuleType: ruleType, openTime, endTime } = pool;
+  const { gachaPoolId: id, gachaPoolName: name, gachaRuleType: ruleType, openTime, endTime } = pool;
   if (typeof id !== "string" || typeof ruleType !== "string") continue;
   const dates = Number.isSafeInteger(openTime) && Number.isSafeInteger(endTime) && openTime > 0 && endTime > openTime
     ? { openTime, endTime } : {};
-  pools.set(id, { ...(pools.get(id) ?? { six: [], five: [] }), ...dates, ruleType });
+  const poolName = typeof name === "string" && name.trim().length > 0 ? { name: name.trim() } : {};
+  pools.set(id, { ...(pools.get(id) ?? { six: [], five: [] }), ...dates, ruleType, ...poolName });
 }
 const sorted = Object.fromEntries([...pools].sort(([a], [b]) => a.localeCompare(b)));
 const lines = Object.entries(sorted).map(([id, up], index, entries) =>
