@@ -228,6 +228,29 @@ export async function verifyScheduleClaims({ pool, userId, getWallet }) {
   assert.equal(storedArtifact.encryptedSchedule, 1);
   assert.equal(storedArtifact.session, undefined);
 
+  // A worker missing an older encryption key must not select the same oldest
+  // lease on every poll or try to decrypt after the hard deadline.
+  const unreadable = await create();
+  submitAndExit(unreadable);
+  await expire(unreadable);
+  const unavailableKey = { ...runner, restore: () => { throw new Error("key unavailable"); } };
+  await assert.rejects(recoverTask(pool, unavailableKey, unreadable), /key unavailable/);
+  assert.equal(await recoverTask(pool, unavailableKey, unreadable), null);
+  assert.equal((await taskStatus(pool, unreadable)).state, "running");
+  assert.equal((await getWallet(userId)).reservedPoints, points);
+  await pool.query(`UPDATE app.agent_task_run SET started_at=now()-interval '11 minutes',
+    lease_expires_at=now()-interval '1 second' WHERE task_id=$1`, [unreadable.id]);
+  const expired = await Promise.all([1, 2].map(() => recoverTask(pool, unavailableKey, unreadable)));
+  assert.deepEqual(expired.filter(Boolean), [{ state: "failed" }]);
+  assert.equal((await getWallet(userId)).reservedPoints, 0);
+  assert.equal((await getWallet(userId)).totalPoints, before - 3 * points);
+  assert.deepEqual((await taskRow(unreadable)).execution, { jobId: "job-" + unreadable.id });
+  await recoverTaskCancellation(pool, runner, unreadable);
+  assert.deepEqual(cancellations.pop(), ["job-" + unreadable.id, unreadable]);
+  assert.equal((await taskRow(unreadable)).execution, null);
+  assert.equal((await taskStatus(pool, unreadable)).state, "failed");
+  assert.equal(await artifacts(), 3);
+
   const revoked = await create();
   submitAndExit(revoked);
   const runId = (await taskRow(revoked)).execution.runId;

@@ -84,7 +84,13 @@ export async function taskStatus(db: Pool | PoolClient, key: TaskKey): Promise<S
 
 const clear = "lease_owner=NULL,lease_expires_at=NULL,execution=NULL,updated_at=now()";
 const revoked = "execution->>'revoked'='true'";
-const cancellationPending = `(state='cancelled' OR (state='running' AND ${revoked})) AND execution IS NOT NULL`;
+const cancellationPending = `(state='cancelled' OR (state='failed' AND execution->>'jobId' IS NOT NULL)
+  OR (state='running' AND ${revoked})) AND execution IS NOT NULL`;
+// Release the reservation in the same transaction. Only the remote receipt
+// needs to survive for the cancellation worker, never the encrypted Box.
+const retainReceipt = `lease_owner=NULL,updated_at=now(),
+  lease_expires_at=CASE WHEN execution->>'jobId' IS NOT NULL THEN now() END,
+  execution=CASE WHEN execution->>'jobId' IS NOT NULL THEN jsonb_build_object('jobId',execution->>'jobId') END`;
 
 async function execute<P, E, O>(pool: Pool, task: Claim<E>, runner: TaskRunner<P, E, O>): Promise<Status> {
   const args = [...params(task), task.owner];
@@ -173,9 +179,7 @@ export async function decide<P, E, O>(pool: Pool, key: TaskKey, patch: Proposal 
         WHERE ${resumeKey ? pending : match + " AND state IN ('pending','running')"} AND (${revoked}) IS NOT TRUE FOR UPDATE`, args);
       if (!task) return stale(tx);
       if (task.execution) await runner.release(tx, task.execution);
-      await tx.query(`UPDATE app.agent_task_run SET state='cancelled',lease_owner=NULL,updated_at=now(),
-        lease_expires_at=CASE WHEN execution->>'jobId' IS NOT NULL THEN now() END,
-        execution=CASE WHEN execution->>'jobId' IS NOT NULL THEN jsonb_build_object('jobId',execution->>'jobId') END,
+      await tx.query(`UPDATE app.agent_task_run SET state='cancelled',${retainReceipt},
         checkpoint=checkpoint || $7::jsonb WHERE ${match}`, [...args, JSON.stringify({ resumeKey })]);
       return { state: "cancelled" };
     });
@@ -221,12 +225,33 @@ export async function recoverTask<P, E, O>(pool: Pool, runner: TaskRunner<P, E, 
       FROM app.agent_task_run WHERE ${match} AND state='running' AND (${revoked}) IS NOT TRUE
         AND lease_expires_at<=now() FOR UPDATE`, params(taskKey));
     if (!row) return null;
-    const execution = runner.restore ? runner.restore(row.execution, taskKey) : row.execution;
+    const remaining = Number(row.remaining);
+    if (!(remaining > 0)) {
+      // Billing identifiers are outside the sealed input. Expiration must
+      // always release the hold, even if the old decryption key is missing.
+      await runner.release(tx, row.execution);
+      await tx.query(`UPDATE app.agent_task_run SET state='failed',${retainReceipt} WHERE ${match}`, params(taskKey));
+      return { expired: true };
+    }
+    let execution: E;
+    try {
+      execution = runner.restore ? runner.restore(row.execution, taskKey) : row.execution;
+    } catch (error) {
+      // A rollback here would leave this row first in every worker poll.
+      // Commit the retry delay before reporting the error to the caller.
+      await tx.query(`UPDATE app.agent_task_run SET lease_owner=NULL,
+        lease_expires_at=least(now()+interval '1 minute',started_at+interval '10 minutes'),updated_at=now()
+        WHERE ${match}`, params(taskKey));
+      return { error };
+    }
     await tx.query(`UPDATE app.agent_task_run SET lease_owner=$7,lease_expires_at=${lease},updated_at=now()
       WHERE ${match}`, [...params(taskKey), owner]);
-    return { ...taskKey, execution, owner, remaining: Number(row.remaining) };
+    return { task: { ...taskKey, execution, owner, remaining } };
   });
-  return claimed ? execute(pool, claimed, runner) : null;
+  if (!claimed) return null;
+  if ("error" in claimed) throw claimed.error;
+  if ("expired" in claimed) return { state: "failed" } as const;
+  return execute(pool, claimed.task, runner);
 }
 
 export async function recoverTaskCancellation<P, E, O>(pool: Pool, runner: TaskRunner<P, E, O>, key?: TaskKey) {
