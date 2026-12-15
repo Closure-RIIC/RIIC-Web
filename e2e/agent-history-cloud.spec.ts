@@ -155,7 +155,24 @@ test("earlier cloud chats load on demand and long thread details keep the first 
   expect(cursors).toEqual([null, "after-recent", "after-older"]);
   await openAgentHistory(page, older.title);
   await expect(page.getByText("长线程原始消息 0", { exact: true })).toBeVisible();
-  await expect(page.getByText("长线程原始消息 209", { exact: true })).toBeVisible();
+  const latest = page.getByText("长线程原始消息 209", { exact: true });
+  await expect(latest).toBeVisible();
+  const avatars = page.locator("[data-agent-avatar]");
+  await expect(avatars).toHaveCount(messages.length);
+  // Only the current reply stays mounted when its avatar scrolls out of view.
+  const firstOrb = avatars.first().locator('[data-slot="fluid-orb"]');
+  const previousCloud = avatars.nth(-3).locator("[data-cloud-avatar]");
+  const lastCloud = avatars.last().locator("[data-cloud-avatar]");
+  await latest.scrollIntoViewIfNeeded();
+  await expect(lastCloud).toBeVisible();
+  await expect(firstOrb).toHaveCount(0);
+  await avatars.first().scrollIntoViewIfNeeded();
+  await expect(firstOrb).toBeVisible();
+  await expect(previousCloud).toHaveCount(0);
+  await expect(lastCloud).toHaveCount(1);
+  await latest.scrollIntoViewIfNeeded();
+  await expect(previousCloud).toBeVisible();
+  await expect(firstOrb).toHaveCount(0);
   await send(page);
   expect(posts[0]).toMatchObject({ conversationId: older.id, cloudVersion: 105 });
   expect(posts[0].messages.length).toBeLessThanOrEqual(200);
