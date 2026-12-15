@@ -110,7 +110,7 @@ export async function POST(request: Request) {
     }
     if (body.model !== undefined && !(automatic && body.model === null) && !isAgentModelId(body.model)) throw new PublicApiError("AIC-REQ-1001", { message: "请选择可用的模型。" });
     if (body.images !== undefined && body.images !== "include" && body.images !== "exclude") throw new PublicApiError("AIC-REQ-1001", { message: "图片上下文选项无效。" });
-    const preferences = body.cloudScope === undefined ? "" :
+    const preferences = body.cloudScope === undefined || body.cloudVersion !== undefined ? "" :
       await (await import("./cloud.ts")).preferenceContext(session.user.id,body.cloudScope);
     // The gateway owns credentials; the selected catalog entry owns routing for the whole run.
     if (automatic) return await gatewayChat(request, session.user.id, requestId, { ...body, messages: body.messages, pageContext, preferences }, personaContent, resources ?? undefined, policies);

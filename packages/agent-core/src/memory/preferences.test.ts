@@ -89,3 +89,35 @@ test("historical preference edits and echoes cannot reactivate a forgotten prefe
   assert.deepEqual(compactHistory([history[0]]), [history[0]]);
   assert.equal(history.length, 5);
 });
+
+test("memory honors negation, ignores alternatives and keeps one preference per key", () => {
+  for (const [text, key, value] of [
+    ["我平时不允许两发电", "allow_two_power_plant", "no"],
+    ["平時不允許使用兩座發電站", "allow_two_power_plant", "no"],
+    ["我平时不接受搓玉", "orundum_farming", "no"],
+    ["平时允许使用两座发电站", "allow_two_power_plant", "yes"],
+    ["I usually log in twice a day.", "daily_login_frequency", "2"],
+    ["I prefer convenience", "schedule_focus", "convenience"],
+    ["I usually avoid farming orundum", "orundum_farming", "no"],
+    ["我平時習慣搓玉", "orundum_farming", "yes"],
+    ["平时每天上线两次，每天最多登录两次", "daily_login_frequency", "2"],
+  ]) assert.deepEqual(explicitPreferences(text), [{ key, value }], text);
+  for (const text of ["平时每天上线两次或者三次", "平时不一定每天上线两次", "我平时不是每天上线两次",
+    "记住我不偏好省心", "平时不接受两发电但偶尔允许两发电", "我平时不搓玉，这次接受搓玉",
+    "记住我不想用243布局", "以后我不需要详细回答", "我平时可能每天上线三次", "我平时不拒绝搓玉",
+    "平时我朋友每天上线两次", "记住我有243个干员用来排班", "以后我用过243次技能"]) {
+    assert.deepEqual(explicitPreferences(text), [], text);
+  }
+});
+
+test("targeted forget commands cover game preferences without removing unrelated settings", () => {
+  for (const [text, key] of [
+    ["请忘记我的搓玉偏好", "orundum_farming"], ["刪除我的兩發電偏好", "allow_two_power_plant"],
+    ["忘记我的上线次数", "daily_login_frequency"], ["忘记我的排班目标", "schedule_focus"],
+    ["Forget my login frequency", "daily_login_frequency"], ["Remove my orundum farming preference", "orundum_farming"],
+  ]) assert.deepEqual(explicitPreferences(text), [{ key, value: null }], text);
+  for (const text of ["忘记我的所有偏好", "清除全部长期偏好", "Forget all my preferences"]) {
+    assert.deepEqual(explicitPreferences(text), preferenceKeys.map(key => ({ key, value: null })));
+  }
+  assert.deepEqual(explicitPreferences("请不要忘记我的搓玉偏好"), []);
+});

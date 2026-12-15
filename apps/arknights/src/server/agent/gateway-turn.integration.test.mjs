@@ -264,6 +264,76 @@ test("HTTP gateway, SDK tools, server-owned turns and the ledger stay aligned", 
   assert.equal((await load(thread)).cloudVersion, 3);
   assert.equal(script.length, 0);
 
+  await t.test("the model stops seeing a forgotten preference on the deletion turn and across new threads", async () => {
+    const ask = async content => {
+      script.push(reply("收到"));
+      const response = await send(randomUUID(), 0, [text(content)]);
+      const answer = await response.text();
+      assert.ok(!answer.includes('"type":"error"'), answer);
+      return requests.at(-1).messages.filter(m => m.role === "system").map(m => m.content).join("\n");
+    };
+    await ask("我平时不允许两发电，不接受搓玉");
+    const advice = await ask("今天怎么安排");
+    assert.match(advice, /"allow_two_power_plant":\{"value":"no"/);
+    assert.match(advice, /"orundum_farming":\{"value":"no"/);
+    const forgotten = await ask("忘记我的搓玉偏好");
+    assert.doesNotMatch(forgotten, /"orundum_farming"/);
+    assert.match(forgotten, /"allow_two_power_plant"/);
+    await ask("平时不接受搓玉");
+    assert.doesNotMatch(await ask("接下来怎么排"), /"orundum_farming"/);
+    await ask("记住我偏好搓玉");
+    assert.match(await ask("下次如何调整"), /"orundum_farming":\{"value":"yes"/);
+    assert.doesNotMatch(await ask("忘记我的所有偏好"), /"allow_two_power_plant"|"orundum_farming"/);
+  });
+
+  await t.test("SDK sees a requested group on the next step and runs a real recruitment calculation", async () => {
+    const offset = requests.length;
+    script.push(tool("load_agent_skill", { id: "group:calculators" }),
+      tool("calculate_recruitment", { tags: ["快速复活"], minutes: 540 }), reply("已核对公招词条"));
+    const response = await send(randomUUID(), 0, [text("帮我核对这组词条")]);
+    const answer = await response.text();
+    assert.ok(!answer.includes('"type":"error"'), answer);
+    const [initial, loaded, last] = requests.slice(offset);
+    const names = request => request.tools.map(tool => tool.function.name);
+    assert.deepEqual(names(initial).sort(), ["load_agent_skill", "query_skills", "resolve_operator"]);
+    assert.ok(names(loaded).includes("calculate_recruitment"));
+    assert.ok(!names(loaded).includes("solve_schedule"));
+    const result = last.messages.at(-1);
+    assert.equal(result.role, "tool");
+    const payload = JSON.parse(result.content);
+    assert.ok(payload.results.length > 0);
+    assert.ok(payload.results.some(choice => choice.tags.includes("快速复活")));
+    assert.equal(payload.ownershipKnown, false);
+    assert.equal((await billing(response)).calls, 3);
+  });
+
+  await t.test("a stale device cannot replay preferences, and turning capture off still permits deletion", async () => {
+    const { agentScope, prepareCloudTurn } = await import("./cloud.ts");
+    const { editMemory, memories } = await import("./cloud-store.ts");
+    const { billingTransaction } = await import("../billing/agent-accounting.ts");
+    const owner = await agentScope(userId);
+    const memory = async key => (await memories(pool, owner)).find(entry => entry.key === key);
+    const old = await memory("layout");
+    const saved = await editMemory(pool, owner, "layout", "243", old?.revision ?? 0);
+    const id = randomUUID();
+    const stale = await prepareCloudTurn(userId, id, text("记住我用252布局"), { cloudScope: scope, cloudVersion: 0 });
+    await editMemory(pool, owner, "layout", null, saved);
+    await assert.rejects(billingTransaction(stale.begin), { status: 409 });
+    assert.equal((await memory("layout")).deleted, true);
+    assert.equal(await load(id), undefined);
+    const rotation = await memory("rotation");
+    await editMemory(pool, owner, "rotation", "single_24", rotation?.revision ?? 0);
+    const off = await editMemory(pool, owner, "memoryMode", "off", 0);
+    for (const content of ["记住我用252布局", "删除我的换班节奏"]) {
+      script.push(reply("收到"));
+      await (await send(randomUUID(), 0, [text(content)])).text();
+      assert.doesNotMatch(JSON.stringify(requests.at(-1).messages), /长期游戏偏好/);
+    }
+    assert.equal((await memory("rotation")).deleted, true);
+    assert.equal((await memory("layout")).deleted, true);
+    assert.equal(await editMemory(pool, owner, "memoryMode", "on", off), off + 1);
+  });
+
   await t.test("resuming does not renew the initial wallet allowance or the 12-call limit", async () => {
     const { beginAgentRun, beginModelCall, finishModelCall, settleAgentRun, billingTransaction } =
       await import("../billing/agent-accounting.ts");

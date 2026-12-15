@@ -297,13 +297,17 @@ export async function editMemory(pool: Pool, scope: Scope, key: string, value: s
 }
 
 export async function recordMemory(tx: PoolClient, scope: Scope, changes: PreferenceChange[],
-  source: "explicit" | "inferred", thread: string) {
+  source: "explicit" | "inferred", thread: string, options: { current?: Preference[]; restore?: boolean } = {}) {
   if (!changes.length) return;
-  const entries = await memories(tx, scope);
-  if (entries.some(entry => entry.key === "memoryMode" && entry.value === "off")) return;
+  const entries = options.current ?? await memories(tx, scope);
+  const disabled = entries.some(entry => entry.key === "memoryMode" && entry.value === "off");
   for (const change of changes) {
     const prior = entries.find(entry => entry.key === change.key);
+    // Forgetting is still allowed while capture is off. A habitual statement
+    // cannot resurrect a tombstone without a new instruction to remember it.
+    if (disabled && (change.value !== null || !prior || source !== "explicit")) continue;
     if (source === "inferred" && prior) continue;
+    if (prior?.deleted && (change.value === null || !options.restore)) continue;
     await writeMemory(tx, scope, change, prior, source, thread);
   }
 }

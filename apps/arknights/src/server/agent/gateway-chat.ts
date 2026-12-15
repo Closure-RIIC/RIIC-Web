@@ -64,7 +64,7 @@ export async function gatewayChat(request: Request, userId: string, requestId: s
   }
   const scheduleContext = restoreAgentScheduleContext(userId, conversationId, body.planArtifactIds);
   const pool = getDatabasePool();
-  const consentGeneration = await accountConsentGeneration(pool, userId);
+  const consentGeneration = turn?.consentGeneration ?? await accountConsentGeneration(pool, userId);
   const factories = buildAgentTools({ request, userId, consentGeneration, gatewayBilling: !direct, solvePoints: policies.rates.policy.toolPoints, scheduleContext, resourceId: resources?.id, resources: resources?.policy });
   const choice = body.planChoice === undefined ? undefined : await (async () => {
     const { agentScope } = await import("./cloud.ts");
@@ -123,7 +123,7 @@ export async function gatewayChat(request: Request, userId: string, requestId: s
   }
   const system = assemblePrompt({
     core: await buildAgentSystemPrompt(personaContent, resources?.policy),
-    context: [body.preferences, agentPageContextPrompt(body.pageContext ?? null), await scheduleContextPrompt(scheduleContext)],
+    context: [turn?.preferences ?? body.preferences, agentPageContextPrompt(body.pageContext ?? null), await scheduleContextPrompt(scheduleContext)],
     tools: [sessionTools.rules, await sessionTools.guidance()],
   });
   await check(system, "system");

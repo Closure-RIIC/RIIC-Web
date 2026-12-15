@@ -1,7 +1,7 @@
 import type { UIMessage } from "ai";
 import type { PoolClient } from "pg";
 import { beginTurn, finishTurn, previousPreferenceEvidence, questionText, storedSummary } from "./cloud-turn.ts";
-import { allowedPreference, choices, explicitPreferences, inferredPreferences, preferencePrompt } from "@riic/agent-core/memory/preferences";
+import { allowedPreference, choices, explicitPreferences, inferredPreferences, preferencePrompt, requestsMemoryWrite } from "@riic/agent-core/memory/preferences";
 import { z } from "zod";
 import { getDatabasePool } from "@riic/platform-server/db";
 import { accountConsentGeneration, accountDataConsent, requireAccountDataConsent } from "@riic/platform-server/data-consent";
@@ -169,7 +169,7 @@ export async function preferenceContext(userId: string, expected: unknown) {
   await requireAccountDataConsent(userId);
   const scope = await agentScope(userId);
   if (expected !== scopeId(scope)) throw new PublicApiError("AIC-REQ-1001");
-  return preferencePrompt(await memories(getDatabasePool(), scope));
+  return withCloudConsent(getDatabasePool(), userId, async tx => preferencePrompt(await memories(tx, scope)));
 }
 
 export async function prepareCloudTurn(userId: string, thread: string, question: UIMessage,
@@ -183,23 +183,32 @@ export async function prepareCloudTurn(userId: string, thread: string, question:
   const pool = getDatabasePool();
   const turn = { thread, version, scope, question, modelId: options.modelId, retry: options.trigger === "regenerate-message" };
   const text = turn.retry ? "" : questionText(question);
-  let modeRevision: number | undefined;
-  let consentGeneration: string | undefined;
+  const changes = explicitPreferences(text);
+  // A correction or deletion must suppress the old value in this very turn.
+  // Check the snapshot again inside admission, before sending anything upstream.
+  const { entries, consentGeneration } = await withCloudConsent(pool, userId, async tx => ({
+    entries: await memories(tx, scope),
+    consentGeneration: await accountConsentGeneration(tx, userId),
+  }));
+  const mode = entries.find(entry => entry.key === "memoryMode");
+  const modeRevision = text && mode?.value !== "off" ? mode?.revision ?? 0 : undefined;
+  const preferences = preferencePrompt(entries.filter(entry => !changes.some(change => change.key === entry.key)));
   return {
-    scope, version: version + 1,
+    scope, version: version + 1, preferences, consentGeneration,
     summary: version && version >= 100 ? await storedSummary(pool, scope, thread, version) : undefined,
     async begin(tx: PoolClient) {
       // Serialize with consent revocation just like workspace writes.
       if (!await lockConsent(tx, userId)) throw new PublicApiError("AIC-DATA-8001");
-      consentGeneration = await accountConsentGeneration(tx, userId);
-      if (text) {
-        const mode = (await memories(tx, scope)).find(entry => entry.key === "memoryMode");
-        if (mode?.value !== "off") modeRevision = mode?.revision ?? 0;
+      const current = await memories(tx, scope);
+      if (current.length !== entries.length || current.some(({ key, revision }, index) =>
+        key !== entries[index].key || revision !== entries[index].revision)) {
+        throw new PublicApiError("AIC-DATA-8005", { message: "偏好已在其他设备更新，请刷新后重试。" });
       }
       if (!await beginTurn(tx, { ...turn, preferenceEvidence: modeRevision !== undefined })) {
         throw new PublicApiError("AIC-REQ-1001", { message: "对话已在其他设备更新，请刷新后继续。" });
       }
-      if (text && modeRevision !== undefined) await recordMemory(tx, scope, explicitPreferences(text), "explicit", thread);
+      if (changes.length) await recordMemory(tx, scope, changes, "explicit", thread,
+        { current, restore: requestsMemoryWrite(text) });
     },
     async finish(reply: UIMessage) {
       const { billingTransaction } = await import("../billing/agent-accounting.ts");
