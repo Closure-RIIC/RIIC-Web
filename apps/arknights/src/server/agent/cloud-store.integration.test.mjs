@@ -13,6 +13,7 @@ register("../../../../../scripts/ts-path-loader.mjs", import.meta.url);
 registerHooks({ resolve(id, ctx, next) {
   return id === "server-only" ? { shortCircuit: true, url: "data:text/javascript,export{}" } : next(id, ctx);
 } });
+Object.assign(process.env, { ACCOUNT_CLOUD_SYNC_ENABLED: "1", BETA_BUSINESS_DB_ENABLED: "1" });
 const { saveConversation, recentConversations, memories, editMemory, lockConsent, recordMemory, importConversation,
   listThreads, readThread, listL1Memory, mutateL1Memory, withCloudConsent } = await import("./cloud-store.ts");
 

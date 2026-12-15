@@ -113,7 +113,7 @@ test("direct guarded models reserve the configured route and freeze each admitte
   assert.equal(f.deliveries, 1);
   assert.deepEqual(f.settlements, ["completed"]);
   await assert.rejects(consume(f.run), /already closing/);
-  await assert.rejects(f.run.model.doGenerate(options), /require streaming/);
+  await assert.rejects(async () => f.run.model.doGenerate(options), /require streaming/);
   assert.equal(f.generated, 0);
 });
 
