@@ -144,13 +144,21 @@ export function passageText(hit: Hit) {
 // that mentions a facility in passing should not win by repetition alone.
 function titleRanking(hits: Iterable<Hit>, query: string) {
   const tokens = new Set(terms(query));
+  const normalized = query.normalize("NFKC").toLowerCase();
   const matches: { hit: Hit; count: number }[] = [];
   for (const hit of hits) {
     const title = hit.path.split("/").at(-1)?.replace(/\.md$/i, "") ?? "";
     const words = [...new Set(terms(title))];
-    if (!words.length || !tokens.has(words[0])) continue;
     const count = words.filter(word => tokens.has(word)).length;
-    if (count * 2 >= words.length) matches.push({ hit, count });
+    const titleMatch = words.length && tokens.has(words[0]) && count * 2 >= words.length;
+    // Skill articles often put the operator in parentheses after the title.
+    // Only consider a complete qualifier of the root, never nested mentions.
+    const root = hit.heading.split(" / ", 1)[0].normalize("NFKC").toLowerCase();
+    const subject = /\(([^()]{2,48})\)$/.exec(root)?.[1].trim();
+    const subjectTerms = subject && normalized.includes(subject) ? terms(subject) : [];
+    // Prefer a complete name over equally many partial title terms.
+    const qualifier = subjectTerms.length && subjectTerms.every(term => tokens.has(term)) ? subjectTerms.length + 1 : 0;
+    if (titleMatch || qualifier) matches.push({ hit, count: (titleMatch ? count : 0) + qualifier });
   }
   return matches.sort((a, b) => b.count - a.count).map(item => item.hit);
 }

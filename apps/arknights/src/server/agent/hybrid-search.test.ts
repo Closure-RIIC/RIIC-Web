@@ -45,6 +45,24 @@ test("document subjects distinguish a facility from a passing mention or a skill
   assert.deepEqual(distinctPassages(candidates, 3, [], "无关问题"), [skills, passing, subject]);
 });
 
+test("top-level subject names contribute once without promoting mentions in nested headings", () => {
+  const entry = (ordinal: number, name: string, heading: string) =>
+    ({ ordinal, path: "docs/" + name + ".md", heading, body: "", parent: "" });
+  const mention = entry(0, "整合速查", "整合速查 / 列表示例（测试员）");
+  const skill = entry(1, "技能释义", "技能释义（测试员） / 生效范围");
+  const general = entry(2, "相关建议", "相关建议 / 总表");
+  const candidates = [[mention, skill], [general]];
+  assert.equal(distinctPassages(candidates, 3, [], "测试员能否独立工作")[0].path, skill.path);
+  assert.equal(distinctPassages(candidates, 3, [], "测试")[0].path, mention.path);
+  assert.equal(distinctPassages(candidates, 3, [general.path], "测试员")[0].path, general.path);
+  const catalogue = entry(4, "技能-概览", "所有技能");
+  const short = entry(5, "接力", "接力（小队） / 说明");
+  assert.deepEqual(distinctPassages([[mention, catalogue, short]], 2, [], "小队的技能"), [short, mention]);
+  const latin = entry(3, "昵称", "昵称 (Blue) / 介绍");
+  assert.equal(distinctPassages([[mention, latin]], 2, [], "Blueberry")[0].path, mention.path);
+  assert.equal(distinctPassages([[mention, latin]], 2, [], "Blue")[0].path, latin.path);
+});
+
 function fixture(options: { stored?: string; available?: boolean; incomplete?: boolean } = {}) {
   const requests: [string, unknown[] | undefined][] = [];
   const pool = { async query(sql: string, values?: unknown[]) {

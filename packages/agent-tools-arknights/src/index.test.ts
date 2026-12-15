@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import type { ToolSet } from "ai";
 import { z } from "zod";
-import { definitions, expandTerms, groups, requestedGroups, scopeTools, type ToolFactories } from "./index.ts";
+import { definitions, expandTerms, operatorSearchTerms, groups, requestedGroups, scopeTools, type ToolFactories } from "./index.ts";
 import { baseRules,groupRules } from "./rules.ts";
 
 function factories(tools: ToolSet): ToolFactories {
@@ -144,6 +144,24 @@ test("facility vocabulary bridges localized queries without matching fragments o
   assert.match(expandTerms("How to collect clues in the reception room?"), /会客室/);
   assert.match(expandTerms("貿易站訂單要多少金條"), /贸易站.*赤金/);
   assert.match(expandTerms("How to recharge my drones?"), /无人机/);
+  assert.match(expandTerms("製造站推薦哪些幹員單掛？"), /散件/);
+  assert.match(expandTerms("factory fillers for my last slot"), /散件/);
+  assert.doesNotMatch(expandTerms("单独设置班次"), /散件/);
   assert.equal(expandTerms("trustworthy officers and disorders"), "trustworthy officers and disorders");
   assert.ok(expandTerms("代理".repeat(400)).length <= 400);
+});
+
+test("operator names add localized search terms without guessing short words or overlapping alters", () => {
+  const extra = operatorSearchTerms({
+    "德克萨斯": ["德克萨斯", "德克薩斯", "Texas"],
+    "缄默德克萨斯": ["緘默德克薩斯", "Texas the Omertosa"],
+    "但书": ["但書", "Proviso"], "阿能": ["Exusiai"], "梅": ["May"], "新德克薩斯": ["New Texas"],
+    "测试": ["Same Name"], "同名": ["Same Name"], "陈": ["陳", "Ch'en"],
+  });
+  assert.deepEqual(extra("緘默德克薩斯和但書"), ["缄默德克萨斯", "但书"]);
+  assert.deepEqual(extra("Texas the Omertosa 與 Proviso 和但書"), ["缄默德克萨斯", "但书"]);
+  assert.deepEqual(extra("May I compare Exusiai's skills with Ch'en?"), ["阿能", "陈"]);
+  assert.deepEqual(extra("Provisional trades, exusiai123 and Same Name"), []);
+  assert.deepEqual(extra("但书 Proviso"), []);
+  assert.deepEqual(extra("新德克薩斯"), []);
 });

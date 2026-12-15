@@ -117,6 +117,40 @@ const followup = [
   ["高效率散件", "没有成套的基建组合，谁可以单独上场补赤金站的空位？"],
 ];
 
+// Independently phrased operator, team and scheduling questions. Keep
+// unrecognized names and difficult paraphrases in the reported denominator.
+const mixed = [
+  ["感染力", "琴柳放中枢的时候，其他设施里的心情消耗也会跟着变吗？"],
+  ["流程优化", "冬時的基建技能要配合哪些場所？"],
+  ["社群的意义", "結城理進駐之後看誰的數量？"],
+  ["配合意识", "How does Waai Fu interact with other operators in the factory?"],
+  ["投资", "What triggers Tequila's bonus on gold orders?"],
+  ["慧眼独到", "Pepe 能跟其他人的訂單效果一起生效嗎？"],
+  ["家族认可", "Umiri Yahata in a trading post — which factions count?"],
+  ["违约索赔", "Proviso 的小單加成會不會多消耗金條？"],
+  ["菲亚梅塔", "Fiammetta 在宿舍怎樣把另一個人的心情換滿？"],
+  ["红云组", "红云带两个加仓库容量的人，有必要一起精二吗？"],
+  ["泡泡火神组", "泡泡和火神放在一起，第三位该选谁来撑容量？"],
+  ["拉特兰", "拉特蘭體系一定要把所有人放在同一間房嗎？"],
+  ["彩虹小队", "Rainbow Team can keep the control center running forever?"],
+  ["企鹅物流", "企鹅物流几个老搭档怎么排贸易站更好？"],
+  ["赤金生产线", "额外算出来的虚拟产线算不算真实的制造站数量？"],
+  ["练卡取向", "想知道为了提高基建产出专门练角色值不值得"],
+  ["钱书价值与价值比例", "收益图里经验和钱按什么比例换算？"],
+  ["动态换班", "我每天上线时间不固定，能根据干员剩余心情临时调班吗？"],
+  ["队列轮换", "我看到有人让几个人按先后顺序循环替换，这是怎么运转的？"],
+  ["布局选择", "新手想少造一间发电站，左右两边升级怎么取舍？"],
+  ["产出常数表", "工厂基础效率下每小时能做多少作战记录？"],
+  ["加工站机制", "How is the workshop by-product chance calculated?"],
+  ["无人机使用", "加速贸易订单和制造站哪个更划算？"],
+  ["信用、公招与凭证", "每天领取的商店点数有没有存储上限？"],
+];
+
+const suites = [
+  ["initial", cases], ["holdout", holdout], ["localized", localized],
+  ["followup", followup], ["mixed", mixed],
+] as const;
+
 const files = await Promise.all((await readdir(root, { recursive: true })).map(p => p.replaceAll("\\", "/"))
   .filter(p => p.startsWith("docs/") && p.endsWith(".md")).sort()
   .map(async p => ({ path: p, content: await readFile(path.join(root, p), "utf8") })));
@@ -126,7 +160,7 @@ const corpus: AgentResourcePolicy = {
   schema: 1, systemPrompt: "Check the source.", defaultPersona: "", personas: [], skills: [],
   knowledge: { version: "benchmark", policy: "", files: [...files, ...indexes] },
 };
-for (const [label] of [...cases, ...holdout, ...localized, ...followup]) {
+for (const [label] of suites.flatMap(([, set]) => set)) {
   if (!files.some(f => f.path.endsWith("/" + label + ".md"))) throw new Error("Missing evaluation target " + label);
 }
 
@@ -159,7 +193,7 @@ try {
     [id, version, JSON.stringify(corpus), contextId, version - 1, JSON.stringify(context)]);
   await storeKnowledgeIndex(pool, "arknights", id, index);
   await storeKnowledgeIndex(pool, "arknights", contextId, contextIndex);
-  for (const [sample, set] of [["initial", cases], ["holdout", holdout], ["localized", localized], ["followup", followup]] as const) {
+  for (const [sample, set] of suites) {
     const measurements: number[] = [];
     let titleHits = 0, hybridHits = 0, firstHits = 0;
     for (const [name, query] of set) {

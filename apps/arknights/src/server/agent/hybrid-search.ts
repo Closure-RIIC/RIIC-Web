@@ -109,12 +109,17 @@ async function searchIndex(pool: Pool, gameId: string, policyId: string, query: 
   if (!tokens.length && !exactPaths.length) return [];
   const values = [gameId, policyId, model];
   const target = `${match} AND embedding_model=$3`;
-  const lexical = pool.query<Hit>(`WITH best_passage AS (
-    SELECT DISTINCT ON (path) ${fields},path=ANY($5::text[]) AS exact,ts_rank_cd(lexemes,q,32) AS score
-    FROM app.agent_knowledge_chunk CROSS JOIN (SELECT to_tsquery('simple',$4) AS q) query
-    WHERE ${target} AND (lexemes @@ q OR path=ANY($5::text[]))
+  // Keep the common predicate indexable. An OR against an empty path list
+  // prevents PostgreSQL from combining the version and GIN bitmap scans.
+  const matches = exactPaths.length ? "(lexemes @@ q OR path=ANY($5::text[]))" : "lexemes @@ q";
+  const lexical = pool.query<Hit>(`WITH parsed AS MATERIALIZED (
+    SELECT to_tsquery('simple',$4) AS q
+  ), best_passage AS (
+    SELECT DISTINCT ON (path) ${fields},path=ANY($5::text[]) AS exact,ts_rank(lexemes,q,32) AS score
+    FROM app.agent_knowledge_chunk CROSS JOIN parsed
+    WHERE ${target} AND ${matches}
     ORDER BY path,score DESC NULLS LAST,ordinal
-  ) SELECT ${fields} FROM best_passage ORDER BY exact DESC,score DESC NULLS LAST,ordinal LIMIT 40`,
+  ) SELECT ${fields} FROM best_passage ORDER BY exact DESC,score DESC NULLS LAST,ordinal LIMIT 64`,
     [...values, tokens.join(" | ") || null, exactPaths]);
   const semantic = async () => {
     if (!encoder || !tokens.length) return [];

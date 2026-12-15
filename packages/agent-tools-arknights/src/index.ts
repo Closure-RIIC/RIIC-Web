@@ -1,4 +1,4 @@
-export { expandTerms } from "./knowledge.ts";
+export { expandTerms, operatorSearchTerms } from "./knowledge.ts";
 export { definitions } from "./definitions.ts";
 import { groupRules } from "./rules.ts";
 export { DEFAULT_AGENT_SYSTEM_PROMPT, baseRules } from "./rules.ts";

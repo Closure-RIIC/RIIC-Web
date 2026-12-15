@@ -1,6 +1,7 @@
 import "@tanstack/react-start/server-only";
 
-import { expandTerms } from "@riic/agent-tools-arknights";
+import operatorAliases from "../../generated/i18n/operator-aliases.json" with { type: "json" };
+import { expandTerms, operatorSearchTerms } from "@riic/agent-tools-arknights";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 
@@ -21,6 +22,7 @@ export interface KbRouteResult {
   disambiguation: unknown[];
 }
 
+const localizedTerms = operatorSearchTerms(operatorAliases);
 const MAX_DOC_CHARS = 16_000;
 const ROUTE_RESULT_LIMIT = 8;
 
@@ -116,7 +118,7 @@ export async function searchKnowledgeBase(query: string, resources?: AgentResour
   return {
     query,
     disambiguation,
-    expandedQuery: expandTerms([expanded, ...additions].join(" ")),
+    expandedQuery: expandTerms([expanded, ...additions, ...localizedTerms(query)].join(" ")),
     exactPaths: [...exactPaths],
     matched: scored,
     hint: scored.length

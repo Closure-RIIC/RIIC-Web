@@ -42,7 +42,9 @@
 
 保留消歧字典和标题精确层。后台发布或回滚资源时，按 Markdown 标题树预先分块，核对内容指纹，再与策略版本一起提交。公开索引按游戏和资源版本共享，查询先限定版本再合并 PostgreSQL 全文检索和可选 pgvector 余弦排名，使用 RRF 融合并从同版原文补充父章节前提与例外。旧索引在后继版本发布七天后由助理 worker 清理。用户聊天和偏好不进入公开索引。
 
-前五条结果按文章去重，优先保留消歧字典明确指向的文章。有空位时保留全文和语义各自的首选，其余按 RRF 排名补足。这样两路都靠后的弱匹配不会挤掉单路首选。
+繁中与英文干员名通过站内翻译表补充简中检索词。遇到异格优先匹配完整名称，跳过同名歧义。精确文档路径仍由发布版消歧字典决定。
+
+前五条结果按文章去重，先保留字典明确指向的文章，再保留全文、语义和标题各自的首选，其余按 RRF 排名补足。标题信号包括文件名主题和一级标题括号内的完整名称。子标题提及其他干员不会得到这项加分。
 
 默认启用全文检索。语义检索需要 pgvector 和回环地址的 Ollama 512 维中文 BGE 模型。配置 `DATABASE_MIGRATION_URL` 后执行 `npm run db:agent-vector`。设置 `AGENT_KB_VECTOR_ENABLED=1`、`AGENT_KB_EMBEDDING_URL` 和 `AGENT_KB_EMBEDDING_MODEL`，重新发布资源。向量服务只接收文档片段和检索短语。切回全文模式也需重新发布。
 
@@ -64,4 +66,4 @@ npm run worker:build
 
 `npm run test:auth-integration` 使用隔离 PostgreSQL、本机 HTTP 模型和模拟求解器。`npm run test:e2e` 使用脱敏接口样例。固定版本网关的独立测试见[网关验证与回滚](./AGENT_GATEWAY_OPERATIONS.md#验证与回滚)。如需核对实际求解器协议，使用 [HTTP 合约冒烟脚本](../scripts/http-contract-smoke.mjs)，指定 `INFRA_CLI_PATH` 并设置 `REQUIRE_HTTP_CONTRACT_SMOKE=1`。
 
-`npm run test:agent-retrieval` 分别报告初始集、改写集、繁中与英文集、补充集的前五命中、首位命中和延迟，保留每题的实际排名。另检查消歧命中、正文和父章节的前提及例外。比较不同版本时应固定同一份知识库和向量模型。
+`npm run test:agent-retrieval` 分别报告初始集、改写集、繁中与英文集、补充集、混合问法集共 104 题的前五命中、首位命中和延迟，保留每题的实际排名。另检查消歧命中、正文和父章节的前提及例外。比较不同版本时应固定同一份知识库和向量模型。

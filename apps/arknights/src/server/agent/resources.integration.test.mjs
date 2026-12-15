@@ -63,6 +63,10 @@ test("publication and rollback switch whole indexes, and a failed semantic build
     const match = await searchKnowledgeBase("小队", first.policy);
     assert.deepEqual(match.exactPaths, ["docs/sample.md"]);
     assert.match(match.expandedQuery, /测试队/);
+    const localized = await searchKnowledgeBase("Proviso 和但書", first.policy);
+    assert.deepEqual(localized.exactPaths, []);
+    assert.deepEqual(localized.disambiguation, []);
+    assert.equal(localized.expandedQuery, "Proviso 和但書 但书");
     const [passage] = await hits(first, "赤金");
     assert.equal(passage.body, "生产赤金");
     assert.match(passage.parent, /仅当设施三级时/);

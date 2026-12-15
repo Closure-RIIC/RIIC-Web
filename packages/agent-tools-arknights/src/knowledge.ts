@@ -24,6 +24,7 @@ const vocabulary: [RegExp, string][] = [
   [/信用點|好友商店|\bcredits?\b/i, "信用 商店"],
   [/建材|基建建設|\b(?:building materials|base construction)\b/i, "基建 建设"],
   [/换人|輪班|排班表|\b(?:rotation|shift changes?)\b/i, "换班 排班"],
+  [/補位|补位|單掛|单挂|單走|单走|(?:單獨|单独|獨立|独立)(?:上[场場崗岗]|[值上]班|進駐|进驻)|\b(?:factory fillers?|solo operators?)\b/i, "散件 空位"],
   [/自動輪換|\bautomatic rotation\b/i, "自动轮换"],
 ];
 
@@ -31,4 +32,36 @@ export function expandTerms(text: string) {
   const normalized = text.normalize("NFKC");
   const related = vocabulary.filter(([pattern]) => pattern.test(normalized)).map(([, term]) => term);
   return [normalized, ...related].join(" ").slice(0, 400);
+}
+
+/** Localized names are extra search tokens, never document routes or operator IDs.
+ * Build once from the host's catalogue. Prefer longer forms such as alters.
+ */
+export function operatorSearchTerms(names: Readonly<Record<string, readonly string[]>>) {
+  const dictionary = new Map<string, string | null>();
+  for (const [canonical, aliases] of Object.entries(names)) {
+    // Consume the full canonical name as well, so its suffix cannot be
+    // mistaken for a localized alias of a different operator.
+    for (const raw of [canonical, ...aliases]) {
+      const alias = raw.normalize("NFKC").trim();
+      if (alias.length < (/\p{Script=Han}/u.test(alias) ? 2 : 4)) continue;
+      if (dictionary.has(alias) && dictionary.get(alias) !== canonical) dictionary.set(alias, null);
+      else dictionary.set(alias, canonical);
+    }
+  }
+  const alternatives = [...dictionary.keys()].sort((a, b) => b.length - a.length)
+    .map(alias => alias.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  if (!alternatives.length) return () => [];
+  const word = "[\\p{Script=Latin}\\p{N}_]";
+  const localized = new RegExp("(?<!" + word + ")(?:" + alternatives.join("|") + ")(?!" + word + ")", "gu");
+  return (query: string) => {
+    const text = query.normalize("NFKC");
+    const added = new Set<string>();
+    for (const [alias] of text.matchAll(localized)) {
+      const canonical = dictionary.get(alias);
+      if (canonical && !text.includes(canonical)) added.add(canonical);
+      if (added.size === 8) break;
+    }
+    return [...added];
+  };
 }
