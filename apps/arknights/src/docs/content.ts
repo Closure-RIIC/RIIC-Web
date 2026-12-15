@@ -40,7 +40,7 @@ const knowledge = (id: NonNullable<DocArticle["knowledgeId"]>, slug: string, gro
   sections: [{ id: "answer", title: "explanationNextSteps", paragraphs: [`help:${id}Answer`] }],
 });
 
-export const DOC_ARTICLES: DocArticle[] = [
+const articles: DocArticle[] = [
   {
     slug: "first-import", group: "start", kind: "import", title: "yourFirstImport",
     description: "importYourOwnOperatorsBeforeCreatingABaseSchedule",
@@ -140,6 +140,12 @@ export const DOC_ARTICLES: DocArticle[] = [
     sections: [{ id: "plans", title: "viewPlansBalance", paragraphs: ["afterSigningInOpenPaymentPlansFromTheAccount"] }, { id: "balance", title: "whenCreditsAreInsufficient", paragraphs: ["checkTheSignedInAccountBalanceAndOrderStatus"] }], related: ["assistant", "account-login"],
   },
 ];
+
+const availableOffline = (slug: string) => slug !== "skland-sync" && slug !== "faq-sync";
+export const DOC_ARTICLES = process.env.APP_CLIENT_SKLAND_ENABLED === "0"
+  ? articles.filter(article => availableOffline(article.slug))
+    .map(article => ({ ...article, related: article.related?.filter(availableOffline) }))
+  : articles;
 
 export const findDoc = (slug: string) => DOC_ARTICLES.find(article => article.slug === slug);
 

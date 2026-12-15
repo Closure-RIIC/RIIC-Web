@@ -90,7 +90,7 @@ content: localize_ImportGuide.rich(locale, "part9", { element1: (chunks) => (<se
 title: localize_ImportGuide.text(locale, "part10"),
 summary: localize_ImportGuide.text(locale, "part11"),
 content: localize_ImportGuide.rich(locale, "part12", { value1: () => (<ImportMethodChoice
-        sklandContent={(
+        sklandContent={process.env.APP_CLIENT_SKLAND_ENABLED === "1" && (
           <section className="grid gap-4 rounded-[4px] border border-border bg-card p-4 sm:p-5" data-help-import-method="skland" aria-labelledby="skland-method-title-en">
             <header className="border-b border-border pb-4"><p className="text-xs font-medium text-muted-foreground">{localize_ImportGuide.text(locale, "detail17")}</p><h3 className="mt-1 text-xl font-semibold" id="skland-method-title-en">{localize_ImportGuide.text(locale, "detail18")}</h3></header>
             <div className="grid gap-2 text-sm leading-6 text-muted-foreground">

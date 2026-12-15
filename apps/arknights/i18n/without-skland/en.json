@@ -1,0 +1,76 @@
+{
+  "AK_Raw_components_agent_AgentChat": {
+    "sklandSnapshot": "Account snapshot <part1></part1>",
+    "sklandDisconnected": "Account disconnected <part1></part1>"
+  },
+  "AK_account_health_advice": {
+    "connectSklandOrFillInventoryManuallyToAssess": "Enter your inventory to estimate shortages."
+  },
+  "AK_components_docs_DocsContent": {
+    "chooseSklandOrMaaWeLlWalkYou": "Follow the illustrated steps to import your MAA file."
+  },
+  "AK_components_referral_ReferralPage": {
+    "description": "Referral rewards require game account verification, which is unavailable on this site.",
+    "joinTitle": "Register and verify your account",
+    "joinDescription": "Use a referral link or code at registration. After email and game account verification, the new user receives {welcome} permanent credits and the inviter receives {points} credits up to the cap. Game account verification is unavailable here.",
+    "eligibilityBody": "Referrals are recorded at first registration. Rewards require email and game account verification and are limited to one welcome reward per site account and game identity. Verification is unavailable here.",
+    "qrDescription": "Friends can scan to register. Rewards require email and game account verification. Game account verification is unavailable here.",
+    "rewardTitle": "Friend registered and verified",
+    "status_pending": "Registered · Pending verification"
+  },
+  "AK_components_workbench_AccountHealthRoute": {
+    "skland": "Last sync",
+    "connectASklandRoleToReadInventory": "Inventory sync is unavailable. Enter quantities in the training planner.",
+    "importAnOperatorBoxOrSyncSklandTo": "Import your operator roster to view your training profile."
+  },
+  "Admin_billing_console": {
+    "referralRules": "Permanent credits require a first registration, verified email and game account verification. Verification is unavailable here. The cap applies only to inviters. Rules apply at payout. Previously issued amounts stay unchanged."
+  },
+  "App": {
+    "couldNotRestoreTheSklandSessionRefreshAndTry": "Could not restore the sync session. Refresh and try again.",
+    "couldNotSignOutOfSklandTryAgainLater": "Could not sign out of sync. Try again later.",
+    "theBrowserCouldNotRetainImportedDataSeparatelyThe": "Could not keep imported data separately. The local session was cleared to remove synced data.",
+    "couldNotDeleteSklandDataTryAgainLater": "Could not delete synced data. Try again later."
+  },
+  "Docs": {
+    "importWithSklandOrMaa": "MAA import",
+    "schedulingUsesTheBoxInYourCurrentConfigurationAfter": "Scheduling uses the current roster. After importing an MAA file, apply the roster before generating a schedule.",
+    "assistantAccessDependsOnYourAccountPermissionsAndFeature": "Assistant access depends on account permissions and availability. Check paid plans if you run out of credits. Never paste passwords or login credentials into chat."
+  },
+  "ImportGuide": {
+    "part6": "<element1><element2>Return to step 1, Operator Data. If you already have a roster, select Replace on the data card.</element2><value3></value3><element4>The MAA import option appears.</element4></element1>",
+    "part8": "Choose MAA file import.",
+    "part9": "<element1><element2>Select MAA to import your own roster. Import All loads the Elite 2 sample roster.</element2><value3></value3><element4>The MAA file upload area appears.</element4></element1>",
+    "part11": "Follow these steps to import your MAA file.",
+    "detail14": "Choose MAA in settings.",
+    "detail15": "MAA tab on the operator data page",
+    "detail16": "Select MAA"
+  },
+  "Onboarding": {
+    "boxDescription": "Import an MAA file, then confirm your base layout."
+  },
+  "RecyclingRoom": {
+    "noUpstreamData": "No data available"
+  },
+  "TrainingPlanner": {
+    "costSourceNote": "Skills and modules start at their base levels. Adjust your targets here.",
+    "loadingInventory": "Loading local inventory…",
+    "inventoryUnavailable": "Using local inventory. Adjust quantities manually."
+  },
+  "app_admin_users_solver_metrics_client": {
+    "skland": "Synced data",
+    "theErrorRateCoversRecordedSolverRunsOnlyIt": "Error rates cover recorded solves only, excluding rate limits and admission rejections. Queues cover asynchronous jobs only. Cache counts use actual execution sources. Synced data bypasses the cache."
+  },
+  "components_pages_TrainingAdvice": {
+    "autoSync": "Advice uses your current roster.",
+    "syncing": "Updating advice…",
+    "syncFailed": "Could not update. Your previous advice is still available."
+  },
+  "help_knowledge": {
+    "boxAnswer": "Check whether you are still using the sample roster. In Box and layout settings, import Arknights_OperBox_Export.json from MAA, save and generate a new schedule."
+  },
+  "records": {
+    "importSteps": "MAA import steps",
+    "importBox": "Open the upload dialog and drop or select Arknights_OperBox_Export.json from MAA."
+  }
+}

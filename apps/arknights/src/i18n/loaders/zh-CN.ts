@@ -120,8 +120,12 @@ export const loaders: Record<string, () => Promise<unknown>> = {
   "app_help_layout": () => import("../../../messages/zh-CN/app_help_layout.json", { with: { type: "json" } }).then(module => module.default),
   "app_help_owned_operators_page": () => import("../../../messages/zh-CN/app_help_owned_operators_page.json", { with: { type: "json" } }).then(module => module.default),
   "app_help_page": () => import("../../../messages/zh-CN/app_help_page.json", { with: { type: "json" } }).then(module => module.default),
-  "app_privacy_page": () => import("../../../messages/zh-CN/app_privacy_page.json", { with: { type: "json" } }).then(module => module.default),
-  "app_terms_page": () => import("../../../messages/zh-CN/app_terms_page.json", { with: { type: "json" } }).then(module => module.default),
+  "app_privacy_page": () => process.env.APP_CLIENT_SKLAND_ENABLED === "0" && import.meta.env?.SSR === false
+    ? import("../locale.ts").then(module => module.getLegalCatalog({ data: { locale: "zh-CN", namespace: "app_privacy_page" } }))
+    : import("../../../messages/zh-CN/app_privacy_page.json", { with: { type: "json" } }).then(module => module.default),
+  "app_terms_page": () => process.env.APP_CLIENT_SKLAND_ENABLED === "0" && import.meta.env?.SSR === false
+    ? import("../locale.ts").then(module => module.getLegalCatalog({ data: { locale: "zh-CN", namespace: "app_terms_page" } }))
+    : import("../../../messages/zh-CN/app_terms_page.json", { with: { type: "json" } }).then(module => module.default),
   "components": () => import("../../../messages/zh-CN/components.json", { with: { type: "json" } }).then(module => module.default),
   "components_CompactScheduleView": () => import("../../../messages/zh-CN/components_CompactScheduleView.json", { with: { type: "json" } }).then(module => module.default),
   "components_FiammettaSettings": () => import("../../../messages/zh-CN/components_FiammettaSettings.json", { with: { type: "json" } }).then(module => module.default),
@@ -179,9 +183,13 @@ export const loaders: Record<string, () => Promise<unknown>> = {
   "components_ui_load_more": () => import("../../../messages/zh-CN/components_ui_load_more.json", { with: { type: "json" } }).then(module => module.default),
   "components_workbench_WorkbenchRouteSkeleton": () => import("../../../messages/zh-CN/components_workbench_WorkbenchRouteSkeleton.json", { with: { type: "json" } }).then(module => module.default),
   "diagnostics": () => import("../../../messages/zh-CN/diagnostics.json", { with: { type: "json" } }).then(module => module.default),
-  "gacha_archive_privacy": () => import("../../../messages/zh-CN/gacha_archive_privacy.json", { with: { type: "json" } }).then(module => module.default),
+  "gacha_archive_privacy": () => process.env.APP_CLIENT_SKLAND_ENABLED === "0" && import.meta.env?.SSR === false
+    ? import("../locale.ts").then(module => module.getLegalCatalog({ data: { locale: "zh-CN", namespace: "gacha_archive_privacy" } }))
+    : import("../../../messages/zh-CN/gacha_archive_privacy.json", { with: { type: "json" } }).then(module => module.default),
   "help_knowledge": () => import("../../../messages/zh-CN/help_knowledge.json", { with: { type: "json" } }).then(module => module.default),
-  "legal_updates": () => import("../../../messages/zh-CN/legal_updates.json", { with: { type: "json" } }).then(module => module.default),
+  "legal_updates": () => process.env.APP_CLIENT_SKLAND_ENABLED === "0" && import.meta.env?.SSR === false
+    ? import("../locale.ts").then(module => module.getLegalCatalog({ data: { locale: "zh-CN", namespace: "legal_updates" } }))
+    : import("../../../messages/zh-CN/legal_updates.json", { with: { type: "json" } }).then(module => module.default),
   "mastery_presentation": () => import("../../../messages/zh-CN/mastery_presentation.json", { with: { type: "json" } }).then(module => module.default),
   "records": () => import("../../../messages/zh-CN/records.json", { with: { type: "json" } }).then(module => module.default),
   "setup_dialog": () => import("../../../messages/zh-CN/setup_dialog.json", { with: { type: "json" } }).then(module => module.default),
