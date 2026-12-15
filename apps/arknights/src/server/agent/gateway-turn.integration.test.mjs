@@ -395,7 +395,9 @@ test("HTTP gateway, SDK tools, server-owned turns and the ledger stay aligned", 
     const [initial, final] = requests.slice(offset);
     assert.ok(initial.tools.some(t => t.function.name === "read_schedule"));
     assert.doesNotMatch(JSON.stringify([initial, final]), /private-box-never-forwarded/);
-    assert.equal(JSON.parse(final.messages.at(-1).content).goldBalance.netGoldBars, 38);
+    const { goldBalance } = JSON.parse(final.messages.at(-1).content);
+    assert.equal(goldBalance.netGoldBars, 38);
+    assert.equal(goldBalance.netGoldBarsWithDaily, 48);
     assert.match(answer, /38/);
     assert.equal((await billing(response)).tool_points, 0);
     await pool.query("UPDATE app.agent_plan_artifact SET expires_at=now()-interval '1 day' WHERE id=$1", [id]);

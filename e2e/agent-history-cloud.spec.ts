@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import type { UIMessage } from "ai";
 import { expect, test, type Page } from "@playwright/test";
 import { mockApis } from "./production-readiness.fixture";
-import { openAgentHistory } from "./agent-history";
+import { openAgent, openAgentHistory } from "./agent-history";
 
 const owner = "cloud-history-user";
 const scope = createHash("sha256").update(JSON.stringify([owner, "arknights", "unbound", "unbound"])).digest("hex");
@@ -72,8 +72,7 @@ test("an older imported snapshot reopens the authoritative conversation and pres
     detailReads++;
     return route.fulfill({ json: { data: { id: threadId, title: "旧会话正文", updatedAt: 1, modelId: "deepseek", cloudVersion: 4, messages } } });
   });
-  await page.goto("/agent");
-  await expect(page.locator('[data-workbench-hydrated="true"]')).toBeVisible();
+  await openAgent(page);
   await page.evaluate(async ({ owner, id, attachment, original }) => {
     const database = await new Promise<IDBDatabase>((resolve, reject) => {
       const request = indexedDB.open("riic-agent-history-v1", 1);
@@ -140,7 +139,7 @@ test("earlier cloud chats load on demand and long thread details keep the first 
     expect(new URL(route.request().url()).searchParams.get("scope")).toBe(scope);
     return route.fulfill({ json: { data: { ...older, modelId: "deepseek", cloudVersion: 105, messages } } });
   });
-  await page.goto("/agent");
+  await openAgent(page);
   const history = page.locator("[data-agent-history]");
   const load = history.getByRole("button", { name: "加载更早的对话" });
   await expect(load).toBeVisible();

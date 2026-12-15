@@ -1,32 +1,10 @@
 import type { AgentPlanArtifactRecord } from "./plan-artifact.ts";
 import { AGENT_PLAN_ID, AGENT_PLAN_REFERENCE_LIMIT } from "../../agent-plan-reference.ts";
+import { scheduleGoldBalance } from "../../agent-plan-production.ts";
+
+export { scheduleGoldBalance };
 
 type ArtifactLoader = (id: string, userId: string) => Promise<AgentPlanArtifactRecord | null>;
-const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
-const amount = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && value >= 0;
-
-/** Uses the same solver value-domain accounting as the production summary, without rounding inputs. */
-export function scheduleGoldBalance(result: unknown) {
-  const schedule = object(result) && object(result.schedule) ? result.schedule : null;
-  const daily = schedule && object(schedule.daily) ? schedule.daily : null;
-  const p = daily && object(daily.production) ? daily.production : null;
-  const d = daily && object(daily.drone_production) ? daily.drone_production : null;
-  const equivalentGold = p?.equivalent_gold === undefined || p?.equivalent_gold === null ? 0 : p.equivalent_gold;
-  if (!p || !d || !amount(p.pure_gold) || !amount(p.lmd) || !amount(equivalentGold) || !amount(d.pure_gold) || !amount(d.lmd)) return {
-    available: false as const, reason: "这份排班缺少完整的赤金、订单或无人机产出数据，无法可靠计算余量。",
-  };
-  const netGoldBars = (p.pure_gold + equivalentGold + d.pure_gold - p.lmd - d.lmd) / 500;
-  return {
-    available: true as const, periodHours: 24,
-    factoryGoldBars: p.pure_gold / 500,
-    tradeLmd: p.lmd, tradeEquivalentGoldBars: equivalentGold / 500,
-    tradeGoldEquivalentDemandBars: (p.lmd - equivalentGold) / 500,
-    droneGoldEquivalentBars: d.pure_gold / 500, droneTradeLmd: d.lmd,
-    netGoldBars, surplus: netGoldBars > 0,
-    formula: "(制造赤金价值 + 贸易等效赤金价值 + 无人机赤金价值 - 自然订单龙门币 - 无人机订单龙门币) / 500",
-    scope: "每24小时的排班净收支。未计日常赠送，也不是当前仓库剩余库存。贸易等效赤金是特殊机制补偿项，不应另称实物制造产量。",
-  };
-}
 
 export function verifiedScheduleSummary(artifact: AgentPlanArtifactRecord) {
   const session = artifact.session;

@@ -2,7 +2,8 @@ import { expect, test, type Page } from "@playwright/test";
 import { createHash } from "node:crypto";
 import { SOLVER_HTTP_CONTRACT_VERSION, type ContractScheduleModel } from "@riic/contracts/solver-http";
 import { diagnosticId, layout243, mockApis, profile } from "./production-readiness.fixture";
-import { openAgentHistory } from "./agent-history";
+import { createAgentDailyProduction } from "../apps/arknights/src/agent-plan-production.ts";
+import { openAgent, openAgentHistory } from "./agent-history";
 import { sessionStorageKey } from "./session";
 
 const scope = createHash("sha256").update(JSON.stringify(["model-user","arknights","unbound","unbound"])).digest("hex");
@@ -49,7 +50,7 @@ for (const width of [1440, 390, 320]) {
   test(`model selection preserves images locally and explicitly excludes them for text models at ${width}px`, async ({ page }, testInfo) => {
     await page.setViewportSize({ width, height: 900 });
     const requests = await setup(page);
-    await page.goto("/agent");
+    await openAgent(page);
     const selector = page.getByRole("combobox", { name: "助理模型" });
     await expect(selector).toContainText("DeepSeek Flash");
     const input = page.locator("[data-agent-composer] textarea");
@@ -131,7 +132,7 @@ for (const width of [1440, 390, 320]) {
 
 test("unavailable models explain their state and Markdown uploads use plain text", async ({ page }) => {
   const requests = await setup(page, true);
-  await page.goto("/agent");
+  await openAgent(page);
   const selector = page.getByRole("combobox", { name: "助理模型" });
   await selector.click();
   const option = page.getByRole("option", { name: /GPT-6.1 Sol/ });
@@ -164,7 +165,7 @@ test("floating assistant exposes the same model choices", async ({ page }) => {
 
 test("restoring a disabled preference selects an available model without showing old reply model labels", async ({ page }) => {
   const requests = await setup(page);
-  await page.goto("/agent");
+  await openAgent(page);
   const selector = page.getByRole("combobox", { name: "助理模型" });
   await selector.click();
   await page.getByRole("option", { name: /GPT-6.1 Sol/ }).click();
@@ -211,7 +212,7 @@ test("restoring a disabled preference selects an available model without showing
 
 test("admin image limits allow more than four images and more than eight MiB without lifting text limits", async ({ page }) => {
   const requests = await setup(page, false, { maxImages: 8, maxImageBytes: 10 * 1024 * 1024, maxImagePixels: 32_000_000 });
-  await page.goto("/agent");
+  await openAgent(page);
   const selector = page.getByRole("combobox", { name: "助理模型" });
   await expect(selector).toContainText("DeepSeek Flash");
   await selector.click();
@@ -264,7 +265,7 @@ for (const choice of choices) {
       return route.fulfill({contentType:"text/event-stream",headers:{"x-vercel-ai-ui-message-stream":"v1"},
         body:chunks.map(chunk=>"data: "+JSON.stringify(chunk)+"\n\n").join("")+"data: [DONE]\n\n"});
     });
-    await page.goto("/agent");
+    await openAgent(page);
     const selector = page.getByRole("combobox",{name:"助理模型"});
     await expect(selector).toContainText("DeepSeek Flash");
     if (choice.id !== "deepseek") {
@@ -313,7 +314,7 @@ test("a fresh browser restores scoped text and can remove a preference", async (
       }
       return route.fulfill({json:{data:{saved:true,revision:2}}});
     });
-    await client.goto("/agent");
+    await openAgent(client);
   }
   await connect(page);
   await expect(page.getByRole("combobox",{name:"助理模型"})).toContainText("DeepSeek Flash");
@@ -357,7 +358,7 @@ test("restoring a schedule on mobile polls status without authorizing a solve", 
     checks.push(route.request().postDataJSON());
     return route.fulfill({json:{success:true,data:{state:checks.length===1?"running":"pending"}}});
   });
-  await page.goto("/agent");
+  await openAgent(page);
   await openAgentHistory(page,"恢复排班");
   const card=page.getByRole("group",{name:"确认排班配置"});
   await expect(card).toBeVisible();
@@ -395,7 +396,7 @@ test("deep planning accepts a single structured choice and returns to normal cha
       taskId, confirmationRequired: true, question: "优先哪个目标？", options: ["龙门币", "经验"],
     }));
   });
-  await page.goto("/agent");
+  await openAgent(page);
   const deep = page.getByRole("button", { name: "深度规划" });
   await expect(page.getByRole("combobox", { name: "助理模型" })).toContainText("DeepSeek Flash");
   await deep.click();
@@ -435,7 +436,7 @@ test("preferences are refreshed from the server after a turn and pausing stops l
     if (data.action === "memory") writes.push(data);
     return route.fulfill({ json: { data: { saved: true, version: 1, revision: 1 } } });
   });
-  await page.goto("/agent");
+  await openAgent(page);
   await expect(page.getByRole("combobox", { name: "助理模型" })).toContainText("DeepSeek Flash");
   const input = page.locator("[data-agent-composer] textarea");
   await input.fill("记住我用 252 布局");
@@ -464,8 +465,8 @@ function completedSchedule() {
     rotation_mode: "timed", profile_key: "single_24", daily_is_estimate: false, execution_complete: true,
     drone_accounting: { per_shift: [], total_battle_records_per_day: 0, total_lmd_per_day: 0, total_pure_gold_per_day: 0 },
     daily: { trade: 0, manufacture: 0, power: 0, production: {
-      battle_records: 0, lmd: 0, pure_gold: 0, originium_shards: 0, orundum: 0,
-    } },
+      battle_records: 0, lmd: 52000, pure_gold: 48025, equivalent_gold: 1500, originium_shards: 0, orundum: 0,
+    }, drone_production: { battle_records: 0, lmd: 1000, pure_gold: 500 } },
     shifts: [{ index: 0, name: "交接测试班次", duration_hours: 24, events: {},
       rooms: [{ facility: "workshop", level: 3, room_id: "workshop", slots: [{ operator: "阿米娅" }] }],
       efficiencies: { manufacture_efficiency: 0, power_efficiency: 0, trade_efficiency: 0, weighted_manufacture: 0, weighted_power: 0, weighted_trade: 0 },
@@ -473,7 +474,8 @@ function completedSchedule() {
   };
   return {
     taskId, operatorCount: 1,
-    plan: { layoutLabel: "243", operboxLabel: "示例", diagnosticId, summary: profile.summary, dailyProduction: {},
+    plan: { layoutLabel: "243", operboxLabel: "示例", diagnosticId, summary: profile.summary,
+      dailyProduction: createAgentDailyProduction({ layout: layout243, schedule }),
       plans: [{ shift: 1, name: "交接测试班次", rooms: [{ room: "workshop", operators: ["阿米娅"] }] }] },
     workbenchSession: {
       presetLabel: "243", layout: layout243, operbox: [], sourceName: "示例", boxSource: "sample",
@@ -491,7 +493,7 @@ test("operator tag, plush avatar, schedule card and calculator handoff survive c
       proposal: { layoutPreset: "243", rotation: "single_24", boxSource: "sample", scene: "balanced", points: 1 },
     })));
   await page.route("**/api/agent/confirm", route => route.fulfill({ json: { data: { state: "completed", result: completedSchedule() } } }));
-  await page.goto("/agent");
+  await openAgent(page);
   await expect(page.getByRole("combobox", { name: "助理模型" })).toContainText("DeepSeek Flash");
   await page.locator("[data-agent-composer] textarea").fill("交接示例排班");
   await page.getByRole("button", { name: "发送", exact: true }).click();
@@ -500,6 +502,10 @@ test("operator tag, plush avatar, schedule card and calculator handoff survive c
   await expect(avatar).toBeVisible();
   await expect(avatar.locator("canvas, [data-fur-fallback]").first()).toBeAttached();
   await page.getByRole("button", { name: "确认并计算" }).click();
+  const balance = page.locator("[data-agent-gold-balance]");
+  await expect(balance).toContainText("仅排班 -5.95");
+  await expect(balance).toContainText("含日常 10 枚 +4.05");
+  await expect(page.locator('[data-agent-production-product="gold"]')).toContainText("110");
   await page.locator("[data-agent-assistant-turn] details summary").last().click();
   await expect(page.locator("[data-agent-assistant-turn] details")).toContainText("阿米娅");
   await page.getByRole("button", { name: "在基建计算器打开" }).click();
@@ -531,7 +537,7 @@ test("server admission advances the version and a reload recovers the full reply
       }],
     } } });
   });
-  await page.goto("/agent");
+  await openAgent(page);
   await expect(page.getByRole("combobox", { name: "助理模型" })).toContainText("DeepSeek Flash");
   const input = page.locator("[data-agent-composer] textarea");
   for (const [index, text] of ["云端提问", "新问题"].entries()) {

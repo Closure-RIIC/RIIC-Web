@@ -1,5 +1,12 @@
 import { expect, type Page } from "@playwright/test";
 
+export async function openAgent(page: Page) {
+  await page.goto("/agent");
+  // The Vite dev server still transforms lazy modules after navigation.
+  // Only initial hydration gets this allowance, never later interactions.
+  await expect(page.locator('[data-workbench-hydrated="true"]')).toBeVisible({ timeout: 25_000 });
+}
+
 export async function openAgentHistory(page: Page, title: string) {
   await expect(page.locator('[data-workbench-hydrated="true"]')).toBeVisible();
   const toggle = page.locator("[data-agent-history-toggle]");

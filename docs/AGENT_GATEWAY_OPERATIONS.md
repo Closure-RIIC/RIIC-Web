@@ -163,6 +163,6 @@ Magpie `prompt.go` 的通用图片估计是参照 Anthropic 的 1600 token，不
 
 自动网关和直连模型均按当前登录账号、对话及有效期恢复引用；`read_schedule` 读取对应排班与服务端计算的赤金日均净收支。失效引用不回退到其他对话或旧排班。历史卡片没有服务端引用时需重新生成，不能信任客户端快照补写服务端事实。
 
-赤金净收支按求解器价值域计算：`(production.pure_gold + production.equivalent_gold + drone_production.pure_gold - production.lmd - drone_production.lmd) / 500`。单位为枚/24 小时，未计日常赠送，不代表仓库库存；特殊贸易的等效赤金是补偿项，不是实物制造产量。缺少任一必需指标则明确不可计算。
+赤金净收支按求解器价值域计算：`(production.pure_gold + production.equivalent_gold + drone_production.pure_gold - production.lmd - drone_production.lmd) / 500`。`netGoldBars` 表示仅排班的净收支，单位为枚/24 小时。`netGoldBarsWithDaily` 再计入计算器使用的日常获取量 `dailyGiftGoldBars`。上方的赤金产出合计含日常获取，按整枚显示。净收支取未舍入值计算，保留两位小数展示。特殊贸易的等效赤金只用于补偿订单消耗。缺少必需指标时省略收支栏，仓库库存仍须单独查询。
 
 `npm test` 验证发送前的历史裁剪和工具选择。`npm run test:auth-integration` 在已迁移的隔离 PostgreSQL 中验证云端恢复、跨账号、角色、对话与过期隔离，并通过 SDK 调用 `read_schedule` 复核赤金净收支。恢复完成卡片可立即携带结果编号，无需等待状态轮询。引用会在服务端再次验证。

@@ -1,3 +1,4 @@
+import type { BaseBlueprint } from "@riic/arknights-domain/types";
 import { expect, type Locator, type Page } from "@playwright/test";
 import { installMockSessionRefresh } from "./mock-session-refresh";
 import { sessionPayload, sessionStorageKey } from "./session";
@@ -14,7 +15,7 @@ export const diagnosticId = "22222222-2222-4222-8222-222222222222";
 
 export const now = Date.now();
 
-export const layout243 = {
+export const layout243: BaseBlueprint = {
   template: "243",
   drone_cap: 235,
   scenario: {},

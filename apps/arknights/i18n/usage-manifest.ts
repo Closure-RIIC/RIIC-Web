@@ -8266,19 +8266,24 @@ export const references = [
     "source": "apps/arknights/src/components/agent/PlanArtifactView.tsx:51"
   },
   {
+    "key": "AK_Raw_components_agent_PlanArtifactView.dailyGoldBalance",
+    "prefix": false,
+    "source": "apps/arknights/src/components/agent/AgentPlanProductionSummary.tsx:62"
+  },
+  {
     "key": "AK_Raw_components_agent_PlanArtifactView.dailyProduction",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentPlanProductionSummary.tsx:38"
+    "source": "apps/arknights/src/components/agent/AgentPlanProductionSummary.tsx:40"
   },
   {
     "key": "AK_Raw_components_agent_PlanArtifactView.dailyProductionWithDrones",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentPlanProductionSummary.tsx:38"
+    "source": "apps/arknights/src/components/agent/AgentPlanProductionSummary.tsx:40"
   },
   {
     "key": "AK_Raw_components_agent_PlanArtifactView.deviceShardCost",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentPlanProductionSummary.tsx:59"
+    "source": "apps/arknights/src/components/agent/AgentPlanProductionSummary.tsx:75"
   },
   {
     "key": "AK_Raw_components_agent_PlanArtifactView.dormitory",
@@ -8291,9 +8296,19 @@ export const references = [
     "source": "apps/arknights/src/components/agent/PlanArtifactView.tsx:65"
   },
   {
+    "key": "AK_Raw_components_agent_PlanArtifactView.goldWithDaily",
+    "prefix": false,
+    "source": "apps/arknights/src/components/agent/AgentPlanProductionSummary.tsx:46"
+  },
+  {
     "key": "AK_Raw_components_agent_PlanArtifactView.hire",
     "prefix": false,
     "source": "apps/arknights/src/components/agent/PlanArtifactView.tsx:51"
+  },
+  {
+    "key": "AK_Raw_components_agent_PlanArtifactView.includingDailyGold",
+    "prefix": false,
+    "source": "apps/arknights/src/components/agent/AgentPlanProductionSummary.tsx:68"
   },
   {
     "key": "AK_Raw_components_agent_PlanArtifactView.layout",
@@ -8313,7 +8328,7 @@ export const references = [
   {
     "key": "AK_Raw_components_agent_PlanArtifactView.orirockShardCost",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentPlanProductionSummary.tsx:59"
+    "source": "apps/arknights/src/components/agent/AgentPlanProductionSummary.tsx:75"
   },
   {
     "key": "AK_Raw_components_agent_PlanArtifactView.power",
@@ -8328,52 +8343,52 @@ export const references = [
   {
     "key": "AK_Raw_components_agent_PlanArtifactView.productionExperience",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentPlanProductionSummary.tsx:44"
+    "source": "apps/arknights/src/components/agent/AgentPlanProductionSummary.tsx:47"
   },
   {
     "key": "AK_Raw_components_agent_PlanArtifactView.productionExperienceUnit",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentPlanProductionSummary.tsx:50"
+    "source": "apps/arknights/src/components/agent/AgentPlanProductionSummary.tsx:53"
   },
   {
     "key": "AK_Raw_components_agent_PlanArtifactView.productionGold",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentPlanProductionSummary.tsx:44"
+    "source": "apps/arknights/src/components/agent/AgentPlanProductionSummary.tsx:47"
   },
   {
     "key": "AK_Raw_components_agent_PlanArtifactView.productionLmd",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentPlanProductionSummary.tsx:44"
+    "source": "apps/arknights/src/components/agent/AgentPlanProductionSummary.tsx:47"
   },
   {
     "key": "AK_Raw_components_agent_PlanArtifactView.productionLmdUnit",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentPlanProductionSummary.tsx:50"
+    "source": "apps/arknights/src/components/agent/AgentPlanProductionSummary.tsx:53"
   },
   {
     "key": "AK_Raw_components_agent_PlanArtifactView.productionNetLmd",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentPlanProductionSummary.tsx:44"
+    "source": "apps/arknights/src/components/agent/AgentPlanProductionSummary.tsx:47"
   },
   {
     "key": "AK_Raw_components_agent_PlanArtifactView.productionOrundum",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentPlanProductionSummary.tsx:44"
+    "source": "apps/arknights/src/components/agent/AgentPlanProductionSummary.tsx:47"
   },
   {
     "key": "AK_Raw_components_agent_PlanArtifactView.productionOrundumUnit",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentPlanProductionSummary.tsx:50"
+    "source": "apps/arknights/src/components/agent/AgentPlanProductionSummary.tsx:53"
   },
   {
     "key": "AK_Raw_components_agent_PlanArtifactView.productionPiecesUnit",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentPlanProductionSummary.tsx:50"
+    "source": "apps/arknights/src/components/agent/AgentPlanProductionSummary.tsx:53"
   },
   {
     "key": "AK_Raw_components_agent_PlanArtifactView.productionShards",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentPlanProductionSummary.tsx:44"
+    "source": "apps/arknights/src/components/agent/AgentPlanProductionSummary.tsx:47"
   },
   {
     "key": "AK_Raw_components_agent_PlanArtifactView.productionUnavailable",
@@ -8384,6 +8399,11 @@ export const references = [
     "key": "AK_Raw_components_agent_PlanArtifactView.recycle",
     "prefix": false,
     "source": "apps/arknights/src/components/agent/PlanArtifactView.tsx:51"
+  },
+  {
+    "key": "AK_Raw_components_agent_PlanArtifactView.scheduleOnly",
+    "prefix": false,
+    "source": "apps/arknights/src/components/agent/AgentPlanProductionSummary.tsx:64"
   },
   {
     "key": "AK_Raw_components_agent_PlanArtifactView.shift",
