@@ -72,6 +72,26 @@ const holdout = [
   ["可露希尔基建终端使用问答", "可露希尔基建终端常见使用问题"],
 ];
 
+// Additional multilingual regression queries. Keep their scores separate from the original sets.
+const localized = [
+  ["会客室机制", "訪客帶來的線索搜集進度要怎麼計算？"],
+  ["会客室取向", "Which operators should I assign to the reception room for faster clue collection?"],
+  ["办公室机制", "人脈資源滿了以後可以刷新哪些招募標籤？"],
+  ["办公室取向", "What should I prioritize when assigning staff to the office?"],
+  ["发电站机制", "How does a power plant affect drone recharge?"],
+  ["无人机使用", "想用小飛機加速，投在哪種設施最划算？"],
+  ["信用、公招与凭证", "How long can I keep the daily friend credits?"],
+  ["训练室机制", "教官的技能專精加速是怎樣計算的？"],
+  ["心情与宿舍", "值班累了，回到宿舍要多久才會恢復心情？"],
+  ["制造站机制", "Why did production stop when the factory storage was full?"],
+  ["贸易站机制", "貿易站交付一張訂單需要多少赤金？"],
+  ["加工站机制", "What affects workshop byproduct probability?"],
+  ["控制中枢机制", "指揮中心的進駐人員能讓各設施少消耗多少心情？"],
+  ["罗德岛基建建设", "基地升級需要哪些建材？"],
+  ["赤金生产线", "How many pure gold bars can my production line supply?"],
+  ["自动轮换", "What are the limitations of automatic rotation?"],
+];
+
 const files = await Promise.all((await readdir(root, { recursive: true })).map(p => p.replaceAll("\\", "/"))
   .filter(p => p.startsWith("docs/") && p.endsWith(".md")).sort()
   .map(async p => ({ path: p, content: await readFile(path.join(root, p), "utf8") })));
@@ -81,7 +101,7 @@ const corpus: AgentResourcePolicy = {
   schema: 1, systemPrompt: "Check the source.", defaultPersona: "", personas: [], skills: [],
   knowledge: { version: "benchmark", policy: "", files: [...files, ...indexes] },
 };
-for (const [label] of [...cases, ...holdout]) {
+for (const [label] of [...cases, ...holdout, ...localized]) {
   if (!files.some(f => f.path.endsWith("/" + label + ".md"))) throw new Error("Missing evaluation target " + label);
 }
 
@@ -114,9 +134,9 @@ try {
     [id, version, JSON.stringify(corpus), contextId, version - 1, JSON.stringify(context)]);
   await storeKnowledgeIndex(pool, "arknights", id, index);
   await storeKnowledgeIndex(pool, "arknights", contextId, contextIndex);
-  for (const [sample, set] of [["initial", cases], ["holdout", holdout]] as const) {
+  for (const [sample, set] of [["initial", cases], ["holdout", holdout], ["localized", localized]] as const) {
     const measurements: number[] = [];
-    let titleHits = 0, hybridHits = 0;
+    let titleHits = 0, hybridHits = 0, firstHits = 0;
     for (const [name, query] of set) {
       const prior = await searchKnowledgeBase(query, corpus);
       const start = performance.now();
@@ -124,13 +144,15 @@ try {
       measurements.push(performance.now() - start);
       const match = (hit: { path: string }) => hit.path.endsWith("/" + name + ".md");
       const title = prior.matched.slice(0, 5).some(match);
-      const hybrid = results.some(match);
+      const rank = results.findIndex(match) + 1;
+      const hybrid = rank > 0;
+      if (rank === 1) firstHits++;
       if (title) titleHits++;
       if (hybrid) hybridHits++;
-      console.log(JSON.stringify({ name, title, hybrid, ms: Math.round(measurements.at(-1)!) }));
+      console.log(JSON.stringify({ name, title, hybrid, rank: rank || null, ms: Math.round(measurements.at(-1)!) }));
     }
     measurements.sort((a, b) => a - b);
-    console.log(JSON.stringify({ sample, cases: set.length, titleHits, hybridHits, model: index.model,
+    console.log(JSON.stringify({ sample, cases: set.length, titleHits, hybridHits, firstHits, model: index.model,
       documents: files.length, chunks: index.rows.length, p95Ms: Math.round(measurements[Math.ceil(.95 * measurements.length) - 1]) }));
     if (hybridHits <= titleHits) process.exitCode = 1;
   }

@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import type { ToolSet } from "ai";
 import { z } from "zod";
-import { definitions, groups, requestedGroups, scopeTools, type ToolFactories } from "./index.ts";
+import { definitions, expandTerms, groups, requestedGroups, scopeTools, type ToolFactories } from "./index.ts";
 import { baseRules,groupRules } from "./rules.ts";
 
 function factories(tools: ToolSet): ToolFactories {
@@ -123,4 +123,12 @@ test("on-demand groups initialize once and cannot skip moderation or the next-st
   session.prepareStep();
   assert.equal(await compute({}, options), 1);
   assert.deepEqual(calls.slice(-3), ["before compute", "run", "after compute"]);
+});
+
+test("facility vocabulary bridges localized queries without matching fragments of English words", () => {
+  assert.match(expandTerms("How to collect clues in the reception room?"), /会客室/);
+  assert.match(expandTerms("貿易站訂單要多少金條"), /贸易站.*赤金/);
+  assert.match(expandTerms("How to recharge my drones?"), /无人机/);
+  assert.equal(expandTerms("trustworthy officers and disorders"), "trustworthy officers and disorders");
+  assert.ok(expandTerms("代理".repeat(400)).length <= 400);
 });

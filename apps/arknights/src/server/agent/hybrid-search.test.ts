@@ -32,6 +32,19 @@ test("document fusion keeps exact aliases and each source's top document under c
   assert.deepEqual(distinctPassages([[], [meaning, ...common]], 2), [meaning, common[0]]);
 });
 
+test("document subjects distinguish a facility from a passing mention or a skill catalogue", () => {
+  const document = (ordinal: number, path: string) => ({ ...passage, ordinal, path: "docs/" + path + ".md" });
+  const skills = document(0, "技能-加工站");
+  const subject = document(1, "加工站机制");
+  const passing = document(2, "加工材料和其他术语完整速查");
+  const alias = document(3, "指定别名");
+  const candidates = [[passing, skills, subject, alias], [skills, passing, subject]];
+  const ranked = distinctPassages(candidates, 3, [alias.path], "加工站加成");
+  assert.equal(ranked[0].path, alias.path);
+  assert.deepEqual(distinctPassages(candidates, 3, [], "加工站加成"), [subject, skills, passing]);
+  assert.deepEqual(distinctPassages(candidates, 3, [], "无关问题"), [skills, passing, subject]);
+});
+
 function fixture(options: { stored?: string; available?: boolean; incomplete?: boolean } = {}) {
   const requests: [string, unknown[] | undefined][] = [];
   const pool = { async query(sql: string, values?: unknown[]) {

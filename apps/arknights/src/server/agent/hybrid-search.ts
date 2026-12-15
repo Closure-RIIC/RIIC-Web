@@ -137,7 +137,7 @@ async function searchIndex(pool: Pool, gameId: string, policyId: string, query: 
       WHERE ${target} ORDER BY distance,ordinal`, [...values, literal])).rows;
   };
   const [lex, sem] = await Promise.all([lexical, semantic()]);
-  return distinctPassages([lex.rows, sem], 5, exactPaths);
+  return distinctPassages([lex.rows, sem], 5, exactPaths, query);
 }
 
 export async function retrieveKnowledge(pool: Pool, gameId: string, policyId: string,

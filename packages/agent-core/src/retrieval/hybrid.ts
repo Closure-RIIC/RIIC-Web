@@ -139,13 +139,30 @@ export function passageText(hit: Hit) {
   return (subject + " " + hit.heading + "\n" + hit.body).slice(0, 480);
 }
 
-export function distinctPassages(lists: Hit[][], limit = 5, exactPaths: string[] = []) {
+// Give a document one extra RRF vote when the query names its subject.
+// Require both the leading term and at least half the title. A catalogue
+// that mentions a facility in passing should not win by repetition alone.
+function titleRanking(hits: Iterable<Hit>, query: string) {
+  const tokens = new Set(terms(query));
+  const matches: { hit: Hit; count: number }[] = [];
+  for (const hit of hits) {
+    const title = hit.path.split("/").at(-1)?.replace(/\.md$/i, "") ?? "";
+    const words = [...new Set(terms(title))];
+    if (!words.length || !tokens.has(words[0])) continue;
+    const count = words.filter(word => tokens.has(word)).length;
+    if (count * 2 >= words.length) matches.push({ hit, count });
+  }
+  return matches.sort((a, b) => b.count - a.count).map(item => item.hit);
+}
+
+export function distinctPassages(lists: Hit[][], limit = 5, exactPaths: string[] = [], query = "") {
   const best = fuse(...lists);
   const documents = new Map<string, Hit>();
   for (const hit of best) if (!documents.has(hit.path)) documents.set(hit.path, hit);
   // Collapse repeated chunks per ranker before fusing document ranks. A long
   // article gets one vote per source, while the snippet is its strongest hit.
   const ranked = lists.map(list => [...new Set(list.map(hit => hit.path))].map(path => documents.get(path)!));
+  if (query) ranked.push(titleRanking(documents.values(), query));
   const exact = new Set(exactPaths);
   const ordered = fuse(...ranked).sort((a, b) => Number(exact.has(b.path)) - Number(exact.has(a.path)));
   // Weak matches in both lists can otherwise crowd out even the strongest
