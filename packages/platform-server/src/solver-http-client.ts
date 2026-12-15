@@ -133,6 +133,20 @@ export type ExpectedJobIdentity = {
   attempt?: number;
 };
 
+type JobWaitOptions = {
+  clientJobKey: string;
+  expectedTaskId?: string;
+  expectedAttempt?: number;
+  timeoutMs?: number;
+  pollIntervalMs?: number;
+  signal?: AbortSignal;
+  onSubmitted?: (job: JobSubmitResponse) => void | Promise<void>;
+  onIdentityMismatch?: (jobId: string) => void;
+  withCancellation?: (cancel: () => Promise<void>, jobId?: string) => Promise<void>;
+};
+
+type JobSource = { request: SolveRequest; resumeJobId?: never } | { resumeJobId: string; request?: never };
+
 export type SolverResponseIdentity = {
   solverExecutableSha256: string | null;
   dataFingerprint: string | null;
@@ -670,30 +684,14 @@ export class SolverHttpClient {
     return deleted;
   }
 
-  async runJobAndWait(input: {
-    clientJobKey: string;
-    expectedTaskId?: string;
-    expectedAttempt?: number;
-    request: SolveRequest;
-    timeoutMs?: number;
-    pollIntervalMs?: number;
-    signal?: AbortSignal;
-    onSubmitted?: (job: JobSubmitResponse) => void | Promise<void>;
-    onIdentityMismatch?: (jobId: string) => void;
-    withCancellation?: (cancel: () => Promise<void>, jobId?: string) => Promise<void>;
-  }): Promise<{ job: JobStatusResponse; response: SolveResponse; elapsedMs: number; identity: SolverResponseIdentity }> {
-    const totalTimeoutMs = Math.max(1, input.timeoutMs ?? 180_000);
-    const pollIntervalMs = Math.max(10, input.pollIntervalMs ?? this.jobPollIntervalMs);
-    const deadline = performance.now() + totalTimeoutMs;
-    const parsedKey = parseClientJobKey(input.clientJobKey);
-    const expectedTaskId = input.expectedTaskId ?? parsedKey?.taskId;
-    const expectedAttempt = input.expectedAttempt ?? parsedKey?.attempt;
-
-    const withCancellation = async (cancel: () => Promise<void>, jobId?: string) => {
-      if (input.withCancellation) await input.withCancellation(cancel, jobId);
-      else await cancel();
-    };
-
+  private async submitForWait(
+    input: JobWaitOptions & { request: SolveRequest },
+    deadline: number,
+    totalTimeoutMs: number,
+    expectedTaskId?: string,
+    expectedAttempt?: number,
+  ): Promise<JobSubmitResponse> {
+    const withCancellation = input.withCancellation ?? (async cancel => cancel());
     const reconcileAndCancelByKey = () => withCancellation(async () => {
       try {
         const reconciled = await this.submitJob(
@@ -793,12 +791,46 @@ export class SolverHttpClient {
       });
     }
 
-    const lockedIdentity = {
-      jobId: submitted.job_id,
-      clientJobKey: input.clientJobKey,
-      taskId: submitted.task_id,
-      attempt: submitted.attempt,
+    return submitted;
+  }
+
+  async runJobAndWait(input: JobWaitOptions & JobSource): Promise<{ job: JobStatusResponse; response: SolveResponse; elapsedMs: number; identity: SolverResponseIdentity }> {
+    const totalTimeoutMs = Math.max(1, input.timeoutMs ?? 180_000);
+    const pollIntervalMs = Math.max(10, input.pollIntervalMs ?? this.jobPollIntervalMs);
+    const deadline = performance.now() + totalTimeoutMs;
+    const parsedKey = parseClientJobKey(input.clientJobKey);
+    const expectedTaskId = input.expectedTaskId ?? parsedKey?.taskId;
+    const expectedAttempt = input.expectedAttempt ?? parsedKey?.attempt;
+
+    const withCancellation = async (cancel: () => Promise<void>, jobId?: string) => {
+      if (input.withCancellation) await input.withCancellation(cancel, jobId);
+      else await cancel();
     };
+
+    // A saved receipt is authoritative. Replaying the request after the solver
+    // evicts its deduplication key could start a second job with private input.
+    let submitted: JobSubmitResponse | undefined;
+    let lockedIdentity: Required<ExpectedJobIdentity> & { jobId: string };
+    if (input.resumeJobId !== undefined) {
+      if (typeof input.resumeJobId !== "string" || !isCrossProcessUniqueJobId(input.resumeJobId)
+        || !parsedKey || parsedKey.taskId !== expectedTaskId || parsedKey.attempt !== expectedAttempt) {
+        throw new SolverHttpError({
+          message: "Invalid saved solver job identity.",
+          status: 409,
+          code: "JOB_IDENTITY_MISMATCH",
+          retryable: false,
+        });
+      }
+      lockedIdentity = { jobId: input.resumeJobId, clientJobKey: input.clientJobKey, ...parsedKey };
+    } else {
+      submitted = await this.submitForWait(input, deadline, totalTimeoutMs, expectedTaskId, expectedAttempt);
+      lockedIdentity = {
+        jobId: submitted.job_id,
+        clientJobKey: input.clientJobKey,
+        taskId: submitted.task_id,
+        attempt: submitted.attempt,
+      };
+    }
     let identityMismatch = false;
     const cancelOnExit = async () => {
       if (identityMismatch) return;
@@ -811,13 +843,13 @@ export class SolverHttpClient {
       } catch (error) {
         if (error instanceof SolverHttpError && (error.status === 409 || error.code === "JOB_IDENTITY_MISMATCH")) {
           identityMismatch = true;
-          input.onIdentityMismatch?.(submitted.job_id);
+          input.onIdentityMismatch?.(lockedIdentity.jobId);
         }
       }
     };
 
     try {
-      await input.onSubmitted?.(submitted);
+      if (submitted) await input.onSubmitted?.(submitted);
     } catch (error) {
       await cancelOnExit();
       throw error;
@@ -848,7 +880,7 @@ export class SolverHttpClient {
       let status: JobStatusResponse;
       let statusIdentity: SolverResponseIdentity;
       try {
-        const fetched = await this.getJobWithIdentity(submitted.job_id, {
+        const fetched = await this.getJobWithIdentity(lockedIdentity.jobId, {
           timeoutMs: Math.min(10_000, remainingMs),
           signal: input.signal,
         });
@@ -858,7 +890,7 @@ export class SolverHttpClient {
       } catch (error) {
         if (error instanceof SolverHttpError && (error.status === 409 || error.code === "JOB_IDENTITY_MISMATCH")) {
           identityMismatch = true;
-          input.onIdentityMismatch?.(submitted.job_id);
+          input.onIdentityMismatch?.(lockedIdentity.jobId);
           throw error;
         }
         if (error instanceof SolverHttpError && (error.status === 404 || error.code === "JOB_NOT_FOUND")) {
@@ -895,7 +927,7 @@ export class SolverHttpClient {
 
       if (!matchesExpectedJobIdentity(status, lockedIdentity)) {
         identityMismatch = true;
-        input.onIdentityMismatch?.(submitted.job_id);
+        input.onIdentityMismatch?.(lockedIdentity.jobId);
         throw new SolverHttpError({
           message: `Solver job poll identity mismatch for ${lockedIdentity.clientJobKey}.`,
           status: 502,

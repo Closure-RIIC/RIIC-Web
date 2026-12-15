@@ -49,7 +49,9 @@ test("schedule output filtering records the frozen policy and keeps failed audit
   assert.equal(calls[0].signal, signal);
   assert.equal(calls[0].clientJobKey, "task:task-test:attempt:1");
   assert.equal(calls[0].withCancellation, withCancellation);
+  assert.equal(calls[0].resumeJobId, undefined);
   auditFails = true;
-  await assert.rejects(run(), TaskRetryError);
+  await assert.rejects(runner.run({ ...execution, jobId: "job-abcdef01-1" }, key, signal, async () => {}, withCancellation), TaskRetryError);
+  assert.equal(calls[1].resumeJobId, "job-abcdef01-1");
   assert.equal(audits.length, 1);
 });

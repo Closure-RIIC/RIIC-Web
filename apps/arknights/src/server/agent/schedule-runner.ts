@@ -46,10 +46,10 @@ export function scheduleRunner(prepare: Runner["prepare"]): Runner {
       const chargeId = await beginToolCharge(runId, id, "solve_schedule", tx);
       return { runId, chargeId, input, points, filter: filter.policy, filterVersion: filter.id };
     },
-    async run({ input, filter, filterVersion, runId }, { id, scope }, signal, onJobSubmitted, withCancellation) {
+    async run({ input, filter, filterVersion, runId, jobId }, { id, scope }, signal, onJobSubmitted, withCancellation) {
       const { layout, operbox, sourceName, rotation, fiammettaEnable, dataOwnerTag } = input;
       const result = await runPlan({ layout, operbox, sourceName, rotation, fiammettaEnable, dataOwnerTag }, {
-        runId: id, ...scheduleJobIdentity(id), signal, onJobSubmitted, withCancellation,
+        runId: id, ...scheduleJobIdentity(id), resumeJobId: jobId, signal, onJobSubmitted, withCancellation,
       });
       const output = toPublicPlanData(result, { layoutLabel: input.presetLabel, sourceName, layout }, createRequestId());
       try {

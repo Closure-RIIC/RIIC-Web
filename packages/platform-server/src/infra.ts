@@ -1992,6 +1992,7 @@ export async function runPlan(
     verifiedSolver?: PlanCacheSolverIdentity | null;
     clientJobKey?: string;
     signal?: AbortSignal;
+    resumeJobId?: string;
     onJobSubmitted?: (jobId: string) => void | Promise<void>;
     onIdentityMismatch?: (jobId: string) => void;
     withCancellation?: (cancel: () => Promise<void>, jobId?: string) => Promise<void>;
@@ -2127,13 +2128,16 @@ export async function runPlan(
           });
         }
       }
+      if (options.resumeJobId !== undefined && !options.clientJobKey) {
+        throw new PublicApiError("AIC-PLAN-3001", { message: "恢复求解作业缺少任务标识。" });
+      }
       if (options.clientJobKey) {
         const parsedJobKey = parseClientJobKey(options.clientJobKey);
         const jobResult = await httpClient.runJobAndWait({
           clientJobKey: options.clientJobKey,
           expectedTaskId: parsedJobKey?.taskId,
           expectedAttempt: parsedJobKey?.attempt,
-          request: solveRequest,
+          ...(options.resumeJobId === undefined ? { request: solveRequest } : { resumeJobId: options.resumeJobId }),
           timeoutMs,
           signal: options.signal,
           onSubmitted: (job) => options.onJobSubmitted?.(job.job_id),
