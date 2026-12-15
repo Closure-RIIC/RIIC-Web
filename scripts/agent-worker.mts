@@ -2,6 +2,7 @@ import { loadEnvConfig } from "./load-env.mjs";
 async function main() {
   loadEnvConfig(process.cwd());
   const { maintainAgentGateway, recordGatewayMaintenanceFailure } = await import("../apps/arknights/src/server/agent/gateway-maintenance.ts");
+  const { agentGatewayEnabled } = await import("../apps/arknights/src/server/agent/gateway-config.ts");
   const { getDatabasePool } = await import("@riic/platform-server/db");
   const { recoverScheduleTasks } = await import("../apps/arknights/src/server/agent/schedule-runner.ts");
   const { pruneKnowledgeIndexes } = await import("../apps/arknights/src/server/agent/hybrid-search.ts");
@@ -10,6 +11,7 @@ async function main() {
   let stopped = false;
   process.once("SIGTERM", () => { stopped = true; }); process.once("SIGINT", () => { stopped = true; });
   let recovery: Promise<void> | undefined;
+  let gateway: Promise<void> | undefined;
   let nextPrune = 0;
   while (!stopped) {
     if (Date.now() >= nextPrune) {
@@ -23,15 +25,27 @@ async function main() {
     recovery ??= recoverScheduleTasks().then(() => {}, () => {
       console.error(JSON.stringify({ event: "agent_schedule_recovery_failed" }));
     }).finally(() => { recovery = undefined; });
-    try { const result = await maintainAgentGateway(); if (result.imported || result.recovered) console.log(JSON.stringify({event:"agent_maintenance",...result})); }
-    catch { console.error(JSON.stringify({event:"agent_maintenance_failed"})); await recordGatewayMaintenanceFailure().catch(()=>{}); await recoverAgentRuns().catch(()=>{}); }
+    // A direct-only installation has no gateway. A slow usage endpoint must
+    // not delay local settlement, cancellation, or the next scheduling poll.
+    if (agentGatewayEnabled()) {
+      gateway ??= maintainAgentGateway().then(({ imported }) => {
+        if (imported) console.log(JSON.stringify({ event: "agent_maintenance", imported }));
+      }).catch(async () => {
+        console.error(JSON.stringify({ event: "agent_maintenance_failed" }));
+        await recordGatewayMaintenanceFailure().catch(() => {});
+      }).finally(() => { gateway = undefined; });
+    }
+    try {
+      const recovered = await recoverAgentRuns();
+      if (recovered) console.log(JSON.stringify({ event: "agent_maintenance", recovered }));
+    } catch { console.error(JSON.stringify({ event: "agent_settlement_recovery_failed" })); }
     if (!stopped) {
       try { const result = await reconcileAfdianPayments(); if (result.checked) console.log(JSON.stringify({ event: "afdian_reconciliation", ...result })); }
       catch { console.error(JSON.stringify({ event: "afdian_reconciliation_failed" })); }
     }
     for (let i=0;i<30&&!stopped;i++) await new Promise(resolve=>setTimeout(resolve,1000));
   }
-  await recovery;
+  await Promise.all([recovery, gateway]);
   await getDatabasePool().end();
 }
 void main().catch(()=>{console.error("Agent worker failed to start");process.exitCode=1;});
