@@ -43,6 +43,7 @@
     "assets:gacha-titles": "node scripts/sync-gacha-titles.mjs",
     "assets:recruitment": "node scripts/generate-recruitment-data.mjs",
     "test": "node --experimental-transform-types --experimental-test-module-mocks --test packages/agent-core/src/**/*.test.ts packages/agent-tools-arknights/src/*.test.ts apps/arknights/src/agent-*.test.ts apps/arknights/src/server/agent/*.test.ts apps/arknights/src/server/billing/*.test.ts apps/arknights/src/app/admin/billing/*.test.* deploy/agent-model*.test.mjs",
+    "test:agent-gateway": "node --test scripts/test-magpie-contract.mjs",
     "test:auth-integration": "node --experimental-transform-types --test --test-concurrency=1 apps/arknights/src/server/agent/*.integration.test.mjs apps/arknights/src/server/billing/*.integration.test.mjs",
     "test:e2e": "playwright test --config playwright.agent.config.ts",
     "lint": "eslint .",

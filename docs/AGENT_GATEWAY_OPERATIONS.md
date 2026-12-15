@@ -34,6 +34,8 @@ Windows 原生本地运行 Magpie 时，给 worker 设置 `AGENT_GATEWAY_POLICY_
 
 GPT 初始禁用，费率草稿提供中转 DeepSeek、GLM 和官网 DeepSeek 模板，倍率留空且不自动发布。管理员在 GPT 卡片内添加单价、配置每图 token 预留量与图片限制并启用，然后统一保存草稿和发布。每次模型调用的输入预留为“文字估算量 + 图片张数 × `imageTokensPerImage`”，另预留本次最大输出。文字估算保留序列化文本和工具定义的 UTF-8 字节数加 8192 的余量，图片传输内容先替换为占位符，不按 base64 长度当作 token。工具续轮和历史图片再次发送时重新计算。没有固定 262144 输入预留上限；模型自身的上下文限制仍由上游执行。
 
+后台调用明细展示本次实际发送的图片张数、逐图预留和图片实报。历史图片只有随本次请求再次发送时才计入。本次输入总量已包含图片，不能把明细再次加到总量。Magpie v0.1.1203 的 Responses 转换保留输入总数和缓存分项，但会省略上游的 `image_tokens`。此时显示「图片用量未单列」，按输入总量核算，不能用预留量代替实报。
+
 新配置的每图预留默认 8192 token，是可根据实际用量调整的起点，不是供应商保证上界。旧 `shared-input-limit` 快照在读取时转换为每图 8192；旧 `per-image` 或无模式字段的快照保留原有每图数值。读取、回滚与重新编辑均使用规范化副本，不回写旧数据库快照，也不重算已开始调用保存的预算。所有新调用按真实 usage 结算，超预留进入既有复核流程并停止续轮；生产费率须核对供应商实际价格。
 
 图片张数、原图／规范化 PNG 字节数、解码像素数由管理员配置，默认分别为 4 张、8 MiB、1600 万像素，不再把这些默认值当作系统最大值。后台使用 MiB/百万像素显示，存储仍为整数的字节数/像素数。像素限制用于保护服务器解码内存；原图先通过字节和像素校验，再等比缩小到最长边 2048，生成的 PNG 也必须满足配置的字节上限。固定 Magpie 的 Chat→Responses 转换不保留 `detail`，上游使用默认 detail。提高上传限制不会提高发送给模型的最长边。
@@ -127,16 +129,25 @@ Magpie 插件异常会 fail-open，因此应用层过滤是必要防线。网关
 
 ## 验证与回滚
 
-```text
-npm run test:agent-gateway
-node --test deploy/agent-model-gateway-config.test.mjs
-node scripts/test-agent-billing.mjs            # 明确的隔离 localhost PostgreSQL；自动建库与清理
-node scripts/test-agent-billing.mjs --browser  # 同一隔离边界，Node + Playwright
+使用 Node 22 和 npm。先按[测试环境说明](./AGENT_RUNTIME.md#验证)配置已迁移的隔离测试库。默认单元测试包含部署配置、模型选择、计费和过滤规则。浏览器测试使用脱敏的接口样例。
+
+```sh
+npm test
+npm run test:auth-integration
+npm run test:e2e
 npm run build
 npm run worker:build
 ```
 
-Magpie 合同测试 `scripts/test-magpie-contract.mjs` 使用固定 binary/Bun/plugin 和合成上游，无真实模型费用。除既有过滤、实际模型标识和旧组 429 回退契约外，还验证显式模型 429 不转备用，GPT 只访问 Responses 上游，图片 data URI 与工具参数透传、函数调用事件转换、总输入/缓存/输出统计、用量导入及取消关闭上游。可设置 `MAGPIE_TEST_BINARY`、`MAGPIE_TEST_PLUGIN`、`MAGPIE_BUN` 后运行；使用隔离的配置、缓存、数据目录，不读取本机已登录模型账号。
+单独运行 `npm run test:agent-gateway` 检验[固定版本网关](../scripts/test-magpie-contract.mjs)。设置以下环境变量，均指向已校验的本地文件。脚本会复核版本和插件摘要，不会自动下载或安装程序。
+
+| 变量 | 文件 |
+| --- | --- |
+| `MAGPIE_TEST_BINARY` | Magpie v0.1.1203 可执行文件 |
+| `MAGPIE_BUN` | Bun 1.4.2 可执行文件 |
+| `MAGPIE_TEST_PLUGIN` | word-guard 0.1.1 的 `word-guard.middleware.js` |
+
+脚本只使用动态回环端口、临时配置目录和合成模型响应。检查输入拦截、429 和超时切换、显式选择、工具续调、断流后禁止重放、Responses 识图与工具转换、缓存和推理计数，以及取消能否关闭上游连接。核账时比较 SSE 与账本中的响应编号，模型身份取最终流式元数据。默认首个有效内容的等待时间缩短为 1 秒。设置 `MAGPIE_CONTRACT_FIRST_TOKEN_SECONDS=10` 可复核部署默认值。单独的 20 秒用例用于触发网关提前发送 HTTP 响应头。
 
 固定版本的依据是官方源码 tag `v0.1.1203`（commit `6c1c0a7472f98a8ae197de84708530bd1a47ad31`）：[`Provider.responses`](https://github.com/yetone/magpie/blob/v0.1.1203/internal/provider/provider.go) 定义原生 Responses base URL，[GPT 工具协议测试](https://github.com/yetone/magpie/blob/v0.1.1203/internal/gateway/tools_need_responses_test.go) 覆盖 GPT‑6.1 Sol 的工具调用。合同可验证网关转换，但不能证明供应商已开通该模型、图片质量或真实费率。真实模型冒烟另使用小输出上限与临时受限密钥，不修改真实用户余额。
 
