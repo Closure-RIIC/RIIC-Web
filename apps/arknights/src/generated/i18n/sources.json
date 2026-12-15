@@ -1,10 +1,10 @@
 {
   "source": {
     "repository": "https://gitlab.com/arkntools/arknights-toolbox-data",
-    "commit": "6f16a46db1630e8af1fb2d64ae76b50b00ce2d88"
+    "commit": "60f87c896c56352bf3fcafda0bd666c8999bb243"
   },
   "localInputs": {
-    "packages/arknights-domain/src/generated/arkntools/source.json": "ea978df0a00ea786fa1037987b0421a1aeb19cd147b6fc744d887167dec67a5c",
+    "packages/arknights-domain/src/generated/arkntools/source.json": "31daaca83e710f01071d28f26c1a74a84a05dd5afd99ca447c75fce3ca368e4b",
     "packages/arknights-domain/src/generated/arkntools/operator-catalog.json": "b84658ce142c01052ebae9c71d2d268a08535740444d12bc4a3e6a59ac1cd195",
     "packages/arknights-domain/src/generated/arkntools/building-skill-catalog.json": "c075d49412335f8b594f74073237f2d480258a8bc1c44cc5f3fc952449ed2f0c",
     "apps/arknights/src/generated/item-name-catalog.json": "15619ddd58eb5b6eb8f0d4ded178a5b8734fafd3397d22ae77c4ec2ef11ad5ce",
@@ -16,8 +16,8 @@
   },
   "inputs": {
     "assets/data/building.json": "89afdf933db5b0da99c41b37d8f8929f9e902238cbf860a320e3e00067505ce1",
-    "assets/locales/tw/building.json": "0e17e8fa8cd3aed318e88032cf8e379f68eacf9c93dad559d87b41b58c13b64f",
-    "assets/locales/tw/character.json": "e47b37d4c63f400f50455062d06283cef6da0127ffb8de2a623ab72ac38cc1d7",
+    "assets/locales/tw/building.json": "5a1edac7e8881d1a6979596a0c67afd81bc2d99ea3bcae46ae82202d810ec832",
+    "assets/locales/tw/character.json": "39e2a63f83f94051dc9bb1af465f8fb2cc973af57216dc2d98388309745fc59b",
     "assets/locales/tw/material.json": "4d1c334411fa0c415fcc91c6ef6fc30ac2c8d6e31553b3624697722b8e721c05",
     "assets/locales/us/building.json": "a4919f625aeb885c55b646a632c3de2321863da64f4b372fe3361c9b2d759755",
     "assets/locales/us/character.json": "20e066d47369446302c6a0c9fe147e668fddac5ad2ab29271ebc56e9a4e83810",
@@ -37,20 +37,6 @@
         "id": "char_1015_aglna2",
         "source": "予愿安洁莉娜",
         "translation": "予願安潔莉娜",
-        "resolution": "manual"
-      },
-      {
-        "kind": "operator",
-        "id": "char_1048_orchd2",
-        "source": "焰狐龙梓兰",
-        "translation": "焰狐龍梓蘭",
-        "resolution": "manual"
-      },
-      {
-        "kind": "operator",
-        "id": "char_1049_catap2",
-        "source": "雷狼龙S空爆",
-        "translation": "雷狼龍S空爆",
         "resolution": "manual"
       },
       {
@@ -79,13 +65,6 @@
         "id": "char_4170_hdbell",
         "source": "行铃",
         "translation": "行鈴",
-        "resolution": "manual"
-      },
-      {
-        "kind": "operator",
-        "id": "char_4215_buddy",
-        "source": "罗德岛隐秘队",
-        "translation": "羅德島隱秘隊",
         "resolution": "manual"
       },
       {
@@ -216,11 +195,6 @@
       },
       {
         "kind": "skill",
-        "id": "control_hire_spd_all_000",
-        "resolution": "manual"
-      },
-      {
-        "kind": "skill",
         "id": "control_prod_spd_999",
         "resolution": "manual"
       },
@@ -252,11 +226,6 @@
       {
         "kind": "skill",
         "id": "dorm_rec_oneself_002",
-        "resolution": "manual"
-      },
-      {
-        "kind": "skill",
-        "id": "dorm_rec_single&tag_000",
         "resolution": "manual"
       },
       {
@@ -322,11 +291,6 @@
       {
         "kind": "skill",
         "id": "meet_spd_notOwned_005",
-        "resolution": "manual"
-      },
-      {
-        "kind": "skill",
-        "id": "meet_spd_notOwned_P_000",
         "resolution": "manual"
       },
       {
@@ -411,16 +375,6 @@
       },
       {
         "kind": "skill",
-        "id": "trade_ord_spd_022",
-        "resolution": "manual"
-      },
-      {
-        "kind": "skill",
-        "id": "trade_ord_spd&limit_tag_000",
-        "resolution": "manual"
-      },
-      {
-        "kind": "skill",
         "id": "trade_ord_spd&limit&bd_001",
         "resolution": "manual"
       },
@@ -452,16 +406,6 @@
       {
         "kind": "skill",
         "id": "train_spd_doubleProf_302",
-        "resolution": "manual"
-      },
-      {
-        "kind": "skill",
-        "id": "train_spd_doubleProf3_000",
-        "resolution": "manual"
-      },
-      {
-        "kind": "skill",
-        "id": "train_spd_doubleProf3_100",
         "resolution": "manual"
       },
       {
