@@ -366,9 +366,13 @@ test("model catalog bootstrap, history and publication keep a usable active conf
       assert.equal(Number(callDatedOverview.modelStats.find(row => row.provider === "riic-gpt").knownUpstreamRmb), 56);
       assert.equal(Number(callDatedOverview.known_cost_fen) - Number(overview.known_cost_fen), 200);
       assert.equal((await listBilling("usage", params)).modelStats.reduce((sum, row) => sum + row.calls, 0), 30);
+      const imageUsage = { count: 2, tokensPerImage: 8192, tokens: 735 };
+      await pool.query(`UPDATE app.agent_model_call SET details=coalesce(details,'{}'::jsonb) || $2::jsonb
+        WHERE id=$1`, [fixtures[1].callId, JSON.stringify({ budget: { imageCount: 2, imageTokensPerImage: 8192 }, imageTokens: 735 })]);
       for (const [index, tier] of [[0, "base"], [1, "long-context"], [2, null], [4, "base"]]) {
         const detail = (await billingRunDetail(fixtures[index].runId)).calls[0];
         assert.equal(detail.pricing_tier, tier);
+        assert.deepEqual(detail.image_usage, index === 1 ? imageUsage : null);
         assert.equal(detail.cache_write_tokens, fixtures[index].cacheWrite);
       }
 
@@ -383,6 +387,7 @@ test("model catalog bootstrap, history and publication keep a usable active conf
         assert.equal(row.related_call.id, fixtures[1].callId); assert.equal(row.related_call.pricingTier, "long-context");
         assert.equal(row.related_call.inputTokens, 272001); assert.equal(Number(row.related_call.upstreamRmb), 2);
         assert.equal(row.related_call.cacheWriteTokens, 5);
+        assert.deepEqual(row.related_call.imageUsage, imageUsage);
       }
       assert.equal(attempts.rows.find(row => !row.call_id).related_call, null);
       const attemptedGlm = await listBilling("attempts", new URLSearchParams({ ...range, q: marker, status: "riic-glm" }));

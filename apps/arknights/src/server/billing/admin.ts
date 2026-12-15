@@ -66,6 +66,10 @@ const actualRateJoin = `LEFT JOIN LATERAL (
   SELECT rate FROM jsonb_array_elements(CASE WHEN jsonb_typeof(r.policy->'models')='array' THEN r.policy->'models' ELSE '[]'::jsonb END) rate
   WHERE rate->>'provider'=c.provider AND rate->>'model'=c.model LIMIT 1
 ) actual_rate ON true`;
+// Project only numeric image accounting fields, never the request or attachments.
+const imageUsageSql = `CASE WHEN c.details->'budget'->'imageCount' IS NOT NULL THEN jsonb_build_object(
+  'count',c.details->'budget'->'imageCount','tokensPerImage',c.details->'budget'->'imageTokensPerImage',
+  'tokens',c.details->'imageTokens') END`;
 const pricingTierSql = `CASE WHEN c.input_tokens IS NULL OR actual_rate.rate IS NULL THEN NULL
   WHEN c.input_tokens::numeric > CASE WHEN (actual_rate.rate->'longContext'->>'inputTokenThreshold') ~ '^[0-9]+$'
     THEN (actual_rate.rate->'longContext'->>'inputTokenThreshold')::numeric ELSE NULL END THEN 'long-context'
@@ -93,7 +97,7 @@ const listings = {
   attempts: { from: `(SELECT g.*,c.run_id,r.user_id,
     CASE WHEN c.id IS NULL THEN NULL ELSE jsonb_build_object('id',c.id,'status',c.status,'provider',c.provider,'model',c.model,
       'inputTokens',c.input_tokens,'cachedInputTokens',c.cached_input_tokens,'cacheWriteTokens',c.cache_write_tokens,'outputTokens',c.output_tokens,
-      'upstreamRmb',c.upstream_rmb::text,'chargedRmb',c.charged_rmb::text,'pricingTier',${pricingTierSql}) END AS related_call
+      'upstreamRmb',c.upstream_rmb::text,'chargedRmb',c.charged_rmb::text,'pricingTier',${pricingTierSql},'imageUsage',${imageUsageSql}) END AS related_call
     FROM app.agent_gateway_usage g LEFT JOIN app.agent_model_call c ON c.id=g.call_id LEFT JOIN app.agent_run r ON r.id=c.run_id ${actualRateJoin}) t`,
     select: "t.*", q: "t.id || ' ' || coalesce(t.call_id,'') || ' ' || coalesce(t.session_id,'') || ' ' || coalesce(t.user_id,'') || ' ' || coalesce(t.provider,'') || ' ' || coalesce(t.model,'')", status: "t.provider", time: "t.created_at" },
 } as const;
@@ -143,7 +147,7 @@ export async function billingRunDetail(id: string) {
   const pool = getDatabasePool();
   const [runs, calls, tools, ledger, reviews] = await Promise.all([
     pool.query("SELECT * FROM app.agent_run WHERE id=$1", [id]),
-    pool.query(`SELECT c.*,${pricingTierSql} AS pricing_tier FROM app.agent_model_call c JOIN app.agent_run r ON r.id=c.run_id ${actualRateJoin} WHERE c.run_id=$1 ORDER BY c.step`, [id]),
+    pool.query(`SELECT c.*,${pricingTierSql} AS pricing_tier,${imageUsageSql} AS image_usage FROM app.agent_model_call c JOIN app.agent_run r ON r.id=c.run_id ${actualRateJoin} WHERE c.run_id=$1 ORDER BY c.step`, [id]),
     pool.query("SELECT * FROM app.agent_tool_charge WHERE run_id=$1 ORDER BY created_at", [id]),
     pool.query("SELECT * FROM app.billing_ledger WHERE reference_id=$1 ORDER BY created_at", [id]),
     pool.query("SELECT * FROM app.billing_review WHERE run_id=$1 ORDER BY created_at", [id]),

@@ -126,3 +126,21 @@ test("cache-write totals distinguish missing history, explicit zero and precise 
     }
   }
 });
+
+test("the image reservation and the measured share of total input are distinct in each locale", () => {
+  for (const locale of locales) {
+    const catalog = messages[locale].Admin_billing_console;
+    const row = { id: "image-call", input_tokens: 2700, image_usage: { count: 2, tokensPerImage: 8192, tokens: 0 } };
+    const markup = render(compiled.ModelCallDetail, { detail: { calls: [row] } }, locale);
+    assert.match(markup, /data-model-image-usage/);
+    assert.ok(markup.includes(catalog.imageReservation.replace("{count}", "2").replace("{perImage}", "8192")));
+    assert.ok(markup.includes(catalog.includedImageTokens.replace("{tokens}", "0")));
+    assert.equal(cells(markup)[1], "2700");
+    const linked = { id: row.id, inputTokens: 2700, imageUsage: { ...row.image_usage, tokens: null } };
+    const missing = render(compiled.ModelCallDetail, { detail: { related_call: linked } }, locale);
+    assert.ok(missing.includes(catalog.imageTokensUnreported));
+    assert.ok(!missing.includes(catalog.includedImageTokens.replace("{tokens}", "0")));
+    const historical = render(compiled.ModelCallDetail, { detail: { calls: [{ id: "legacy" }] } }, locale);
+    assert.doesNotMatch(historical, /data-model-image-usage/);
+  }
+});
