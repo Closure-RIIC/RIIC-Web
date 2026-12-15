@@ -17,6 +17,7 @@ const database = process.env.AUTH_INTEGRATION_DATABASE_URL;
 if (!database || !new URL(database).pathname.endsWith("_test")) throw Error("Isolated *_test database required");
 process.env.DATABASE_URL = database;
 const { getDatabasePool } = await import("@riic/platform-server/db");
+const { defaultRatePolicy } = await import("../billing/rate-policy.ts");
 const { activeAgentPolicies, agentSessionId, beginAgentRun, beginModelCall, finishModelCall, markRunDelivered,
   settleAgentRun } = await import("../billing/agent-accounting.ts");
 const { maintainAgentGateway, recordGatewayMaintenanceFailure, gatewayUsageIdentity } = await import("./gateway-maintenance.ts");
@@ -25,6 +26,7 @@ test("gateway reconciliation paginates, verifies the full identity and records d
   const pool = getDatabasePool();
   const userId = randomUUID();
   const thread = randomUUID();
+  const rateFixture = "gateway-test:" + randomUUID();
   const session = agentSessionId(userId, thread);
   const policyDir = await mkdtemp(path.join(tmpdir(), "riic-usage-"));
   const requests = [];
@@ -45,6 +47,7 @@ test("gateway reconciliation paginates, verifies the full identity and records d
     await rm(policyDir, { recursive: true, force: true });
     await pool.query("DELETE FROM app.agent_gateway_usage WHERE id=ANY($1::text[])", [ids]);
     await pool.query('DELETE FROM public."user" WHERE id=$1', [userId]);
+    await pool.query("DELETE FROM app.agent_policy_version WHERE id=$1 AND kind='rates'", [rateFixture]);
     await pool.query("DELETE FROM app.agent_gateway_status WHERE id='gateway'");
     if (previous) await pool.query("INSERT INTO app.agent_gateway_status(id,status,filter_version,details,updated_at) VALUES ($1,$2,$3,$4,$5)",
       [previous.id, previous.status, previous.filter_version, previous.details, previous.updated_at]);
@@ -57,6 +60,11 @@ test("gateway reconciliation paginates, verifies the full identity and records d
   await pool.query("DELETE FROM app.agent_gateway_status WHERE id='gateway'");
   await pool.query('INSERT INTO public."user" (id,name,email) VALUES ($1,$1,$2)', [userId, userId + "@example.test"]);
   await pool.query("INSERT INTO app.billing_wallet (user_id,paid_points) VALUES ($1,50)", [userId]);
+  // A fresh database has no published prices. Keep any existing rate policy intact.
+  await pool.query(`INSERT INTO app.agent_policy_version (id,kind,version,status,payload,published_at)
+    SELECT $1,'rates',coalesce(max(version),0)+1,'active',$2,now()
+    FROM app.agent_policy_version WHERE kind='rates' HAVING count(*) FILTER (WHERE status='active')=0`,
+    [rateFixture, JSON.stringify(defaultRatePolicy("1.2"))]);
   const { rates, filter } = await activeAgentPolicies();
   const start = async (conversationId, gatewayRequestId) => {
     const run = await beginAgentRun({ userId, conversationId, idempotencyKey: randomUUID(), requestHash: "probe", rates, filterVersion: filter.id });
