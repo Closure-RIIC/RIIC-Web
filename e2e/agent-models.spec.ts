@@ -288,6 +288,12 @@ for (const choice of choices) {
     await expect(card).toBeVisible();
     expect(updates).toHaveLength(0);
     await card.getByRole("combobox", {name: "生产目标"}).selectOption("orundum");
+    const rotation = card.getByRole("combobox", { name: "换班方式" });
+    await expect(rotation.locator('option[value="abc_12_12_12"]')).toHaveText("一天两换三班倒 · 12/12/12");
+    const sections = card.locator("details");
+    await expect(sections.locator("select:visible")).toHaveCount(0);
+    await sections.nth(0).locator("summary").click();
+    await sections.nth(1).locator("summary").click();
     await expect(card.getByRole("combobox", {name:"制造配方 4"})).toHaveValue("originium");
     await expect(card.getByRole("combobox", {name:"贸易订单 2"})).toHaveValue("originium");
     await card.getByRole("checkbox").check();
@@ -407,7 +413,13 @@ test("deep planning accepts a single structured choice and returns to normal cha
     }));
   });
   await openAgent(page);
+  await page.setViewportSize({ width: 320, height: 640 });
   const deep = page.getByRole("button", { name: "深度规划" });
+  const attachment = page.locator("[data-agent-composer] button[aria-expanded]").first();
+  await expect(attachment).toBeVisible();
+  const tools = await attachment.boundingBox();
+  const plan = await deep.boundingBox();
+  expect(tools!.x + tools!.width).toBeLessThanOrEqual(plan!.x);
   await expect(page.getByRole("combobox", { name: "助理模型" })).toContainText("DeepSeek Flash");
   await deep.click();
   await expect(deep).toHaveAttribute("aria-pressed", "true");

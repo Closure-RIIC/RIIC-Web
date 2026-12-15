@@ -3721,19 +3721,14 @@ export const references = [
     "source": "apps/arknights/src/components/agent/AgentChat.tsx:867"
   },
   {
-    "key": "AK_components_agent_AgentChat.alternateTeams",
-    "prefix": false,
-    "source": "apps/arknights/src/components/agent/ScheduleApproval.tsx:145"
-  },
-  {
     "key": "AK_components_agent_AgentChat.approvalUnavailable",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/ScheduleApproval.tsx:82"
+    "source": "apps/arknights/src/components/agent/ScheduleApproval.tsx:95"
   },
   {
     "key": "AK_components_agent_AgentChat.approveSolve",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/ScheduleApproval.tsx:117"
+    "source": "apps/arknights/src/components/agent/ScheduleApproval.tsx:130"
   },
   {
     "key": "AK_components_agent_AgentChat.askAboutTheCurrentShiftRoomAssignmentsOr",
@@ -3793,7 +3788,7 @@ export const references = [
   {
     "key": "AK_components_agent_AgentChat.cancelSolve",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/ScheduleApproval.tsx:191"
+    "source": "apps/arknights/src/components/agent/ScheduleApproval.tsx:220"
   },
   {
     "key": "AK_components_agent_AgentChat.chatHistoryCouldNotBeSavedInThis",
@@ -3818,7 +3813,7 @@ export const references = [
   {
     "key": "AK_components_agent_AgentChat.confirmSolve",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/ScheduleApproval.tsx:189"
+    "source": "apps/arknights/src/components/agent/ScheduleApproval.tsx:225"
   },
   {
     "key": "AK_components_agent_AgentChat.connectingToClosure",
@@ -3878,57 +3873,57 @@ export const references = [
   {
     "key": "AK_components_agent_AgentChat.facilityControl",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/ScheduleApproval.tsx:176"
+    "source": "apps/arknights/src/components/agent/ScheduleApproval.tsx:209"
   },
   {
     "key": "AK_components_agent_AgentChat.facilityDorm",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/ScheduleApproval.tsx:176"
+    "source": "apps/arknights/src/components/agent/ScheduleApproval.tsx:209"
   },
   {
     "key": "AK_components_agent_AgentChat.facilityFactory",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/ScheduleApproval.tsx:152"
+    "source": "apps/arknights/src/components/agent/ScheduleApproval.tsx:177"
   },
   {
     "key": "AK_components_agent_AgentChat.facilityLevels",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/ScheduleApproval.tsx:173"
+    "source": "apps/arknights/src/components/agent/ScheduleApproval.tsx:206"
   },
   {
     "key": "AK_components_agent_AgentChat.facilityOffice",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/ScheduleApproval.tsx:176"
+    "source": "apps/arknights/src/components/agent/ScheduleApproval.tsx:209"
   },
   {
     "key": "AK_components_agent_AgentChat.facilityPower",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/ScheduleApproval.tsx:176"
+    "source": "apps/arknights/src/components/agent/ScheduleApproval.tsx:209"
   },
   {
     "key": "AK_components_agent_AgentChat.facilityReception",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/ScheduleApproval.tsx:176"
+    "source": "apps/arknights/src/components/agent/ScheduleApproval.tsx:209"
   },
   {
     "key": "AK_components_agent_AgentChat.facilityRecycle",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/ScheduleApproval.tsx:176"
+    "source": "apps/arknights/src/components/agent/ScheduleApproval.tsx:209"
   },
   {
     "key": "AK_components_agent_AgentChat.facilityTrade",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/ScheduleApproval.tsx:164"
+    "source": "apps/arknights/src/components/agent/ScheduleApproval.tsx:196"
   },
   {
     "key": "AK_components_agent_AgentChat.facilityTraining",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/ScheduleApproval.tsx:176"
+    "source": "apps/arknights/src/components/agent/ScheduleApproval.tsx:209"
   },
   {
     "key": "AK_components_agent_AgentChat.facilityWorkshop",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/ScheduleApproval.tsx:176"
+    "source": "apps/arknights/src/components/agent/ScheduleApproval.tsx:209"
   },
   {
     "key": "AK_components_agent_AgentChat.fireworks",
@@ -4053,17 +4048,17 @@ export const references = [
   {
     "key": "AK_components_agent_AgentChat.makeGold",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/ScheduleApproval.tsx:156"
+    "source": "apps/arknights/src/components/agent/ScheduleApproval.tsx:172"
   },
   {
     "key": "AK_components_agent_AgentChat.makeRecords",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/ScheduleApproval.tsx:157"
+    "source": "apps/arknights/src/components/agent/ScheduleApproval.tsx:172"
   },
   {
     "key": "AK_components_agent_AgentChat.makeShards",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/ScheduleApproval.tsx:158"
+    "source": "apps/arknights/src/components/agent/ScheduleApproval.tsx:172"
   },
   {
     "key": "AK_components_agent_AgentChat.manualValue",
@@ -4083,7 +4078,7 @@ export const references = [
   {
     "key": "AK_components_agent_AgentChat.modeBalanced",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/ScheduleApproval.tsx:136"
+    "source": "apps/arknights/src/components/agent/ScheduleApproval.tsx:153"
   },
   {
     "key": "AK_components_agent_AgentChat.modelDisabled",
@@ -4113,12 +4108,12 @@ export const references = [
   {
     "key": "AK_components_agent_AgentChat.modeMoney",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/ScheduleApproval.tsx:137"
+    "source": "apps/arknights/src/components/agent/ScheduleApproval.tsx:154"
   },
   {
     "key": "AK_components_agent_AgentChat.modeOrundum",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/ScheduleApproval.tsx:138"
+    "source": "apps/arknights/src/components/agent/ScheduleApproval.tsx:155"
   },
   {
     "key": "AK_components_agent_AgentChat.newConversation",
@@ -4133,12 +4128,12 @@ export const references = [
   {
     "key": "AK_components_agent_AgentChat.noOrundum",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/ScheduleApproval.tsx:181"
+    "source": "apps/arknights/src/components/agent/ScheduleApproval.tsx:215"
   },
   {
     "key": "AK_components_agent_AgentChat.ordersLabel",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/ScheduleApproval.tsx:162"
+    "source": "apps/arknights/src/components/agent/ScheduleApproval.tsx:190"
   },
   {
     "key": "AK_components_agent_AgentChat.pageContext",
@@ -4178,7 +4173,7 @@ export const references = [
   {
     "key": "AK_components_agent_AgentChat.recipesLabel",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/ScheduleApproval.tsx:150"
+    "source": "apps/arknights/src/components/agent/ScheduleApproval.tsx:171"
   },
   {
     "key": "AK_components_agent_AgentChat.reply",
@@ -4188,17 +4183,17 @@ export const references = [
   {
     "key": "AK_components_agent_AgentChat.rosterMaa",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/ScheduleApproval.tsx:129"
+    "source": "apps/arknights/src/components/agent/ScheduleApproval.tsx:146"
   },
   {
     "key": "AK_components_agent_AgentChat.rosterSample",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/ScheduleApproval.tsx:130"
+    "source": "apps/arknights/src/components/agent/ScheduleApproval.tsx:147"
   },
   {
     "key": "AK_components_agent_AgentChat.rosterSkland",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/ScheduleApproval.tsx:128"
+    "source": "apps/arknights/src/components/agent/ScheduleApproval.tsx:145"
   },
   {
     "key": "AK_components_agent_AgentChat.sami",
@@ -4238,57 +4233,57 @@ export const references = [
   {
     "key": "AK_components_agent_AgentChat.solveCancelled",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/ScheduleApproval.tsx:50"
+    "source": "apps/arknights/src/components/agent/ScheduleApproval.tsx:63"
   },
   {
     "key": "AK_components_agent_AgentChat.solveCheck",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/ScheduleApproval.tsx:187"
+    "source": "apps/arknights/src/components/agent/ScheduleApproval.tsx:222"
   },
   {
     "key": "AK_components_agent_AgentChat.solveExpired",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/ScheduleApproval.tsx:52"
+    "source": "apps/arknights/src/components/agent/ScheduleApproval.tsx:65"
   },
   {
     "key": "AK_components_agent_AgentChat.solveFailed",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/ScheduleApproval.tsx:51"
+    "source": "apps/arknights/src/components/agent/ScheduleApproval.tsx:64"
   },
   {
     "key": "AK_components_agent_AgentChat.solveInsufficient",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/ScheduleApproval.tsx:106"
+    "source": "apps/arknights/src/components/agent/ScheduleApproval.tsx:119"
   },
   {
     "key": "AK_components_agent_AgentChat.solveLayout",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/ScheduleApproval.tsx:119"
+    "source": "apps/arknights/src/components/agent/ScheduleApproval.tsx:136"
   },
   {
     "key": "AK_components_agent_AgentChat.solveMode",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/ScheduleApproval.tsx:133"
+    "source": "apps/arknights/src/components/agent/ScheduleApproval.tsx:150"
   },
   {
     "key": "AK_components_agent_AgentChat.solvePoints",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/ScheduleApproval.tsx:185"
+    "source": "apps/arknights/src/components/agent/ScheduleApproval.tsx:219"
   },
   {
     "key": "AK_components_agent_AgentChat.solveRoster",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/ScheduleApproval.tsx:125"
+    "source": "apps/arknights/src/components/agent/ScheduleApproval.tsx:142"
   },
   {
     "key": "AK_components_agent_AgentChat.solveRotation",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/ScheduleApproval.tsx:141"
+    "source": "apps/arknights/src/components/agent/ScheduleApproval.tsx:158"
   },
   {
     "key": "AK_components_agent_AgentChat.solveRunning",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/ScheduleApproval.tsx:189"
+    "source": "apps/arknights/src/components/agent/ScheduleApproval.tsx:225"
   },
   {
     "key": "AK_components_agent_AgentChat.stopGenerating",
@@ -4348,12 +4343,12 @@ export const references = [
   {
     "key": "AK_components_agent_AgentChat.tradeGold",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/ScheduleApproval.tsx:168"
+    "source": "apps/arknights/src/components/agent/ScheduleApproval.tsx:191"
   },
   {
     "key": "AK_components_agent_AgentChat.tradeShards",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/ScheduleApproval.tsx:169"
+    "source": "apps/arknights/src/components/agent/ScheduleApproval.tsx:191"
   },
   {
     "key": "AK_components_agent_AgentChat.tryAgain",
@@ -4368,7 +4363,7 @@ export const references = [
   {
     "key": "AK_components_agent_AgentChat.useFiammetta",
     "prefix": false,
-    "source": "apps/arknights/src/components/agent/ScheduleApproval.tsx:183"
+    "source": "apps/arknights/src/components/agent/ScheduleApproval.tsx:218"
   },
   {
     "key": "AK_components_agent_AgentChat.useYourWebsiteAccountToAccessTheAssistant",

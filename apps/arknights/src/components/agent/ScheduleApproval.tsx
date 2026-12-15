@@ -4,11 +4,24 @@ import { useEffect, useEffectEvent, useMemo, useState } from "react";
 import { useLocale } from "use-intl";
 import { schedulePreview, type ScheduleInput } from "@riic/agent-tools-arknights/schedule";
 import { createLocalizer } from "@riic/arknights-domain/i18n/localize";
+import { CalendarClock, ChevronDown, Coins, Factory, Landmark, Layers3, LoaderCircle } from "lucide-react";
+import styles from "./ScheduleApproval.module.css";
+import { ROTATION_OPTIONS } from "@riic/arknights-domain/rotation-settings";
+import { rotationDisplayLabel } from "@/rotation-presentation";
 import { Button } from "@/components/ui/button";
 import type Messages from "../../../messages/zh-CN/AK_components_agent_AgentChat.json";
 
 const ui = createLocalizer<typeof Messages>("AK_components_agent_AgentChat");
-const selectClass = "min-h-9 min-w-0 max-w-full rounded-md border border-input bg-background px-2 py-1 text-sm text-foreground";
+const selectClass = styles.select;
+
+function summary(items: string[]) {
+  return [...new Set(items)].map(label => {
+    const count = items.filter(item => item === label).length;
+    return count === 1 ? label : label + " × " + count;
+  }).join(" · ");
+}
+const rotations = ROTATION_OPTIONS.filter(option =>
+  ["single_24", "abc_12_6_6", "abc_12_12_12", "main_backup_12_12"].includes(option.profile));
 const layouts = ["243", "153", "252", "333", "342"] as const;
 const roomLabels = {
   control_center: "facilityControl", trade_post: "facilityTrade", factory: "facilityFactory",
@@ -113,9 +126,13 @@ export function ScheduleApproval({ thread, taskId, proposal, disabled, restored,
     } finally { setSubmitting(false); }
   }
 
-  return <fieldset aria-busy={running || submitting} className="my-3 grid min-w-0 max-w-full gap-4 rounded-xl border border-border bg-card p-4 text-sm text-card-foreground shadow-sm">
-    <legend className="px-1 font-semibold">{ui.text(locale, "approveSolve")}</legend>
-    <div className="grid grid-cols-2 gap-2">
+  return <fieldset aria-busy={running || submitting} className={styles.card}>
+    <legend className="sr-only">{ui.text(locale, "approveSolve")}</legend>
+    <div className={styles.title} aria-hidden="true">
+      <CalendarClock size={18} />{ui.text(locale, "approveSolve")}
+      <span className="ml-auto font-number tabular-nums">{settings.layoutPreset}</span>
+    </div>
+    <div className={styles.fields}>
       <label className="grid min-w-0 gap-1">{ui.text(locale, "solveLayout")}
         <select disabled={pending} className={selectClass} value={settings.layoutPreset}
           onChange={e => setSettings({ ...settings, layoutPreset: e.target.value as ScheduleInput["layoutPreset"], manufactureRecipes: undefined, tradeOrders: undefined })}>
@@ -141,55 +158,73 @@ export function ScheduleApproval({ thread, taskId, proposal, disabled, restored,
       <label className="grid min-w-0 gap-1">{ui.text(locale, "solveRotation")}
         <select disabled={pending} className={selectClass} value={settings.rotation}
           onChange={e => setSettings({ ...settings, rotation: e.target.value as ScheduleInput["rotation"] })}>
-          <option value="single_24">24 h</option><option value="abc_12_6_6">12 / 6 / 6 h</option>
-          <option value="abc_12_12_12">12 / 12 / 12 h</option><option value="main_backup_12_12">{ui.text(locale, "alternateTeams")}</option>
+          {rotations.map(({ profile, durations }) => <option key={profile} value={profile}>
+            {rotationDisplayLabel(profile, locale)} · {durations.join("/")}
+          </option>)}
         </select>
       </label>
     </div>
-    <fieldset className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2" disabled={pending}>
-      <legend className="mb-2 font-medium">{ui.text(locale, "recipesLabel")}</legend>
-      {recipes.map((value, i) => <label key={factories[i].id} className="grid min-w-0 gap-1 rounded-md bg-muted/50 p-2">
-        <span>{ui.text(locale, "facilityFactory")} {i + 1} · Lv.{factories[i].level}</span>
-        <select className={selectClass} value={value}
-        aria-label={ui.text(locale, "recipesLabel") + " " + (i + 1)}
-        onChange={e => setSettings({ ...settings, manufactureRecipes: recipes.map((item, index) => i === index ? e.target.value as typeof value : item) as ScheduleInput["manufactureRecipes"] })}>
-        <option value="gold">{ui.text(locale, "makeGold")}</option>
-        <option value="battle_record">{ui.text(locale, "makeRecords")}</option>
-        <option value="originium" disabled={!shardsUnlocked}>{ui.text(locale, "makeShards")}</option>
-      </select></label>)}
-    </fieldset>
-    <fieldset className="grid min-w-0 grid-cols-1 gap-2 sm:grid-cols-2" disabled={pending}>
-      <legend className="mb-2 font-medium">{ui.text(locale, "ordersLabel")}</legend>
-      {tradeOrders.map((value, i) => <label key={trades[i].id} className="grid min-w-0 gap-1 rounded-md bg-muted/50 p-2">
-        <span>{ui.text(locale, "facilityTrade")} {i + 1} · Lv.{trades[i].level}</span>
-        <select className={selectClass} value={value}
-        aria-label={ui.text(locale, "ordersLabel") + " " + (i + 1)}
-        onChange={e => setSettings({ ...settings, tradeOrders: tradeOrders.map((item, index) => i === index ? e.target.value as typeof value : item) })}>
-        <option value="gold">{ui.text(locale, "tradeGold")}</option>
-        <option value="originium" disabled={trades[i].level < 3}>{ui.text(locale, "tradeShards")}</option>
-      </select></label>)}
-    </fieldset>
-    <details className="rounded-md border p-2">
-      <summary className="cursor-pointer font-medium">{ui.text(locale, "facilityLevels")}</summary>
-      <ul className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 text-xs">
-        {layout.rooms.map(room => <li key={room.id} className="flex justify-between gap-2">
-          <span>{ui.text(locale, roomLabels[room.kind])}</span><span className="tabular-nums">Lv.{room.level}</span>
-        </li>)}
-      </ul>
-    </details>
+    <div className={styles.sections}>
+      <details className={styles.section}>
+        <summary>
+          <Factory size={16} aria-hidden="true" />
+          <span>{ui.text(locale, "recipesLabel")}</span>
+          <span className={styles.mix}>{summary(recipes.map(item => ui.text(locale, item === "gold" ? "makeGold" : item === "battle_record" ? "makeRecords" : "makeShards")))}</span>
+          <ChevronDown size={16} aria-hidden="true" />
+        </summary>
+        <fieldset className={styles.rooms} disabled={pending}>
+          {recipes.map((value, i) => <label key={factories[i].id} className="grid min-w-0 gap-1 text-xs text-muted-foreground">
+            <span>{ui.text(locale, "facilityFactory")} {i + 1} · Lv.{factories[i].level}</span>
+            <select className={selectClass} value={value}
+            aria-label={ui.text(locale, "recipesLabel") + " " + (i + 1)}
+            onChange={e => setSettings({ ...settings, manufactureRecipes: recipes.map((item, index) => i === index ? e.target.value as typeof value : item) as ScheduleInput["manufactureRecipes"] })}>
+            <option value="gold">{ui.text(locale, "makeGold")}</option>
+            <option value="battle_record">{ui.text(locale, "makeRecords")}</option>
+            <option value="originium" disabled={!shardsUnlocked}>{ui.text(locale, "makeShards")}</option>
+          </select></label>)}
+        </fieldset>
+      </details>
+      <details className={styles.section}>
+        <summary>
+          <Landmark size={16} aria-hidden="true" />
+          <span>{ui.text(locale, "ordersLabel")}</span>
+          <span className={styles.mix}>{summary(tradeOrders.map(item => ui.text(locale, item === "gold" ? "tradeGold" : "tradeShards")))}</span>
+          <ChevronDown size={16} aria-hidden="true" />
+        </summary>
+        <fieldset className={styles.rooms} disabled={pending}>
+          {tradeOrders.map((value, i) => <label key={trades[i].id} className="grid min-w-0 gap-1 text-xs text-muted-foreground">
+            <span>{ui.text(locale, "facilityTrade")} {i + 1} · Lv.{trades[i].level}</span>
+            <select className={selectClass} value={value}
+            aria-label={ui.text(locale, "ordersLabel") + " " + (i + 1)}
+            onChange={e => setSettings({ ...settings, tradeOrders: tradeOrders.map((item, index) => i === index ? e.target.value as typeof value : item) })}>
+            <option value="gold">{ui.text(locale, "tradeGold")}</option>
+            <option value="originium" disabled={trades[i].level < 3}>{ui.text(locale, "tradeShards")}</option>
+          </select></label>)}
+        </fieldset>
+      </details>
+      <details className={styles.section}>
+        <summary><Layers3 size={16} aria-hidden="true" /><span>{ui.text(locale, "facilityLevels")}</span><ChevronDown size={16} aria-hidden="true" /></summary>
+        <ul className="grid grid-cols-2 gap-x-3 gap-y-1 pb-3 text-xs text-muted-foreground">
+          {layout.rooms.map(room => <li key={room.id} className="flex justify-between gap-2">
+            <span>{ui.text(locale, roomLabels[room.kind])}</span><span className="tabular-nums">Lv.{room.level}</span>
+          </li>)}
+        </ul>
+      </details>
+    </div>
     {settings.scene === "orundum" && (!recipes.includes("originium") || !tradeOrders.includes("originium")) &&
       <p className="rounded-md bg-amber-500/10 p-2 text-amber-800 dark:text-amber-300">{ui.text(locale, "noOrundum")}</p>}
-    <label><input type="checkbox" disabled={pending} checked={settings.fiammettaEnable}
-      onChange={e => setSettings({ ...settings, fiammettaEnable: e.target.checked })} /> {ui.text(locale, "useFiammetta")}</label>
-    <div className="flex flex-wrap items-center gap-2">
-      <strong className="rounded-md bg-primary/10 px-2 py-1 text-primary">{String(proposal.points)} {ui.text(locale, "solvePoints")}</strong>
+    <div className={styles.actions}>
+      <label className={styles.toggle}><input type="checkbox" disabled={pending} checked={settings.fiammettaEnable}
+        onChange={e => setSettings({ ...settings, fiammettaEnable: e.target.checked })} /> {ui.text(locale, "useFiammetta")}</label>
+      <strong><Coins size={16} aria-hidden="true" />{String(proposal.points)} {ui.text(locale, "solvePoints")}</strong>
+      <Button type="button" size="sm" variant="ghost" disabled={disabled || submitting} onClick={() => void submit(false)}>{ui.text(locale, "cancelSolve")}</Button>
       {running && !checking
         ? <Button type="button" size="sm" onClick={() => { setChecking(true); setRetry(value => value + 1); }}>{ui.text(locale, "solveCheck")}</Button>
         : <Button type="button" size="sm" disabled={pending} onClick={() => void submit(true)}>
+          {(running || submitting) && <LoaderCircle aria-hidden="true" className="motion-safe:animate-spin" />}
           {running || submitting ? ui.text(locale, "solveRunning") : ui.text(locale, "confirmSolve")}
         </Button>}
-      <Button type="button" size="sm" variant="outline" disabled={disabled || submitting} onClick={() => void submit(false)}>{ui.text(locale, "cancelSolve")}</Button>
     </div>
-    {error && <p role="alert">{error}</p>}
+    {error && <p role="alert" className="px-4 pb-3 text-destructive">{error}</p>}
   </fieldset>;
 }
