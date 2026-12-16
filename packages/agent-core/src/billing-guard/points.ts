@@ -14,10 +14,3 @@ export function validPoints(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value) && value >= 0
     && value <= 2_000_000_000 && new Decimal(value).decimalPlaces() <= POINT_DECIMAL_PLACES;
 }
-
-/** Allocate an already-rounded turn total without rounding each tool's share up. */
-export function splitPoints(points: number, count: number, index: number): number {
-  if (!validPoints(points) || !Number.isSafeInteger(count) || count < 1 || !Number.isSafeInteger(index) || index < 0 || index >= count) throw new Error("Invalid point allocation");
-  const units = new Decimal(points).mul(10 ** POINT_DECIMAL_PLACES).toNumber();
-  return (Math.floor(units / count) + (index < units % count ? 1 : 0)) / 10 ** POINT_DECIMAL_PLACES;
-}

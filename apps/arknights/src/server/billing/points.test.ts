@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { formatPoints } from "../../billing-points.ts";
-import { roundPoints, splitPoints, sumPoints, validPoints } from "./points.ts";
+import { roundPoints, sumPoints, validPoints } from "./points.ts";
+import { defaultRatePolicy, tokenPoints } from "./rate-policy.ts";
 import { BILLING_PRODUCTS, POINT_VALUE_RMB, SOLVE_TOOL_POINTS } from "./config.ts";
 
 test("fractional balances, refunds and formatting preserve four places", () => {
@@ -15,11 +16,11 @@ test("fractional balances, refunds and formatting preserve four places", () => {
   for (const value of [-1, 0.00001, NaN, Infinity, "0.1", 2_000_000_001]) assert.equal(validPoints(value), false);
 });
 
-test("multiple legacy tool records share one rounded token total without overcharging", () => {
-  assert.deepEqual([0, 1, 2].map(index => splitPoints(0.0001, 3, index)), [0.0001, 0, 0]);
-  const shares = [0, 1, 2].map(index => splitPoints(0.0156, 3, index));
-  assert.equal(sumPoints(...shares), 0.0156);
-  assert.throws(() => splitPoints(0.00001, 2, 0));
+test("a turn rounds the combined token cost once across model steps", () => {
+  const policy = defaultRatePolicy("1.2");
+  assert.equal(tokenPoints(policy, ["0.000004", "0.000003", "0.000003"]), 0.0001);
+  assert.equal(tokenPoints(policy, ["0.000005", "0.000005"]), 0.0001);
+  assert.equal(tokenPoints(policy, ["0.00052", "0.00052", "0.00052"]), 0.0156);
 });
 
 test("tariff conversion and solver fee preserve the published credit products", () => {

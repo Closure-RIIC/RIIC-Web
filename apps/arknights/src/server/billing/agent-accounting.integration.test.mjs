@@ -19,8 +19,7 @@ const { getDatabasePool } = await import("@riic/platform-server/db");
 const accounting = await import("./agent-accounting.ts");
 const admin = await import("./admin.ts");
 const { defaultRatePolicy } = await import("./rate-policy.ts");
-const { calculateAgentTokenCost } = await import("./pricing.ts");
-const { getWallet, createAgentUsage, finalizeAgentUsage, chargeAgentTool, refundFailedAgentTool, listUsage, listLedger } = await import("./service.ts");
+const { getWallet, listUsage, listLedger } = await import("./service.ts");
 
 test("durable reservations, settlement, refunds and policy concurrency", async () => {
   const originalEnv = { ...process.env };
@@ -428,45 +427,74 @@ test("durable reservations, settlement, refunds and policy concurrency", async (
       assert.equal(remainingWallet.reservedPoints, 0);
       assert.equal(remainingWallet.paidPoints, sumPoints(short, -tokenPoints(policy, [String(record.charged_rmb)])));
     } finally { await new Promise(resolve=>gateway.close(resolve)); if(path.dirname(policyDir)===path.resolve(tmpdir())&&path.basename(policyDir).startsWith("riic-gateway-test-"))await rm(policyDir,{recursive:true,force:true}); }
-    // The direct-provider rollback path must retain fractional fees and refund failed solvers.
+    // Direct providers and the gateway now settle the same run, including partial usage.
     await pool.query("UPDATE app.billing_wallet SET paid_points=2,monthly_points=0.1234,monthly_expires_at=now()+interval '1 day' WHERE user_id=$1",[userId]);
-    const direct = await createAgentUsage({userId,toolName:"agent_chat",idempotencyKey:randomUUID()});
-    await Promise.all([1,2].map(()=>finalizeAgentUsage({usageId:direct,chargedPoints:0.0156,upstreamCostRmbFen:0.1302,chargedCostRmbFen:0.15624,inputTokens:1000,cachedInputTokens:100,cacheWriteTokens:200,outputTokens:100})));
-    assert.equal((await getWallet(userId)).monthlyPoints,0.1078);
-    assert.equal((await getWallet(userId)).paidPoints,2);
-    const directUsage=(await listUsage(userId)).find(row=>row.id===direct);
-    assert.equal(directUsage.points,0.0156);
-    assert.equal(directUsage.chargedCostRmbFen,0.156);
-    assert.equal(directUsage.cacheWriteTokens,200);
-    for (const reason of ["missing_usage", "unknown_model"]) {
-      const unconfirmed = await createAgentUsage({ userId, toolName: "agent_chat", idempotencyKey: randomUUID() });
-      const beforeWallet = await getWallet(userId);
-      if (reason === "unknown_model") assert.throws(() => calculateAgentTokenCost(policies.rates.policy, "riic-deepseek", "unknown-deepseek-model", { inputTokens: 100, outputTokens: 10 }));
-      await finalizeAgentUsage({ usageId: unconfirmed, metadata: { rateVersion: policies.rates.id, usageIssue: reason } });
-      const row = (await pool.query("SELECT * FROM app.agent_usage WHERE id=$1", [unconfirmed])).rows[0];
+    const measuredRun = async usage => {
+      const id = await begin();
+      const modelCall = await accounting.beginModelCall(id, 0, 1000, 100);
+      await accounting.finishModelCall({ ...callUsage, id: modelCall.id, usage });
+      await accounting.markRunDelivered(id);
+      return id;
+    };
+    const fractional = await measuredRun({ ...callUsage.usage, cacheWriteTokens: 200 });
+    await Promise.all([accounting.settleAgentRun(fractional, "completed"), accounting.settleAgentRun(fractional, "completed")]);
+    const wallet = await getWallet(userId);
+    assert.equal(wallet.monthlyPoints, 0.1078);
+    assert.equal(wallet.paidPoints, 2);
+    const usageRow = (await listUsage(userId)).find(row => row.id === fractional);
+    assert.equal(usageRow.points, 0.0156);
+    assert.equal(usageRow.chargedCostRmbFen, 0.156);
+    assert.equal(usageRow.cacheWriteTokens, 200);
+
+    for (const [model, usage, status] of [[callUsage.model, undefined, "missing"], ["unknown-model", callUsage.usage, "unknown_model_or_usage"]]) {
+      const id = await begin();
+      const modelCall = await accounting.beginModelCall(id, 0, 1000, 100);
+      await accounting.finishModelCall({ id: modelCall.id, provider: callUsage.provider, model, usage });
+      await settleDelivered(id);
+      const detail = await admin.billingRunDetail(id);
+      assert.equal(detail.run.settlement, "needs_review");
+      assert.equal(detail.calls[0].status, status);
+      const row = (await listUsage(userId)).find(entry => entry.id === id);
       assert.equal(row.status, "completed_unsettled");
-      assert.equal(row.cache_write_tokens, null);
-      assert.equal(row.metadata.settlement.usageConfirmed, false);
-      assert.equal(row.metadata.settlement.tokenPoints, null);
-      assert.equal((await listUsage(userId)).find(usage => usage.id === unconfirmed).tokenPoints, null);
+      assert.equal(row.cacheWriteTokens, null);
+      assert.equal(row.upstreamCostRmbFen, null);
       assert.equal(row.metadata.rateVersion, policies.rates.id);
-      assert.equal((await pool.query("SELECT count(*)::int AS n FROM app.billing_ledger WHERE reference_id=$1 AND kind='token_settlement'", [unconfirmed])).rows[0].n, 0);
-      assert.deepEqual(await getWallet(userId), beforeWallet);
+      assert.equal((await pool.query("SELECT id FROM app.billing_ledger WHERE reference_id=$1", [id])).rowCount, 0);
+      assert.deepEqual(await getWallet(userId), wallet);
     }
-    const failedDirect=await chargeAgentTool({userId,toolName:"solve_schedule",points:1,idempotencyKey:randomUUID()});
-    assert.equal((await getWallet(userId)).paidPoints,1.1078);
-    await Promise.all([refundFailedAgentTool(failedDirect.usageId),refundFailedAgentTool(failedDirect.usageId)]);
-    assert.equal((await getWallet(userId)).paidPoints,2);
-    assert.equal((await getWallet(userId)).monthlyPoints,0.1078);
-    const failedDebit=(await listLedger(userId)).find(row=>row.referenceId===failedDirect.usageId&&row.kind==="tool_charge");
-    await assert.rejects(admin.adjustBilling(actor,{...refund,referenceId:failedDebit.id,points:1,idempotencyKey:randomUUID()}));
-    // No floating-point residue after many small debit/refund cycles.
-    for (let index=0;index<10;index++) {
-      const usageId=await createAgentUsage({userId,toolName:"agent_chat",idempotencyKey:randomUUID()});
-      await finalizeAgentUsage({usageId,chargedPoints:0.0001});
+
+    const failedRun = await begin();
+    const solverCharge = await accounting.beginToolCharge(failedRun, "failed-solver", "solve_schedule");
+    assert.equal((await getWallet(userId)).reservedPoints, 1);
+    await Promise.all([accounting.finishToolCharge(solverCharge, false), accounting.finishToolCharge(solverCharge, false)]);
+    await accounting.settleAgentRun(failedRun, "failed");
+    assert.deepEqual(await getWallet(userId), wallet);
+
+    const legacyPending = randomUUID();
+    await pool.query(`INSERT INTO app.agent_usage (id,user_id,tool_name,status,idempotency_key,metadata)
+      VALUES ($1,$2,'agent_chat','completed_unsettled',$1,$3)`,
+    [legacyPending, userId, { settlement: { usageConfirmed: false, tokenPoints: null } }]);
+    const pendingUsage = (await listUsage(userId)).find(row => row.id === legacyPending);
+    assert.equal(pendingUsage.metadata.settlement.usageConfirmed, false);
+    assert.equal(pendingUsage.tokenPoints, null);
+
+    // Earlier releases debited up front. A refunded ledger entry must still reject admin refunds.
+    const legacyUsage = randomUUID();
+    await pool.query(`INSERT INTO app.billing_ledger
+      (id,user_id,kind,points_delta,paid_points_after,monthly_points_after,reference_type,reference_id,idempotency_key,metadata)
+      VALUES ($1,$3,'tool_charge',-1,1.1078,0,'agent_usage',$4,$1,$5),
+             ($2,$3,'tool_refund',1,2,0.1078,'agent_usage',$4,$2,$5)`,
+    [randomUUID(), randomUUID(), userId, legacyUsage, { paidPoints: 0.8922, monthlyPoints: 0.1078 }]);
+    const debit = (await listLedger(userId)).find(row => row.referenceId === legacyUsage && row.kind === "tool_charge");
+    await assert.rejects(admin.adjustBilling(actor, { ...refund, referenceId: debit.id, points: 1, idempotencyKey: randomUUID() }), /已自动退还/);
+    assert.deepEqual(await getWallet(userId), wallet);
+
+    for (let index = 0; index < 10; index++) {
+      const id = await measuredRun({ inputTokens: 8, cachedInputTokens: 0, outputTokens: 0 });
+      await accounting.settleAgentRun(id, "completed");
     }
-    assert.equal((await getWallet(userId)).totalPoints,2.1068);
-    assert.equal((await getWallet(userId)).reservedPoints,0);
+    assert.equal((await getWallet(userId)).totalPoints, 2.1068);
+    assert.equal((await getWallet(userId)).reservedPoints, 0);
 
     // Synthetic explicitly configured GPT rates must not change legacy snapshots.
     await pool.query("UPDATE app.billing_wallet SET paid_points=20,monthly_points=0 WHERE user_id=$1",[userId]);

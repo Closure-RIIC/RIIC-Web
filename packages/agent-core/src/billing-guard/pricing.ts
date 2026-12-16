@@ -1,13 +1,3 @@
-import { Decimal } from "decimal.js";
-import { findModelRate, priceModelCall, tokenPoints, type RatePolicy } from "./rate-policy.ts";
-
-export type AgentTokenUsage = {
-  inputTokens?: number;
-  outputTokens?: number;
-  cachedInputTokens?: number;
-  cacheWriteTokens?: number;
-};
-
 /** A partial SDK aggregate must not turn an unmeasured step into a known total. */
 export function sumAgentCacheWriteTokens(steps: Array<{ inputTokens?: number; inputTokenDetails?: { cacheWriteTokens?: number; cacheReadTokens?: number }; raw?: unknown }>): number | undefined {
   let total = 0;
@@ -37,23 +27,4 @@ export function sumAgentCacheWriteTokens(steps: Array<{ inputTokens?: number; in
   }
   if (!Number.isSafeInteger(total) || total > 2_147_483_647) throw new Error("Invalid cache-write usage");
   return missing ? undefined : total;
-}
-
-export function calculateAgentTokenCost(policy: RatePolicy, provider: string, model: string, usage: AgentTokenUsage, at = new Date()) {
-  if (usage.inputTokens === undefined || usage.outputTokens === undefined) throw new Error("Unmeasured token usage");
-  const measured = { inputTokens: usage.inputTokens, outputTokens: usage.outputTokens, cachedInputTokens: usage.cachedInputTokens ?? 0, cacheWriteTokens: usage.cacheWriteTokens };
-  const rate = findModelRate(policy, provider, model);
-  const cost = priceModelCall(policy, provider, model, measured, at);
-  return {
-    provider,
-    model,
-    source: `${provider}/${model}`,
-    sourceCurrency: rate.currency,
-    ...measured,
-    uncachedInputTokens: measured.inputTokens - measured.cachedInputTokens - (rate.cacheWrite === undefined ? 0 : measured.cacheWriteTokens!),
-    cacheHitRate: measured.inputTokens > 0 ? measured.cachedInputTokens / measured.inputTokens : 0,
-    providerCostRmbFen: new Decimal(cost.upstreamRmb).mul(100).toDecimalPlaces(10).toNumber(),
-    chargedCostRmbFen: new Decimal(cost.chargedRmb).mul(100).toDecimalPlaces(10).toNumber(),
-    chargedPoints: tokenPoints(policy, [cost.chargedRmb]),
-  };
 }
