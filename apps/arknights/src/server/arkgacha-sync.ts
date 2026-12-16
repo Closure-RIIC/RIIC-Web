@@ -2,7 +2,9 @@ import "@tanstack/react-start/server-only";
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
 import { PublicApiError } from "@riic/platform-server/api-contract";
 import { getDatabasePool } from "@riic/platform-server/db";
-import { callArkGacha } from "./arkgacha-client.ts";
+
+const ARKGACHA_ENDPOINT = "https://arkgacha.kwer.top/backend/api";
+const REQUEST_TIMEOUT_MS = 15_000;
 
 type Scope = { owner: string; uid: string; accountId?: string };
 type Fields = Record<string, unknown>;
@@ -13,8 +15,62 @@ function invalid(message: string): never {
   throw new PublicApiError("AIC-REQ-1001", { message });
 }
 
+function isRecord(value: unknown): value is Fields {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
 function object(value: unknown): Fields {
-  return value && typeof value === "object" && !Array.isArray(value) ? value as Fields : {};
+  return isRecord(value) ? value : {};
+}
+
+function upstreamError(): PublicApiError {
+  return new PublicApiError("AIC-SYS-5000", { status: 502, message: "抽卡分析服务暂不可用，请稍后重试。" });
+}
+
+export async function callArkGacha(body: Record<string, string | boolean>): Promise<Fields> {
+  const apiKey = process.env.GACHA_API_KEY?.trim();
+  const appSecret = process.env.GACHA_APP_SECRET?.trim();
+  if (!apiKey || !appSecret) {
+    throw new PublicApiError("AIC-SYS-5000", { status: 503, message: "抽卡分析服务暂不可用，请稍后重试。" });
+  }
+
+  let response: Response;
+  try {
+    const fields = { ...body };
+    delete fields.sign;
+    const sorted = Object.keys(fields).sort().map((key) => {
+      const value = fields[key];
+      return `${key}=${typeof value === "boolean" ? (value ? "True" : "False") : value}`;
+    });
+    const sign = createHash("sha256").update(`${sorted.join("&")}&appsecret=${appSecret}`, "utf8").digest("hex");
+    const url = new URL(ARKGACHA_ENDPOINT);
+    url.searchParams.set("appid", apiKey);
+    response = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...fields, sign }),
+      redirect: "error",
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    });
+  } catch {
+    throw upstreamError();
+  }
+
+  if (response.status !== 200) {
+    // Release the response body without reading untrusted error details.
+    void response.body?.cancel().catch(() => {});
+    if (response.status === 429) throw new PublicApiError("AIC-RATE-6001");
+    throw upstreamError();
+  }
+
+  let payload: unknown;
+  try {
+    payload = await response.json();
+  } catch {
+    throw upstreamError();
+  }
+  if (!isRecord(payload) || payload.code !== 200 || !isRecord(payload.data)) throw upstreamError();
+  return payload.data;
 }
 
 function ticketKey() {
@@ -63,7 +119,7 @@ async function request(body: Record<string, string | boolean>) {
 
 export async function startArkGacha(scope: Scope, body: Fields, roleToken: () => Promise<string>) {
   if (body.consent !== true) invalid("请同意将本次凭据提交给 ArkGacha。");
-  if (!process.env.GACHA_API_KEY || !process.env.GACHA_APP_SECRET || !process.env.SKLAND_SESSION_SECRET) {
+  if (!process.env.GACHA_API_KEY?.trim() || !process.env.GACHA_APP_SECRET?.trim() || !process.env.SKLAND_SESSION_SECRET) {
     throw new PublicApiError("AIC-SYS-5000", { status: 503, message: "本站尚未配置 ArkGacha 同步。" });
   }
   const token = body.mode === "skland" ? await roleToken()
@@ -77,17 +133,11 @@ export async function startArkGacha(scope: Scope, body: Fields, roleToken: () =>
 export function arkGachaPayload(uid: string, result: Fields, record: Fields): unknown {
   // result.uid and the document's top-level uid can be private IDs. Only use game identity fields here.
   const gameIds = [object(result.userInfo).uid, object(record.userInfo).uid, object(record.info).uid,
-    object(object(record.data).info).uid].filter(v => v !== undefined && v !== null);
-  if (!gameIds.length || gameIds.some(id => String(id) !== uid)) {
+    object(object(record.data).info).uid].filter((v) => v !== undefined && v !== null);
+  if (!gameIds.length || gameIds.some((id) => String(id) !== uid)) {
     invalid("无法确认 ArkGacha 记录属于当前角色，未写入记录。");
   }
-  if (record.gacha !== undefined) return record.gacha;
-  if (Array.isArray(record.records)) {
-    if (object(record.records[0]).gachaTs !== undefined) return record.records;
-    return { uid, records: record.records };
-  }
-  if (record.data !== undefined) return record.data;
-  return record;
+  return record.gacha ?? record.data ?? record;
 }
 
 export async function pollArkGacha(scope: Scope, ticket: unknown): Promise<Progress> {

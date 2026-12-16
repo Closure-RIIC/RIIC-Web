@@ -206,14 +206,24 @@ export default function GachaHistoryPage({ uid, accountId, player, syncedAt = nu
     return () => controller.abort();
   }, [historyUrl, selectedUid]);
 
-  async function mutate(action: GachaTransferAction | { action: "refresh" } | { action: "delete" }) {
-    if (mutationPending.current) return undefined;
+  async function runMutation<T>(task: (sequence: number) => Promise<T>, signal?: AbortSignal): Promise<T | undefined> {
+    if (mutationPending.current || signal?.aborted) return undefined;
     mutationPending.current = true;
     const sequence = ++historyRequest.current;
     setBusy(true);
     setError(null);
     setSklandSignInRequired(false);
     try {
+      return await task(sequence);
+    } finally {
+      mutationPending.current = false;
+      setBusy(false);
+      if (sequence === historyRequest.current) setLoading(false);
+    }
+  }
+
+  async function mutate(action: GachaTransferAction | { action: "refresh" } | { action: "delete" }) {
+    return runMutation(async (sequence) => {
       if (action.action === "delete") {
         await api(historyUrl, {
           method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ confirmUid: selectedUid }),
@@ -226,22 +236,15 @@ export default function GachaHistoryPage({ uid, accountId, player, syncedAt = nu
       });
       if (sequence === historyRequest.current) setArchive(next);
       return next;
-    } finally {
-      mutationPending.current = false;
-      setBusy(false);
-      if (sequence === historyRequest.current) setLoading(false);
-    }
+    });
   }
 
   async function refresh() {
     try {
       await mutate({ action: "refresh" });
     } catch (cause) {
-      if (cause instanceof GachaApiError && cause.code === "AIC-AUTH-2008") {
-        setSklandSignInRequired(true);
-      } else {
-        setError(cause instanceof GachaApiError ? { message: cause.message } : { key: "historyFailed" });
-      }
+      if (cause instanceof GachaApiError && cause.code === "AIC-AUTH-2008") setSklandSignInRequired(true);
+      else setError(cause instanceof GachaApiError ? { message: cause.message } : { key: "historyFailed" });
     }
   }
 
@@ -250,48 +253,31 @@ export default function GachaHistoryPage({ uid, accountId, player, syncedAt = nu
     signal: AbortSignal,
     onPosition: (position?: number) => void,
   ): Promise<GachaArchive | undefined> {
-    if (mutationPending.current || signal.aborted) return;
-    mutationPending.current = true;
-    const sequence = ++historyRequest.current;
-    setBusy(true);
-    setError(null);
-    setSklandSignInRequired(false);
-    try {
-      const post = (body: object) => api<GachaArchive | { ticket: string; position?: number }>(historyUrl, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...body, accountId }),
-        signal,
-      });
-      let result = await post({ action: "arkgacha-start", ...credentials, consent: true });
-      while ("ticket" in result && !signal.aborted) {
-        onPosition(result.position);
-        await new Promise<void>((resolve) => {
-          const done = () => {
-            window.clearTimeout(timer);
-            signal.removeEventListener("abort", done);
-            resolve();
-          };
-          const timer = window.setTimeout(done, 2000);
-          signal.addEventListener("abort", done, { once: true });
+    return runMutation(async (sequence) => {
+      try {
+        const post = (body: object) => api<GachaArchive | { ticket: string; position?: number }>(historyUrl, {
+          method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...body, accountId }), signal,
         });
-        if (signal.aborted) return;
-        result = await post({ action: "arkgacha-poll", ticket: result.ticket });
+        let result = await post({ action: "arkgacha-start", ...credentials, consent: true });
+        while ("ticket" in result && !signal.aborted) {
+          onPosition(result.position);
+          await new Promise<void>((resolve) => {
+            const done = () => { window.clearTimeout(timer); signal.removeEventListener("abort", done); resolve(); };
+            const timer = window.setTimeout(done, 2000);
+            signal.addEventListener("abort", done, { once: true });
+          });
+          if (signal.aborted) return;
+          result = await post({ action: "arkgacha-poll", ticket: result.ticket });
+        }
+        if (signal.aborted || "ticket" in result || sequence !== historyRequest.current) return;
+        setArchive(result);
+        return result;
+      } catch (cause) {
+        if (cause instanceof GachaApiError && cause.code === "AIC-AUTH-2008" && !signal.aborted) setSklandSignInRequired(true);
+        if (cause instanceof GachaApiError) throw cause;
+        throw new Error(rawText.text(rawLocale, "arkGachaFailed"), { cause });
       }
-      if (signal.aborted || "ticket" in result || sequence !== historyRequest.current) return;
-      setArchive(result);
-      return result;
-    } catch (cause) {
-      if (cause instanceof GachaApiError && cause.code === "AIC-AUTH-2008" && !signal.aborted) {
-        setSklandSignInRequired(true);
-      }
-      if (cause instanceof GachaApiError) throw cause;
-      throw new Error(rawText.text(rawLocale, "arkGachaFailed"), { cause });
-    } finally {
-      mutationPending.current = false;
-      setBusy(false);
-      if (sequence === historyRequest.current) setLoading(false);
-    }
+    }, signal);
   }
 
   async function clearHistory() {

@@ -3,7 +3,7 @@ import { requireWebsiteSession } from "@riic/platform-server/auth/authorization"
 import { startArkGacha, pollArkGacha } from "@/server/arkgacha-sync";
 import { getGachaRoleToken, fetchGachaHistoryFromSkland, resolveGachaRole, publicGachaError } from "@/server/gacha-history";
 import { assertSklandFeatureEnabled } from "@riic/platform-server/skland/http";
-import { clearGachaArchive, undoGachaImport, readGachaArchive, saveGachaArchive, saveGachaArchiveWithStats } from "@/server/gacha-archive";
+import { clearGachaArchive, undoGachaImport, readGachaArchive, saveGachaArchive } from "@/server/gacha-archive";
 import { validateGachaTransferImport } from "@/server/gacha-archive-validation";
 
 async function handle(request: Request) {
@@ -39,7 +39,7 @@ async function handle(request: Request) {
       } else if (body.action === "import" || progress) {
         let validated;
         try {
-          validated = validateGachaTransferImport(progress ? progress.payload : body.payload ?? body.history, uid);
+          validated = validateGachaTransferImport(progress ? progress.payload : body.payload, uid);
         } catch (error) {
           throw new PublicApiError("AIC-REQ-1001", {
             message: progress ? "ArkGacha 返回的记录无法识别，未导入。" : error instanceof Error ? error.message : "历史记录格式无效。",
@@ -48,9 +48,7 @@ async function handle(request: Request) {
         const incoming = {
           uid, nickname: role.nickname, records: validated.records, warnings: [], fetchedAt: new Date().toISOString(),
         };
-        const saved = validated.records.length
-          ? await saveGachaArchiveWithStats(user.user.id, incoming, "import")
-          : null;
+        const saved = validated.records.length ? await saveGachaArchive(user.user.id, incoming, "import") : null;
         const history = saved?.history ?? await readGachaArchive(user.user.id, uid);
         data = {
           ...(history ?? { ...incoming, importBatches: [] }),
@@ -59,12 +57,11 @@ async function handle(request: Request) {
             parsedCount: validated.parsedCount,
             addedCount: saved?.addedCount ?? 0,
             skippedDuplicateCount: saved?.skippedDuplicateCount ?? 0,
-            upgradedCount: saved?.upgradedCount ?? 0,
             discarded: validated.discarded,
           },
         };
       } else if (body.action === "refresh") {
-        data = await saveGachaArchive(user.user.id, await fetchGachaHistoryFromSkland(user.user.id, role), "official");
+        data = (await saveGachaArchive(user.user.id, await fetchGachaHistoryFromSkland(user.user.id, role), "official")).history;
       } else if (body.action === "undo-import" && typeof body.batchId === "string") {
         data = await undoGachaImport(user.user.id, uid, body.batchId);
       } else {

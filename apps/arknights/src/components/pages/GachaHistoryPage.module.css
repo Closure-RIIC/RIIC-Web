@@ -32,21 +32,6 @@
 }
 
 .toolbarToggle { display: none; }
-.exportActions { display: inline-flex; }
-.exportActions > [data-gacha-action="export"] {
-  border-top-right-radius: 0 !important;
-  border-bottom-right-radius: 0 !important;
-  padding-right: .625rem;
-}
-.exportActions > [data-gacha-action="export-options"] {
-  border-left: 0;
-  border-top-left-radius: 0 !important;
-  border-bottom-left-radius: 0 !important;
-  width: 2rem;
-  padding: 0;
-}
-.exportActions > [data-gacha-action="export-options"] > svg { width: 1rem; height: 1rem; }
-.exportActions > button:focus-visible { z-index: 1; }
 .screenshotAction { display: none; }
 .screenshotPreview { display: block; max-width: 100%; max-height: 50dvh; width: auto; height: auto; margin-inline: auto; object-fit: contain; user-select: auto; -webkit-touch-callout: default; }
 
@@ -230,11 +215,6 @@
   .page [data-status-center-actions] { display: contents; }
   .actionToolbar { position: fixed; z-index: 30; right: calc(1rem + env(safe-area-inset-right, 0px)); bottom: calc(1rem + env(safe-area-inset-bottom, 0px)); flex-direction: column; flex-wrap: nowrap; width: auto; margin: 0; gap: .5rem; }
   .toolbarActions { flex-direction: column; flex-wrap: nowrap; width: auto; gap: .5rem; }
-  .exportActions { width: 48px; justify-content: flex-end; }
-  .exportActions > [data-gacha-action] { flex-shrink: 0; box-shadow: none; }
-  .exportActions > [data-gacha-action="export"] { padding-right: 0; }
-  .exportActions > [data-gacha-action="export-options"] { width: 42px; }
-  .exportActions { filter: drop-shadow(0 3px 6px rgb(0 0 0 / .16)); }
   .actionToolbar[data-expanded="false"] .toolbarActions { display: none; }
   .toolbarToggle { display: inline-flex; }
   .toolbarToggle > svg { transition: transform 160ms ease-out; }
@@ -260,11 +240,6 @@
   .poolStatOutline { transform: none; height: 100%; }
   .poolStatDesktop { display: none; }
   .poolStatMobile { display: block; }
-}
-
-@media (max-width: 639px) and (max-height: 440px) {
-  .toolbarActions { display: grid; grid-template-columns: 48px 90px; justify-items: end; }
-  .toolbarAction.toolbarToggle { align-self: flex-end; margin-right: 6px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

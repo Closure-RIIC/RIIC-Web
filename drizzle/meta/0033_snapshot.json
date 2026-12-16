@@ -1,5 +1,5 @@
 {
-  "id": "71132990-709f-4216-8649-fb3885167de4",
+  "id": "303be57d-596f-40df-bc76-f20df117d713",
   "prevId": "ed6c2437-90ad-4b2e-b072-282991773b58",
   "version": "7",
   "dialect": "postgresql",
@@ -2749,28 +2749,9 @@
           "notNull": true,
           "default": 0
         },
-        "records_encoding": {
-          "name": "records_encoding",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
         "records_blob": {
           "name": "records_blob",
           "type": "bytea",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "record_count": {
-          "name": "record_count",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "default": 0
-        },
-        "summary_cache": {
-          "name": "summary_cache",
-          "type": "jsonb",
           "primaryKey": false,
           "notNull": false
         }
@@ -2814,10 +2795,6 @@
         "gacha_archive_storage_version_check": {
           "name": "gacha_archive_storage_version_check",
           "value": "\"app\".\"gacha_archive\".\"storage_version\" IN (0, 1)"
-        },
-        "gacha_archive_record_count_check": {
-          "name": "gacha_archive_record_count_check",
-          "value": "\"app\".\"gacha_archive\".\"record_count\" >= 0"
         }
       },
       "isRLSEnabled": false

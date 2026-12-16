@@ -1,8 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Menu } from "@base-ui/react/menu";
-import { ChevronDown, Download, FileJson, FileUp, LoaderCircle, RefreshCw, Undo2, Upload } from "lucide-react";
+import { Download, FileUp, LoaderCircle, RefreshCw, Undo2, Upload } from "lucide-react";
 import { useLocale } from "use-intl";
 import { createLocalizer } from "@riic/arknights-domain/i18n/localize";
 import type { GachaHistory } from "@riic/arknights-domain/gacha-history";
@@ -11,61 +10,37 @@ import {
   exportGachaHistory,
   inspectGachaTransferPreview,
   type DetectedGachaFormat,
-  type GachaTransferPreview,
 } from "@riic/arknights-domain/gacha-transfer";
-import type { AppLocale } from "@riic/contracts/locale";
 import type Messages from "../../../messages/zh-CN/AK_Raw_components_pages_GachaHistoryPage.json";
 import { SetupActionButton } from "@/components/setup/SetupActionButton";
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import styles from "./GachaHistoryPage.module.css";
 
-const transferText = createLocalizer<typeof Messages>("AK_Raw_components_pages_GachaHistoryPage");
+const t = createLocalizer<typeof Messages>("AK_Raw_components_pages_GachaHistoryPage");
+const FORMAT_KEYS: Record<DetectedGachaFormat, keyof typeof Messages> = {
+  "riic-web": "formatRiicWeb",
+  heybox: "formatHeybox",
+  arkgacha: "formatArkgacha",
+  "hypergryph-raw": "formatHypergryphRaw",
+};
+const DATE_FMT = new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit" });
 
 type ImportSummary = {
   detectedFormat: DetectedGachaFormat;
   parsedCount: number;
   addedCount: number;
   skippedDuplicateCount: number;
-  upgradedCount: number;
-  warnings: string[];
   discarded: boolean;
 };
-
 type ImportBatch = { id: string; importedAt: string; recordCount: number };
+type Feedback = { error?: string; summary?: ImportSummary; undone?: boolean } | null;
 
 export type GachaArchive = GachaHistory & { importSummary?: ImportSummary; importBatches: ImportBatch[] };
 export type GachaTransferAction = { action: "import"; payload: unknown } | { action: "undo-import"; batchId: string };
 export type ArkGachaCredentials = { mode: "manual"; token: string } | { mode: "skland" };
 
-function formatLabel(format: DetectedGachaFormat, locale: AppLocale): string {
-  switch (format) {
-    case "riic-web": return transferText.text(locale, "formatRiicWeb");
-    case "heybox": return transferText.text(locale, "formatHeybox");
-    case "arkgacha": return transferText.text(locale, "formatArkgacha");
-    case "hypergryph-raw": return transferText.text(locale, "formatHypergryphRaw");
-  }
-}
-
-function formatDateSpan(earliest: number | null, latest: number | null): string | null {
-  if (earliest === null || latest === null) return null;
-  const fmt = (ms: number) => new Intl.DateTimeFormat("zh-CN", {
-    timeZone: "Asia/Shanghai",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(ms).replaceAll("/", ".");
-  return `${fmt(earliest)} – ${fmt(latest)}`;
-}
-
 export function GachaDataTransferButtons({
-  uid,
-  canReuseSkland,
-  history,
-  importBatches,
-  className,
-  disabled = false,
-  onMutate,
-  onSyncArkGacha,
+  uid, canReuseSkland, history, importBatches, className, disabled = false, onMutate, onSyncArkGacha,
 }: {
   uid: string;
   canReuseSkland: boolean;
@@ -85,33 +60,32 @@ export function GachaDataTransferButtons({
   const [consent, setConsent] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [position, setPosition] = useState<number>();
-  const syncController = useRef<AbortController | null>(null);
-  useEffect(() => () => syncController.current?.abort(), []);
   const [rawText, setRawText] = useState("");
   const [fileName, setFileName] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
-  const [submitError, setSubmitError] = useState<string | null>(null);
-  const [importSummary, setImportSummary] = useState<ImportSummary | null>(null);
-  const [undoSucceeded, setUndoSucceeded] = useState(false);
+  const [feedback, setFeedback] = useState<Feedback>(null);
+  const syncController = useRef<AbortController | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  useEffect(() => () => syncController.current?.abort(), []);
 
-  const parsedInput = useMemo((): { payload: unknown; preview: GachaTransferPreview; error: null } | { payload: null; preview: null; error: string } | null => {
+  const parsedInput = useMemo(() => {
     const trimmed = rawText.trim();
     if (!trimmed) return null;
     try {
       const payload = JSON.parse(trimmed) as unknown;
-      const preview = inspectGachaTransferPreview(payload);
-      return { payload, preview, error: null };
+      return { payload, preview: inspectGachaTransferPreview(payload), error: null };
     } catch (cause) {
-      const message = cause instanceof SyntaxError
-        ? transferText.text(locale, "importInvalidJson")
-        : cause instanceof Error ? cause.message : transferText.text(locale, "importInvalidJson");
-      return { payload: null, preview: null, error: message };
+      const error = cause instanceof SyntaxError || !(cause instanceof Error) ? t.text(locale, "importInvalidJson") : cause.message;
+      return { payload: null, preview: null, error };
     }
   }, [rawText, locale]);
 
-  const uidMismatch = Boolean(parsedInput?.preview?.sourceUid && parsedInput.preview.sourceUid !== uid);
+  const preview = parsedInput?.preview;
+  const uidMismatch = Boolean(preview?.sourceUid && preview.sourceUid !== uid);
   const canSync = consent && (mode === "manual" ? Boolean(token.trim()) : mode === "skland" && canReuseSkland);
+  const dateSpan = preview?.earliestTimestamp != null && preview.latestTimestamp != null
+    ? `${DATE_FMT.format(preview.earliestTimestamp).replaceAll("/", ".")} – ${DATE_FMT.format(preview.latestTimestamp).replaceAll("/", ".")}`
+    : null;
 
   function stopSync() {
     syncController.current?.abort();
@@ -120,22 +94,9 @@ export function GachaDataTransferButtons({
     setPosition(undefined);
   }
 
-  function changeTab(nextTab: typeof tab) {
-    if (nextTab === tab) return;
-    if (tab === "arkgacha") stopSync();
-    setTab(nextTab);
-    setSubmitError(null);
-  }
-
-  function resetDialogState(nextOpen: boolean) {
+  function resetDialog(nextOpen: boolean) {
     setOpen(nextOpen);
-    if (!nextOpen) {
-      stopSync();
-      setMode(null);
-      setSubmitError(null);
-      setImportSummary(null);
-      setUndoSucceeded(false);
-    }
+    if (!nextOpen) { stopSync(); setMode(null); setFeedback(null); }
   }
 
   async function syncArkGacha() {
@@ -143,16 +104,14 @@ export function GachaDataTransferButtons({
     const controller = new AbortController();
     syncController.current = controller;
     setSyncing(true);
-    setSubmitError(null);
-    setImportSummary(null);
-    setUndoSucceeded(false);
+    setFeedback(null);
     setToken("");
     setConsent(false);
     try {
       const result = await onSyncArkGacha(mode === "manual" ? { mode, token: token.trim() } : { mode }, controller.signal, setPosition);
-      if (!controller.signal.aborted && result?.importSummary) setImportSummary(result.importSummary);
+      if (!controller.signal.aborted && result?.importSummary) setFeedback({ summary: result.importSummary });
     } catch (cause) {
-      if (!controller.signal.aborted) setSubmitError(cause instanceof Error ? cause.message : transferText.text(locale, "arkGachaFailed"));
+      if (!controller.signal.aborted) setFeedback({ error: cause instanceof Error ? cause.message : t.text(locale, "arkGachaFailed") });
     } finally {
       syncController.current = null;
       setSyncing(false);
@@ -160,51 +119,32 @@ export function GachaDataTransferButtons({
     }
   }
 
-  async function handleFileChange(event: React.ChangeEvent<HTMLInputElement>) {
-    const file = event.target.files?.[0];
-    event.target.value = "";
-    if (!file) return;
-    setSubmitError(null);
-    setImportSummary(null);
-    setFileName(file.name);
-    const text = await file.text();
-    setRawText(text);
-  }
-
-  async function submitImport() {
-    if (!parsedInput?.payload || uidMismatch || submitting || disabled) return;
-    await submit({ action: "import", payload: parsedInput.payload });
-  }
-
   async function submit(action: GachaTransferAction) {
     setSubmitting(true);
-    setSubmitError(null);
-    setImportSummary(null);
-    setUndoSucceeded(false);
+    setFeedback(null);
     try {
       const result = await onMutate(action);
       if (result === undefined) return;
-      if (action.action === "undo-import") setUndoSucceeded(true);
-      if (result?.importSummary) setImportSummary(result.importSummary);
+      if (action.action === "undo-import") setFeedback({ undone: true });
+      else if (result?.importSummary) setFeedback({ summary: result.importSummary });
     } catch (cause) {
-      setSubmitError(cause instanceof Error ? cause.message : transferText.text(locale, "historyFailed"));
+      setFeedback({ error: cause instanceof Error ? cause.message : t.text(locale, "historyFailed") });
     } finally {
       setSubmitting(false);
     }
   }
 
-  function handleDownload(format: "riic-web" | "arkgacha") {
+  function handleExport() {
     if (!history) return;
     let exported;
     try {
-      exported = exportGachaHistory(history, format);
+      exported = exportGachaHistory(history);
     } catch (cause) {
       if (!(cause instanceof ArkGachaPoolConflict)) throw cause;
       setExportConflict(true);
       return;
     }
-    const blob = new Blob([exported.content], { type: exported.mimeType });
-    const url = URL.createObjectURL(blob);
+    const url = URL.createObjectURL(new Blob([exported.content], { type: exported.mimeType }));
     const anchor = document.createElement("a");
     anchor.href = url;
     anchor.download = exported.filename;
@@ -212,249 +152,142 @@ export function GachaDataTransferButtons({
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
-  const dateSpan = parsedInput?.preview
-    ? formatDateSpan(parsedInput.preview.earliestTimestamp, parsedInput.preview.latestTimestamp)
-    : null;
-
   return <>
-    <SetupActionButton
-      type="button"
-      variant="outline"
-      className={className}
-      data-gacha-action="import"
-      aria-label={transferText.text(locale, "importData")}
-      title={transferText.text(locale, "importData")}
-      disabled={disabled || !uid}
-      onClick={() => resetDialogState(true)}
-    >
-      <Upload />
-      <span className={styles.actionLabel}>{transferText.text(locale, "importData")}</span>
+    <SetupActionButton type="button" variant="outline" className={className} data-gacha-action="import"
+      aria-label={t.text(locale, "importData")} title={t.text(locale, "importData")}
+      disabled={disabled || !uid} onClick={() => resetDialog(true)}>
+      <Upload /><span className={styles.actionLabel}>{t.text(locale, "importData")}</span>
     </SetupActionButton>
-    <div className={styles.exportActions}>
-      <SetupActionButton
-        type="button"
-        variant="outline"
-        className={className}
-        data-gacha-action="export"
-        aria-label={transferText.text(locale, "exportData")}
-        title={transferText.text(locale, history ? "exportBackup" : "noDataToExport")}
-        disabled={disabled || !history}
-        onClick={() => handleDownload("riic-web")}
-      >
-        <Download />
-        <span className={styles.actionLabel}>{transferText.text(locale, "exportData")}</span>
-      </SetupActionButton>
-      <Menu.Root>
-        <Menu.Trigger
-          render={<SetupActionButton type="button" variant="outline" className={className} />}
-          data-gacha-action="export-options"
-          aria-label={transferText.text(locale, "exportOptions")}
-          title={transferText.text(locale, "exportOptions")}
-          disabled={disabled || !history}
-        >
-          <ChevronDown />
-        </Menu.Trigger>
-        <Menu.Portal>
-          <Menu.Positioner align="end" sideOffset={6} className="z-50">
-            <Menu.Popup className="rounded-xl border bg-popover p-1 text-popover-foreground shadow-lg outline-none">
-              <Menu.Item
-                className="flex min-h-11 cursor-pointer items-center gap-2 rounded-lg px-3 text-sm outline-none data-highlighted:bg-accent sm:min-h-9"
-                onClick={() => handleDownload("arkgacha")}
-              >
-                <FileJson className="size-4" />{transferText.text(locale, "exportArkGacha")}
-              </Menu.Item>
-            </Menu.Popup>
-          </Menu.Positioner>
-        </Menu.Portal>
-      </Menu.Root>
-    </div>
+    <SetupActionButton type="button" variant="outline" className={className} data-gacha-action="export"
+      aria-label={t.text(locale, "exportData")} title={t.text(locale, history ? "exportData" : "noDataToExport")}
+      disabled={disabled || !history} onClick={handleExport}>
+      <Download /><span className={styles.actionLabel}>{t.text(locale, "exportData")}</span>
+    </SetupActionButton>
 
     <Dialog open={exportConflict} onOpenChange={setExportConflict}>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>{transferText.text(locale, "exportArkGacha")}</DialogTitle>
-          <DialogDescription>{transferText.text(locale, "exportPoolConflict")}</DialogDescription>
+          <DialogTitle>{t.text(locale, "exportData")}</DialogTitle>
+          <DialogDescription>{t.text(locale, "exportPoolConflict")}</DialogDescription>
         </DialogHeader>
       </DialogContent>
     </Dialog>
 
-    <Dialog open={open} onOpenChange={resetDialogState}>
+    <Dialog open={open} onOpenChange={resetDialog}>
       <DialogContent className="max-h-[calc(100dvh-2rem)] grid-rows-[auto_minmax(0,1fr)_auto] sm:max-w-[min(640px,calc(100vw-2rem))]" data-gacha-transfer-dialog>
         <DialogHeader>
-          <DialogTitle>{transferText.text(locale, "importTitle")}</DialogTitle>
-          <DialogDescription>{transferText.text(locale, "importDescription")}</DialogDescription>
+          <DialogTitle>{t.text(locale, "importTitle")}</DialogTitle>
+          <DialogDescription>{t.text(locale, "importDescription")}</DialogDescription>
         </DialogHeader>
 
         <DialogBody className="min-h-0 grid-cols-1 space-y-4 overflow-y-auto">
           <div className="flex gap-2 border-b border-border pb-2" role="tablist">
-            <SetupActionButton
-              type="button"
-              role="tab"
-              aria-selected={tab === "import"}
-              variant={tab === "import" ? "default" : "ghost"}
-              className="!min-w-0 flex-1 max-sm:px-1.5"
-              onClick={() => changeTab("import")}
-            >
-              <Upload />{transferText.text(locale, "importTab")}
-            </SetupActionButton>
-            <SetupActionButton
-              type="button"
-              role="tab"
-              aria-selected={tab === "arkgacha"}
-              variant={tab === "arkgacha" ? "default" : "ghost"}
-              className="!min-w-0 flex-1 max-sm:px-1.5"
-              onClick={() => changeTab("arkgacha")}
-            >
-              <RefreshCw />{transferText.text(locale, "arkGachaTab")}
-            </SetupActionButton>
+            {(["import", "arkgacha"] as const).map((next) => (
+              <SetupActionButton key={next} type="button" role="tab" aria-selected={tab === next}
+                variant={tab === next ? "default" : "ghost"} className="!min-w-0 flex-1 max-sm:px-1.5"
+                onClick={() => { if (next !== tab) { if (tab === "arkgacha") stopSync(); setTab(next); setFeedback(null); } }}>
+                {next === "import" ? <Upload /> : <RefreshCw />}
+                {t.text(locale, next === "import" ? "importTab" : "arkGachaTab")}
+              </SetupActionButton>
+            ))}
           </div>
 
           {tab === "import" ? (
             <div className="space-y-3">
-              <p className="text-xs text-muted-foreground">{transferText.text(locale, "cloudStorageNotice")}</p>
+              <p className="text-xs text-muted-foreground">{t.text(locale, "cloudStorageNotice")}</p>
               <div className="flex flex-wrap items-center gap-2">
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept=".json,application/json"
-                  className="hidden"
-                  onChange={(event) => void handleFileChange(event)}
-                />
-                <SetupActionButton
-                  type="button"
-                  variant="outline"
-                  className="!min-w-0"
-                  disabled={submitting}
-                  onClick={() => fileInputRef.current?.click()}
-                >
-                  <FileUp />{transferText.text(locale, "selectJsonFile")}
+                <input ref={fileInputRef} type="file" accept=".json,application/json" className="hidden"
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = "";
+                    if (!file) return;
+                    setFeedback(null);
+                    setFileName(file.name);
+                    setRawText(await file.text());
+                  }} />
+                <SetupActionButton type="button" variant="outline" className="!min-w-0" disabled={submitting}
+                  onClick={() => fileInputRef.current?.click()}>
+                  <FileUp />{t.text(locale, "selectJsonFile")}
                 </SetupActionButton>
                 {fileName && <span className="truncate text-xs text-muted-foreground">{fileName}</span>}
               </div>
 
-              <textarea
-                value={rawText}
-                onChange={(event) => {
-                  setRawText(event.target.value);
-                  setSubmitError(null);
-                  setImportSummary(null);
-                }}
-                rows={6}
-                placeholder={transferText.text(locale, "pasteJsonPlaceholder")}
-                className="w-full resize-y border border-border bg-background p-2.5 font-mono text-xs leading-5 text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
-              />
+              <textarea value={rawText} rows={6} placeholder={t.text(locale, "pasteJsonPlaceholder")}
+                onChange={(e) => { setRawText(e.target.value); setFeedback(null); }}
+                className="w-full resize-y border border-border bg-background p-2.5 font-mono text-xs leading-5 text-foreground focus:outline-none focus:ring-2 focus:ring-ring" />
 
               {parsedInput?.error && (
-                <p role="alert" className="border border-red-300 bg-red-50 px-3 py-2 text-xs text-red-800">
-                  {parsedInput.error}
-                </p>
+                <p role="alert" className="border border-red-300 bg-red-50 px-3 py-2 text-xs text-red-800">{parsedInput.error}</p>
               )}
 
-              {parsedInput?.preview && (
+              {preview && (
                 <div className="space-y-1.5 border border-border bg-muted/40 p-3 text-xs">
-                  <div className="font-medium text-foreground">{transferText.text(locale, "importPreviewTitle")}</div>
+                  <div className="font-medium text-foreground">{t.text(locale, "importPreviewTitle")}</div>
+                  <div className="text-muted-foreground">{t.text(locale, "detectedFormatLabel")}：{t.text(locale, FORMAT_KEYS[preview.format])}</div>
                   <div className="text-muted-foreground">
-                    {transferText.text(locale, "detectedFormatLabel")}：{formatLabel(parsedInput.preview.format, locale)}
+                    {t.text(locale, "previewRecordCount", { count: preview.recordCount })}{dateSpan ? `（${dateSpan}）` : ""}
                   </div>
-                  <div className="text-muted-foreground">
-                    {transferText.text(locale, "previewRecordCount", { count: parsedInput.preview.recordCount })}
-                    {dateSpan ? `（${dateSpan}）` : ""}
-                  </div>
-                  {parsedInput.preview.sourceUid ? (
-                    uidMismatch ? (
-                      <p role="alert" className="font-medium text-destructive">
-                        {transferText.text(locale, "previewUidMismatch", {
-                          fileUid: parsedInput.preview.sourceUid,
-                          currentUid: uid,
-                        })}
-                      </p>
-                    ) : (
-                      <div className="text-emerald-700 dark:text-emerald-400">
-                        {transferText.text(locale, "previewUidMatched", { uid: parsedInput.preview.sourceUid })}
-                      </div>
-                    )
+                  {preview.sourceUid ? (
+                    uidMismatch
+                      ? <p role="alert" className="font-medium text-destructive">{t.text(locale, "previewUidMismatch", { fileUid: preview.sourceUid, currentUid: uid })}</p>
+                      : <div className="text-emerald-700 dark:text-emerald-400">{t.text(locale, "previewUidMatched", { uid: preview.sourceUid })}</div>
                   ) : (
-                    <div className="text-amber-700 dark:text-amber-400">
-                      {transferText.text(locale, "previewUidMissing", { uid })}
-                    </div>
+                    <div className="text-amber-700 dark:text-amber-400">{t.text(locale, "previewUidMissing", { uid })}</div>
                   )}
                 </div>
               )}
             </div>
           ) : (
             <div className="space-y-3">
-              <p className="text-xs text-muted-foreground">{transferText.text(locale, "arkGachaDescription", { uid })}</p>
+              <p className="text-xs text-muted-foreground">{t.text(locale, "arkGachaDescription", { uid })}</p>
               <fieldset className="space-y-2 text-sm" disabled={syncing || submitting || disabled}>
-                <legend className="sr-only">{transferText.text(locale, "arkGachaCredential")}</legend>
+                <legend className="sr-only">{t.text(locale, "arkGachaCredential")}</legend>
                 {(["manual", "skland"] as const).map((choice) => (
                   <label key={choice} className="flex items-start gap-2">
-                    <input
-                      type="radio"
-                      name="arkgacha-credential"
-                      className="mt-1 accent-primary"
-                      disabled={choice === "skland" && !canReuseSkland}
-                      checked={mode === choice}
-                      onChange={() => { setMode(choice); setToken(""); setConsent(false); }}
-                    />
-                    {transferText.text(locale, choice === "manual" ? "arkGachaManual" : "arkGachaSkland")}
+                    <input type="radio" name="arkgacha-credential" className="mt-1 accent-primary"
+                      disabled={choice === "skland" && !canReuseSkland} checked={mode === choice}
+                      onChange={() => { setMode(choice); setToken(""); setConsent(false); }} />
+                    {t.text(locale, choice === "manual" ? "arkGachaManual" : "arkGachaSkland")}
                   </label>
                 ))}
                 {mode === "manual" && <label className="block space-y-1">
-                  <span>{transferText.text(locale, "arkGachaToken")}</span>
-                  <input
-                    type="password"
-                    autoComplete="off"
-                    value={token}
-                    onChange={(event) => { setToken(event.target.value); setConsent(false); }}
-                    className="block w-full border border-border bg-background p-2"
-                  />
+                  <span>{t.text(locale, "arkGachaToken")}</span>
+                  <input type="password" autoComplete="off" value={token}
+                    onChange={(e) => { setToken(e.target.value); setConsent(false); }}
+                    className="block w-full border border-border bg-background p-2" />
                 </label>}
                 {mode && <label className="flex items-start gap-2">
-                  <input type="checkbox" className="mt-1 accent-primary" checked={consent} onChange={(event) => setConsent(event.target.checked)} />
-                  {transferText.text(locale, "arkGachaConsent")}
+                  <input type="checkbox" className="mt-1 accent-primary" checked={consent} onChange={(e) => setConsent(e.target.checked)} />
+                  {t.text(locale, "arkGachaConsent")}
                 </label>}
               </fieldset>
               {syncing && <p role="status" className="text-xs text-muted-foreground">
-                {position === undefined ? transferText.text(locale, "arkGachaPending") : transferText.text(locale, "arkGachaQueue", { position })}
+                {position === undefined ? t.text(locale, "arkGachaPending") : t.text(locale, "arkGachaQueue", { position })}
               </p>}
             </div>
           )}
 
-          {submitError && (
-            <p role="alert" className="border border-red-300 bg-red-50 px-3 py-2 text-xs text-red-800">
-              {submitError}
-            </p>
-          )}
-
-          {importSummary && (
+          {feedback?.error && <p role="alert" className="border border-red-300 bg-red-50 px-3 py-2 text-xs text-red-800">{feedback.error}</p>}
+          {feedback?.summary && (
             <div role="status" className="space-y-1 border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs text-emerald-900">
-              <div>
-                {transferText.text(locale, "importSuccessSummary", {
-                  parsed: importSummary.parsedCount,
-                  added: importSummary.addedCount,
-                  skipped: importSummary.skippedDuplicateCount,
-                })}
-              </div>
-              {importSummary.discarded && <div className="text-amber-800">{transferText.text(locale, "importDiscarded")}</div>}
+              <div>{t.text(locale, "importSuccessSummary", { parsed: feedback.summary.parsedCount, added: feedback.summary.addedCount, skipped: feedback.summary.skippedDuplicateCount })}</div>
+              {feedback.summary.discarded && <div className="text-amber-800">{t.text(locale, "importDiscarded")}</div>}
             </div>
           )}
-          {undoSucceeded && <p role="status" className="text-sm">{transferText.text(locale, "undoImportSuccess")}</p>}
+          {feedback?.undone && <p role="status" className="text-sm">{t.text(locale, "undoImportSuccess")}</p>}
+
           {importBatches.length > 0 && <section className="space-y-2 border-t border-border pt-3">
-            <h3 className="text-sm font-medium">{transferText.text(locale, "importBatches")}</h3>
+            <h3 className="text-sm font-medium">{t.text(locale, "importBatches")}</h3>
             <ul className="divide-y divide-border">
               {importBatches.map((batch) => {
-                const date = new Date(batch.importedAt).toLocaleString(locale);
-                const label = transferText.text(locale, "importBatchLabel", { date, count: batch.recordCount });
+                const label = t.text(locale, "importBatchLabel", { date: new Date(batch.importedAt).toLocaleString(locale), count: batch.recordCount });
                 return <li key={batch.id} className="flex flex-wrap items-center justify-between gap-2 py-2 text-xs" data-gacha-import-batch>
                   <span>{label}</span>
-                  <SetupActionButton
-                    type="button"
-                    variant="outline"
-                    className="!min-w-0"
-                    disabled={submitting || disabled}
-                    aria-label={transferText.text(locale, "undoImportBatch", { batch: label })}
-                    onClick={() => void submit({ action: "undo-import", batchId: batch.id })}
-                  ><Undo2 />{transferText.text(locale, "undoImport")}</SetupActionButton>
+                  <SetupActionButton type="button" variant="outline" className="!min-w-0" disabled={submitting || disabled}
+                    aria-label={t.text(locale, "undoImportBatch", { batch: label })}
+                    onClick={() => void submit({ action: "undo-import", batchId: batch.id })}>
+                    <Undo2 />{t.text(locale, "undoImport")}
+                  </SetupActionButton>
                 </li>;
               })}
             </ul>
@@ -463,25 +296,18 @@ export function GachaDataTransferButtons({
 
         <DialogFooter className="flex-wrap">
           {tab === "import" ? (
-            <SetupActionButton
-              type="button"
-              className="!min-w-0 flex-1"
+            <SetupActionButton type="button" className="!min-w-0 flex-1"
               disabled={!parsedInput?.payload || uidMismatch || submitting || disabled}
-              onClick={() => void submitImport()}
-            >
+              onClick={() => parsedInput?.payload && !uidMismatch && !submitting && !disabled && void submit({ action: "import", payload: parsedInput.payload })}>
               {submitting ? <LoaderCircle className="animate-spin" /> : <Upload />}
-              {submitting ? transferText.text(locale, "importingData") : transferText.text(locale, "confirmImport")}
+              {t.text(locale, submitting ? "importingData" : "confirmImport")}
             </SetupActionButton>
           ) : (
-            <SetupActionButton
-              type="button"
-              variant={syncing ? "outline" : "default"}
-              className="!min-w-0 flex-1"
+            <SetupActionButton type="button" variant={syncing ? "outline" : "default"} className="!min-w-0 flex-1"
               disabled={!syncing && (!canSync || submitting || disabled)}
-              onClick={() => syncing ? stopSync() : void syncArkGacha()}
-            >
+              onClick={() => syncing ? stopSync() : void syncArkGacha()}>
               {syncing ? <LoaderCircle className="animate-spin" /> : <RefreshCw />}
-              {transferText.text(locale, syncing ? "arkGachaStop" : "arkGachaStart")}
+              {t.text(locale, syncing ? "arkGachaStop" : "arkGachaStart")}
             </SetupActionButton>
           )}
         </DialogFooter>

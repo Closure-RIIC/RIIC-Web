@@ -3,61 +3,45 @@ import "@tanstack/react-start/server-only";
 import { tool } from "ai";
 import { z } from "zod";
 import { activeSklandAccount, readSklandAccountStore } from "@riic/platform-server/skland/http";
-import { listSavedGachaArchives, readGachaArchive, readGachaSummaryCache } from "@/server/gacha-archive";
+import { listSavedGachaArchives, readGachaArchive } from "@/server/gacha-archive";
 import {
   computeAgentGachaSummaryFromHistory,
   queryAgentGachaRecordsFromHistory,
   type AgentGachaArchiveRef,
-  type AgentGachaNoArchiveResponse,
 } from "@/server/gacha-agent-service";
 
 type Guard = <T>(name: string, input: unknown, run: () => Promise<T>) => Promise<T | { error: string }>;
-type GachaToolContext = { userId: string };
 
-async function resolveTargetUid(
-  userId: string,
-  requestedUid?: string,
-): Promise<{ uid: string | null; availableArchives: AgentGachaArchiveRef[] }> {
-  const saved = await listSavedGachaArchives(userId);
-  const availableArchives = saved
-    .filter((item) => item.savedAt !== null)
-    .map(({ uid, nickname }) => ({ uid, nickname }));
-
+async function resolveArchive(userId: string, requestedUid?: string) {
+  const availableArchives: AgentGachaArchiveRef[] = await listSavedGachaArchives(userId);
+  let uid: string | null = null;
   if (requestedUid) {
-    const owned = availableArchives.find((item) => item.uid === requestedUid);
-    return { uid: owned ? owned.uid : null, availableArchives };
-  }
-
-  try {
-    const store = await readSklandAccountStore(userId);
-    const active = activeSklandAccount(store);
-    const activeUid = active?.session.selectedUid;
-    if (activeUid && availableArchives.some((item) => item.uid === activeUid)) {
-      return { uid: activeUid, availableArchives };
+    uid = availableArchives.some((a) => a.uid === requestedUid) ? requestedUid : null;
+  } else {
+    try {
+      const activeUid = activeSklandAccount(await readSklandAccountStore(userId))?.session.selectedUid;
+      if (activeUid && availableArchives.some((a) => a.uid === activeUid)) uid = activeUid;
+    } catch {
+      // Ignore Skland store errors and fall back to most recently saved archive.
     }
-  } catch {
-    // Ignore Skland store errors and fall back to saved archives.
+    uid ??= availableArchives[0]?.uid ?? null;
   }
 
-  return { uid: availableArchives[0]?.uid ?? null, availableArchives };
-}
-
-function noArchiveResponse(availableArchives: AgentGachaArchiveRef[], requestedUid?: string): AgentGachaNoArchiveResponse {
-  if (requestedUid && availableArchives.length > 0) {
-    return {
-      hasArchive: false,
-      message: `未找到角色 UID ${requestedUid} 的已保存抽卡记录；当前账号可用的角色归档已在 availableArchives 中列出。`,
-      availableArchives,
-    };
-  }
+  const history = uid ? await readGachaArchive(userId, uid) : null;
+  if (history) return { history, availableArchives };
   return {
-    hasArchive: false,
-    message: "当前账号尚未保存抽卡记录，请先前往「抽卡分析」页面扫码同步或导入历史记录。",
-    availableArchives,
+    history: null,
+    missing: {
+      hasArchive: false as const,
+      message: requestedUid && availableArchives.length > 0
+        ? `未找到角色 UID ${requestedUid} 的已保存抽卡记录；当前账号可用的角色归档已在 availableArchives 中列出。`
+        : "当前账号尚未保存抽卡记录，请先前往「抽卡分析」页面扫码同步或导入历史记录。",
+      availableArchives,
+    },
   };
 }
 
-export function buildGachaTools(ctx: GachaToolContext, guard: Guard) {
+export function buildGachaTools(ctx: { userId: string }, guard: Guard) {
   return {
     get_gacha_summary: tool({
       description:
@@ -69,20 +53,9 @@ export function buildGachaTools(ctx: GachaToolContext, guard: Guard) {
           .describe("可选：统计时间范围，默认 all（全部已保存记录）"),
       }).strict(),
       execute: async (input) => guard("get_gacha_summary", input, async () => {
-        const { uid, availableArchives } = await resolveTargetUid(ctx.userId, input.uid);
-        if (!uid) return noArchiveResponse(availableArchives, input.uid);
-
-        const [history, summaryRecord] = await Promise.all([
-          readGachaArchive(ctx.userId, uid),
-          readGachaSummaryCache(ctx.userId, uid),
-        ]);
-        if (!history) return noArchiveResponse(availableArchives, input.uid);
-
-        return computeAgentGachaSummaryFromHistory(history, {
-          timeRange: input.timeRange ?? "all",
-          availableArchives,
-          summaryCache: summaryRecord?.summaryCache ?? null,
-        });
+        const { history, availableArchives, missing } = await resolveArchive(ctx.userId, input.uid);
+        if (!history) return missing;
+        return computeAgentGachaSummaryFromHistory(history, { timeRange: input.timeRange ?? "all", availableArchives });
       }),
     }),
 
@@ -111,12 +84,8 @@ export function buildGachaTools(ctx: GachaToolContext, guard: Guard) {
           .describe("分页偏移，默认 0"),
       }).strict(),
       execute: async (input) => guard("query_gacha_records", input, async () => {
-        const { uid, availableArchives } = await resolveTargetUid(ctx.userId, input.uid);
-        if (!uid) return noArchiveResponse(availableArchives, input.uid);
-
-        const history = await readGachaArchive(ctx.userId, uid);
-        if (!history) return noArchiveResponse(availableArchives, input.uid);
-
+        const { history, missing } = await resolveArchive(ctx.userId, input.uid);
+        if (!history) return missing;
         return queryAgentGachaRecordsFromHistory(history, input);
       }),
     }),

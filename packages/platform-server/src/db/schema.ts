@@ -16,7 +16,6 @@ import {
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
 import type { ReleaseDraft, ReleaseEnvironment } from "@riic/arknights-domain/releases/types";
-import type { GachaSummaryCache } from "@riic/arknights-domain/gacha-history";
 
 const bytea = customType<{ data: Buffer; driverData: Buffer }>({
   dataType() {
@@ -114,14 +113,10 @@ export const gachaArchive = appSchema.table("gacha_archive", {
   savedAt: timestamp("saved_at", { withTimezone: true }),
   warnings: jsonb("warnings").$type<string[]>().default([]).notNull(),
   storageVersion: smallint("storage_version").default(0).notNull(),
-  recordsEncoding: text("records_encoding"),
   recordsBlob: bytea("records_blob"),
-  recordCount: integer("record_count").default(0).notNull(),
-  summaryCache: jsonb("summary_cache").$type<GachaSummaryCache>(),
 }, (table) => [
   index("gacha_archive_user_idx").on(table.userId),
   check("gacha_archive_storage_version_check", sql`${table.storageVersion} IN (0, 1)`),
-  check("gacha_archive_record_count_check", sql`${table.recordCount} >= 0`),
 ]);
 
 export const gachaDraw = appSchema.table("gacha_draw", {

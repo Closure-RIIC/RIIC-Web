@@ -7518,67 +7518,67 @@ export const references = [
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.accountDetailsCouldNotSync",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/GachaHistoryPage.tsx:347"
+    "source": "apps/arknights/src/components/pages/GachaHistoryPage.tsx:333"
   },
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.arkGachaConsent",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:414"
+    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:261"
   },
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.arkGachaCredential",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:388"
+    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:244"
   },
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.arkGachaDescription",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:386"
+    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:242"
   },
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.arkGachaFailed",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:155"
+    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:114"
   },
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.arkGachaManual",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:399"
+    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:250"
   },
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.arkGachaPending",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:418"
+    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:265"
   },
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.arkGachaQueue",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:418"
+    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:265"
   },
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.arkGachaSkland",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:399"
+    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:250"
   },
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.arkGachaStart",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:484"
+    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:310"
   },
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.arkGachaStop",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:484"
+    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:310"
   },
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.arkGachaTab",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:308"
+    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:190"
   },
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.arkGachaToken",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:403"
+    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:254"
   },
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.avatar",
@@ -7588,22 +7588,22 @@ export const references = [
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.bannerDates",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/GachaHistoryPage.tsx:385"
+    "source": "apps/arknights/src/components/pages/GachaHistoryPage.tsx:371"
   },
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.bannerDatesNotAvailableYet",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/GachaHistoryPage.tsx:385"
+    "source": "apps/arknights/src/components/pages/GachaHistoryPage.tsx:371"
   },
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.bannerStatistics",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/GachaHistoryPage.tsx:387"
+    "source": "apps/arknights/src/components/pages/GachaHistoryPage.tsx:373"
   },
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.beijingTimeUtc8",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/GachaHistoryPage.tsx:385"
+    "source": "apps/arknights/src/components/pages/GachaHistoryPage.tsx:371"
   },
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.captureScreenshot",
@@ -7618,52 +7618,52 @@ export const references = [
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.careerScore",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/GachaHistoryPage.tsx:362"
+    "source": "apps/arknights/src/components/pages/GachaHistoryPage.tsx:348"
   },
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.cloudFailed",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/GachaHistoryPage.tsx:355"
+    "source": "apps/arknights/src/components/pages/GachaHistoryPage.tsx:341"
   },
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.cloudStorageNotice",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:314"
+    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:197"
   },
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.collapseActions",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/GachaHistoryPage.tsx:342"
+    "source": "apps/arknights/src/components/pages/GachaHistoryPage.tsx:328"
   },
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.confirmImport",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:473"
+    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:303"
   },
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.delete",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/GachaHistoryPage.tsx:339"
+    "source": "apps/arknights/src/components/pages/GachaHistoryPage.tsx:325"
   },
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.deleteCloudHeadhuntingHistory",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/GachaHistoryPage.tsx:339"
+    "source": "apps/arknights/src/components/pages/GachaHistoryPage.tsx:325"
   },
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.deleteConfirm",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/GachaHistoryPage.tsx:298"
+    "source": "apps/arknights/src/components/pages/GachaHistoryPage.tsx:284"
   },
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.deleteFailed",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/GachaHistoryPage.tsx:355"
+    "source": "apps/arknights/src/components/pages/GachaHistoryPage.tsx:341"
   },
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.detectedFormatLabel",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:357"
+    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:226"
   },
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.downloadScreenshot",
@@ -7673,127 +7673,112 @@ export const references = [
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.equivalent",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/GachaHistoryPage.tsx:367"
+    "source": "apps/arknights/src/components/pages/GachaHistoryPage.tsx:353"
   },
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.expandActions",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/GachaHistoryPage.tsx:342"
-  },
-  {
-    "key": "AK_Raw_components_pages_GachaHistoryPage.exportArkGacha",
-    "prefix": false,
-    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:264"
-  },
-  {
-    "key": "AK_Raw_components_pages_GachaHistoryPage.exportBackup",
-    "prefix": false,
-    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:240"
+    "source": "apps/arknights/src/components/pages/GachaHistoryPage.tsx:328"
   },
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.exportData",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:239"
-  },
-  {
-    "key": "AK_Raw_components_pages_GachaHistoryPage.exportOptions",
-    "prefix": false,
-    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:251"
+    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:162"
   },
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.exportPoolConflict",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:276"
+    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:171"
   },
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.formatArkgacha",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:44"
+    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:226"
   },
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.formatHeybox",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:43"
+    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:226"
   },
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.formatHypergryphRaw",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:45"
+    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:226"
   },
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.formatRiicWeb",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:42"
+    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:226"
   },
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.goToSklandSignIn",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/GachaHistoryPage.tsx:353"
+    "source": "apps/arknights/src/components/pages/GachaHistoryPage.tsx:339"
   },
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.headhuntingRecordActions",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/GachaHistoryPage.tsx:334"
+    "source": "apps/arknights/src/components/pages/GachaHistoryPage.tsx:320"
   },
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.historyFailed",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:190"
+    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:131"
   },
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.importBatches",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:443"
+    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:280"
   },
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.importBatchLabel",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:447"
+    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:283"
   },
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.importData",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:225"
+    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:157"
   },
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.importDescription",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:285"
+    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:180"
   },
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.importDiscarded",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:438"
+    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:274"
   },
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.importingData",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:473"
+    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:303"
   },
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.importInvalidJson",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:107"
+    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:78"
   },
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.importPreviewTitle",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:355"
+    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:225"
   },
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.importSuccessSummary",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:432"
+    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:273"
   },
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.importTab",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:298"
+    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:190"
   },
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.importTitle",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:284"
+    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:179"
   },
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.interval",
@@ -7803,32 +7788,32 @@ export const references = [
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.loadingCloudHistory",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/GachaHistoryPage.tsx:349"
+    "source": "apps/arknights/src/components/pages/GachaHistoryPage.tsx:335"
   },
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.loadMore",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/GachaHistoryPage.tsx:395"
+    "source": "apps/arknights/src/components/pages/GachaHistoryPage.tsx:381"
   },
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.lowerStars",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/GachaHistoryPage.tsx:365"
+    "source": "apps/arknights/src/components/pages/GachaHistoryPage.tsx:351"
   },
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.noDataToExport",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:240"
+    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:162"
   },
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.noHeadhuntingHistory",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/GachaHistoryPage.tsx:393"
+    "source": "apps/arknights/src/components/pages/GachaHistoryPage.tsx:379"
   },
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.noSavedHeadhuntingRecordsSelectRefreshToLoadThem",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/GachaHistoryPage.tsx:349"
+    "source": "apps/arknights/src/components/pages/GachaHistoryPage.tsx:335"
   },
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.offBanner",
@@ -7838,37 +7823,37 @@ export const references = [
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.orundum",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/GachaHistoryPage.tsx:368"
+    "source": "apps/arknights/src/components/pages/GachaHistoryPage.tsx:354"
   },
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.orundumTotal",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/GachaHistoryPage.tsx:361"
+    "source": "apps/arknights/src/components/pages/GachaHistoryPage.tsx:347"
   },
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.pasteJsonPlaceholder",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:343"
+    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:215"
   },
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.previewRecordCount",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:360"
+    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:228"
   },
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.previewUidMatched",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:373"
+    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:233"
   },
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.previewUidMismatch",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:366"
+    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:232"
   },
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.previewUidMissing",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:378"
+    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:235"
   },
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.pulls",
@@ -7878,32 +7863,32 @@ export const references = [
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.rateUpOperators",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/GachaHistoryPage.tsx:380"
+    "source": "apps/arknights/src/components/pages/GachaHistoryPage.tsx:366"
   },
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.rateUpOperatorsAreMatchedToGameDataBy",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/GachaHistoryPage.tsx:396"
+    "source": "apps/arknights/src/components/pages/GachaHistoryPage.tsx:382"
   },
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.recordsBegin",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/GachaHistoryPage.tsx:332"
+    "source": "apps/arknights/src/components/pages/GachaHistoryPage.tsx:318"
   },
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.refresh",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/GachaHistoryPage.tsx:340"
+    "source": "apps/arknights/src/components/pages/GachaHistoryPage.tsx:326"
   },
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.savedHeadhuntingStatistics",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/GachaHistoryPage.tsx:358"
+    "source": "apps/arknights/src/components/pages/GachaHistoryPage.tsx:344"
   },
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.savedPulls",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/GachaHistoryPage.tsx:363"
+    "source": "apps/arknights/src/components/pages/GachaHistoryPage.tsx:349"
   },
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.saveScreenshot",
@@ -7938,12 +7923,12 @@ export const references = [
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.segmentsEndWithA6PullAndAppearNewest",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/GachaHistoryPage.tsx:397"
+    "source": "apps/arknights/src/components/pages/GachaHistoryPage.tsx:383"
   },
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.selectJsonFile",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:330"
+    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:210"
   },
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.shareScreenshot",
@@ -7953,12 +7938,12 @@ export const references = [
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.show5Operators",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/GachaHistoryPage.tsx:337"
+    "source": "apps/arknights/src/components/pages/GachaHistoryPage.tsx:323"
   },
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.sixStars",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/GachaHistoryPage.tsx:364"
+    "source": "apps/arknights/src/components/pages/GachaHistoryPage.tsx:350"
   },
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.sixStarsInATenPull",
@@ -7968,7 +7953,7 @@ export const references = [
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.sklandSignInRequired",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/GachaHistoryPage.tsx:353"
+    "source": "apps/arknights/src/components/pages/GachaHistoryPage.tsx:339"
   },
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.stars",
@@ -7978,27 +7963,27 @@ export const references = [
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.syncAgain",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/GachaHistoryPage.tsx:347"
+    "source": "apps/arknights/src/components/pages/GachaHistoryPage.tsx:333"
   },
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.totalPulls",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/GachaHistoryPage.tsx:388"
+    "source": "apps/arknights/src/components/pages/GachaHistoryPage.tsx:374"
   },
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.undoImport",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:457"
+    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:289"
   },
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.undoImportBatch",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:455"
+    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:287"
   },
   {
     "key": "AK_Raw_components_pages_GachaHistoryPage.undoImportSuccess",
     "prefix": false,
-    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:441"
+    "source": "apps/arknights/src/components/pages/GachaDataTransferButton.tsx:277"
   },
   {
     "key": "AK_Raw_components_pages_GachaStatistics.6Count",

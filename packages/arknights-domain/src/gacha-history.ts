@@ -74,67 +74,10 @@ export function listGachaImportBatches(records: readonly StoredGachaRecord[]): G
   return [...batches.values()].sort((a, b) => b.importedAt.localeCompare(a.importedAt));
 }
 
-export type GachaSummaryCache = {
-  schemaVersion: 1;
-  computedAt: string;
-  totalDraws: number;
-  orundumEquivalent: number;
-  startedAt: number | null;
-  latestAt: number | null;
-  starCounts: {
-    six: number;
-    five: number;
-    four: number;
-    three: number;
-  };
-  career: {
-    draws: number;
-    sixCount: number;
-    upCount: number;
-    offCount: number;
-    unknownSixCount: number;
-    sixAverage: number | null;
-    upAverage: number | null;
-    offRate: number | null;
-    luckScore: number | null;
-    luckLabel: string | null;
-  };
-  kinds: Array<{
-    id: "limited" | "standard" | "classic" | "other";
-    label: string;
-    draws: number;
-    sixCount: number;
-    upCount: number;
-    offCount: number;
-    sixAverage: number | null;
-    upAverage: number | null;
-    offRate: number | null;
-    pity: number;
-    pityAtLeast: boolean;
-  }>;
-  achievements: {
-    multiSix: Array<[number, number]>;
-    longestUpStreak: number;
-    fullSparks: number;
-  };
-  recentSixStars: Array<{
-    charId: string;
-    charName: string;
-    poolId: string;
-    poolName: string;
-    poolKind: "limited" | "standard" | "classic" | "linkage" | "other";
-    timestamp: number;
-    drawCount: number;
-    offBanner: boolean;
-    isNew: boolean;
-  }>;
-};
-
 export type GachaMergeResult = {
   records: StoredGachaRecord[];
   addedCount: number;
   skippedDuplicateCount: number;
-  upgradedCount: number;
 };
 
 const SOURCE_PRIORITY: Record<GachaRecordSource, number> = {
@@ -177,7 +120,6 @@ export function mergeStoredGachaRecords(
 
   let addedCount = 0;
   let skippedDuplicateCount = 0;
-  let upgradedCount = 0;
 
   for (const record of incoming) {
     let idx = byExact.get(exactDrawKey(record));
@@ -200,7 +142,6 @@ export function mergeStoredGachaRecords(
         bySecond.get(secondDrawKey(current))?.delete(idx);
         merged[idx] = record;
         register(record, idx);
-        upgradedCount += 1;
       } else {
         skippedDuplicateCount += 1;
       }
@@ -213,7 +154,7 @@ export function mergeStoredGachaRecords(
   }
 
   merged.sort((a, b) => b.timestamp - a.timestamp || b.pos - a.pos);
-  return { records: merged, addedCount, skippedDuplicateCount, upgradedCount };
+  return { records: merged, addedCount, skippedDuplicateCount };
 }
 
 export function mergeGachaRecords(existing: GachaRecord[], incoming: GachaRecord[]): GachaRecord[] {
