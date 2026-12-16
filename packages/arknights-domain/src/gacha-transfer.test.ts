@@ -159,3 +159,64 @@ test("ambiguous and unknown batches are discarded without affecting a unique mat
   assert.equal(ambiguous.discarded, true);
   assert.equal(ambiguous.records.length, 0);
 });
+
+const arkgachaRecord = {
+  id: "synthetic",
+  category: "classic",
+  poolId: "CLASSIC_44_0_1",
+  poolName: "中坚寻访",
+  charId: "char_124_kroos",
+  charName: "克洛丝",
+  stars: 3,
+  isNew: false,
+  timestamp: 1700000000123,
+  pos: 0,
+};
+
+const arkgachaHistory = {
+  uid: "123456",
+  nickname: "synthetic",
+  fetchedAt: "2026-12-15T09:43:00.000Z",
+  warnings: [],
+};
+
+test("exports a bare ArkGacha map with millisecond batches and draws in position order", () => {
+  const later = { ...arkgachaRecord, timestamp: 1700000000124 };
+  const secondDraw = { ...arkgachaRecord, pos: 1, charId: "char_003_kalts", charName: "凯尔希", stars: 6, isNew: true };
+  const result = exportGachaHistory({ ...arkgachaHistory, records: [later, secondDraw, arkgachaRecord] }, "arkgacha", 1700000000);
+  assert.equal(result.filename, "arknights-gacha-arkgacha-123456-20231115.json");
+  assert.equal(result.mimeType, "application/json");
+  const payload = JSON.parse(result.content);
+  assert.deepEqual(payload, {
+    "1700000000.123": { p: "中坚寻访", c: [["克洛丝", 2, 0], ["凯尔希", 5, 1]] },
+    "1700000000.124": { p: "中坚寻访", c: [["克洛丝", 2, 0]] },
+  });
+
+  const reimported = parseGachaTransferPayload(payload, lookup);
+  assert.equal(reimported.format, "arkgacha");
+  assert.equal(reimported.sourceUid, null);
+  assert.equal(reimported.discarded, false);
+  assert.deepEqual(
+    reimported.records.map(({ timestamp, pos, charId, stars, isNew }) => [timestamp, pos, charId, stars, isNew]),
+    [[1700000000124, 0, "char_124_kroos", 3, false],
+      [1700000000123, 1, "char_003_kalts", 6, true],
+      [1700000000123, 0, "char_124_kroos", 3, false]],
+  );
+});
+
+test("rejects distinct pools sharing one millisecond in an ArkGacha export", () => {
+  const differentPool = { ...arkgachaRecord, poolId: "DOUBLE_59_0_2" };
+  assert.throws(
+    () => exportGachaHistory({ ...arkgachaHistory, records: [arkgachaRecord, differentPool] }, "arkgacha"),
+    /同一时间有不同卡池/,
+  );
+});
+
+test("preserves milliseconds when a decimal seconds key rounds down in floating point", (t) => {
+  t.mock.method(Date, "now", () => 2147483649000);
+  const later = { ...arkgachaRecord, timestamp: 2147483648002 };
+  const result = exportGachaHistory({ ...arkgachaHistory, records: [later] }, "arkgacha");
+  const payload = JSON.parse(result.content);
+  assert.deepEqual(Object.keys(payload), ["2147483648.002"]);
+  assert.equal(inspectGachaTransferPreview(payload).earliestTimestamp, later.timestamp);
+});

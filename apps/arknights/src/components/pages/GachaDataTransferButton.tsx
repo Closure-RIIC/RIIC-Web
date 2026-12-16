@@ -1,11 +1,13 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Download, FileUp, LoaderCircle, RefreshCw, Undo2, Upload } from "lucide-react";
+import { Menu } from "@base-ui/react/menu";
+import { ChevronDown, Download, FileJson, FileUp, LoaderCircle, RefreshCw, Undo2, Upload } from "lucide-react";
 import { useLocale } from "use-intl";
 import { createLocalizer } from "@riic/arknights-domain/i18n/localize";
 import type { GachaHistory } from "@riic/arknights-domain/gacha-history";
 import {
+  ArkGachaPoolConflict,
   exportGachaHistory,
   inspectGachaTransferPreview,
   type DetectedGachaFormat,
@@ -76,6 +78,7 @@ export function GachaDataTransferButtons({
 }) {
   const locale = useLocale();
   const [open, setOpen] = useState(false);
+  const [exportConflict, setExportConflict] = useState(false);
   const [tab, setTab] = useState<"import" | "arkgacha">("import");
   const [mode, setMode] = useState<ArkGachaCredentials["mode"] | null>(null);
   const [token, setToken] = useState("");
@@ -190,9 +193,16 @@ export function GachaDataTransferButtons({
     }
   }
 
-  function handleDownload() {
+  function handleDownload(format: "riic-web" | "arkgacha") {
     if (!history) return;
-    const exported = exportGachaHistory(history, "riic-web");
+    let exported;
+    try {
+      exported = exportGachaHistory(history, format);
+    } catch (cause) {
+      if (!(cause instanceof ArkGachaPoolConflict)) throw cause;
+      setExportConflict(true);
+      return;
+    }
     const blob = new Blob([exported.content], { type: exported.mimeType });
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement("a");
@@ -220,19 +230,53 @@ export function GachaDataTransferButtons({
       <Upload />
       <span className={styles.actionLabel}>{transferText.text(locale, "importData")}</span>
     </SetupActionButton>
-    <SetupActionButton
-      type="button"
-      variant="outline"
-      className={className}
-      data-gacha-action="export"
-      aria-label={transferText.text(locale, "exportData")}
-      title={transferText.text(locale, history ? "exportData" : "noDataToExport")}
-      disabled={disabled || !history}
-      onClick={handleDownload}
-    >
-      <Download />
-      <span className={styles.actionLabel}>{transferText.text(locale, "exportData")}</span>
-    </SetupActionButton>
+    <div className={styles.exportActions}>
+      <SetupActionButton
+        type="button"
+        variant="outline"
+        className={className}
+        data-gacha-action="export"
+        aria-label={transferText.text(locale, "exportData")}
+        title={transferText.text(locale, history ? "exportBackup" : "noDataToExport")}
+        disabled={disabled || !history}
+        onClick={() => handleDownload("riic-web")}
+      >
+        <Download />
+        <span className={styles.actionLabel}>{transferText.text(locale, "exportData")}</span>
+      </SetupActionButton>
+      <Menu.Root>
+        <Menu.Trigger
+          render={<SetupActionButton type="button" variant="outline" className={className} />}
+          data-gacha-action="export-options"
+          aria-label={transferText.text(locale, "exportOptions")}
+          title={transferText.text(locale, "exportOptions")}
+          disabled={disabled || !history}
+        >
+          <ChevronDown />
+        </Menu.Trigger>
+        <Menu.Portal>
+          <Menu.Positioner align="end" sideOffset={6} className="z-50">
+            <Menu.Popup className="rounded-xl border bg-popover p-1 text-popover-foreground shadow-lg outline-none">
+              <Menu.Item
+                className="flex min-h-11 cursor-pointer items-center gap-2 rounded-lg px-3 text-sm outline-none data-highlighted:bg-accent sm:min-h-9"
+                onClick={() => handleDownload("arkgacha")}
+              >
+                <FileJson className="size-4" />{transferText.text(locale, "exportArkGacha")}
+              </Menu.Item>
+            </Menu.Popup>
+          </Menu.Positioner>
+        </Menu.Portal>
+      </Menu.Root>
+    </div>
+
+    <Dialog open={exportConflict} onOpenChange={setExportConflict}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>{transferText.text(locale, "exportArkGacha")}</DialogTitle>
+          <DialogDescription>{transferText.text(locale, "exportPoolConflict")}</DialogDescription>
+        </DialogHeader>
+      </DialogContent>
+    </Dialog>
 
     <Dialog open={open} onOpenChange={resetDialogState}>
       <DialogContent className="max-h-[calc(100dvh-2rem)] grid-rows-[auto_minmax(0,1fr)_auto] sm:max-w-[min(640px,calc(100vw-2rem))]" data-gacha-transfer-dialog>

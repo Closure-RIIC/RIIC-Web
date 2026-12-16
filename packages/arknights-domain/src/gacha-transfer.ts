@@ -2,7 +2,7 @@ import gachaUpJson from "./generated/gacha-up.json" with { type: "json" };
 import { parseGachaRecord, type GachaHistory, type GachaRecord } from "./gacha-history.ts";
 
 export type DetectedGachaFormat = "riic-web" | "heybox" | "arkgacha" | "hypergryph-raw";
-export type GachaExportFormat = "heybox-compatible" | "riic-web";
+export type GachaExportFormat = "heybox-compatible" | "riic-web" | "arkgacha";
 
 export type GachaOperatorInfo = {
   charId: string;
@@ -78,7 +78,13 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 function normalizeTimestampMs(raw: unknown): number | null {
   const num = typeof raw === "number" ? raw : typeof raw === "string" && /^\d+(?:\.\d+)?$/.test(raw.trim()) ? Number(raw.trim()) : NaN;
   if (!Number.isFinite(num) || num <= 0) return null;
-  const ms = num < 1_000_000_000_000 ? Math.trunc(num * 1000) : Math.trunc(num);
+  let ms = Math.trunc(num);
+  if (num < 1_000_000_000_000) {
+    const scaled = num * 1000;
+    const nearest = Math.round(scaled);
+    // Multiplying decimal seconds can leave an integer millisecond just below its exact value.
+    ms = Math.abs(scaled - nearest) <= scaled * Number.EPSILON ? nearest : Math.trunc(scaled);
+  }
   if (!Number.isSafeInteger(ms) || ms < 1_500_000_000_000 || ms > Date.now() + 86_400_000) return null;
   return ms;
 }
@@ -407,6 +413,8 @@ function formatFilenameDate(sec: number): string {
   }).format(sec * 1000).replaceAll("-", "");
 }
 
+export class ArkGachaPoolConflict extends Error {}
+
 export function exportGachaHistory(
   history: GachaHistory,
   format: GachaExportFormat,
@@ -432,8 +440,29 @@ export function exportGachaHistory(
     };
   }
 
-  // heybox-compatible format (compatible with Heybox, nonebot-plugin-skland, and arkgacha.kwer.top)
   const ordered = [...history.records].sort((a, b) => a.timestamp - b.timestamp || a.pos - b.pos);
+  if (format === "arkgacha") {
+    const data: Record<string, { p: string; c: Array<[string, number, 0 | 1]> }> = {};
+    let batchPool: GachaRecord | undefined;
+    for (const record of ordered) {
+      const key = String(record.timestamp / 1000);
+      if (batchPool?.timestamp !== record.timestamp) {
+        batchPool = record;
+        data[key] = { p: record.poolName, c: [] };
+      } else if (record.category !== batchPool.category || record.poolId !== batchPool.poolId
+        || (!record.poolId && record.poolName !== batchPool.poolName)) {
+        throw new ArkGachaPoolConflict("同一时间有不同卡池的寻访记录，无法导出为 ArkGacha 格式。请使用 RIIC-Web 备份。");
+      }
+      data[key].c.push([record.charName, record.stars - 1, record.isNew ? 1 : 0]);
+    }
+    return {
+      filename: `arknights-gacha-arkgacha-${history.uid}-${dateTag}.json`,
+      mimeType: "application/json",
+      content: JSON.stringify(data, null, 2),
+    };
+  }
+
+  // heybox-compatible format (compatible with Heybox, nonebot-plugin-skland, and arkgacha.kwer.top)
   const grouped = new Map<string, { tsSec: number; poolName: string; chars: Array<[string, number, boolean]> }>();
   for (const record of ordered) {
     const tsSec = Math.floor(record.timestamp / 1000);
