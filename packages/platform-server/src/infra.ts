@@ -1996,7 +1996,7 @@ export async function runPlan(
     beforeSubmit?: () => Promise<void>;
     onJobSubmitted?: (jobId: string) => void | Promise<void>;
     onIdentityMismatch?: (jobId: string) => void;
-    withCancellation?: (cancel: () => Promise<void>, jobId?: string) => Promise<void>;
+    withCancellation?: (cancel: () => Promise<void>, jobId: string) => Promise<void>;
   } = {},
 ): Promise<PlanApiResponse> {
   let runDir = "";

@@ -18,10 +18,9 @@ async function main() {
   const reportCancellationFailure = (error: unknown) => {
     // Never log upstream text or request data after consent is withdrawn.
     console.error(JSON.stringify({ event: "agent_schedule_cancellation_failed",
-      status: error instanceof SolverHttpError ? error.status : undefined,
-      code: error instanceof SolverHttpError && error.code === "JOB_LOOKUP_UNAVAILABLE" ? error.code : undefined }));
+      status: error instanceof SolverHttpError ? error.status : undefined }));
   };
-  // NOTIFY can coalesce a burst of cancellations or arrive during a lookup.
+  // NOTIFY can coalesce a burst of cancellations or arrive during a scan.
   // Drain full batches and remember a wakeup without starting a second scan.
   const requestCancellation = () => {
     if (stopped) return;

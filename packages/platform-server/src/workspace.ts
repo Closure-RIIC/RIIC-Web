@@ -874,10 +874,10 @@ export async function revokeAccountDataConsentAndPurgeCloudData(userId: string):
     await tx.execute(sql`DELETE FROM app.agent_task_run WHERE user_id=${userId}
       AND NOT (kind='schedule' AND (
         (state='running' AND (execution->>'runId' IS NOT NULL OR execution->>'jobId' IS NOT NULL))
-        OR (state IN ('cancelled','failed') AND execution IS NOT NULL)
+        OR (state IN ('cancelled','failed') AND execution->>'jobId' IS NOT NULL)
       ))`);
     // Drop private input and invalidate the solver lease immediately. The
-    // worker needs only the billing run, receipt or a pending lookup marker.
+    // worker only needs the billing run or a known solver job ID.
     const cleanup = await tx.execute(sql`UPDATE app.agent_task_run
       SET checkpoint='{}'::jsonb, result=NULL, lease_owner=NULL,lease_expires_at=now(),
           execution=jsonb_strip_nulls(jsonb_build_object(
