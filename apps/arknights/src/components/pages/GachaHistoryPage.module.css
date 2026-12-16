@@ -225,7 +225,6 @@
   .toolbarAction.toolbarToggle { width: 36px; height: 36px; min-height: 36px; align-self: center; background: #fff; color: #111; border: 0; box-shadow: none; }
   .toolbarAction.toolbarToggle > svg { width: 18px; height: 18px; }
   .toolbarAction.screenshotAction { display: inline-flex; }
-  .toolbarAction[data-gacha-action="disconnect"], .toolbarAction[data-gacha-action="authorize"] { display: none; }
   .actionLabel { display: none; }
   .poolCard { --gacha-card-gutter: .75rem; }
   .poolHeader { grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); gap: .5rem; padding-top: .5rem; }
