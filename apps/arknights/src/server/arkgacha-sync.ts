@@ -81,6 +81,7 @@ export function arkGachaPayload(uid: string, result: Fields, record: Fields): un
   if (!gameIds.length || gameIds.some(id => String(id) !== uid)) {
     invalid("无法确认 ArkGacha 记录属于当前角色，未写入记录。");
   }
+  if (record.gacha !== undefined) return record.gacha;
   if (Array.isArray(record.records)) {
     if (object(record.records[0]).gachaTs !== undefined) return record.records;
     return { uid, records: record.records };

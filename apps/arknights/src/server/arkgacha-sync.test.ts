@@ -75,3 +75,24 @@ test("only the private UID reads results and only the game UID authorizes import
   assert.throws(() => svc.arkGachaPayload("1001", { uid: "private" }, { data: records }));
   assert.throws(() => svc.arkGachaPayload("1001", { userInfo: { uid: "1001" } }, { info: { uid: "3003" }, data: records }));
 });
+
+test("ArkGacha polling passes only the gacha timestamp map to the importer", async () => {
+  const svc = setup();
+  const gacha = { "1700000000.123": { p: "中坚寻访", c: [["克洛丝", 2, 0]] } };
+  svc.responses.push(
+    { queueId: "queue" },
+    { status: "done", result: { uid: "private", userInfo: { uid: 1001 } } },
+    { uid: "private", channel: "official", gacha, gacha_count: 1, player: { status: { uid: "1001" } } },
+  );
+  const { ticket } = await svc.startArkGacha(scope, { consent: true, mode: "skland" }, async () => "role-token");
+  const done = await svc.pollArkGacha(scope, ticket);
+  assert.ok("payload" in done);
+  assert.equal(done.payload, gacha);
+});
+
+test("ArkGacha gacha maps still require the selected game UID", () => {
+  const svc = setup();
+  const doc = { uid: "1001", gacha: { "1700000000": { p: "中坚寻访", c: [["克洛丝", 2, 0]] } } };
+  assert.throws(() => svc.arkGachaPayload(scope.uid, { uid: "private" }, doc));
+  assert.throws(() => svc.arkGachaPayload(scope.uid, { userInfo: { uid: "3003" } }, doc));
+});
