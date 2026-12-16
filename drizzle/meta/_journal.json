@@ -236,50 +236,8 @@
     {
       "idx": 33,
       "version": "7",
-      "when": 1797260609341,
-      "tag": "0033_agent_model_billing",
-      "breakpoints": true
-    },
-    {
-      "idx": 34,
-      "version": "7",
-      "when": 1797261554647,
-      "tag": "0034_agent_scoped_state",
-      "breakpoints": true
-    },
-    {
-      "idx": 35,
-      "version": "7",
-      "when": 1797262216235,
-      "tag": "0035_agent_knowledge_chunks",
-      "breakpoints": true
-    },
-    {
-      "idx": 36,
-      "version": "7",
-      "when": 1797264760605,
-      "tag": "0036_agent_recovery",
-      "breakpoints": true
-    },
-    {
-      "idx": 37,
-      "version": "7",
-      "when": 1797266215555,
-      "tag": "0037_agent_lexemes",
-      "breakpoints": true
-    },
-    {
-      "idx": 38,
-      "version": "7",
-      "when": 1797279720564,
-      "tag": "0038_agent_shared_knowledge_memory",
-      "breakpoints": true
-    },
-    {
-      "idx": 39,
-      "version": "7",
-      "when": 1797280367789,
-      "tag": "0039_agent_planner",
+      "when": 1797410263870,
+      "tag": "0033_agent_runtime",
       "breakpoints": true
     }
   ]

@@ -34,7 +34,7 @@
 
 ## 数据库与同步
 
-升级前备份数据库，保留已有 0032，按顺序应用 0033 至 0039。0037 生成全文索引列和 GIN 索引。0038 合并重复的公开知识索引并扩展记忆来源。0039 创建规划会话和与 `@langchain/langgraph-checkpoint-postgres@1.2.0` 匹配的原生表。大表升级需安排维护窗口。以迁移角色执行 `npm run db:migrate`，再部署 Web 与助理 worker。运行角色只需表级读写权限，服务启动时不执行建表。升级 saver 前核对其迁移版本。
+从 `develop` 的 `0032_lean_siren` 升级时，先备份数据库，用迁移角色执行一次 `npm run db:migrate`，再部署 Web 与助理 worker。`0033_agent_runtime` 一次创建会话、记忆、任务、共享知识索引及规划表，并扩展计费字段。迁移末尾包含 `@langchain/langgraph-checkpoint-postgres@1.2.0` 的原生断点表和版本记录，升级 saver 时需核对。运行角色只需读写数据，服务启动时不建表。
 
 排班输入和工作台制品共用 `WORKSPACE_ACTIVE_KEY_VERSION` 与 `WORKSPACE_MASTER_KEYS`，即使未开放云端同步也需要配置。所有 Web 与 worker 实例应使用同一密钥环并保留旧解密密钥。新版兼容读取旧明文和旧确认快照。回滚前先排空或取消运行中的求解，核对预留和待对账记录。旧程序无法安全续跑新格式的加密任务，须成套回退应用和 worker，保留数据库与密钥。
 
