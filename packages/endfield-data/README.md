@@ -3,10 +3,11 @@
 `catalog.json` is a small, generated display catalog from [rmxlinux/EndfieldData](https://github.com/rmxlinux/EndfieldData).
 When that source lags behind a released operator, [AKEData](https://github.com/nagiyume/akedatabase)
 is an alternative TableCfg source through its [documented public data service](https://github.com/nagiyume/akedatabase/blob/main/DATA_API.md).
-The current snapshot pins rmxlinux/EndfieldData commit `19d202bca3ba1dad4dd7b161393557fc3d8cb44d`
-(1.7 data updated on 2026-11-27), including Kay (小刻), Sweet Deal (甜美交易), and Raid Comet (突击流星).
+The current snapshot pins rmxlinux/EndfieldData commit `54b0ea00fc2f4b005b2017b95047385deb9a9755`
+(2026-12-16), including Mimino (米米诺) and Star of Tomorrow (明日之星).
 That repository contains tables and resource identifiers, not image files. The matching PNGs come from
-[555me/EndfieldAssets](https://github.com/555me/EndfieldAssets) and are served locally under `apps/endfield/public/images/game`.
+[555me/EndfieldAssets](https://github.com/555me/EndfieldAssets) at `b87c1316fd9702954576811e9478b16da510d5a0`
+and are served locally under `apps/endfield/public/images/game`.
 Game artwork and game data remain the property of their respective rights holders.
 
 ## Scheduled updates

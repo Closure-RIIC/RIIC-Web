@@ -2,6 +2,11 @@
 // or rerun dates. Keep this separate from the generated artwork catalog.
 export const operatorReleases = [
   {
+    releasedOn: "2026-12-16",
+    source: "https://endfield.hypergryph.com/news/5979",
+    operatorIds: ["chr_0039_mimino"],
+  },
+  {
     releasedOn: "2026-11-25",
     source: "https://endfield.hypergryph.com/news/5979",
     operatorIds: ["chr_0040_sweetpie"],
