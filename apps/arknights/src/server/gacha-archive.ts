@@ -1,45 +1,126 @@
 import "@tanstack/react-start/server-only";
-import { and, eq, sql } from "drizzle-orm";
+import { randomUUID } from "node:crypto";
+import { and, desc, eq, isNotNull } from "drizzle-orm";
 import { getDatabase } from "@riic/platform-server/db";
 import { gachaArchive, gachaDraw } from "@riic/platform-server/db/schema";
 import { PublicApiError } from "@riic/platform-server/api-contract";
-import { gachaDrawKey } from "./gacha-archive-validation.ts";
-import type { GachaHistory } from "@riic/arknights-domain/gacha-history";
+import {
+  listGachaImportBatches,
+  mergeStoredGachaRecords,
+  type GachaImportBatch,
+  type GachaHistory,
+  type GachaRecordSource,
+  type StoredGachaRecord,
+} from "@riic/arknights-domain/gacha-history";
+import { decodeGachaRecords, encodeGachaRecords } from "./gacha-compact-codec.ts";
 
-export async function listGachaArchives(owner: string) {
-  return getDatabase().select({ uid: gachaArchive.uid, nickname: gachaArchive.nickname })
-    .from(gachaArchive).where(eq(gachaArchive.userId, owner)).orderBy(gachaArchive.createdAt, gachaArchive.uid);
+type ArchiveHistory = GachaHistory & { importBatches: GachaImportBatch[] };
+type ArchiveRow = typeof gachaArchive.$inferSelect;
+type Transaction = Parameters<Parameters<ReturnType<typeof getDatabase>["transaction"]>[0]>[0];
+
+export async function listSavedGachaArchives(owner: string): Promise<Array<{ uid: string; nickname: string }>> {
+  return getDatabase()
+    .select({ uid: gachaArchive.uid, nickname: gachaArchive.nickname })
+    .from(gachaArchive)
+    .where(and(eq(gachaArchive.userId, owner), isNotNull(gachaArchive.savedAt)))
+    .orderBy(desc(gachaArchive.savedAt), gachaArchive.uid);
 }
 
-export async function readGachaArchive(owner: string, uid: string): Promise<GachaHistory | null> {
-  // Read metadata and records in one statement: deletion cannot produce a mixed snapshot.
-  const rows = await getDatabase().select({ archive: gachaArchive, record: gachaDraw.record })
-    .from(gachaArchive).leftJoin(gachaDraw, eq(gachaArchive.uid, gachaDraw.uid))
-    .where(and(eq(gachaArchive.uid, uid), eq(gachaArchive.userId, owner)));
-  const archive = rows[0]?.archive;
-  if (!archive?.savedAt) return null;
-  return { uid, nickname: archive.nickname, warnings: archive.warnings, fetchedAt: archive.savedAt.toISOString(),
-    records: rows.flatMap((row) => row.record ? [row.record] : []).sort((a, b) => b.timestamp - a.timestamp || b.pos - a.pos) };
+async function storedRecords(tx: Transaction, archive: ArchiveRow): Promise<StoredGachaRecord[]> {
+  if (archive.storageVersion === 1) {
+    return archive.recordsBlob ? decodeGachaRecords(Buffer.from(archive.recordsBlob)) : [];
+  }
+  const rows = await tx.select({ record: gachaDraw.record, source: gachaDraw.source })
+    .from(gachaDraw).where(eq(gachaDraw.uid, archive.uid));
+  return rows.map(({ record, source }) => ({ ...record, source }))
+    .sort((a, b) => b.timestamp - a.timestamp || b.pos - a.pos);
 }
 
-/** Call only with a role verified by the upstream authorization, never a client-supplied owner. */
-export async function saveGachaArchive(owner: string, history: GachaHistory, source: "official" | "browser") {
-  await getDatabase().transaction(async (tx) => {
+function historyView(archive: ArchiveRow, records: StoredGachaRecord[]): ArchiveHistory {
+  return {
+    uid: archive.uid,
+    nickname: archive.nickname,
+    warnings: archive.warnings,
+    fetchedAt: archive.savedAt!.toISOString(),
+    records: records.map(({ id, category, poolId, poolName, charId, charName, stars, isNew, timestamp, pos }) => ({
+      id, category, poolId, poolName, charId, charName, stars, isNew, timestamp, pos,
+    })),
+    importBatches: listGachaImportBatches(records),
+  };
+}
+
+export async function readGachaArchive(owner: string, uid: string): Promise<ArchiveHistory | null> {
+  return getDatabase().transaction(async (tx) => {
+    const [archive] = await tx.select().from(gachaArchive)
+      .where(and(eq(gachaArchive.uid, uid), eq(gachaArchive.userId, owner)));
+    if (!archive?.savedAt) return null;
+    return historyView(archive, await storedRecords(tx, archive));
+  }, { isolationLevel: "repeatable read", accessMode: "read only" });
+}
+
+async function writeRecords(tx: Transaction, archive: ArchiveRow, records: StoredGachaRecord[]) {
+  const now = new Date();
+  const history = historyView({ ...archive, savedAt: now }, records);
+  await tx.update(gachaArchive).set({
+    nickname: history.nickname,
+    savedAt: now,
+    warnings: history.warnings,
+    storageVersion: 1,
+    recordsBlob: encodeGachaRecords(records),
+  }).where(and(eq(gachaArchive.uid, archive.uid), eq(gachaArchive.userId, archive.userId)));
+  if (archive.storageVersion === 0) {
+    await tx.delete(gachaDraw).where(eq(gachaDraw.uid, archive.uid));
+  }
+  return history;
+}
+
+export async function saveGachaArchive(
+  owner: string,
+  history: GachaHistory,
+  source: GachaRecordSource,
+): Promise<{ history: ArchiveHistory; addedCount: number; skippedDuplicateCount: number }> {
+  return getDatabase().transaction(async (tx) => {
     await tx.insert(gachaArchive).values({ uid: history.uid, userId: owner, nickname: history.nickname })
       .onConflictDoNothing({ target: gachaArchive.uid });
     const [archive] = await tx.select().from(gachaArchive).where(eq(gachaArchive.uid, history.uid)).for("update");
-    if (!archive || archive.userId !== owner) throw new PublicApiError("AIC-AUTH-2006", { message: "该明日方舟角色的寻访档案已绑定其他网站账号，不能转移。" });
-    const distinct = [...new Map(history.records.map((record) => [gachaDrawKey(record), record])).values()];
-    for (let offset = 0; offset < distinct.length; offset += 500) {
-      const insert = tx.insert(gachaDraw).values(distinct.slice(offset, offset + 500).map((record) => ({ uid: history.uid, drawKey: gachaDrawKey(record), record, source })));
-      if (source === "official") await insert.onConflictDoUpdate({ target: [gachaDraw.uid, gachaDraw.drawKey], set: { record: sql`excluded.record`, source: "official" } });
-      else await insert.onConflictDoNothing({ target: [gachaDraw.uid, gachaDraw.drawKey] });
+    if (!archive || archive.userId !== owner) {
+      throw new PublicApiError("AIC-AUTH-2006", { message: "该明日方舟角色的寻访档案已绑定其他网站账号，不能转移。" });
     }
-    await tx.update(gachaArchive).set({ nickname: history.nickname, savedAt: new Date(),
-      warnings: source === "official" ? history.warnings : archive.warnings })
-      .where(and(eq(gachaArchive.uid, history.uid), eq(gachaArchive.userId, owner)));
+    const existing = await storedRecords(tx, archive);
+    const importBatch = source === "import" ? { id: randomUUID(), importedAt: new Date().toISOString() } : undefined;
+    const incoming = history.records.map((record) => ({ ...record, source, importBatch }));
+    const { records, addedCount, skippedDuplicateCount } = mergeStoredGachaRecords(existing, incoming);
+    if (source === "import" && addedCount === 0 && archive.savedAt) {
+      return { history: historyView(archive, existing), addedCount, skippedDuplicateCount };
+    }
+    const saved = await writeRecords(tx, {
+      ...archive,
+      nickname: history.nickname || archive.nickname,
+      warnings: source === "official" ? history.warnings : archive.warnings,
+    }, records);
+    return { history: saved, addedCount, skippedDuplicateCount };
   });
-  return readGachaArchive(owner, history.uid);
+}
+
+export async function undoGachaImport(owner: string, uid: string, batchId: string) {
+  return getDatabase().transaction(async (tx) => {
+    const [archive] = await tx.select().from(gachaArchive)
+      .where(and(eq(gachaArchive.uid, uid), eq(gachaArchive.userId, owner))).for("update");
+    if (!archive?.savedAt) throw new PublicApiError("AIC-REQ-1001");
+    const existing = await storedRecords(tx, archive);
+    const kept = existing.filter((record) => record.source !== "import" || record.importBatch?.id !== batchId);
+    if (kept.length === existing.length) throw new PublicApiError("AIC-REQ-1001");
+    if (kept.length) return writeRecords(tx, archive, kept);
+    await emptyArchive(tx, uid);
+    return null;
+  });
+}
+
+async function emptyArchive(tx: Transaction, uid: string) {
+  await tx.delete(gachaDraw).where(eq(gachaDraw.uid, uid));
+  await tx.update(gachaArchive).set({
+    savedAt: null, warnings: [], storageVersion: 1, recordsBlob: null,
+  }).where(eq(gachaArchive.uid, uid));
 }
 
 export async function clearGachaArchive(owner: string, uid: string) {
@@ -47,7 +128,6 @@ export async function clearGachaArchive(owner: string, uid: string) {
     const [archive] = await tx.select().from(gachaArchive)
       .where(and(eq(gachaArchive.uid, uid), eq(gachaArchive.userId, owner))).for("update");
     if (!archive) throw new PublicApiError("AIC-REQ-1001");
-    await tx.delete(gachaDraw).where(eq(gachaDraw.uid, uid));
-    await tx.update(gachaArchive).set({ savedAt: null, warnings: [] }).where(eq(gachaArchive.uid, uid));
+    await emptyArchive(tx, uid);
   });
 }
