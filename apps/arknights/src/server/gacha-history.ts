@@ -1,6 +1,6 @@
 import "@tanstack/react-start/server-only";
 
-import { createClient, STORAGE_DID_KEY, type Client } from "skland-kit";
+import { createClient, STORAGE_DID_KEY } from "skland-kit";
 import type { GachaHistory, GachaRecord } from "@riic/arknights-domain/gacha-history";
 import { mergeGachaRecords, parseGachaRecord } from "@riic/arknights-domain/gacha-history";
 import { PublicApiError } from "@riic/platform-server/api-contract";
@@ -58,7 +58,13 @@ async function post(url: string, body: Record<string, unknown>) {
   return jsonRequest(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 }
 
-async function exchangeRole(client: Client, accountToken: string, { uid, nickname }: SklandGachaRole): Promise<Role> {
+export async function getGachaRoleToken(owner: string, selectedRole: SklandGachaRole): Promise<string> {
+  const { uid } = selectedRole;
+  const { session } = selectedRole;
+  const accountToken = session.accountOAuthToken ?? recentSklandOAuth.get(owner, session.cred);
+  if (!accountToken) throw gachaAuthExpired();
+  const client = createClient({ timeout: 20_000 });
+  await client.storage.setItem(STORAGE_DID_KEY, session.dId);
   const grant = object(await client.collections.hypergryph.grantAuthorizeCode(accountToken, { appCode: APP_CODE, type: 1 }).catch((error: unknown) => {
     if (classifySklandUpstreamError(error) === "AUTH_EXPIRED") throw gachaAuthExpired();
     throw error;
@@ -79,6 +85,12 @@ async function exchangeRole(client: Client, accountToken: string, { uid, nicknam
   const tokenData = object((await post(`${BINDING_ORIGIN}/account/binding/v1/u8_token_by_uid`, { uid, token: oauthToken })).data);
   const token = String(tokenData.token ?? "");
   if (!token) throw gachaAuthExpired();
+  return token;
+}
+
+async function exchangeRole(owner: string, selected: SklandGachaRole): Promise<Role> {
+  const { uid, nickname } = selected;
+  const token = await getGachaRoleToken(owner, selected);
   const login = await fetch(`${GAME_ORIGIN}/user/api/role/login`, {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ token, source_from: "", share_type: "", share_by: "" }),
@@ -101,12 +113,7 @@ async function historyPage(role: Role, category: string, pos?: string, gachaTs?:
 }
 
 export async function fetchGachaHistoryFromSkland(owner: string, selectedRole: SklandGachaRole): Promise<GachaHistory> {
-  const { session } = selectedRole;
-  const accountToken = session.accountOAuthToken ?? recentSklandOAuth.get(owner, session.cred);
-  if (!accountToken) throw gachaAuthExpired();
-  const client = createClient({ timeout: 20_000 });
-  await client.storage.setItem(STORAGE_DID_KEY, session.dId);
-  const role = await exchangeRole(client, accountToken, selectedRole);
+  const role = await exchangeRole(owner, selectedRole);
   const response = await jsonRequest(`${GAME_ORIGIN}/user/api/inquiry/gacha/cate?${new URLSearchParams({ uid: role.uid })}`, {
     headers: { "x-role-token": role.token, Cookie: `ak-user-center=${role.cookie}`, Referer: `${GAME_ORIGIN}/` },
   });

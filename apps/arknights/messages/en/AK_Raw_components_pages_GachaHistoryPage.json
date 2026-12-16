@@ -88,5 +88,16 @@
   "importBatchLabel": "{date} · {count, plural, one {# record} other {# records}}",
   "undoImport": "Undo",
   "undoImportBatch": "Undo import batch {batch}",
-  "undoImportSuccess": "This import batch was undone."
+  "undoImportSuccess": "This import batch was undone.",
+  "arkGachaDescription": "Fetch headhunting records from ArkGacha and merge them into this site's cloud archive for character {uid}.",
+  "arkGachaCredential": "ArkGacha sync credential",
+  "arkGachaManual": "Enter a token manually",
+  "arkGachaSkland": "Reuse this character's Skland credential (experimental)",
+  "arkGachaToken": "Token",
+  "arkGachaConsent": "I agree to let the third-party service ArkGacha receive my selected credential and process my headhunting records.",
+  "arkGachaPending": "Waiting for records from ArkGacha…",
+  "arkGachaQueue": "ArkGacha queue position is {position}.",
+  "arkGachaStop": "Stop waiting",
+  "arkGachaStart": "Sync to this site",
+  "arkGachaFailed": "Could not sync from ArkGacha. Try again later."
 }

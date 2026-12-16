@@ -88,5 +88,16 @@
   "importBatchLabel": "{date} · {count} 筆記錄",
   "undoImport": "復原",
   "undoImportBatch": "復原匯入批次 {batch}",
-  "undoImportSuccess": "已復原該批次匯入。"
+  "undoImportSuccess": "已復原該批次匯入。",
+  "arkGachaDescription": "從 ArkGacha 取得尋訪紀錄，合併到本站角色 {uid} 的雲端存檔。",
+  "arkGachaCredential": "ArkGacha 同步憑證",
+  "arkGachaManual": "手動輸入 Token",
+  "arkGachaSkland": "重複使用此角色的森空島憑證（實驗性）",
+  "arkGachaToken": "Token",
+  "arkGachaConsent": "我同意第三方 ArkGacha 接收我選擇的憑證並處理尋訪紀錄。",
+  "arkGachaPending": "正在等待 ArkGacha 傳回紀錄…",
+  "arkGachaQueue": "ArkGacha 排隊位置為 {position}。",
+  "arkGachaStop": "停止等待",
+  "arkGachaStart": "同步到本站",
+  "arkGachaFailed": "ArkGacha 同步失敗，請稍後再試。"
 }

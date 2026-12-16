@@ -1,6 +1,7 @@
 import { assertSameOrigin, createRequestId, enforceRateLimit, failureResponse, PublicApiError, readJsonBody, requestClientIp, successResponse } from "@riic/platform-server/api-contract";
 import { requireWebsiteSession } from "@riic/platform-server/auth/authorization";
-import { fetchGachaHistoryFromSkland, resolveGachaRole, publicGachaError } from "@/server/gacha-history";
+import { startArkGacha, pollArkGacha } from "@/server/arkgacha-sync";
+import { getGachaRoleToken, fetchGachaHistoryFromSkland, resolveGachaRole, publicGachaError } from "@/server/gacha-history";
 import { assertSklandFeatureEnabled } from "@riic/platform-server/skland/http";
 import { clearGachaArchive, undoGachaImport, readGachaArchive, saveGachaArchive, saveGachaArchiveWithStats } from "@/server/gacha-archive";
 import { validateGachaTransferImport } from "@/server/gacha-archive-validation";
@@ -23,18 +24,25 @@ async function handle(request: Request) {
       await clearGachaArchive(user.user.id, uid);
       data = { cleared: true };
     } else {
-      enforceRateLimit("gacha-history", `${user.user.id}:${requestClientIp(request)}`, 10, 60 * 60_000);
-      const body = await readJsonBody(request, 16 * 1024 * 1024) as { action?: unknown; history?: unknown; payload?: unknown; batchId?: unknown; accountId?: unknown } | null;
-      if (!body || !["import", "refresh", "undo-import"].includes(String(body.action))
-        || (body.accountId !== undefined && typeof body.accountId !== "string")) throw new PublicApiError("AIC-REQ-1001");
+      const body = await readJsonBody(request, 16 * 1024 * 1024) as Record<string, unknown> | null;
+      if (!body || (body.accountId !== undefined && typeof body.accountId !== "string")) throw new PublicApiError("AIC-REQ-1001");
+      const rateKey = `${user.user.id}:${requestClientIp(request)}`;
+      if (body.action === "arkgacha-poll") enforceRateLimit("arkgacha-poll", rateKey, 60, 60_000);
+      else enforceRateLimit("gacha-history", rateKey, 10, 60 * 60_000);
       const role = await resolveGachaRole(user.user.id, uid, body.accountId);
-      if (body.action === "import") {
+      const scope = { owner: user.user.id, uid, accountId: body.accountId };
+      const progress = body.action === "arkgacha-poll" ? await pollArkGacha(scope, body.ticket) : null;
+      if (body.action === "arkgacha-start") {
+        data = await startArkGacha(scope, body, () => getGachaRoleToken(user.user.id, role));
+      } else if (progress && "ticket" in progress) {
+        data = progress;
+      } else if (body.action === "import" || progress) {
         let validated;
         try {
-          validated = validateGachaTransferImport(body.payload ?? body.history, uid);
+          validated = validateGachaTransferImport(progress ? progress.payload : body.payload ?? body.history, uid);
         } catch (error) {
           throw new PublicApiError("AIC-REQ-1001", {
-            message: error instanceof Error ? error.message : "历史记录格式无效。",
+            message: progress ? "ArkGacha 返回的记录无法识别，未导入。" : error instanceof Error ? error.message : "历史记录格式无效。",
           });
         }
         const incoming = {

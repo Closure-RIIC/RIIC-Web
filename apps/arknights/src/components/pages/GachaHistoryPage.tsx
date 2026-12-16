@@ -22,7 +22,7 @@ import titleManifest from "@/generated/gacha-titles.json";
 import { analyzeGachaHistory } from "@/gacha-analytics";
 import { GachaAnalysisOverview, GachaAnalysisRules, GachaRating } from "./GachaStatistics";
 import { GachaScreenshotButton } from "./GachaScreenshotButton";
-import { GachaDataTransferButton, type GachaArchive, type GachaTransferAction } from "./GachaDataTransferButton";
+import { GachaDataTransferButton, type ArkGachaCredentials, type GachaArchive, type GachaTransferAction } from "./GachaDataTransferButton";
 
 import { useGameCatalog } from "@/i18n/game-data-client";
 import { localizedOperatorName } from "@/i18n/game-data";
@@ -245,6 +245,55 @@ export default function GachaHistoryPage({ uid, accountId, player, syncedAt = nu
     }
   }
 
+  async function syncArkGacha(
+    credentials: ArkGachaCredentials,
+    signal: AbortSignal,
+    onPosition: (position?: number) => void,
+  ): Promise<GachaArchive | undefined> {
+    if (mutationPending.current || signal.aborted) return;
+    mutationPending.current = true;
+    const sequence = ++historyRequest.current;
+    setBusy(true);
+    setError(null);
+    setSklandSignInRequired(false);
+    try {
+      const post = (body: object) => api<GachaArchive | { ticket: string; position?: number }>(historyUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...body, accountId }),
+        signal,
+      });
+      let result = await post({ action: "arkgacha-start", ...credentials, consent: true });
+      while ("ticket" in result && !signal.aborted) {
+        onPosition(result.position);
+        await new Promise<void>((resolve) => {
+          const done = () => {
+            window.clearTimeout(timer);
+            signal.removeEventListener("abort", done);
+            resolve();
+          };
+          const timer = window.setTimeout(done, 2000);
+          signal.addEventListener("abort", done, { once: true });
+        });
+        if (signal.aborted) return;
+        result = await post({ action: "arkgacha-poll", ticket: result.ticket });
+      }
+      if (signal.aborted || "ticket" in result || sequence !== historyRequest.current) return;
+      setArchive(result);
+      return result;
+    } catch (cause) {
+      if (cause instanceof GachaApiError && cause.code === "AIC-AUTH-2008" && !signal.aborted) {
+        setSklandSignInRequired(true);
+      }
+      if (cause instanceof GachaApiError) throw cause;
+      throw new Error(rawText.text(rawLocale, "arkGachaFailed"), { cause });
+    } finally {
+      mutationPending.current = false;
+      setBusy(false);
+      if (sequence === historyRequest.current) setLoading(false);
+    }
+  }
+
   async function clearHistory() {
     if (!window.confirm(rawText.text(rawLocale, "deleteConfirm", { uid: selectedUid }))) return;
     try {
@@ -284,7 +333,7 @@ export default function GachaHistoryPage({ uid, accountId, player, syncedAt = nu
       actions={
       <div className={`${styles.actionToolbar} ml-auto flex min-w-0 max-w-full flex-wrap items-center justify-end gap-1.5 max-lg:ml-0 max-lg:w-full max-lg:justify-start`} role="group" aria-label={rawText.text(rawLocale, "headhuntingRecordActions")} data-expanded={toolbarExpanded} data-html2canvas-ignore>
         <div id={toolbarActionsId} className={`${styles.toolbarActions} flex min-w-0 max-w-full flex-wrap items-center justify-end gap-1.5 max-lg:w-full max-lg:justify-start`}>
-        {selectedUid && <GachaDataTransferButton uid={selectedUid} history={history} importBatches={selectedArchive?.importBatches ?? []} className={gachaToolbarActionClassName} disabled={busy || loading} onMutate={mutate} />}
+        {selectedUid && <GachaDataTransferButton key={JSON.stringify([selectedUid, accountId])} uid={selectedUid} canReuseSkland={Boolean(accountId)} history={history} importBatches={selectedArchive?.importBatches ?? []} className={gachaToolbarActionClassName} disabled={busy || loading} onMutate={mutate} onSyncArkGacha={syncArkGacha} />}
         {history && <SetupActionButton type="button" variant="outline" className={`${gachaToolbarActionClassName} ${styles.fiveStarToggle}`} data-gacha-action="five-stars" aria-label={rawText.text(rawLocale, "show5Operators")} aria-pressed={showFiveStars} title={rawText.text(rawLocale, "show5Operators")} onClick={() => setShowFiveStars(current => !current)}><Star /><span className={styles.actionLabel}>{rawText.text(rawLocale, "show5Operators")}</span></SetupActionButton>}
         {history && <GachaScreenshotButton className={gachaToolbarActionClassName} />}
         {history && <SetupActionButton type="button" variant="ghost" className={`${gachaToolbarActionClassName} text-muted-foreground hover:text-destructive`} data-gacha-action="delete" disabled={busy || loading} aria-label={rawText.text(rawLocale, "deleteCloudHeadhuntingHistory")} title={rawText.text(rawLocale, "deleteCloudHeadhuntingHistory")} onClick={() => void clearHistory()}><Trash2 /><span className={styles.actionLabel}>{rawText.text(rawLocale, "delete")}</span></SetupActionButton>}

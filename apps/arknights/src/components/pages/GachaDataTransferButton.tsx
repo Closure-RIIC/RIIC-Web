@@ -1,7 +1,7 @@
 "use client";
 
-import { useMemo, useRef, useState } from "react";
-import { ArrowLeftRight, Check, Copy, Download, FileUp, LoaderCircle, Undo2, Upload } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { ArrowLeftRight, Check, Copy, Download, FileUp, LoaderCircle, RefreshCw, Undo2, Upload } from "lucide-react";
 import { useLocale } from "use-intl";
 import { createLocalizer } from "@riic/arknights-domain/i18n/localize";
 import type { GachaHistory } from "@riic/arknights-domain/gacha-history";
@@ -34,6 +34,7 @@ type ImportBatch = { id: string; importedAt: string; recordCount: number };
 
 export type GachaArchive = GachaHistory & { importSummary?: ImportSummary; importBatches: ImportBatch[] };
 export type GachaTransferAction = { action: "import"; payload: unknown } | { action: "undo-import"; batchId: string };
+export type ArkGachaCredentials = { mode: "manual"; token: string } | { mode: "skland" };
 
 function formatLabel(format: DetectedGachaFormat, locale: AppLocale): string {
   switch (format) {
@@ -57,22 +58,33 @@ function formatDateSpan(earliest: number | null, latest: number | null): string 
 
 export function GachaDataTransferButton({
   uid,
+  canReuseSkland,
   history,
   importBatches,
   className,
   disabled = false,
   onMutate,
+  onSyncArkGacha,
 }: {
   uid: string;
+  canReuseSkland: boolean;
   history: GachaHistory | null;
   importBatches: ImportBatch[];
   className: string;
   disabled?: boolean;
   onMutate: (action: GachaTransferAction) => Promise<GachaArchive | null | undefined>;
+  onSyncArkGacha: (credentials: ArkGachaCredentials, signal: AbortSignal, onPosition: (position?: number) => void) => Promise<GachaArchive | undefined>;
 }) {
   const locale = useLocale();
   const [open, setOpen] = useState(false);
-  const [tab, setTab] = useState<"import" | "export">("import");
+  const [tab, setTab] = useState<"import" | "export" | "arkgacha">("import");
+  const [mode, setMode] = useState<ArkGachaCredentials["mode"] | null>(null);
+  const [token, setToken] = useState("");
+  const [consent, setConsent] = useState(false);
+  const [syncing, setSyncing] = useState(false);
+  const [position, setPosition] = useState<number>();
+  const syncController = useRef<AbortController | null>(null);
+  useEffect(() => () => syncController.current?.abort(), []);
   const [rawText, setRawText] = useState("");
   const [fileName, setFileName] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -99,14 +111,54 @@ export function GachaDataTransferButton({
   }, [rawText, locale]);
 
   const uidMismatch = Boolean(parsedInput?.preview?.sourceUid && parsedInput.preview.sourceUid !== uid);
+  const canSync = consent && (mode === "manual" ? Boolean(token.trim()) : mode === "skland" && canReuseSkland);
+
+  function stopSync() {
+    syncController.current?.abort();
+    setToken("");
+    setConsent(false);
+    setPosition(undefined);
+  }
+
+  function changeTab(nextTab: typeof tab) {
+    if (nextTab === tab) return;
+    if (tab === "arkgacha") stopSync();
+    setTab(nextTab);
+    setSubmitError(null);
+    setCopied(false);
+  }
 
   function resetDialogState(nextOpen: boolean) {
     setOpen(nextOpen);
     if (!nextOpen) {
+      stopSync();
+      setMode(null);
       setSubmitError(null);
       setImportSummary(null);
       setUndoSucceeded(false);
       setCopied(false);
+    }
+  }
+
+  async function syncArkGacha() {
+    if (!canSync || !mode || disabled || submitting || syncController.current) return;
+    const controller = new AbortController();
+    syncController.current = controller;
+    setSyncing(true);
+    setSubmitError(null);
+    setImportSummary(null);
+    setUndoSucceeded(false);
+    setToken("");
+    setConsent(false);
+    try {
+      const result = await onSyncArkGacha(mode === "manual" ? { mode, token: token.trim() } : { mode }, controller.signal, setPosition);
+      if (!controller.signal.aborted && result?.importSummary) setImportSummary(result.importSummary);
+    } catch (cause) {
+      if (!controller.signal.aborted) setSubmitError(cause instanceof Error ? cause.message : transferText.text(locale, "arkGachaFailed"));
+    } finally {
+      syncController.current = null;
+      setSyncing(false);
+      setPosition(undefined);
     }
   }
 
@@ -197,7 +249,7 @@ export function GachaDataTransferButton({
               aria-selected={tab === "import"}
               variant={tab === "import" ? "default" : "ghost"}
               className="!min-w-0 flex-1"
-              onClick={() => { setTab("import"); setSubmitError(null); }}
+              onClick={() => changeTab("import")}
             >
               <Upload />{transferText.text(locale, "importTab")}
             </SetupActionButton>
@@ -207,9 +259,19 @@ export function GachaDataTransferButton({
               aria-selected={tab === "export"}
               variant={tab === "export" ? "default" : "ghost"}
               className="!min-w-0 flex-1"
-              onClick={() => { setTab("export"); setSubmitError(null); setCopied(false); }}
+              onClick={() => changeTab("export")}
             >
               <Download />{transferText.text(locale, "exportTab")}
+            </SetupActionButton>
+            <SetupActionButton
+              type="button"
+              role="tab"
+              aria-selected={tab === "arkgacha"}
+              variant={tab === "arkgacha" ? "default" : "ghost"}
+              className="!min-w-0 flex-1"
+              onClick={() => changeTab("arkgacha")}
+            >
+              <RefreshCw />ArkGacha
             </SetupActionButton>
           </div>
 
@@ -285,6 +347,46 @@ export function GachaDataTransferButton({
                 </div>
               )}
 
+            </div>
+          ) : tab === "arkgacha" ? (
+            <div className="space-y-3">
+              <p className="text-xs text-muted-foreground">{transferText.text(locale, "arkGachaDescription", { uid })}</p>
+              <fieldset className="space-y-2 text-sm" disabled={syncing || submitting || disabled}>
+                <legend className="sr-only">{transferText.text(locale, "arkGachaCredential")}</legend>
+                {(["manual", "skland"] as const).map((choice) => (
+                  <label key={choice} className="flex items-start gap-2">
+                    <input
+                      type="radio"
+                      name="arkgacha-credential"
+                      className="mt-1 accent-primary"
+                      disabled={choice === "skland" && !canReuseSkland}
+                      checked={mode === choice}
+                      onChange={() => { setMode(choice); setToken(""); setConsent(false); }}
+                    />
+                    {transferText.text(locale, choice === "manual" ? "arkGachaManual" : "arkGachaSkland")}
+                  </label>
+                ))}
+                {mode === "manual" && <label className="block space-y-1">
+                  <span>{transferText.text(locale, "arkGachaToken")}</span>
+                  <input
+                    type="password"
+                    autoComplete="off"
+                    value={token}
+                    onChange={(event) => { setToken(event.target.value); setConsent(false); }}
+                    className="block w-full border border-border bg-background p-2"
+                  />
+                </label>}
+                {mode && <label className="flex items-start gap-2">
+                  <input type="checkbox" className="mt-1 accent-primary" checked={consent} onChange={(event) => setConsent(event.target.checked)} />
+                  {transferText.text(locale, "arkGachaConsent")}
+                </label>}
+              </fieldset>
+              {syncing && <p role="status" className="text-xs text-muted-foreground">
+                {position === undefined ? transferText.text(locale, "arkGachaPending") : transferText.text(locale, "arkGachaQueue", { position })}
+              </p>}
+            </div>
+          ) : null}
+          {tab !== "export" && <>
               {submitError && (
                 <p role="alert" className="border border-red-300 bg-red-50 px-3 py-2 text-xs text-red-800">
                   {submitError}
@@ -324,8 +426,8 @@ export function GachaDataTransferButton({
                   })}
                 </ul>
               </section>}
-            </div>
-          ) : (
+          </>}
+          {tab === "export" && (
             <div className="space-y-3">
               {!history ? (
                 <p className="border border-border bg-muted/30 p-4 text-center text-sm text-muted-foreground">
@@ -374,6 +476,17 @@ export function GachaDataTransferButton({
             >
               {submitting ? <LoaderCircle className="animate-spin" /> : <Upload />}
               {submitting ? transferText.text(locale, "importingData") : transferText.text(locale, "confirmImport")}
+            </SetupActionButton>
+          ) : tab === "arkgacha" ? (
+            <SetupActionButton
+              type="button"
+              variant={syncing ? "outline" : "default"}
+              className="!min-w-0 flex-1"
+              disabled={!syncing && (!canSync || submitting || disabled)}
+              onClick={() => syncing ? stopSync() : void syncArkGacha()}
+            >
+              {syncing ? <LoaderCircle className="animate-spin" /> : <RefreshCw />}
+              {transferText.text(locale, syncing ? "arkGachaStop" : "arkGachaStart")}
             </SetupActionButton>
           ) : (
             <>

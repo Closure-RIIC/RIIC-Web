@@ -88,5 +88,16 @@
   "importBatchLabel": "{date} · {count} 条记录",
   "undoImport": "撤销",
   "undoImportBatch": "撤销导入批次 {batch}",
-  "undoImportSuccess": "已撤销该批次导入。"
+  "undoImportSuccess": "已撤销该批次导入。",
+  "arkGachaDescription": "从 ArkGacha 获取寻访记录，合并到本站角色 {uid} 的云端存档。",
+  "arkGachaCredential": "ArkGacha 同步凭据",
+  "arkGachaManual": "手动输入 Token",
+  "arkGachaSkland": "复用此角色的森空岛凭据（实验性）",
+  "arkGachaToken": "Token",
+  "arkGachaConsent": "我同意第三方 ArkGacha 接收我选择的凭据并处理寻访记录。",
+  "arkGachaPending": "正在等待 ArkGacha 返回记录…",
+  "arkGachaQueue": "ArkGacha 排队位置为 {position}。",
+  "arkGachaStop": "停止等待",
+  "arkGachaStart": "同步到本站",
+  "arkGachaFailed": "ArkGacha 同步失败，请稍后重试。"
 }
