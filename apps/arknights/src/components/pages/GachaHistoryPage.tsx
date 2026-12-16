@@ -22,7 +22,7 @@ import titleManifest from "@/generated/gacha-titles.json";
 import { analyzeGachaHistory } from "@/gacha-analytics";
 import { GachaAnalysisOverview, GachaAnalysisRules, GachaRating } from "./GachaStatistics";
 import { GachaScreenshotButton } from "./GachaScreenshotButton";
-import { GachaDataTransferButton, type ArkGachaCredentials, type GachaArchive, type GachaTransferAction } from "./GachaDataTransferButton";
+import { GachaDataTransferButtons, type ArkGachaCredentials, type GachaArchive, type GachaTransferAction } from "./GachaDataTransferButton";
 
 import { useGameCatalog } from "@/i18n/game-data-client";
 import { localizedOperatorName } from "@/i18n/game-data";
@@ -333,7 +333,7 @@ export default function GachaHistoryPage({ uid, accountId, player, syncedAt = nu
       actions={
       <div className={`${styles.actionToolbar} ml-auto flex min-w-0 max-w-full flex-wrap items-center justify-end gap-1.5 max-lg:ml-0 max-lg:w-full max-lg:justify-start`} role="group" aria-label={rawText.text(rawLocale, "headhuntingRecordActions")} data-expanded={toolbarExpanded} data-html2canvas-ignore>
         <div id={toolbarActionsId} className={`${styles.toolbarActions} flex min-w-0 max-w-full flex-wrap items-center justify-end gap-1.5 max-lg:w-full max-lg:justify-start`}>
-        {selectedUid && <GachaDataTransferButton key={JSON.stringify([selectedUid, accountId])} uid={selectedUid} canReuseSkland={Boolean(accountId)} history={history} importBatches={selectedArchive?.importBatches ?? []} className={gachaToolbarActionClassName} disabled={busy || loading} onMutate={mutate} onSyncArkGacha={syncArkGacha} />}
+        {selectedUid && <GachaDataTransferButtons key={JSON.stringify([selectedUid, accountId])} uid={selectedUid} canReuseSkland={Boolean(accountId)} history={history} importBatches={selectedArchive?.importBatches ?? []} className={gachaToolbarActionClassName} disabled={busy || loading} onMutate={mutate} onSyncArkGacha={syncArkGacha} />}
         {history && <SetupActionButton type="button" variant="outline" className={`${gachaToolbarActionClassName} ${styles.fiveStarToggle}`} data-gacha-action="five-stars" aria-label={rawText.text(rawLocale, "show5Operators")} aria-pressed={showFiveStars} title={rawText.text(rawLocale, "show5Operators")} onClick={() => setShowFiveStars(current => !current)}><Star /><span className={styles.actionLabel}>{rawText.text(rawLocale, "show5Operators")}</span></SetupActionButton>}
         {history && <GachaScreenshotButton className={gachaToolbarActionClassName} />}
         {history && <SetupActionButton type="button" variant="ghost" className={`${gachaToolbarActionClassName} text-muted-foreground hover:text-destructive`} data-gacha-action="delete" disabled={busy || loading} aria-label={rawText.text(rawLocale, "deleteCloudHeadhuntingHistory")} title={rawText.text(rawLocale, "deleteCloudHeadhuntingHistory")} onClick={() => void clearHistory()}><Trash2 /><span className={styles.actionLabel}>{rawText.text(rawLocale, "delete")}</span></SetupActionButton>}

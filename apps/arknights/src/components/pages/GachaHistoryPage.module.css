@@ -242,6 +242,11 @@
   .poolStatMobile { display: block; }
 }
 
+@media (max-width: 639px) and (max-height: 440px) {
+  .toolbarActions { display: grid; grid-template-columns: repeat(2, 48px); }
+  .toolbarAction.toolbarToggle { align-self: flex-end; margin-right: 6px; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .toolbarToggle > svg { transition: none; }
 }
