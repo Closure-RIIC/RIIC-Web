@@ -2,5 +2,5 @@
   "terms": "本站服務條款",
   "iHaveReadAndAgreeTo": "我已閱讀並同意<part1></part1>。",
   "privacy": "本站隱私政策",
-  "iHaveReadAndAgreeToThisSiteProcessing": "我已閱讀<part1></part1>，並同意本站為登入和資料同步處理我的森空島憑證、角色、幹員與基建資料。"
+  "iHaveReadAndAgreeToThisSiteProcessing": "我已閱讀<part1></part1>，並同意本站為登入和資料同步處理我的森空島憑證、角色、幹員與基建資料。當我在尋訪記錄頁面取得或匯入記錄時，我同意本站將角色 UID、暱稱和尋訪記錄長期儲存在雲端並綁定當前網站帳號。解除森空島授權後，已儲存的記錄仍會保留。"
 }

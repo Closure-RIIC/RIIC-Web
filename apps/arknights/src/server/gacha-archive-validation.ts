@@ -21,7 +21,7 @@ export type ValidatedGachaImport = {
   detectedFormat: DetectedGachaFormat;
   records: GachaRecord[];
   parsedCount: number;
-  warnings: string[];
+  discarded: boolean;
 };
 
 export function validateGachaTransferImport(value: unknown, uid: string): ValidatedGachaImport {
@@ -34,14 +34,14 @@ export function validateGachaTransferImport(value: unknown, uid: string): Valida
     const suffix = parsed.unknownOperators.length > 30 ? ` 等共 ${parsed.unknownOperators.length} 名` : "";
     throw new Error(`以下干员无法识别，已取消本次导入：${shown}${suffix}。`);
   }
-  if (!parsed.records.length) {
+  if (!parsed.records.length && !parsed.discarded) {
     throw new Error("导入文件中没有可写入的寻访记录。");
   }
   return {
     detectedFormat: parsed.format,
     records: parsed.records,
     parsedCount: parsed.stats.validCount,
-    warnings: parsed.warnings,
+    discarded: parsed.discarded,
   };
 }
 

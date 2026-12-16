@@ -5,46 +5,42 @@ import type RawMessages from "../../../messages/zh-CN/AK_Raw_components_pages_Ga
 const rawText = createRawLocalizer<typeof RawMessages>("AK_Raw_components_pages_GachaHistoryPage");
 
 
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties } from "react";
-import { ChevronUp, RefreshCw, ScanLine, Star, Trash2, Unlink } from "lucide-react";
-import { QRCodeSVG } from "qrcode.react";
+import { useEffect, useId, useMemo, useRef, useState, type CSSProperties } from "react";
+import { ChevronUp, RefreshCw, Star, Trash2 } from "lucide-react";
+import { Link } from "@tanstack/react-router";
 import { SetupActionButton } from "@/components/setup/SetupActionButton";
-import { QrCodeFrame } from "@/components/ui/qr-code-frame";
 import { SklandPlayerIdentity, type SklandPlayerIdentityData } from "@/components/skland/SklandPlayerIdentity";
-import type { GachaSessionData } from "@/gacha-accounts";
 import { StatusCenterHeader } from "@/components/pages/StatusCenterShell";
 import { RemoteAvatar } from "@/components/ui/remote-avatar";
 import { operatorPortraitFor } from "@/operatorPortraits";
 import { SummaryMetric } from "@/components/ui/summary-metric";
 import { PRODUCT_ICON_URLS } from "@/product-assets";
-import { Dialog, DialogBody, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
-import { SklandPolicyConsent, currentSklandPolicyConsent } from "@/skland-policy-consent";
-import { groupGachaPools, groupGachaSixStarIntervals, visibleGachaIntervalKeys, type GachaHistory, type GachaRecord, type GachaSixStarInterval } from "@riic/arknights-domain/gacha-history";
+import { groupGachaPools, groupGachaSixStarIntervals, visibleGachaIntervalKeys, type GachaRecord, type GachaSixStarInterval } from "@riic/arknights-domain/gacha-history";
 import { workbenchPageAccent } from "@/workbench-accent";
 import styles from "./GachaHistoryPage.module.css";
 import titleManifest from "@/generated/gacha-titles.json";
 import { analyzeGachaHistory } from "@/gacha-analytics";
 import { GachaAnalysisOverview, GachaAnalysisRules, GachaRating } from "./GachaStatistics";
 import { GachaScreenshotButton } from "./GachaScreenshotButton";
-import { GachaDataTransferButton } from "./GachaDataTransferButton";
+import { GachaDataTransferButton, type GachaArchive, type GachaTransferAction } from "./GachaDataTransferButton";
 
-import type { AppLocale } from "@riic/contracts/locale";
 import { useGameCatalog } from "@/i18n/game-data-client";
 import { localizedOperatorName } from "@/i18n/game-data";
-const errorKeys: Record<string, keyof typeof RawMessages> = {"@gacha:accountFailed":"accountFailed","@gacha:cloudFailed":"cloudFailed","@gacha:historyFailed":"historyFailed","@gacha:roleMismatch":"roleMismatch","@gacha:deleteFailed":"deleteFailed","@gacha:qrFailed":"qrFailed","@gacha:loginFailed":"loginFailed","@gacha:scanMismatch":"scanMismatch","@gacha:scanFailed":"scanFailed","@gacha:unlinkFailed":"unlinkFailed"};
-function gachaError(value: string, locale: AppLocale) { return errorKeys[value] ? rawText.text(locale, errorKeys[value]) : value; }
+class GachaApiError extends Error {
+  constructor(message: string, readonly code?: string) {
+    super(message);
+  }
+}
 
-type Scan = { scanId: string; scanUrl: string; expiresInSeconds: number };
-type ApiResult<T> = { success: true; data: T } | { success: false; error: { message: string } };
+type ApiResult<T> = { success: true; data: T } | { success: false; error: { message: string; code?: string } };
 
-async function api<T>(url: string, init?: RequestInit): Promise<T> {
+async function api<T>(url: string, init: RequestInit): Promise<T> {
   const response = await fetch(url, { ...init, cache: "no-store" });
   const result = await response.json() as ApiResult<T>;
-  if (!result.success) throw new Error(result.error.message);
+  if (!result.success) throw new GachaApiError(result.error.message, result.error.code);
   return result.data;
 }
 
-const gachaActionClassName = "!min-w-0 max-w-full max-md:!h-auto max-md:min-h-11 max-md:whitespace-normal max-md:!px-3 max-md:py-2";
 const gachaToolbarActionClassName = `${styles.toolbarAction} !min-w-0 max-w-full max-md:px-3`;
 
 const poolTitleAssets = titleManifest.titles as Record<string, { accent?: string | null }>;
@@ -176,195 +172,86 @@ export default function GachaHistoryPage({ uid, accountId, player, syncedAt = nu
   const rawLocale = useRawLocale();
   const gameCatalog = useGameCatalog();
   const selectedUid = uid;
-  const [authorizedUids, setAuthorizedUids] = useState<string[]>([]);
-  const authorized = authorizedUids.includes(selectedUid);
-  const [terms, setTerms] = useState(false);
-  const [privacy, setPrivacy] = useState(false);
-  const [gachaConsent, setGachaConsent] = useState(false);
-  const [authorizationOpen, setAuthorizationOpen] = useState(false);
-  const [scanBusy, setScanBusy] = useState(false);
-  const [syncingSkland, setSyncingSkland] = useState(false);
-  const [scanError, setScanError] = useState<string | null>(null);
-  const scanRequest = useRef<AbortController | null>(null);
-  const [scan, setScan] = useState<Scan | null>(null);
-  const [scanStatus, setScanStatus] = useState("idle");
-  const [syncAfterScan, setSyncAfterScan] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [storedHistory, setHistory] = useState<GachaHistory | null>(null);
-  const history = storedHistory?.uid === selectedUid ? storedHistory : null;
-  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<{ message: string } | { key: "cloudFailed" | "historyFailed" | "deleteFailed" } | null>(null);
+  const [sklandSignInRequired, setSklandSignInRequired] = useState(false);
+  const [archive, setArchive] = useState<GachaArchive | null>(null);
+  const selectedArchive = archive?.uid === selectedUid ? archive : null;
+  const history = selectedArchive?.records.length ? selectedArchive : null;
+  const [loading, setLoading] = useState(Boolean(selectedUid));
   const historyRequest = useRef(0);
+  const mutationPending = useRef(false);
   const [visibleCount, setVisibleCount] = useState(10);
   const [showFiveStars, setShowFiveStars] = useState(true);
   const [toolbarExpanded, setToolbarExpanded] = useState(false);
   const toolbarActionsId = useId();
-
-  useEffect(() => () => scanRequest.current?.abort(), []);
-
-  const changeAuthorizationOpen = useCallback((open: boolean) => {
-    setAuthorizationOpen(open);
-    if (!open) {
-      scanRequest.current?.abort();
-      scanRequest.current = null;
-      setScan(null);
-      setScanStatus("idle");
-      setScanBusy(false);
-      setSyncingSkland(false);
-      setScanError(null);
-      setTerms(false);
-      setPrivacy(false);
-      setGachaConsent(false);
-    }
-  }, []);
+  const historyUrl = `/api/gacha/history?${new URLSearchParams({ uid: selectedUid })}`;
 
   useEffect(() => {
-    let active = true;
-    void api<GachaSessionData>("/api/gacha/session")
-      .then((result) => {
-        if (!active) return;
-        setAuthorizedUids(result.authorizedUids);
-      })
-      .catch((cause) => { if (active) setError(cause instanceof Error ? cause.message : "@gacha:accountFailed"); })
-      .finally(() => { if (active) setLoading(false); });
-    return () => { active = false; };
-  }, []);
-
-  useEffect(() => {
-    setVisibleCount(10);
-    setHistory(null); setError(null);
-    const sequence = ++historyRequest.current;
     if (!selectedUid) return;
+    const sequence = ++historyRequest.current;
     const controller = new AbortController();
-    setLoading(true);
-    void api<GachaHistory | null>(`/api/gacha/history?${new URLSearchParams({ uid: selectedUid })}`, { signal: controller.signal })
-      .then((result) => { if (sequence === historyRequest.current) setHistory(result); })
-      .catch((cause) => { if (!controller.signal.aborted && sequence === historyRequest.current) setError(cause instanceof Error ? cause.message : "@gacha:cloudFailed"); })
-      .finally(() => { if (sequence === historyRequest.current) setLoading(false); });
-    return () => { controller.abort(); };
-  }, [selectedUid]);
-
-  const refresh = useCallback(async () => {
-    if (!selectedUid) return;
-    const sequence = ++historyRequest.current;
-    setBusy(true); setLoading(false); setError(null);
-    try {
-      const incoming = await api<GachaHistory>(`/api/gacha/history?${new URLSearchParams({ uid: selectedUid })}`, {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "refresh" }),
+    void api<GachaArchive | null>(historyUrl, { signal: controller.signal })
+      .then((result) => {
+        if (!controller.signal.aborted && sequence === historyRequest.current) setArchive(result);
+      })
+      .catch((cause: unknown) => {
+        if (!controller.signal.aborted && sequence === historyRequest.current) {
+          setError(cause instanceof GachaApiError ? { message: cause.message } : { key: "cloudFailed" });
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted && sequence === historyRequest.current) setLoading(false);
       });
-      if (sequence === historyRequest.current) setHistory(incoming);
-    } catch (cause) { if (sequence === historyRequest.current) setError(cause instanceof Error ? cause.message : "@gacha:historyFailed"); }
-    finally { setBusy(false); }
-  }, [selectedUid]);
+    return () => controller.abort();
+  }, [historyUrl, selectedUid]);
 
-  function acceptAuthorization(result: { roles: Array<{ uid: string; nickname: string }>; selectedUid?: string }) {
-    setAuthorizedUids(result.roles.map((role) => role.uid));
-    if (!result.roles.some((role) => role.uid === selectedUid)) throw new Error("@gacha:roleMismatch");
-    setSyncAfterScan(true);
+  async function mutate(action: GachaTransferAction | { action: "refresh" } | { action: "delete" }) {
+    if (mutationPending.current) return undefined;
+    mutationPending.current = true;
+    const sequence = ++historyRequest.current;
+    setBusy(true);
+    setError(null);
+    setSklandSignInRequired(false);
+    try {
+      if (action.action === "delete") {
+        await api(historyUrl, {
+          method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ confirmUid: selectedUid }),
+        });
+        if (sequence === historyRequest.current) setArchive(null);
+        return null;
+      }
+      const next = await api<GachaArchive | null>(historyUrl, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...action, accountId }),
+      });
+      if (sequence === historyRequest.current) setArchive(next);
+      return next;
+    } finally {
+      mutationPending.current = false;
+      setBusy(false);
+      if (sequence === historyRequest.current) setLoading(false);
+    }
+  }
+
+  async function refresh() {
+    try {
+      await mutate({ action: "refresh" });
+    } catch (cause) {
+      if (cause instanceof GachaApiError && cause.code === "AIC-AUTH-2008") {
+        setSklandSignInRequired(true);
+      } else {
+        setError(cause instanceof GachaApiError ? { message: cause.message } : { key: "historyFailed" });
+      }
+    }
   }
 
   async function clearHistory() {
     if (!window.confirm(rawText.text(rawLocale, "deleteConfirm", { uid: selectedUid }))) return;
-    const sequence = ++historyRequest.current;
-    setBusy(true); setLoading(false); setError(null);
     try {
-      await api(`/api/gacha/history?${new URLSearchParams({ uid: selectedUid })}`, { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ confirmUid: selectedUid }) });
-      if (sequence === historyRequest.current) setHistory(null);
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "@gacha:deleteFailed"); }
-    finally { setBusy(false); }
-  }
-
-  async function startScan() {
-    if (!authorizationOpen || !terms || !privacy || !gachaConsent) return;
-    scanRequest.current?.abort();
-    const controller = new AbortController();
-    scanRequest.current = controller;
-    setScanBusy(true); setScanError(null); setScan(null);
-    try {
-      const result = await api<Scan>("/api/gacha/qr", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        signal: controller.signal,
-        body: JSON.stringify({ consent: currentSklandPolicyConsent(), gachaConsent: true }),
-      });
-      if (controller.signal.aborted) return;
-      setScan(result); setScanStatus("waiting");
+      await mutate({ action: "delete" });
     } catch (cause) {
-      if (!controller.signal.aborted) setScanError(cause instanceof Error ? cause.message : "@gacha:qrFailed");
-    } finally {
-      if (scanRequest.current === controller) { scanRequest.current = null; setScanBusy(false); }
+      setError(cause instanceof GachaApiError ? { message: cause.message } : { key: "deleteFailed" });
     }
-  }
-
-  async function syncFromSkland() {
-    if (!authorizationOpen || !terms || !privacy || !gachaConsent) return;
-    scanRequest.current?.abort();
-    const controller = new AbortController();
-    scanRequest.current = controller;
-    setScanBusy(true); setSyncingSkland(true); setScanError(null); setScan(null);
-    try {
-      const result = await api<{ roles: Array<{ uid: string; nickname: string }>; selectedUid: string }>("/api/gacha/skland", {
-        method: "POST", headers: { "Content-Type": "application/json" }, signal: controller.signal,
-        body: JSON.stringify({ consent: currentSklandPolicyConsent(), gachaConsent: true,
-          ...(selectedUid ? { uid: selectedUid } : {}),
-          ...(accountId ? { accountId } : {}) }),
-      });
-      if (controller.signal.aborted) return;
-      acceptAuthorization(result);
-      changeAuthorizationOpen(false);
-    } catch (cause) {
-      if (!controller.signal.aborted) setScanError(cause instanceof Error ? cause.message : "@gacha:loginFailed");
-    } finally {
-      if (scanRequest.current === controller) { scanRequest.current = null; setScanBusy(false); setSyncingSkland(false); }
-    }
-  }
-
-  useEffect(() => {
-    if (!authorizationOpen || !scan || scanStatus === "authenticated" || scanStatus === "expired") return;
-    const controller = new AbortController();
-    let cancelled = false;
-    let inFlight = false;
-    const poll = async () => {
-      if (inFlight) return;
-      inFlight = true;
-      try {
-        const result = await api<{ status: string; roles: Array<{ uid: string; nickname: string }> }>("/api/gacha/qr/status", {
-          method: "POST", headers: { "Content-Type": "application/json" },
-          signal: controller.signal,
-          body: JSON.stringify({ scanId: scan.scanId }),
-        });
-        if (cancelled) return;
-        setScanStatus(result.status);
-        if (result.status === "authenticated") {
-          setAuthorizedUids(result.roles.map((role) => role.uid));
-          if (!result.roles.some((role) => role.uid === selectedUid)) {
-            setScanError("@gacha:scanMismatch");
-            setScan(null);
-            return;
-          }
-          changeAuthorizationOpen(false);
-          setSyncAfterScan(true);
-        }
-      } catch (cause) {
-        if (!cancelled) { setScanError(cause instanceof Error ? cause.message : "@gacha:scanFailed"); setScan(null); }
-      } finally { inFlight = false; }
-    };
-    const timer = window.setInterval(() => void poll(), 3000);
-    return () => { cancelled = true; controller.abort(); window.clearInterval(timer); };
-  }, [authorizationOpen, scan, scanStatus, selectedUid, changeAuthorizationOpen]);
-
-  useEffect(() => {
-    if (!syncAfterScan || !authorized || !selectedUid) return;
-    setSyncAfterScan(false);
-    void refresh();
-  }, [syncAfterScan, authorized, selectedUid, refresh]);
-
-  async function disconnect() {
-    setBusy(true);
-    try {
-      await api<{ disconnected: boolean }>("/api/gacha/session", { method: "DELETE" });
-      setAuthorizedUids([]); setScan(null); setScanStatus("idle");
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "@gacha:unlinkFailed"); }
-    finally { setBusy(false); }
   }
 
   const pools = useMemo(() => groupGachaPools(history?.records ?? []), [history]);
@@ -397,38 +284,11 @@ export default function GachaHistoryPage({ uid, accountId, player, syncedAt = nu
       actions={
       <div className={`${styles.actionToolbar} ml-auto flex min-w-0 max-w-full flex-wrap items-center justify-end gap-1.5 max-lg:ml-0 max-lg:w-full max-lg:justify-start`} role="group" aria-label={rawText.text(rawLocale, "headhuntingRecordActions")} data-expanded={toolbarExpanded} data-html2canvas-ignore>
         <div id={toolbarActionsId} className={`${styles.toolbarActions} flex min-w-0 max-w-full flex-wrap items-center justify-end gap-1.5 max-lg:w-full max-lg:justify-start`}>
-        {selectedUid && <GachaDataTransferButton uid={selectedUid} history={history} className={gachaToolbarActionClassName} disabled={busy || loading} onImported={(next) => { setHistory(next); setError(null); }} />}
+        {selectedUid && <GachaDataTransferButton uid={selectedUid} history={history} importBatches={selectedArchive?.importBatches ?? []} className={gachaToolbarActionClassName} disabled={busy || loading} onMutate={mutate} />}
         {history && <SetupActionButton type="button" variant="outline" className={`${gachaToolbarActionClassName} ${styles.fiveStarToggle}`} data-gacha-action="five-stars" aria-label={rawText.text(rawLocale, "show5Operators")} aria-pressed={showFiveStars} title={rawText.text(rawLocale, "show5Operators")} onClick={() => setShowFiveStars(current => !current)}><Star /><span className={styles.actionLabel}>{rawText.text(rawLocale, "show5Operators")}</span></SetupActionButton>}
         {history && <GachaScreenshotButton className={gachaToolbarActionClassName} />}
-        {authorizedUids.length > 0 && <SetupActionButton type="button" variant="ghost" className={`${gachaToolbarActionClassName} text-muted-foreground`} data-gacha-action="disconnect" aria-label={rawText.text(rawLocale, "revokeAuthorization")} title={rawText.text(rawLocale, "revokeAuthorization")} disabled={busy} onClick={() => void disconnect()}><Unlink className="sm:hidden" /><span className={styles.actionLabel}>{rawText.text(rawLocale, "revokeAuthorization")}</span></SetupActionButton>}
         {history && <SetupActionButton type="button" variant="ghost" className={`${gachaToolbarActionClassName} text-muted-foreground hover:text-destructive`} data-gacha-action="delete" disabled={busy || loading} aria-label={rawText.text(rawLocale, "deleteCloudHeadhuntingHistory")} title={rawText.text(rawLocale, "deleteCloudHeadhuntingHistory")} onClick={() => void clearHistory()}><Trash2 /><span className={styles.actionLabel}>{rawText.text(rawLocale, "delete")}</span></SetupActionButton>}
-        <Dialog open={authorizationOpen} onOpenChange={changeAuthorizationOpen}>
-          <DialogTrigger render={<SetupActionButton type="button" variant={authorized ? "outline" : "default"} data-gacha-action="authorize" aria-label={rawText.text(rawLocale, "authorizeHistory")} title={rawText.text(rawLocale, "authorizeHistory")} disabled={busy} className={gachaToolbarActionClassName} />}><ScanLine /><span className={styles.actionLabel}>{rawText.text(rawLocale, "authorizeHistory")}</span></DialogTrigger>
-          <DialogContent className="max-h-[calc(100dvh-2rem)] grid-rows-[auto_minmax(0,1fr)] sm:max-w-[min(720px,calc(100vw-2rem))]">
-            <DialogHeader>
-              <DialogTitle>{rawText.text(rawLocale, "authorizeHeadhuntingHistory")}</DialogTitle>
-              <DialogDescription>{rawText.text(rawLocale, "scanAndConfirmWithTheSklandAppToRead")}</DialogDescription>
-            </DialogHeader>
-            <DialogBody className="min-h-0 overflow-y-auto pb-5 sm:pb-7">
-              <div className="grid gap-5 sm:grid-cols-[minmax(0,1fr)_224px]">
-                <div className="space-y-4">
-                  <p className="text-sm leading-6 text-muted-foreground">{rawText.text(rawLocale, "uploadedHistoryIsLinkedToYourWebsiteAccountAnd")}</p>
-                  <SklandPolicyConsent termsAccepted={terms} privacyAccepted={privacy} onTermsChange={setTerms} onPrivacyChange={setPrivacy} />
-                  <label className="flex items-start gap-2 text-xs leading-5">{rawText.rich(rawLocale, "iAgreeToReadHeadhuntingHistoryLinkItTo", { part1: richValue((<input type="checkbox" className="mt-1 size-4 accent-primary" checked={gachaConsent} onChange={(event) => setGachaConsent(event.target.checked)} />)) })}</label>
-                  <div className="flex flex-wrap gap-3">
-                    <SetupActionButton type="button" className={gachaActionClassName} disabled={!terms || !privacy || !gachaConsent || scanBusy} onClick={() => void syncFromSkland()}><RefreshCw className={syncingSkland ? "animate-spin" : ""} />{syncingSkland ? rawText.text(rawLocale, "syncingSignInStatus") : rawText.text(rawLocale, "syncThisSiteSSklandSignIn")}</SetupActionButton>
-                    <SetupActionButton type="button" variant="outline" className={gachaActionClassName} disabled={!terms || !privacy || !gachaConsent || scanBusy} onClick={() => void startScan()}><ScanLine />{scanBusy && !syncingSkland ? rawText.text(rawLocale, "generatingQrCode") : scan ? rawText.text(rawLocale, "refreshQrCode") : rawText.text(rawLocale, "generateQrCode")}</SetupActionButton>
-                  </div>
-                  <p className="text-xs leading-5 text-muted-foreground">{rawText.text(rawLocale, "ifYouAreSignedInToSklandTrySyncing")}</p>
-                  {scan && <p role="status" className="text-sm text-muted-foreground">{scanStatus === "scanned" ? rawText.text(rawLocale, "scannedPleaseConfirmOnYourPhone") : scanStatus === "expired" ? rawText.text(rawLocale, "qrCodeExpiredPleaseRefresh") : rawText.text(rawLocale, "waitingForScanConfirmation")}</p>}
-                </div>
-                <QrCodeFrame className="self-start justify-self-center max-sm:order-first" data-gacha-qr>{scan ? <QRCodeSVG value={scan.scanUrl} size={196} marginSize={1} className="size-full" /> : <ScanLine className="size-12 text-neutral-700 [forced-color-adjust:none]" />}</QrCodeFrame>
-              </div>
-              {scanError && <p role="alert" className="border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-800">{gachaError(scanError, rawLocale)}</p>}
-            </DialogBody>
-          </DialogContent>
-        </Dialog>
-        {authorized && <SetupActionButton type="button" className={`${gachaToolbarActionClassName} max-lg:ml-auto`} aria-label={rawText.text(rawLocale, "refresh")} title={rawText.text(rawLocale, "refresh")} disabled={busy} onClick={() => void refresh()}><RefreshCw className={busy ? "animate-spin" : ""} /><span className={styles.actionLabel}>{rawText.text(rawLocale, "refresh")}</span></SetupActionButton>}
+        <SetupActionButton type="button" className={`${gachaToolbarActionClassName} max-lg:ml-auto`} aria-label={rawText.text(rawLocale, "refresh")} title={rawText.text(rawLocale, "refresh")} disabled={busy} onClick={() => void refresh()}><RefreshCw className={busy ? "animate-spin" : ""} /><span className={styles.actionLabel}>{rawText.text(rawLocale, "refresh")}</span></SetupActionButton>
         </div>
         <SetupActionButton type="button" variant="outline" className={`${gachaToolbarActionClassName} ${styles.toolbarToggle}`} aria-label={rawText.text(rawLocale, toolbarExpanded ? "collapseActions" : "expandActions")} title={rawText.text(rawLocale, toolbarExpanded ? "collapseActions" : "expandActions")} aria-expanded={toolbarExpanded} aria-controls={toolbarActionsId} onClick={() => setToolbarExpanded(current => !current)}>
           <ChevronUp /><span className={styles.actionLabel}>{rawText.text(rawLocale, toolbarExpanded ? "collapseActions" : "expandActions")}</span>
@@ -436,9 +296,14 @@ export default function GachaHistoryPage({ uid, accountId, player, syncedAt = nu
       </div>
     } />
     {identityError && <p role="alert" className="text-sm text-muted-foreground">{rawText.rich(rawLocale, "accountDetailsCouldNotSync", { part1: richValue((identityError)), part2: richValue((<button type="button" className="underline underline-offset-4" onClick={onRetryIdentity}>{rawText.text(rawLocale, "syncAgain")}</button>)) })}</p>}
-    {!history && <p className="border-y border-border py-12 text-center text-sm text-muted-foreground">{loading ? rawText.text(rawLocale, "loadingCloudHistory") : authorized ? rawText.text(rawLocale, "noSavedHeadhuntingRecordsSelectRefreshToLoadThem") : rawText.text(rawLocale, "noSavedHeadhuntingRecordsSelectAuthorizeHistoryToGet")}</p>}
-    {!authorized && !loading && <p className="text-sm text-muted-foreground sm:hidden">{history && rawText.text(rawLocale, "authorizationRequired")} <button type="button" className="inline-flex min-h-11 items-center underline underline-offset-4" disabled={busy} onClick={() => changeAuthorizationOpen(true)}>{rawText.text(rawLocale, "authorizeHistory")}</button></p>}
-    {error && <p role="alert" className="border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-800">{gachaError(error, rawLocale)}</p>}
+    {!history && <div className="space-y-2 border-y border-border py-12 text-center text-sm text-muted-foreground">
+      <p>{rawText.text(rawLocale, loading ? "loadingCloudHistory" : "noSavedHeadhuntingRecordsSelectRefreshToLoadThem")}</p>
+      <p>{rawText.text(rawLocale, "cloudStorageNotice")}</p>
+    </div>}
+    {sklandSignInRequired && <p role="alert" className="border border-border px-4 py-3 text-sm">
+      {rawText.text(rawLocale, "sklandSignInRequired")} <Link to="/skland" className="underline underline-offset-4">{rawText.text(rawLocale, "goToSklandSignIn")}</Link>
+    </p>}
+    {error && <p role="alert" className="border border-red-300 bg-red-50 px-4 py-3 text-sm text-red-800">{"message" in error ? error.message : rawText.text(rawLocale, error.key)}</p>}
     {history && <>
       <div className={styles.statistics} data-gacha-statistics>
       <section aria-label={rawText.text(rawLocale, "savedHeadhuntingStatistics")} data-gacha-summary className="overflow-hidden border border-[#313131]/18 bg-[#F3F1EA] text-[#313131] shadow-[0_12px_30px_rgba(35,38,39,0.10)]">
@@ -478,7 +343,7 @@ export default function GachaHistoryPage({ uid, accountId, player, syncedAt = nu
         </section>)}
         {!pools.length && <p className="border-y border-border py-12 text-center text-sm text-muted-foreground">{rawText.text(rawLocale, "noHeadhuntingHistory")}</p>}
       </div>
-      {matchingCount > visibleIds.size && <div className="text-center"><SetupActionButton type="button" variant="outline" className={gachaActionClassName} onClick={() => setVisibleCount((count) => count + 10)}>{rawText.text(rawLocale, "loadMore")}</SetupActionButton></div>}
+      {matchingCount > visibleIds.size && <div className="text-center"><SetupActionButton type="button" variant="outline" className="!min-w-0 max-w-full" onClick={() => setVisibleCount((count) => count + 10)}>{rawText.text(rawLocale, "loadMore")}</SetupActionButton></div>}
       <p className="text-xs text-muted-foreground">{rawText.text(rawLocale, "rateUpOperatorsAreMatchedToGameDataBy")}</p>
       <p className="text-xs text-muted-foreground">{rawText.text(rawLocale, "segmentsEndWithA6PullAndAppearNewest")}</p>
       <GachaAnalysisRules analysis={analysis} />

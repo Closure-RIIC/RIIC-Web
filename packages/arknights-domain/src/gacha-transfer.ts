@@ -28,7 +28,7 @@ export type ParsedGachaImport = {
   sourceUid: string | null;
   sourceNickname: string | null;
   records: GachaRecord[];
-  warnings: string[];
+  discarded: boolean;
   unknownOperators: string[];
   stats: {
     rawCount: number;
@@ -106,32 +106,16 @@ export function resolvePoolByNameAndTime(poolName: string, timestampMs: number):
   const tsSec = Math.floor(timestampMs / 1000);
   const trimmed = poolName.trim().slice(0, 120);
 
-  // 1. Exact pool name + active time window
-  for (const [poolId, meta] of POOL_META_ENTRIES) {
-    if (meta.name === trimmed && meta.openTime !== undefined && meta.endTime !== undefined && meta.openTime <= tsSec && tsSec <= meta.endTime) {
-      return { poolId, poolName: trimmed, category: inferCategoryFromRuleType(meta.ruleType), matched: true };
-    }
-  }
-
-  // 2. Generic pool name (e.g. 标准寻访 / 中坚寻访) + ruleType + active time window
-  const allowedRules = GENERIC_POOL_RULE_TYPES[trimmed];
-  if (allowedRules) {
-    for (const [poolId, meta] of POOL_META_ENTRIES) {
-      if (meta.ruleType && allowedRules.includes(meta.ruleType)
-        && meta.openTime !== undefined && meta.endTime !== undefined && meta.openTime <= tsSec && tsSec <= meta.endTime) {
-        return { poolId, poolName: trimmed, category: inferCategoryFromRuleType(meta.ruleType), matched: true };
-      }
-    }
-  }
-
-  // 3. Exact pool name without strict window (fallback for clock drift or older/newer banner)
-  const sameNameMatches = POOL_META_ENTRIES.filter(([, meta]) => meta.name === trimmed);
-  if (sameNameMatches.length === 1) {
-    const [poolId, meta] = sameNameMatches[0];
+  const active = POOL_META_ENTRIES.filter(([, meta]) =>
+    meta.openTime !== undefined && meta.endTime !== undefined && meta.openTime <= tsSec && tsSec <= meta.endTime);
+  const exact = active.filter(([, meta]) => meta.name === trimmed);
+  const rules = Object.hasOwn(GENERIC_POOL_RULE_TYPES, trimmed) ? GENERIC_POOL_RULE_TYPES[trimmed] : undefined;
+  const candidates = exact.length || !rules ? exact : active.filter(([, meta]) => rules.includes(meta.ruleType ?? ""));
+  if (candidates.length === 1) {
+    const [poolId, meta] = candidates[0];
     return { poolId, poolName: trimmed, category: inferCategoryFromRuleType(meta.ruleType), matched: true };
   }
 
-  // 4. Unmatched pool: keep original poolName, do not guess shared pity pool.
   return { poolId: "", poolName: trimmed || "未知寻访", category: "import", matched: false };
 }
 
@@ -275,11 +259,24 @@ export function inspectGachaTransferPreview(raw: unknown): GachaTransferPreview 
 
 export function parseGachaTransferPayload(raw: unknown, lookup?: GachaOperatorLookup): ParsedGachaImport {
   const detected = detectFormat(raw);
-  const warnings: string[] = [];
-  const unmatchedPools = new Set<string>();
+  let discarded = false;
   const unknownOperators = new Set<string>();
   const deduped = new Map<string, GachaRecord>();
   let rawCount = 0;
+
+  function addRecord(record: GachaRecord) {
+    // The ID supplied by a native backup is authoritative, even for newer pools.
+    if (!record.poolId) {
+      const pool = resolvePoolByNameAndTime(record.poolName, record.timestamp);
+      if (!pool.matched) {
+        discarded = true;
+        return;
+      }
+      record = { ...record, poolId: pool.poolId, category: pool.category,
+        id: `${pool.category}:${pool.poolId}:${record.charId || record.charName}:${record.timestamp}:${record.pos}` };
+    }
+    deduped.set(`${record.category}:${record.timestamp}:${record.pos}`, record);
+  }
 
   if (detected.riicRecords) {
     if (detected.riicRecords.length > MAX_GACHA_IMPORT_RECORDS) {
@@ -296,7 +293,7 @@ export function parseGachaTransferPayload(raw: unknown, lookup?: GachaOperatorLo
       }
       const parsed = parseGachaRecord({ ...item, gachaTs: item.timestamp, rarity: item.stars - 1 }, item.category);
       if (!parsed) throw new Error("寻访记录包含无效抽数、星级或时间戳。");
-      deduped.set(`${parsed.category}:${parsed.timestamp}:${parsed.pos}`, parsed);
+      addRecord(parsed);
     }
   } else if (detected.rawArray) {
     if (detected.rawArray.length > MAX_GACHA_IMPORT_RECORDS) {
@@ -312,7 +309,7 @@ export function parseGachaTransferPayload(raw: unknown, lookup?: GachaOperatorLo
           );
       const parsed = parseGachaRecord(item, category);
       if (!parsed) throw new Error("官服寻访记录包含无效抽数、星级或时间戳。");
-      deduped.set(`${parsed.category}:${parsed.timestamp}:${parsed.pos}`, parsed);
+      addRecord(parsed);
     }
   } else if (detected.batchMap) {
     for (const [tsKey, batch] of Object.entries(detected.batchMap)) {
@@ -326,7 +323,10 @@ export function parseGachaTransferPayload(raw: unknown, lookup?: GachaOperatorLo
         throw new Error(`寻访记录数量过多（最多支持 ${MAX_GACHA_IMPORT_RECORDS.toLocaleString()} 条）。`);
       }
       const resolvedPool = resolvePoolByNameAndTime(batch.p, timestamp);
-      if (!resolvedPool.matched) unmatchedPools.add(resolvedPool.poolName);
+      if (!resolvedPool.matched) {
+        discarded = true;
+        continue;
+      }
 
       for (let pos = 0; pos < batch.c.length; pos += 1) {
         const entry = batch.c[pos];
@@ -373,14 +373,9 @@ export function parseGachaTransferPayload(raw: unknown, lookup?: GachaOperatorLo
           timestamp,
           pos,
         };
-        deduped.set(`${record.category}:${record.timestamp}:${record.pos}`, record);
+        addRecord(record);
       }
     }
-  }
-
-  if (unmatchedPools.size > 0) {
-    const sample = [...unmatchedPools].slice(0, 5).join("、");
-    warnings.push(`部分历史卡池未匹配到官方池 ID（${sample}${unmatchedPools.size > 5 ? " 等" : ""}），已按“其他寻访”保留记录。`);
   }
 
   const records = [...deduped.values()].sort((a, b) => b.timestamp - a.timestamp || b.pos - a.pos);
@@ -392,7 +387,7 @@ export function parseGachaTransferPayload(raw: unknown, lookup?: GachaOperatorLo
     sourceUid: detected.sourceUid,
     sourceNickname: detected.sourceNickname,
     records,
-    warnings,
+    discarded,
     unknownOperators: [...unknownOperators].sort((a, b) => a.localeCompare(b, "zh-CN")),
     stats: {
       rawCount,

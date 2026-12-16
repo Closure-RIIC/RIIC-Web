@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  listGachaImportBatches,
   mergeStoredGachaRecords,
   type StoredGachaRecord,
 } from "@riic/arknights-domain/gacha-history";
@@ -129,6 +130,30 @@ test("mergeStoredGachaRecords deduplicates second-precision imports against mill
   assert.equal(upgradeToOfficial.upgradedCount, 1);
   assert.equal(upgradeToOfficial.records[0].timestamp, 1765000000456);
   assert.equal(upgradeToOfficial.records[0].source, "official");
+});
+
+test("a repeated file at another precision never claims a batch, and an official refresh takes ownership", () => {
+  const batch = { id: "first", importedAt: "2026-01-01T00:00:00Z" };
+  const first = { ...makeRecord({ timestamp: 1765000000000, source: "import" }), importBatch: batch };
+  const second = { ...makeRecord({ timestamp: 1765000000123, source: "import" }), importBatch: { ...batch, id: "second" } };
+  const encoded = encodeGachaRecords([first]);
+  const saved = decodeGachaRecords(encoded.blob, encoded.encoding);
+  assert.deepEqual(saved, [first]);
+  const repeated = mergeStoredGachaRecords(saved, [second]);
+  assert.deepEqual(listGachaImportBatches(repeated.records), [{ ...batch, recordCount: 1 }]);
+  assert.equal(repeated.skippedDuplicateCount, 1);
+  assert.equal(mergeStoredGachaRecords([second], [first]).addedCount, 0);
+  const official = makeRecord({ timestamp: second.timestamp });
+  const confirmed = mergeStoredGachaRecords(repeated.records, [official]);
+  assert.deepEqual(confirmed.records, [official]);
+  assert.deepEqual(listGachaImportBatches(confirmed.records), []);
+});
+
+test("distinct official pulls in one second survive migration and a later correction", () => {
+  const one = makeRecord({ timestamp: 1765000000000 });
+  const two = makeRecord({ timestamp: 1765000000345 });
+  const merged = mergeStoredGachaRecords([one, two], [{ ...two, isNew: false }]);
+  assert.deepEqual(merged.records, [{ ...two, isNew: false }, one]);
 });
 
 test("buildGachaSummaryCache computes overview and recent six-stars accurately", () => {

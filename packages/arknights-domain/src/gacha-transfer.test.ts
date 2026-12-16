@@ -19,7 +19,7 @@ test("parses Heybox JSON with 0-indexed rarity and 麒麟X夜刀 alias", () => {
     info: { uid: "863123456", lang: "zh-cn" },
     data: {
       "1700000000": {
-        p: "未收录卡池",
+        p: "中坚寻访",
         c: [
           ["麒麟X夜刀", 5, true],
           ["克洛丝", 2, false],
@@ -77,8 +77,8 @@ test("collects all unknown operators sorted and deduplicated for atomic rejectio
   const badPayload = {
     info: { uid: "863123456" },
     data: {
-      "1700000000": { p: "测试池", c: [["凯尔希", 5, true], ["UnknownB", 5, true]] },
-      "1700000010": { p: "测试池", c: [["UnknownA", 4, true], ["UnknownB", 5, false]] },
+      "1700000000": { p: "中坚寻访", c: [["凯尔希", 5, true], ["UnknownB", 5, true]] },
+      "1700000010": { p: "中坚寻访", c: [["UnknownA", 4, true], ["UnknownB", 5, false]] },
     },
   };
 
@@ -94,36 +94,36 @@ test("exports heybox-compatible and riic-web formats with lossless round-trip", 
     warnings: [],
     records: [
       {
-        id: "normal:SINGLE_75_0_1:char_003_kalts:1765000000123:0",
+        id: "normal:SINGLE_80_0_1:char_003_kalts:1796200000123:0",
         category: "normal",
-        poolId: "SINGLE_75_0_1",
+        poolId: "SINGLE_80_0_1",
         poolName: "惊奇幻想夜",
         charId: "char_003_kalts",
         charName: "凯尔希",
         stars: 6,
         isNew: true,
-        timestamp: 1765000000123,
+        timestamp: 1796200000123,
         pos: 0,
       },
       {
-        id: "normal:SINGLE_75_0_1:char_124_kroos:1765000000123:1",
+        id: "normal:SINGLE_80_0_1:char_124_kroos:1796200000123:1",
         category: "normal",
-        poolId: "SINGLE_75_0_1",
+        poolId: "SINGLE_80_0_1",
         poolName: "惊奇幻想夜",
         charId: "char_124_kroos",
         charName: "克洛丝",
         stars: 3,
         isNew: false,
-        timestamp: 1765000000123,
+        timestamp: 1796200000123,
         pos: 1,
       },
     ],
   };
 
-  const heyboxOut = exportGachaHistory(history, "heybox-compatible", 1765793400);
+  const heyboxOut = exportGachaHistory(history, "heybox-compatible", 1796500000);
   const heyboxObj = JSON.parse(heyboxOut.content);
   assert.equal(heyboxObj.info.uid, "863123456");
-  assert.deepEqual(heyboxObj.data["1765000000"].c, [
+  assert.deepEqual(heyboxObj.data["1796200000"].c, [
     ["凯尔希", 5, true],
     ["克洛丝", 2, false],
   ]);
@@ -132,11 +132,30 @@ test("exports heybox-compatible and riic-web formats with lossless round-trip", 
   assert.equal(reimportedHeybox.records.length, 2);
   assert.equal(reimportedHeybox.unknownOperators.length, 0);
 
-  const riicOut = exportGachaHistory(history, "riic-web", 1765793400);
+  const riicOut = exportGachaHistory(history, "riic-web", 1796500000);
   const riicObj = JSON.parse(riicOut.content);
   assert.equal(riicObj.schemaVersion, 1);
   const reimportedRiic = parseGachaTransferPayload(riicObj, lookup);
   assert.equal(reimportedRiic.format, "riic-web");
   assert.equal(reimportedRiic.records.length, 2);
-  assert.equal(reimportedRiic.records[0].timestamp, 1765000000123);
+  assert.equal(reimportedRiic.records[0].timestamp, 1796200000123);
+});
+
+test("ambiguous and unknown batches are discarded without affecting a unique match", () => {
+  const c = [["克洛丝", 2, false]];
+  const parsed = parseGachaTransferPayload({
+    "1741811400": { p: "适合多种场合的强力干员", c },
+    "1741811401": { p: "自火中归还", c },
+    "1741811402": { p: "常驻标准寻访", c },
+    "1741811403": { p: "未知寻访", c },
+    "1741811404": { p: "惊奇幻想夜", c },
+  }, lookup);
+  assert.equal(parsed.discarded, true);
+  assert.equal(parsed.stats.rawCount, 5);
+  assert.deepEqual(parsed.records.map(r => r.poolId), ["SINGLE_59_0_1"]);
+  const backup = { records: [{ ...parsed.records[0], poolId: "DOUBLE_59_0_2", poolName: "适合多种场合的强力干员" }] };
+  assert.equal(parseGachaTransferPayload(backup, lookup).records[0].poolId, "DOUBLE_59_0_2");
+  const ambiguous = parseGachaTransferPayload({ records: [{ ...backup.records[0], poolId: "" }] }, lookup);
+  assert.equal(ambiguous.discarded, true);
+  assert.equal(ambiguous.records.length, 0);
 });

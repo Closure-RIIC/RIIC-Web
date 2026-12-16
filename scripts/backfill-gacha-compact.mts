@@ -11,7 +11,6 @@ import { eq } from "drizzle-orm";
 import { getDatabase } from "../packages/platform-server/src/db/index.ts";
 import { gachaArchive, gachaDraw } from "../packages/platform-server/src/db/schema.ts";
 import {
-  mergeStoredGachaRecords,
   type StoredGachaRecord,
 } from "../packages/arknights-domain/src/gacha-history.ts";
 import {
@@ -60,14 +59,13 @@ async function main() {
           ...row.record,
           source: row.source === "official" ? "official" : "browser",
         }));
-        const merged = mergeStoredGachaRecords([], normalized).records;
-        const stripped = stripRecordSource(merged);
-        const { blob, encoding } = encodeGachaRecords(merged, COMPACT_ENCODING_BROTLI);
+        const stripped = stripRecordSource(normalized);
+        const { blob, encoding } = encodeGachaRecords(normalized, COMPACT_ENCODING_BROTLI);
 
         // Verify lossless round-trip before mutating database state.
         const decoded = decodeGachaRecords(blob, encoding);
-        if (decoded.length !== merged.length) {
-          throw new Error(`Round-trip count mismatch for uid=${uid}: expected ${merged.length}, got ${decoded.length}`);
+        if (decoded.length !== legacyRows.length) {
+          throw new Error(`Round-trip count mismatch for uid=${uid}: expected ${legacyRows.length}, got ${decoded.length}`);
         }
 
         const summaryCache = buildGachaSummaryCache(stripped);

@@ -19,10 +19,11 @@ type CompactPayloadV1 = {
   pools: Array<[poolId: string, poolName: string]>;
   chars: Array<[charId: string, charName: string]>;
   /**
-   * [deltaMs, pos, catIdx, poolIdx, charIdx, flags]
+   * [deltaMs, pos, catIdx, poolIdx, charIdx, flags, optional import batch index]
    * flags: bit0=isNew, bit1..3=stars(1..6), bit4..5=sourceCode(0=official, 1=browser, 2=import)
    */
-  draws: Array<[number, number, number, number, number, number]>;
+  draws: Array<[number, number, number, number, number, number, number?]>;
+  batches?: NonNullable<StoredGachaRecord["importBatch"]>[];
 };
 
 const SOURCE_TO_CODE: Record<GachaRecordSource, number> = {
@@ -80,6 +81,8 @@ export function encodeGachaRecords(
   };
 
   const draws: CompactPayloadV1["draws"] = [];
+  const batches: NonNullable<CompactPayloadV1["batches"]> = [];
+  const batchIndex = new Map<string, number>();
   let prevTs = 0;
   for (let i = 0; i < ordered.length; i += 1) {
     const record = ordered[i];
@@ -87,17 +90,27 @@ export function encodeGachaRecords(
     prevTs = record.timestamp;
     const sourceCode = SOURCE_TO_CODE[record.source] ?? 2;
     const flags = (record.isNew ? 1 : 0) | ((record.stars & 0x7) << 1) | ((sourceCode & 0x3) << 4);
-    draws.push([
+    const draw: CompactPayloadV1["draws"][number] = [
       deltaMs,
       record.pos,
       internCat(record.category),
       internPool(record.poolId, record.poolName),
       internChar(record.charId, record.charName),
       flags,
-    ]);
+    ];
+    if (record.importBatch) {
+      const batch = record.importBatch;
+      if (!batchIndex.has(batch.id)) {
+        batchIndex.set(batch.id, batches.length);
+        batches.push(batch);
+      }
+      draw.push(batchIndex.get(batch.id)!);
+    }
+    draws.push(draw);
   }
 
   const payload: CompactPayloadV1 = { v: 1, cats, pools, chars, draws };
+  if (batches.length) payload.batches = batches;
   const raw = Buffer.from(JSON.stringify(payload), "utf8");
   const blob = encoding === COMPACT_ENCODING_GZIP
     ? gzipSync(raw, { level: 6 })
@@ -123,7 +136,9 @@ export function decodeGachaRecords(blob: Buffer, encoding: string | null): Store
     if (!Array.isArray(tuple) || tuple.length < 6) {
       throw new Error("紧凑抽卡归档记录条目损坏。");
     }
-    const [deltaMs, pos, catIdx, poolIdx, charIdx, flags] = tuple;
+    const [deltaMs, pos, catIdx, poolIdx, charIdx, flags, batchIdx] = tuple;
+    const importBatch = batchIdx === undefined ? undefined : parsed.batches?.[batchIdx];
+    if (batchIdx !== undefined && !importBatch) throw new Error("紧凑抽卡归档批次索引越界。");
     currentTs = i === 0 ? deltaMs : currentTs + deltaMs;
     const category = parsed.cats[catIdx];
     const pool = parsed.pools[poolIdx];
@@ -148,6 +163,7 @@ export function decodeGachaRecords(blob: Buffer, encoding: string | null): Store
       timestamp: currentTs,
       pos,
       source,
+      ...(importBatch && { importBatch }),
     });
   }
   return records.sort((a, b) => b.timestamp - a.timestamp || b.pos - a.pos);

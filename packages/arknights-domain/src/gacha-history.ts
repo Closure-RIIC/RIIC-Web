@@ -58,7 +58,21 @@ export type GachaRecordSource = "official" | "browser" | "import";
 
 export type StoredGachaRecord = GachaRecord & {
   source: GachaRecordSource;
+  importBatch?: { id: string; importedAt: string };
 };
+
+export type GachaImportBatch = NonNullable<StoredGachaRecord["importBatch"]> & { recordCount: number };
+
+export function listGachaImportBatches(records: readonly StoredGachaRecord[]): GachaImportBatch[] {
+  const batches = new Map<string, GachaImportBatch>();
+  for (const { source, importBatch } of records) {
+    if (source !== "import" || !importBatch) continue;
+    const batch = batches.get(importBatch.id);
+    if (batch) batch.recordCount++;
+    else batches.set(importBatch.id, { ...importBatch, recordCount: 1 });
+  }
+  return [...batches.values()].sort((a, b) => b.importedAt.localeCompare(a.importedAt));
+}
 
 export type GachaSummaryCache = {
   schemaVersion: 1;
@@ -146,38 +160,44 @@ export function mergeStoredGachaRecords(
   existing: readonly StoredGachaRecord[],
   incoming: readonly StoredGachaRecord[],
 ): GachaMergeResult {
-  const merged: StoredGachaRecord[] = [];
+  const merged = [...existing];
   const byExact = new Map<string, number>();
-  const bySecond = new Map<string, number>();
+  const bySecond = new Map<string, Set<number>>();
 
   const register = (record: StoredGachaRecord, index: number) => {
     byExact.set(exactDrawKey(record), index);
-    bySecond.set(secondDrawKey(record), index);
+    const key = secondDrawKey(record);
+    const indices = bySecond.get(key) ?? new Set<number>();
+    indices.add(index);
+    bySecond.set(key, indices);
   };
 
-  for (const record of existing) {
-    const idx = byExact.get(exactDrawKey(record)) ?? bySecond.get(secondDrawKey(record));
-    if (idx !== undefined) {
-      if (SOURCE_PRIORITY[record.source] > SOURCE_PRIORITY[merged[idx].source]) {
-        merged[idx] = record;
-        register(record, idx);
-      }
-      continue;
-    }
-    const nextIdx = merged.length;
-    merged.push(record);
-    register(record, nextIdx);
-  }
+  // Already saved rows are authoritative. Never collapse them during migration or undo.
+  merged.forEach(register);
 
   let addedCount = 0;
   let skippedDuplicateCount = 0;
   let upgradedCount = 0;
 
   for (const record of incoming) {
-    const idx = byExact.get(exactDrawKey(record)) ?? bySecond.get(secondDrawKey(record));
+    let idx = byExact.get(exactDrawKey(record));
+    if (idx === undefined) {
+      const matches = bySecond.get(secondDrawKey(record));
+      if (matches) {
+        idx = [...matches].find((index) => {
+          const old = merged[index];
+          if (old.source === record.source) {
+            if (record.source !== "import" || index >= existing.length || old.poolId !== record.poolId) return false;
+          }
+          return old.timestamp % 1000 === 0 || record.timestamp % 1000 === 0 || old.timestamp === record.timestamp;
+        });
+      }
+    }
     if (idx !== undefined) {
       const current = merged[idx];
-      if (SOURCE_PRIORITY[record.source] > SOURCE_PRIORITY[current.source]) {
+      if (record.source === "official" || SOURCE_PRIORITY[record.source] > SOURCE_PRIORITY[current.source]) {
+        byExact.delete(exactDrawKey(current));
+        bySecond.get(secondDrawKey(current))?.delete(idx);
         merged[idx] = record;
         register(record, idx);
         upgradedCount += 1;

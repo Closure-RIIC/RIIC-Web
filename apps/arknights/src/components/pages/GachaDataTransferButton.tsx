@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useRef, useState } from "react";
-import { ArrowLeftRight, Check, Copy, Download, FileUp, LoaderCircle, Upload } from "lucide-react";
+import { ArrowLeftRight, Check, Copy, Download, FileUp, LoaderCircle, Undo2, Upload } from "lucide-react";
 import { useLocale } from "use-intl";
 import { createLocalizer } from "@riic/arknights-domain/i18n/localize";
 import type { GachaHistory } from "@riic/arknights-domain/gacha-history";
@@ -27,11 +27,13 @@ type ImportSummary = {
   skippedDuplicateCount: number;
   upgradedCount: number;
   warnings: string[];
+  discarded: boolean;
 };
 
-type ImportApiResult =
-  | { success: true; data: GachaHistory & { importSummary?: ImportSummary } }
-  | { success: false; error: { message: string } };
+type ImportBatch = { id: string; importedAt: string; recordCount: number };
+
+export type GachaArchive = GachaHistory & { importSummary?: ImportSummary; importBatches: ImportBatch[] };
+export type GachaTransferAction = { action: "import"; payload: unknown } | { action: "undo-import"; batchId: string };
 
 function formatLabel(format: DetectedGachaFormat, locale: AppLocale): string {
   switch (format) {
@@ -56,15 +58,17 @@ function formatDateSpan(earliest: number | null, latest: number | null): string 
 export function GachaDataTransferButton({
   uid,
   history,
+  importBatches,
   className,
   disabled = false,
-  onImported,
+  onMutate,
 }: {
   uid: string;
   history: GachaHistory | null;
+  importBatches: ImportBatch[];
   className: string;
   disabled?: boolean;
-  onImported: (next: GachaHistory) => void;
+  onMutate: (action: GachaTransferAction) => Promise<GachaArchive | null | undefined>;
 }) {
   const locale = useLocale();
   const [open, setOpen] = useState(false);
@@ -74,7 +78,8 @@ export function GachaDataTransferButton({
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [importSummary, setImportSummary] = useState<ImportSummary | null>(null);
-  const [exportFormat, setExportFormat] = useState<GachaExportFormat>("heybox-compatible");
+  const [exportFormat, setExportFormat] = useState<GachaExportFormat>("riic-web");
+  const [undoSucceeded, setUndoSucceeded] = useState(false);
   const [copied, setCopied] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -100,6 +105,7 @@ export function GachaDataTransferButton({
     if (!nextOpen) {
       setSubmitError(null);
       setImportSummary(null);
+      setUndoSucceeded(false);
       setCopied(false);
     }
   }
@@ -116,25 +122,20 @@ export function GachaDataTransferButton({
   }
 
   async function submitImport() {
-    if (!parsedInput?.payload || uidMismatch || submitting) return;
+    if (!parsedInput?.payload || uidMismatch || submitting || disabled) return;
+    await submit({ action: "import", payload: parsedInput.payload });
+  }
+
+  async function submit(action: GachaTransferAction) {
     setSubmitting(true);
     setSubmitError(null);
     setImportSummary(null);
+    setUndoSucceeded(false);
     try {
-      const response = await fetch(`/api/gacha/history?${new URLSearchParams({ uid })}`, {
-        method: "POST",
-        cache: "no-store",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "import", payload: parsedInput.payload }),
-      });
-      const result = await response.json() as ImportApiResult;
-      if (!result.success) {
-        setSubmitError(result.error.message);
-        return;
-      }
-      const { importSummary: summary, ...nextHistory } = result.data;
-      onImported(nextHistory);
-      if (summary) setImportSummary(summary);
+      const result = await onMutate(action);
+      if (result === undefined) return;
+      if (action.action === "undo-import") setUndoSucceeded(true);
+      if (result?.importSummary) setImportSummary(result.importSummary);
     } catch (cause) {
       setSubmitError(cause instanceof Error ? cause.message : transferText.text(locale, "historyFailed"));
     } finally {
@@ -214,6 +215,7 @@ export function GachaDataTransferButton({
 
           {tab === "import" ? (
             <div className="space-y-3">
+              <p className="text-xs text-muted-foreground">{transferText.text(locale, "cloudStorageNotice")}</p>
               <div className="flex flex-wrap items-center gap-2">
                 <input
                   ref={fileInputRef}
@@ -298,11 +300,30 @@ export function GachaDataTransferButton({
                       skipped: importSummary.skippedDuplicateCount,
                     })}
                   </div>
-                  {importSummary.warnings.map((warning) => (
-                    <div key={warning} className="text-amber-800">{warning}</div>
-                  ))}
+                  {importSummary.discarded && <div className="text-amber-800">{transferText.text(locale, "importDiscarded")}</div>}
                 </div>
               )}
+              {undoSucceeded && <p role="status" className="text-sm">{transferText.text(locale, "undoImportSuccess")}</p>}
+              {importBatches.length > 0 && <section className="space-y-2 border-t border-border pt-3">
+                <h3 className="text-sm font-medium">{transferText.text(locale, "importBatches")}</h3>
+                <ul className="divide-y divide-border">
+                  {importBatches.map((batch) => {
+                    const date = new Date(batch.importedAt).toLocaleString(locale);
+                    const label = transferText.text(locale, "importBatchLabel", { date, count: batch.recordCount });
+                    return <li key={batch.id} className="flex flex-wrap items-center justify-between gap-2 py-2 text-xs" data-gacha-import-batch>
+                      <span>{label}</span>
+                      <SetupActionButton
+                        type="button"
+                        variant="outline"
+                        className="!min-w-0"
+                        disabled={submitting || disabled}
+                        aria-label={transferText.text(locale, "undoImportBatch", { batch: label })}
+                        onClick={() => void submit({ action: "undo-import", batchId: batch.id })}
+                      ><Undo2 />{transferText.text(locale, "undoImport")}</SetupActionButton>
+                    </li>;
+                  })}
+                </ul>
+              </section>}
             </div>
           ) : (
             <div className="space-y-3">
@@ -312,7 +333,7 @@ export function GachaDataTransferButton({
                 </p>
               ) : (
                 <div className="space-y-2">
-                  {(["heybox-compatible", "riic-web"] as const).map((fmt) => {
+                  {(["riic-web", "heybox-compatible"] as const).map((fmt) => {
                     const selected = exportFormat === fmt;
                     return (
                       <label
@@ -348,7 +369,7 @@ export function GachaDataTransferButton({
             <SetupActionButton
               type="button"
               className="!min-w-0 flex-1"
-              disabled={!parsedInput?.payload || uidMismatch || submitting}
+              disabled={!parsedInput?.payload || uidMismatch || submitting || disabled}
               onClick={() => void submitImport()}
             >
               {submitting ? <LoaderCircle className="animate-spin" /> : <Upload />}
