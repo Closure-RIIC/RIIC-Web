@@ -22,7 +22,7 @@ export function GachaHistoryRoute() {
   if (account.pending) return <Skeleton className="h-64 w-full" />;
   if (!account.authenticated) return <main className="w-full min-w-0 space-y-5 pt-5" data-gacha-login-required>
     <WorkbenchPageHeading page="gacha">{uiText.text(en, "gachaAnalysis")}</WorkbenchPageHeading>
-    <p className="text-sm text-muted-foreground">{uiText.text(en, "signInToYourWebsiteAccountThenScan")}</p>
+    <p className="text-sm text-muted-foreground">{uiText.text(en, "signInToViewHeadhuntingHistory")}</p>
     <WebsiteAccountPanel onSessionChanged={account.onSessionChanged} />
   </main>;
   const skland = center?.skland;

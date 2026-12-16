@@ -2,5 +2,5 @@
   "terms": "Terms",
   "iHaveReadAndAgreeTo": "I have read and agree to <part1></part1>.",
   "privacy": "Privacy",
-  "iHaveReadAndAgreeToThisSiteProcessing": "I have read <part1></part1> and agree to this site processing my Skland credential, character, operator, and base data for sign-in and syncing."
+  "iHaveReadAndAgreeToThisSiteProcessing": "I have read <part1></part1> and agree that this site may process my Skland credential, character, operator, and base data for sign-in and syncing. When I fetch or import records on the Headhunting History page, I agree that this site may store the role UID, nickname, and headhunting records in the cloud long term and link them to my current website account. Saved records are retained after I disconnect Skland."
 }

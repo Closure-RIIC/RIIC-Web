@@ -15,6 +15,7 @@
     "./factory-recipes": "./src/factory-recipes.ts",
     "./feedback-similarity": "./src/feedback-similarity.ts",
     "./gacha-history": "./src/gacha-history.ts",
+    "./gacha-transfer": "./src/gacha-transfer.ts",
     "./game-report": "./src/game-report.ts",
     "./generated/arkntools/building-skill-catalog.json": "./src/generated/arkntools/building-skill-catalog.json",
     "./generated/arkntools/operator-catalog.json": "./src/generated/arkntools/operator-catalog.json",
