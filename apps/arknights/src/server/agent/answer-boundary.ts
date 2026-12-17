@@ -1,6 +1,6 @@
 import { wrapLanguageModel } from "ai";
 import type { LanguageModelV4, LanguageModelV4StreamPart } from "@ai-sdk/provider";
-import { INTERNAL_ANSWER_MARKERS } from "../../agent-answer.ts";
+import { createInlineThinkingFilter, INTERNAL_ANSWER_MARKERS } from "../../agent-answer.ts";
 
 // Keep only suffixes that could still become one of INTERNAL_ANSWER_MARKERS.
 // JSON whitespace and tool names are variable length, so a fixed tail is not enough.
@@ -28,16 +28,24 @@ function safeTextLength(text: string) {
 
 type TextPart = Extract<LanguageModelV4StreamPart, { type: "text-start" | "text-delta" | "text-end" }>;
 
-/** Stream safe text while holding potential protocol markers across deltas. */
+const STREAM_PROTOCOL_TAIL_LIMIT = 4_096;
+// Unified single-path fault bounds per provider call, independent of token budget.
+// Count raw text (even hidden text) and parts (even empty/control parts) to bound faulty streams.
+const STREAM_TEXT_LIMIT = 1_048_576;
+const STREAM_PART_LIMIT = 131_072;
+
+/** Stream safe text while stripping inline `<think>` and holding potential protocol markers across deltas. */
 export function withAgentAnswerBoundary(model: LanguageModelV4, delivered?: () => Promise<void>) {
   let deliveryMarked = false;
   return wrapLanguageModel({ model, middleware: {
     specificationVersion: "v4",
     wrapStream: async ({ doStream }) => {
       const result = await doStream();
+      const stripThinking = createInlineThinkingFilter();
       let text: TextPart[] = [];
       let pending = "";
       let length = 0;
+      let partCount = 0;
       let hasTools = false;
       let blocked = false;
       const openText = new Set<string>();
@@ -45,6 +53,11 @@ export function withAgentAnswerBoundary(model: LanguageModelV4, delivered?: () =
         text = []; pending = "";
         for (const id of openText) output.enqueue({ type: "text-end", id });
         openText.clear();
+      };
+      const reject = (output: TransformStreamDefaultController<LanguageModelV4StreamPart>, message: string) => {
+        blocked = true;
+        discard(output);
+        output.enqueue({ type: "error", error: new Error(message) });
       };
       const emit = async (count: number, output: TransformStreamDefaultController<LanguageModelV4StreamPart>) => {
         let consumed = 0;
@@ -71,25 +84,41 @@ export function withAgentAnswerBoundary(model: LanguageModelV4, delivered?: () =
       };
       return { ...result, stream: result.stream.pipeThrough(new TransformStream<LanguageModelV4StreamPart, LanguageModelV4StreamPart>({
         async transform(part, output) {
+          if (part.type === "text-delta" || part.type === "reasoning-delta") length += part.delta.length;
+          if (++partCount > STREAM_PART_LIMIT || length > STREAM_TEXT_LIMIT) {
+            if (!blocked) reject(output, "Agent answer exceeds stream limit");
+            // Do not keep draining a provider that already exceeded the fault budget.
+            output.terminate();
+            return;
+          }
           if (blocked && part.type !== "finish") return;
           // Text already sent before a tool call cannot be retracted. Once a tool
           // starts, discard any held prefix and suppress the rest of its narration.
           if (part.type === "tool-call" || part.type === "tool-input-start") { hasTools = true; discard(output); }
           if (part.type === "text-start" || part.type === "text-delta" || part.type === "text-end") {
             if (hasTools) return;
-            if (part.type === "text-delta") length += part.delta.length;
-            if (length > 64_000) { blocked = true; discard(output); output.enqueue({ type: "error", error: new Error("Agent answer exceeds limit") }); return; }
+            if (part.type === "text-delta") {
+              const delta = stripThinking(part.delta);
+              if (!delta) return;
+              part = { ...part, delta };
+            }
             text.push(part);
             if (part.type === "text-delta") pending += part.delta;
             if (INTERNAL_ANSWER_MARKERS.test(pending)) {
-              blocked = true; discard(output); output.enqueue({ type: "error", error: new Error("Agent answer contains internal protocol") }); return;
+              reject(output, "Agent answer contains internal protocol");
+              return;
             }
             await emit(safeTextLength(pending), output);
+            if (pending.length > STREAM_PROTOCOL_TAIL_LIMIT || text.length > STREAM_PROTOCOL_TAIL_LIMIT) {
+              reject(output, "Agent answer exceeds protocol tail limit");
+            }
             return;
           }
           if (part.type === "error") { blocked = true; discard(output); }
           if (part.type === "finish") {
-            if (!blocked && !hasTools && part.finishReason.unified === "stop") await emit(pending.length, output);
+            if (!blocked && !hasTools && (part.finishReason.unified === "stop" || part.finishReason.unified === "length")) {
+              await emit(pending.length, output);
+            }
             discard(output);
           }
           output.enqueue(blocked && part.type === "finish" ? { ...part, finishReason: { unified: "error", raw: "answer_rejected" } } : part);
