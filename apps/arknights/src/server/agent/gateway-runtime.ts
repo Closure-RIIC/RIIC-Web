@@ -2,8 +2,8 @@ import "@tanstack/react-start/server-only";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import { wrapLanguageModel } from "ai";
 import type { LanguageModelV4StreamPart } from "@ai-sdk/provider";
-import { beginModelCall, finishModelCall, markRunDelivered, recordFilterEvent, settleAgentRun } from "../billing/agent-accounting.ts";
-import { findModelRate } from "../billing/rate-policy.ts";
+import { AgentAccountingError, beginModelCall, finishModelCall, markRunDelivered, recordFilterEvent, settleAgentRun } from "../billing/agent-accounting.ts";
+import { estimateModelCallBudget, findModelRate } from "../billing/rate-policy.ts";
 import { createFilteredTextBuffer, type CompiledFilter } from "./filter-policy.ts";
 import { withAgentModelTimeout } from "./stream-policy.ts";
 import { gatewaySettings } from "./gateway-config.ts";
@@ -12,6 +12,7 @@ export { agentGatewayEnabled, gatewaySettings } from "./gateway-config.ts";
 export function createGatewayRun(input: { runId: string; sessionId: string; requestId: string; userId: string; filterVersion: string; filter: CompiledFilter }) {
   const settings = gatewaySettings();
   let step = 0; let delivered = false; let terminal: Promise<void> | undefined;
+  let continuation = false;
   const active = new Set<Promise<void>>();
   async function finalize(state: "completed" | "failed" | "cancelled" | "blocked") {
     terminal ??= (async () => { await Promise.all([...active]); await settleAgentRun(input.runId, state); })();
@@ -21,7 +22,7 @@ export function createGatewayRun(input: { runId: string; sessionId: string; requ
     headers: { "X-Magpie-Session": input.sessionId, "User-Agent": "RIIC-Agent/1" } });
   const model = wrapLanguageModel({ model: withAgentModelTimeout(provider.chatModel(settings.model)), middleware: {
     specificationVersion: "v4",
-    wrapStream: async ({ doStream, params }) => {
+    wrapStream: async ({ model: upstream, params }) => {
       if (terminal) throw new Error("Agent run is already closing");
       let done!: () => void;
       const completion = new Promise<void>(resolve => { done = resolve; }); active.add(completion);
@@ -35,9 +36,14 @@ export function createGatewayRun(input: { runId: string; sessionId: string; requ
       };
       const end = () => { done(); active.delete(completion); };
       try {
-        const bytes = Buffer.byteLength(JSON.stringify({ prompt: params.prompt, tools: params.tools }));
-        call = await beginModelCall(input.runId, step++, bytes, params.maxOutputTokens ?? 2048);
-        const response = await doStream();
+        let budget;
+        try {
+          budget = estimateModelCallBudget(params);
+        } catch {
+          throw new AgentAccountingError("budget_limit", "本次请求文本超出预算上限，请缩短对话或附件后重试。");
+        }
+        call = await beginModelCall(input.runId, step++, budget, { continuation });
+        const response = await upstream.doStream({ ...params, maxOutputTokens: call.outputTokenOverride ?? budget.maxOutputTokens });
         responseStarted = true;
         const headers = response.response?.headers ?? {};
         providerId = headers["x-magpie-provider"]; actualModel = headers["x-magpie-model"];
@@ -121,7 +127,12 @@ export function createGatewayRun(input: { runId: string; sessionId: string; requ
       }
     },
   } });
-  return { model, finalize, async deliver() {
-    if (!delivered) { await markRunDelivered(input.runId); delivered = true; }
-  } };
+  return {
+    model,
+    finalize,
+    enterContinuation() { continuation = true; },
+    async deliver() {
+      if (!delivered) { await markRunDelivered(input.runId); delivered = true; }
+    },
+  };
 }
