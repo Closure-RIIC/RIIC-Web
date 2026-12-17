@@ -57,9 +57,9 @@ export async function gatewayChat(request: Request, userId: string, requestId: s
     }
   };
   await check(personaContent ?? "", "persona");
-  const messages = await prepareAgentHistory(body.messages, check, { selection, images: body.images });
   const turn = body.cloudVersion === undefined ? undefined : await (await import("./cloud.ts"))
     .prepareCloudTurn(userId, conversationId, body.messages.at(-1)!, { ...body, modelId: selection.id });
+  const messages = await prepareAgentHistory(body.messages, check, { selection, images: body.images, history: turn?.history });
   if (turn?.summary) {
     const text = summaryPrefix + turn.summary;
     await check(text, "history");
@@ -87,7 +87,7 @@ export async function gatewayChat(request: Request, userId: string, requestId: s
   const base = pendingPlan ? definitions.solve_schedule.inputSchema.parse(pendingPlan) : preview?.settings;
   const replaces = pendingPlan ? previousSchedule?.id : preview?.replaces;
   const factories = buildAgentTools({
-    request, userId, scheduleContext, resourceId: resources?.id, resources: resources?.policy,
+    request, userId, roleId: turn?.scope[3], scheduleContext, resourceId: resources?.id, resources: resources?.policy,
     savePreview: async settings => sealPreview(await scheduleScope(), conversationId, consentGeneration, settings, replaces),
     proposeSchedule: async settings => {
       const { propose } = await import("./tasks.ts");
@@ -185,7 +185,7 @@ export async function gatewayChat(request: Request, userId: string, requestId: s
     : await beginAgentRun(admission);
   let run: ReturnType<typeof createGatewayRun>;
   try {
-    run = createGatewayRun({ runId, sessionId: agentSessionId(userId, conversationId), requestId, userId, filterVersion: policies.filter.id, filter, selection, directModel: direct?.model });
+    run = createGatewayRun({ runId, sessionId: agentSessionId(userId, conversationId), requestId, userId, filterVersion: policies.filter.id, filter, selection, directModel: direct?.model }, turn?.billing);
   } catch (error) {
     await settleAgentRun(runId, "failed");
     throw error;
@@ -195,7 +195,7 @@ export async function gatewayChat(request: Request, userId: string, requestId: s
     if (choice && !choice.cursor) initial.push({ role: "user", content: choice.context });
     const stream = createGatewayAnswerStream({ signal: request.signal, planner, approvals: sessionTools.approvals,
       model: run.model, system, prepareStep: adaptiveSteps(sessionTools.prepareStep), messages: initial, tools, internalTools: ["load_agent_skill"],
-      deliver: () => run.deliver(), persist: turn?.finish, suspension: suspendedTask,
+      deliver: () => run.deliver(), suspension: suspendedTask,
       replyModel: run.replyModel, finalize: run.finalize, enterContinuation: run.enterContinuation,
       outputFilter: { policy: filter, record: ruleIds => recordFilterEvent({ requestId, userId, version: policies.filter.id, stage: "output", ruleIds }) },
     });

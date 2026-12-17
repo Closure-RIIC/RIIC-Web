@@ -28,7 +28,7 @@ export const groupRules = {
 - 公招一至五个词条直接 calculate_recruitment，不要求补齐，不先确认默认九小时。没有词条才追问；词条不识别或超过五个时澄清。最低星级以词条保留为前提，不代表概率；无识图能力时请提供文字词条。`,
   "account-health": `- 只问干员持有、当前布局或森空岛状态时使用 diagnose_account；询问库存、培养缺口或钱书需求比时使用 analyze_stock_and_training；询问三日报表和日产出时使用 analyze_daily_production；询问账号整体状态、资源趋势或布局推荐时使用 diagnose_account_health。
 口述三日报表用 reportDays 覆盖保存数据。说明数据来源和缺口，库存读不到不能按零计算。
-- 抽卡只看已保存归档。总览和保底用 get_gacha_summary，卡池或六星明细用 query_gacha_records。无归档时引导到抽卡分析。`,
+- 抽卡归档总览和保底用 get_gacha_summary，明细用 query_gacha_records。缺档引导至抽卡分析，换号须用户指定。`,
   "schedule-workflow": `## 排班前的配置确认（必须遵守）
 用户没说全基建布局、换班方式、是否启用菲亚梅塔、具体基建产物（搓玉/龙门币/经验）等内容时——包括"帮我排个班""帮我搓玉"这类简化指令——必须先走确认流程：
 1. 识别场景：用户提到搓玉/合成玉 → scene=orundum；提到纯产钱/产龙门币/搞钱 → scene=money；其余（排个班/算一下）→ balanced。

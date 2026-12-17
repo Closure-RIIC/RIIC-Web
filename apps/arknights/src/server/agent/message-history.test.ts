@@ -4,6 +4,28 @@ import type { UIMessage } from "ai";
 import { prepareAgentHistory } from "./message-history.ts";
 import { defaultModelPolicy, type AgentModelSelection } from "./model-policy.ts";
 
+test("cloud follow-ups restore filtered text once, retain local files and exclude old memory edits", async () => {
+  const file = { type: "file" as const, mediaType: "text/plain", url: "data:text/plain;base64," + Buffer.from("local attachment").toString("base64") };
+  const history: UIMessage[] = [
+    { id: "pref", role: "user", parts: [{ type: "text", text: "记住我用252布局" }] },
+    { id: "ack", role: "assistant", parts: [{ type: "text", text: "已记住252" }] },
+    { id: "u1", role: "user", parts: [{ type: "text", text: "📎" }] },
+    { id: "a1", role: "assistant", parts: [{ type: "text", text: "云端已确认的结果" }] },
+  ];
+  const local: UIMessage[] = [
+    { id: "u1", role: "user", parts: [file] },
+    { id: "a1", role: "assistant", parts: [{ type: "text", text: "旧草稿" }] },
+    { id: "u2", role: "user", parts: [{ type: "text", text: "继续" }] },
+  ];
+  const prepared = await prepareAgentHistory(local, async () => {}, { history });
+  assert.deepEqual(prepared.map(message => message.parts), [
+    [{ type: "text", text: "local attachment" }], history[3].parts, local[2].parts,
+  ]);
+  await assert.rejects(prepareAgentHistory(local, async value => {
+    if (value === "云端已确认的结果") throw new Error("new filter");
+  }, { history }), /new filter/);
+});
+
 test("a follow-up never turns browser tool snapshots into assistant prose", async () => {
   const messages: UIMessage[] = [
     { id: "u1", role: "user", parts: [{ type: "text", text: "查克莱门莎的技能" }] },

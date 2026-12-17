@@ -7,6 +7,7 @@ import { agentScope, scopeId } from "./cloud.ts";
 import { localGoalHash, resumeChoice } from "./plan-choice.ts";
 import { confirmSchedule } from "./confirm-schedule.ts";
 import { TaskStateConflict } from "./tasks.ts";
+import { taskUnexpired } from "./task-expiry.ts";
 
 const decision = z.object({
   idempotencyKey: z.string().regex(/^[\w-]{16,128}$/),
@@ -25,10 +26,10 @@ export async function resumeTask(request: Request, userId: string, id: string, r
   const scope = await agentScope(userId);
   const pool = getDatabasePool();
   const match = "user_id=$1 AND game_id=$2 AND server_id=$3 AND role_id=$4 AND task_id=$5";
-  const pending = "state='pending' AND created_at>now()-interval '7 days'";
+  const pending = `state='pending' AND ${taskUnexpired}`;
   const args = [...scope, id];
   const { rows: [task] } = await pool.query(`SELECT kind,thread_id,checkpoint->'proposal' AS proposal,
-    (${pending}) AS pending FROM app.agent_task_run WHERE ${match}`, args);
+    (${pending}) AS pending FROM app.agent_task_run r WHERE ${match}`, args);
   if (!task) throw new PublicApiError("AIC-DATA-8004");
   if (!task.pending && (task.kind !== "choice" || action === "cancel")) throw conflict();
   const key = createHash("sha256").update(JSON.stringify([id, idempotencyKey])).digest("hex");
@@ -67,7 +68,7 @@ export async function resumeTask(request: Request, userId: string, id: string, r
           .map(text => ({ id: randomUUID(), role: "user", parts: [{ type: "text", text }] })),
       }) }));
     }
-    const cancelled = await pool.query(`UPDATE app.agent_task_run SET state='cancelled',
+    const cancelled = await pool.query(`UPDATE app.agent_task_run r SET state='cancelled',
       checkpoint=checkpoint || $6::jsonb,updated_at=now() WHERE ${match} AND kind='choice' AND ${pending}`,
     [...args, JSON.stringify({ resumeKey: key })]);
     if (!cancelled.rowCount) throw conflict();

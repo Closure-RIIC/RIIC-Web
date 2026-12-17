@@ -117,6 +117,7 @@
   "noOrundum": "這個方案無法搓玉。可以讓我改成同時生產源石碎片、接開採協力訂單。",
   "solveFailed": "求解失敗，未收取求解點數。",
   "solveExpired": "任務已過期或目前角色無權檢視。",
+  "planChoiceExpired": "這次規劃已過期，請重新發起規劃。",
   "solveInsufficient": "可用點數不足，尚未開始計算。",
   "solveCheck": "查看進度",
   "solveRunning": "正在取得結果…",

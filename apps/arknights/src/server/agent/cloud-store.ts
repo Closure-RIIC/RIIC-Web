@@ -7,6 +7,7 @@ import type { UIMessage } from "ai";
 import { accountDataConsentInTransaction } from "@riic/platform-server/data-consent";
 import { allowedPreference, isUserPreference, preferenceCategory, preferenceKeys, type Preference, type PreferenceChange } from "@riic/agent-core/memory/preferences";
 import { PublicApiError } from "@riic/platform-server/api-contract";
+import { taskExpiry, taskUnexpired } from "./task-expiry.ts";
 
 export type Scope = readonly [userId: string, gameId: string, serverId: string, roleId: string];
 export function scopeId(scope: Scope) {
@@ -64,7 +65,9 @@ export async function saveConversation(pool: Pool, scope: Scope, entry: AgentCon
           VALUES ($1,$2,$3,$4,$5,${clock},$6,$7) ON CONFLICT DO NOTHING RETURNING version`,
         [...args, metadata, rollingSummary(messages)])
       : await client.query(`UPDATE app.agent_thread SET revision=greatest(revision+1,${clock}),version=version+1,
-          metadata=metadata || $6::jsonb,summary=$7,updated_at=now() WHERE ${match} AND thread_id=$5 AND version=$8 RETURNING version`,
+          metadata=metadata || $6::jsonb,summary=$7,updated_at=now() WHERE ${match} AND thread_id=$5 AND version=$8
+          AND NOT EXISTS (SELECT 1 FROM app.agent_run WHERE user_id=$1 AND conversation_id=$5 AND settlement='reserved')
+          RETURNING version,metadata ? 'serverTurns' AS managed`,
         [...args, metadata, rollingSummary(messages), expected]);
     if (!saved.rowCount) {
       await client.query("ROLLBACK");
@@ -79,8 +82,21 @@ export async function saveConversation(pool: Pool, scope: Scope, entry: AgentCon
       return;
     }
     const offset = Number(existing.rows[0]?.position ?? 1) - 1;
-    await client.query(`DELETE FROM app.agent_message WHERE ${match} AND thread_id=$5 AND position>$6`, [...args, offset]);
-    await insertMessages(client, args, messages, offset);
+    if (saved.rows[0].managed) {
+      // Legacy clients can append to a server-owned thread, but must include
+      // its exact suffix. Never delete a late answer or its preference flags.
+      const { rows: [tail] } = await client.query(`SELECT count(*)::int AS kept,
+        bool_and((payload-'preferenceEvidence') IS NOT DISTINCT FROM ($7::jsonb -> (position-$6::int-1))) AS matches
+        FROM app.agent_message WHERE ${match} AND thread_id=$5 AND position>$6`, [...args, offset, JSON.stringify(messages)]);
+      if (!tail.matches) {
+        await client.query("ROLLBACK");
+        return;
+      }
+      await insertMessages(client, args, messages.slice(tail.kept), offset + tail.kept);
+    } else {
+      await client.query(`DELETE FROM app.agent_message WHERE ${match} AND thread_id=$5 AND position>$6`, [...args, offset]);
+      await insertMessages(client, args, messages, offset);
+    }
     await client.query("COMMIT");
     return Number(saved.rows[0].version);
   } catch (error) {
@@ -117,10 +133,10 @@ export async function importConversation(pool: Pool, scope: Scope, entry: AgentC
 
 type StoredTask = {
   thread_id: string; task_id: string; kind: string; state: string;
+  expires_at: Date | null;
   proposal: Record<string, unknown>; artifact_id: string | null; selected: number | null; retryable: boolean; replaced: boolean | null;
 };
 
-const taskUnexpired = "r.created_at > now()-interval '7 days'";
 const retryableChoice = `r.kind='choice' AND r.state='completed' AND EXISTS (
   SELECT 1 FROM app.agent_run a WHERE a.id=r.result->>'runId' AND a.user_id=r.user_id
   AND NOT a.delivered AND a.settlement='settled' AND a.state IN ('failed','cancelled'))`;
@@ -135,7 +151,7 @@ function taskCard(task: StoredTask): UIMessage["parts"][number] {
       ...(task.replaced && { replaced: true }),
       ...(choice
         ? { question: task.proposal.question, options: task.proposal.options, basis: task.proposal.basis,
-          selected: task.selected ?? undefined, retryable: task.retryable }
+          selected: task.selected ?? undefined, retryable: task.retryable, expiresAt: task.expires_at?.toISOString() }
         : { proposal: task.proposal, ...(task.artifact_id ? { solved: true, artifactId: task.artifact_id } : {}) }),
     },
   };
@@ -147,16 +163,21 @@ async function restoreThreadTasks(db: CloudQuery, scope: Scope, threads: Pick<Ag
   if (!threads.length) return [];
   const references = new Set(threads.flatMap(thread => (thread.messages ?? []).flatMap(message =>
     message.parts.map(taskReference).filter(id => id !== undefined))));
-  const { rows } = await db.query<StoredTask>(`SELECT r.thread_id,r.task_id,r.kind,
-    CASE WHEN ${taskUnexpired} AND NOT (r.kind='schedule' AND r.state='completed'
+  const { rows } = await db.query<StoredTask>(`WITH scoped AS MATERIALIZED (
+      SELECT r.user_id,r.thread_id,r.task_id,r.kind,r.state,r.checkpoint,r.result,r.created_at,
+        ${taskExpiry} AS expires_at FROM app.agent_task_run r
+      WHERE (r.user_id,r.game_id,r.server_id,r.role_id)=($1,$2,$3,$4) AND r.thread_id=ANY($5::text[])
+        AND r.checkpoint->'proposal' IS NOT NULL AND (r.created_at>now()-interval '7 days' OR r.task_id=ANY($6::text[]))
+    )
+    SELECT r.thread_id,r.task_id,r.kind,r.expires_at,
+    CASE WHEN r.expires_at>now() AND NOT (r.kind='schedule' AND r.state='completed'
       AND a.id IS NULL AND (r.result ? 'artifactId') IS TRUE) THEN r.state ELSE 'unavailable' END AS state,
-    r.checkpoint->'proposal' AS proposal,r.checkpoint->'replaced' AS replaced,CASE WHEN ${taskUnexpired} THEN a.id END AS artifact_id,
+    r.checkpoint->'proposal' AS proposal,r.checkpoint->'replaced' AS replaced,CASE WHEN r.expires_at>now() THEN a.id END AS artifact_id,
     CASE WHEN r.kind='choice' THEN (r.result->>'option')::int END AS selected,
-    (${taskUnexpired} AND (${retryableChoice})) AS retryable
-    FROM app.agent_task_run r LEFT JOIN app.agent_plan_artifact a
+    (coalesce(r.expires_at>now(),false) AND (${retryableChoice})) AS retryable
+    FROM scoped r LEFT JOIN app.agent_plan_artifact a
       ON r.kind='schedule' AND r.state='completed' AND a.id=r.result->>'artifactId' AND a.user_id=r.user_id AND a.expires_at>now()
-    WHERE (r.user_id,r.game_id,r.server_id,r.role_id)=($1,$2,$3,$4) AND r.thread_id=ANY($5::text[])
-      AND r.checkpoint->'proposal' IS NOT NULL AND (${taskUnexpired} OR r.task_id=ANY($6::text[]))
+    WHERE r.expires_at>now() OR r.task_id=ANY($6::text[])
     ORDER BY r.created_at ASC,r.task_id ASC`, [...scope, threads.map(thread => thread.id), [...references]]);
   for (const thread of threads) {
     const remaining = new Map(rows.filter(task => task.thread_id === thread.id).map(task => [task.task_id, task]));

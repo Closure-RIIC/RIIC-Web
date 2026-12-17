@@ -1,4 +1,4 @@
-import { wrapLanguageModel } from "ai";
+import { wrapLanguageModel, type UIMessage } from "ai";
 import type { LanguageModelV4, LanguageModelV4StreamPart } from "@ai-sdk/provider";
 import { findModelRate, type MeasuredUsage, type ModelCallBudget, type RatePolicy } from "../billing-guard/rate-policy.ts";
 import { modelCallBudget } from "../billing-guard/model-budget.ts";
@@ -12,7 +12,7 @@ export interface GuardedAgentModelPorts {
   beginModelCall(runId: string, step: number, budget: ModelCallBudget, options: { continuation: boolean }): Promise<{ id: string; policy: RatePolicy; outputTokenOverride?: number }>;
   finishModelCall(input: { id: string; provider?: string; model?: string; gatewayRequestId?: string; usage?: MeasuredUsage; error?: string }): Promise<unknown>;
   markRunDelivered(runId: string): Promise<unknown>;
-  settleAgentRun(runId: string, state: "completed" | "failed" | "cancelled" | "blocked"): Promise<unknown>;
+  settleAgentRun(runId: string, state: "completed" | "failed" | "cancelled" | "blocked", reply?: UIMessage): Promise<unknown>;
   recordFilterEvent(input: { requestId: string; userId: string; version: string; stage: string; ruleIds: string[] }): Promise<unknown>;
   recordGatewayRoute(input: { callId: string; runId: string; sessionId: string; startedAt: number; model?: string }): Promise<unknown>;
 }
@@ -29,8 +29,8 @@ export function createGuardedAgentModel(input: {
   let step = 0; let delivery: Promise<unknown> | undefined; let terminal: Promise<void> | undefined;
   let continuation = false;
   const active = new Set<Promise<void>>();
-  async function finalize(state: "completed" | "failed" | "cancelled" | "blocked") {
-    terminal ??= (async () => { await Promise.all([...active]); await settleAgentRun(input.runId, state); })();
+  async function finalize(state: "completed" | "failed" | "cancelled" | "blocked", reply?: UIMessage) {
+    terminal ??= (async () => { await Promise.all([...active]); await settleAgentRun(input.runId, state, reply); })();
     return terminal;
   }
   const upstreamModel = withAgentModelTimeout(input.model);

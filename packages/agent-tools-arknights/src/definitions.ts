@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 const archiveUid = z.string().regex(/^\d{4,20}$/).optional()
-  .describe("角色 UID。默认使用当前森空岛角色的归档，未保存时使用最近更新的归档");
+  .describe("默认查询当前角色。仅在用户明确指定角色 UID 时填写，缺少归档时不要自行换号。");
 const archiveDate = z.iso.date().optional();
 
 const scheduleFields = {

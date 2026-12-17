@@ -239,10 +239,14 @@ export async function finishToolCharge(id: string, success: boolean, tx?: PoolCl
 export async function markRunDelivered(id: string) {
   await getDatabasePool().query("UPDATE app.agent_run SET delivered=true,heartbeat_at=now() WHERE id=$1 AND state='running'", [id]);
 }
-export async function settleAgentRun(id: string, state: "completed" | "failed" | "cancelled" | "blocked", tx?: PoolClient) {
+export async function settleAgentRun(id: string, state: "completed" | "failed" | "cancelled" | "blocked",
+  tx?: PoolClient, commitDelivery?: () => Promise<boolean>) {
   return withTransaction(tx, async client => {
     const { run, wallet } = await lockRun(client, id);
     if (run.settlement !== "reserved") return;
+    // Execute the cloud write only for the winner of settlement, after the
+    // wallet and run locks. A late callback after worker recovery does nothing.
+    if (commitDelivery && await commitDelivery()) run.delivered = true;
     await client.query("UPDATE app.agent_tool_charge SET status='failed' WHERE run_id=$1 AND status='reserved'", [id]);
     const { rows: calls } = await client.query("SELECT * FROM app.agent_model_call WHERE run_id=$1 ORDER BY step", [id]);
     const incomplete = calls.some(call => !["measured", "waived"].includes(call.status));
@@ -284,7 +288,7 @@ export async function settleAgentRun(id: string, state: "completed" | "failed" |
       unknownUsage ? null : tokenTotals.input_tokens, unknownUsage ? null : tokenTotals.output_tokens, unknownUsage ? null : tokenTotals.cached_input_tokens,
       unknownCost ? null : upstream.mul(100).toDecimalPlaces(10).toNumber(), chargedRmb.mul(100).toNumber(), `agent_run:${id}`,
       JSON.stringify({ ...metadata, settlement: { ...metadata, settledPoints: charged, settledTokenPoints: metadata.tokenPoints } }), cacheWriteTokens]);
-    await client.query("UPDATE app.agent_run SET state=$2,settlement=$3,charged_points=$4,held_paid=0,held_monthly=0,finished_at=now(),heartbeat_at=now() WHERE id=$1", [id, state, needsReview ? "needs_review" : "settled", charged]);
+    await client.query("UPDATE app.agent_run SET state=$2,settlement=$3,charged_points=$4,delivered=$5,held_paid=0,held_monthly=0,finished_at=now(),heartbeat_at=now() WHERE id=$1", [id, state, needsReview ? "needs_review" : "settled", charged, run.delivered]);
     if (needsReview) await client.query("INSERT INTO app.billing_review (id,run_id,kind,evidence) VALUES ($1,$2,'settlement',$3) ON CONFLICT DO NOTHING", [`run:${id}`, id, JSON.stringify({ due, charged, incomplete, resolution: "Verified portion settled; unused reservation released; unknown portion requires review." })]);
   });
 }

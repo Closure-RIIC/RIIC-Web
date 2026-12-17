@@ -289,6 +289,37 @@ export function ToolResultSummary({ name, output, openLabel }: { name: string; o
   return null;
 }
 
+function PlanningChoice({ question, options, output, selected, busy, onChoose }: {
+  question: string; options: unknown[]; output: Record<string, unknown>; selected: unknown;
+  busy: boolean; onChoose: (label: string, option: number) => void;
+}) {
+  const locale = useLocale();
+  const deadline = typeof output.expiresAt === "string" ? Date.parse(output.expiresAt) : Infinity;
+  const [elapsed, setElapsed] = useState(() => Date.now() >= deadline);
+  const closed = typeof output.taskState === "string" && output.taskState !== "pending";
+  const completed = output.retryable !== true && (closed || typeof selected === "number");
+  const expired = output.taskState === "unavailable" || (!completed && elapsed);
+  useEffect(() => {
+    if (completed || elapsed || !Number.isFinite(deadline)) return;
+    const timer = window.setTimeout(() => setElapsed(true), Math.max(0, deadline - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [completed, deadline, elapsed]);
+
+  return <fieldset disabled={busy || expired || completed} className="my-2 grid min-w-0 gap-2 rounded-md border bg-card p-3">
+    <legend className="max-w-full break-words px-1 text-sm font-semibold">{question}</legend>
+    {typeof output.basis === "string" && <p className="break-words text-xs text-muted-foreground">{output.basis}</p>}
+    {options.map((label, option) => typeof label === "string" &&
+      <Button key={option} type="button" variant={selected === option ? "default" : "outline"}
+        disabled={typeof selected === "number" && selected !== option} className="h-auto min-h-9 whitespace-normal break-words text-left" aria-pressed={selected === option}
+        onClick={() => {
+          // Background tabs can delay timers past the actual deadline.
+          if (Date.now() >= deadline) { setElapsed(true); return; }
+          onChoose(label, option);
+        }}>{label}</Button>)}
+    {expired && <p role="status" className="text-xs text-muted-foreground">{uiText.text(locale, "planChoiceExpired")}</p>}
+  </fieldset>;
+}
+
 export function AgentToolCard({ part, animate = false, active = true }: { part: AgentToolPartView; animate?: boolean; active?: boolean }) {
   const rawLocale = useRawLocale();
   const name = part.type.slice("tool-".length);
@@ -931,16 +962,8 @@ function ActiveAgentChat({ conversationId, initialMessages, openedCloudMessages,
                     const taskId = output.taskId;
                     const answer = messages.find(m => m.role === "user" && asRecord(asRecord(m.metadata)?.planChoice)?.taskId === taskId);
                     const selected = output.selected ?? asRecord(asRecord(answer?.metadata)?.planChoice)?.option;
-                    const retryable = output.retryable === true;
-                    const closed = typeof output.taskState === "string" && output.taskState !== "pending";
-                    return <fieldset key={key} disabled={busy || (!retryable && (closed || typeof selected === "number"))} className="my-2 grid min-w-0 gap-2 rounded-md border bg-card p-3">
-                      <legend className="max-w-full break-words px-1 text-sm font-semibold">{output.question}</legend>
-                      {typeof output.basis === "string" && <p className="break-words text-xs text-muted-foreground">{output.basis}</p>}
-                      {output.options.map((label, option) => typeof label === "string" &&
-                        <Button key={option} type="button" variant={selected === option ? "default" : "outline"}
-                          disabled={typeof selected === "number" && selected !== option} className="h-auto min-h-9 whitespace-normal break-words text-left" aria-pressed={selected === option}
-                          onClick={() => void submit(label, [], { taskId, option })}>{label}</Button>)}
-                    </fieldset>;
+                    return <PlanningChoice key={taskId} question={output.question} options={output.options} output={output}
+                      selected={selected} busy={busy} onChoose={(label, option) => void submit(label, [], { taskId, option })} />;
                   }
                   const proposal = asRecord(output?.proposal);
                   if (part.type === "tool-solve_schedule" && output?.confirmationRequired === true && output.taskState !== "cancelled" && typeof output.taskId === "string" && proposal) {

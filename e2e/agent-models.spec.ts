@@ -646,6 +646,30 @@ function toolReply(toolName: string, output: unknown, messageId = "proposal") {
 
 const taskId = "909464f1-8dc4-43a4-b60e-6ca26318d020";
 
+test("a planning choice expires while the chat stays open", async ({ page }) => {
+  await page.clock.install();
+  await setup(page);
+  let calls = 0;
+  await page.route("**/api/agent/chat", route => {
+    if (route.request().method() !== "POST") return route.fallback();
+    calls++;
+    return route.fulfill(toolReply("request_plan_choice", {
+      taskId, confirmationRequired: true, question: "优先哪个目标？", options: ["龙门币", "经验"],
+      expiresAt: new Date(Date.now() + 120_000).toISOString(),
+    }));
+  });
+  await openAgent(page);
+  await page.locator("[data-agent-composer] textarea").fill("规划收益");
+  await page.getByRole("button", { name: "发送", exact: true }).click();
+  const card = page.getByRole("group", { name: "优先哪个目标？" });
+  const choice = card.getByRole("button", { name: "经验" });
+  await expect(choice).toBeEnabled();
+  await page.clock.fastForward(125_000);
+  await expect(choice).toBeDisabled();
+  await expect(card).toContainText("已过期");
+  expect(calls).toBe(1);
+});
+
 test("deep planning accepts a single structured choice and returns to normal chat", async ({ page }) => {
   await setup(page);
   const posts: Record<string, unknown>[] = [];

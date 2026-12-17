@@ -1,6 +1,7 @@
 import type { UIMessage } from "ai";
 import type { PoolClient } from "pg";
-import { beginTurn, finishTurn, previousPreferenceEvidence, questionText, storedSummary } from "./cloud-turn.ts";
+import type { GuardedAgentModelPorts } from "@riic/agent-core/gateway/guarded-model";
+import { beginTurn, finishTurn, previousPreferenceEvidence, questionText, storedTurnHistory } from "./cloud-turn.ts";
 import { allowedPreference, choices, explicitPreferences, inferredPreferences, preferencePrompt, requestsMemoryWrite } from "@riic/agent-core/memory/preferences";
 import { z } from "zod";
 import { getDatabasePool } from "@riic/platform-server/db";
@@ -181,21 +182,52 @@ export async function prepareCloudTurn(userId: string, thread: string, question:
   const scope = await agentScope(userId);
   if (expected !== scopeId(scope)) throw new PublicApiError("AIC-REQ-1001");
   const pool = getDatabasePool();
-  const turn = { thread, version, scope, question, modelId: options.modelId, retry: options.trigger === "regenerate-message" };
-  const text = turn.retry ? "" : questionText(question);
+  if (question?.role !== "user" || !Array.isArray(question.parts) || question.parts.some(part => !part)) {
+    throw new PublicApiError("AIC-REQ-1001");
+  }
+  const retry = options.trigger === "regenerate-message";
+  const text = retry ? "" : questionText(question);
   const changes = explicitPreferences(text);
   // A correction or deletion must suppress the old value in this very turn.
   // Check the snapshot again inside admission, before sending anything upstream.
-  const { entries, consentGeneration } = await withCloudConsent(pool, userId, async tx => ({
+  const { entries, consentGeneration, history } = await withCloudConsent(pool, userId, async tx => ({
     entries: await memories(tx, scope),
     consentGeneration: await accountConsentGeneration(tx, userId),
+    history: version ? await storedTurnHistory(tx, scope, thread, version) : undefined,
   }));
+  const stale = () => new PublicApiError("AIC-DATA-8005", { message: "对话已在其他设备更新，请刷新后继续。" });
+  if (version && !history) throw stale();
+  const turn = { thread, version, scope, question, modelId: options.modelId, retry, revision: history?.revision };
   const mode = entries.find(entry => entry.key === "memoryMode");
   const modeRevision = text && mode?.value !== "off" ? mode?.revision ?? 0 : undefined;
   const preferences = preferencePrompt(entries.filter(entry => !changes.some(change => change.key === entry.key)));
+  // A worker recovering a crashed cloud run must not debit a reply that
+  // never committed. Only promote delivery inside the settlement transaction.
+  let delivered = false;
+  const billing: Pick<GuardedAgentModelPorts, "markRunDelivered" | "settleAgentRun"> = {
+    async markRunDelivered() { delivered = true; },
+    async settleAgentRun(id, state, reply) {
+      const { billingTransaction, settleAgentRun } = await import("../billing/agent-accounting.ts");
+      await billingTransaction(async tx => {
+        const authorized = await lockConsent(tx, userId) && await accountConsentGeneration(tx, userId) === consentGeneration;
+        await settleAgentRun(id, state, tx, async () => {
+          // Revocation purges the thread without retroactively waiving delivered output.
+          if (!authorized) return delivered;
+          if (!reply || !await finishTurn(tx, turn, reply)) return false;
+          if (text && modeRevision !== undefined) {
+            const mode = (await memories(tx, scope)).find(entry => entry.key === "memoryMode");
+            if (mode?.value !== "off" && (mode?.revision ?? 0) === modeRevision) {
+              await recordMemory(tx, scope, inferredPreferences(text, await previousPreferenceEvidence(tx, scope, thread)), "inferred", thread);
+            }
+          }
+          return delivered;
+        });
+      });
+    },
+  };
   return {
-    scope, version: version + 1, preferences, consentGeneration,
-    summary: version && version >= 100 ? await storedSummary(pool, scope, thread, version) : undefined,
+    scope, version: version + 1, preferences, consentGeneration, billing,
+    history: history?.messages, summary: history?.summary,
     async begin(tx: PoolClient) {
       // Serialize with consent revocation just like workspace writes.
       if (!await lockConsent(tx, userId)) throw new PublicApiError("AIC-DATA-8001");
@@ -205,20 +237,10 @@ export async function prepareCloudTurn(userId: string, thread: string, question:
         throw new PublicApiError("AIC-DATA-8005", { message: "偏好已在其他设备更新，请刷新后重试。" });
       }
       if (!await beginTurn(tx, { ...turn, preferenceEvidence: modeRevision !== undefined })) {
-        throw new PublicApiError("AIC-REQ-1001", { message: "对话已在其他设备更新，请刷新后继续。" });
+        throw stale();
       }
       if (changes.length) await recordMemory(tx, scope, changes, "explicit", thread,
         { current, restore: requestsMemoryWrite(text) });
-    },
-    async finish(reply: UIMessage) {
-      const { billingTransaction } = await import("../billing/agent-accounting.ts");
-      await billingTransaction(async tx => {
-        if (!await lockConsent(tx, userId) || await accountConsentGeneration(tx, userId) !== consentGeneration) return;
-        if (!await finishTurn(tx, turn, reply) || !text || modeRevision === undefined) return;
-        const mode = (await memories(tx, scope)).find(entry => entry.key === "memoryMode");
-        if (mode?.value === "off" || (mode?.revision ?? 0) !== modeRevision) return;
-        await recordMemory(tx, scope, inferredPreferences(text, await previousPreferenceEvidence(tx, scope, thread)), "inferred", thread);
-      });
     },
   };
 }

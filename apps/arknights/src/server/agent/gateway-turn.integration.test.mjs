@@ -117,6 +117,125 @@ test("HTTP gateway, SDK tools, server-owned turns and the ledger stay aligned", 
     (SELECT count(*)::int FROM app.billing_ledger WHERE reference_id=r.id AND kind='agent_settlement') AS debits
     FROM app.agent_run r WHERE id=$1`, [response.headers.get("X-Agent-Run-Id")])).rows[0];
 
+  await t.test("a cloud answer, its delivery marker and its debit commit together", async () => {
+    const id = randomUUID(), question = text("先保存这条回复");
+    script.push(reply("跨设备可见的回答"));
+    const response = await send(id, 0, [question]);
+    assert.equal(await answerText(response), "跨设备可见的回答");
+    const { rows: [row] } = await pool.query(`SELECT r.delivered, r.settlement, m.payload->>'role' AS role,
+      r.xmin=l.xmin AND l.xmin=m.xmin AS atomic
+      FROM app.agent_run r JOIN app.billing_ledger l ON l.reference_id=r.id AND l.kind='agent_settlement'
+      JOIN app.agent_message m ON m.user_id=r.user_id AND m.thread_id=r.conversation_id AND m.position=2
+      WHERE r.id=$1`, [response.headers.get("X-Agent-Run-Id")]);
+    assert.deepEqual(row, { delivered: true, settlement: "settled", role: "assistant", atomic: true });
+    assert.equal((await billing(response)).debits, 1);
+  });
+
+  await t.test("a device opened mid-stream continues from the committed answer", async () => {
+    const { agentScope, prepareCloudTurn } = await import("./cloud.ts");
+    const { saveConversation } = await import("./cloud-store.ts");
+    const { billingTransaction } = await import("../billing/agent-accounting.ts");
+    const owner = await agentScope(userId);
+    const id = randomUUID(), question = text("哪座制造站先换班？");
+    const gate = Promise.withResolvers();
+    script.push({ ...reply("先换制造站三。"), wait: gate.promise });
+    const first = await send(id, 0, [question]);
+    let snapshot, prepared;
+    try {
+      snapshot = await load(id);
+      assert.deepEqual(snapshot.messages, [question]);
+      prepared = await prepareCloudTurn(userId, id, text("过早准备的追问"), { cloudScope: scope, cloudVersion: snapshot.cloudVersion });
+      assert.equal(await saveConversation(pool, owner, snapshot, snapshot.cloudVersion), undefined);
+    } finally { gate.resolve(); }
+    assert.equal(await answerText(first), "先换制造站三。");
+    await assert.rejects(billingTransaction(prepared.begin), { status: 409 });
+    assert.equal(await saveConversation(pool, owner, snapshot, snapshot.cloudVersion), undefined, "legacy saves cannot erase an unseen reply");
+    const next = text("按刚才的建议继续");
+    script.push(reply("已继续"));
+    const follow = await send(id, snapshot.cloudVersion, [...snapshot.messages, next]);
+    assert.equal(await answerText(follow), "已继续");
+    assert.deepEqual(requests.at(-1).messages.filter(m => m.role !== "system").map(m => [m.role, m.content]), [
+      ["user", "哪座制造站先换班？"], ["assistant", "先换制造站三。"], ["user", "按刚才的建议继续"],
+    ]);
+    const complete = await load(id);
+    assert.deepEqual(complete.messages.map(m => m.role), ["user", "assistant", "user", "assistant"]);
+    assert.equal((await billing(follow)).debits, 1);
+    const legacy = { ...complete, messages: [...complete.messages, text("兼容旧端追加")] };
+    assert.equal(await saveConversation(pool, owner, legacy, complete.cloudVersion), complete.cloudVersion + 1);
+    assert.deepEqual((await load(id)).messages, legacy.messages);
+  });
+
+  await t.test("a short client history still gets the opening goal and latest cloud turn without duplicate replies", async () => {
+    const { agentScope } = await import("./cloud.ts");
+    const { saveConversation } = await import("./cloud-store.ts");
+    const id = randomUUID();
+    const messages = Array.from({ length: 40 }, (_, i) => [
+      text(i === 0 ? "最初目标是轮换甲组" : "问题-" + i),
+      { ...text("确认答复-" + i), role: "assistant" },
+    ]).flat();
+    const version = await saveConversation(pool, await agentScope(userId), { id, title: "long", updatedAt: 1, messages });
+    script.push(reply("接着讨论轮换。"));
+    const response = await send(id, version, [messages.at(-1), text("继续分析")]);
+    assert.equal(await answerText(response), "接着讨论轮换。");
+    const sent = JSON.stringify(requests.at(-1).messages);
+    assert.match(sent, /最初目标是轮换甲组/);
+    assert.equal(sent.match(/确认答复-39/g)?.length, 1);
+    assert.ok(requests.at(-1).messages.length < 32);
+  });
+
+  await t.test("recovery releases an interrupted cloud run without charging or accepting its late response", async () => {
+    const { prepareCloudTurn } = await import("./cloud.ts");
+    const { beginAgentRun, beginModelCall, finishModelCall, billingTransaction, recoverAgentRuns } =
+      await import("../billing/agent-accounting.ts");
+    const id = randomUUID(), question = text("这段回答不会写完");
+    const wallet = async () => (await pool.query(`SELECT paid_points,held_paid_points FROM app.billing_wallet
+      WHERE user_id=$1`, [userId])).rows[0];
+    const before = await wallet();
+    const turn = await prepareCloudTurn(userId, id, question, { cloudScope: scope, cloudVersion: 0 });
+    const run = await billingTransaction(async tx => {
+      await turn.begin(tx);
+      return beginAgentRun({ userId, conversationId: id, idempotencyKey: randomUUID(),
+        requestHash: randomUUID(), rates: policies.rates, filterVersion: policies.filter.id }, tx);
+    });
+    const call = await beginModelCall(run, 0, 4000, 2048);
+    assert.ok(Number((await wallet()).held_paid_points) > 0);
+    await turn.billing.markRunDelivered(run);
+    await finishModelCall({ id: call.id, provider: "riic-deepseek", model: "deepseek-v4.1-flash",
+      usage: { inputTokens: 2400, cachedInputTokens: 0, outputTokens: 100 } });
+    // Simulate a restart between the first visible token and SDK onEnd.
+    await pool.query("UPDATE app.agent_run SET created_at=now()-interval '16 minutes' WHERE id=$1", [run]);
+    await recoverAgentRuns();
+    await turn.billing.settleAgentRun(run, "completed", { ...text("迟到的回答"), role: "assistant" });
+    await recoverAgentRuns();
+    assert.deepEqual((await load(id)).messages, [question]);
+    assert.deepEqual(await wallet(), before);
+    const { rows: [settled] } = await pool.query(`SELECT state,settlement,delivered,charged_points::float8 AS charged,
+      (SELECT count(*)::int FROM app.billing_ledger WHERE reference_id=$1) AS debits
+      FROM app.agent_run WHERE id=$1`, [run]);
+    assert.deepEqual(settled, { state: "failed", settlement: "settled", delivered: false, charged: 0, debits: 0 });
+  });
+
+  await t.test("regeneration removes the old answer from both the retry and a stale follow-up", async () => {
+    const id = randomUUID(), question = text("哪座制造站先换班？");
+    script.push(reply("先换制造站三。"));
+    await answerText(await send(id, 0, [question]));
+    const old = await load(id);
+    script.push(reply("先换制造站四。"));
+    const retry = await send(id, old.cloudVersion, [question], { trigger: "regenerate-message" });
+    assert.equal(await answerText(retry), "先换制造站四。");
+    assert.ok(!JSON.stringify(requests.at(-1)).includes("先换制造站三。"));
+    const next = text("按刚才的建议继续");
+    script.push(reply("已继续"));
+    const follow = await send(id, (await load(id)).cloudVersion, [...old.messages, next]);
+    assert.equal(await answerText(follow), "已继续");
+    const sent = requests.at(-1).messages.filter(m => m.role !== "system");
+    assert.deepEqual(sent.map(m => [m.role, m.content]), [
+      ["user", "哪座制造站先换班？"], ["assistant", "先换制造站四。"], ["user", "按刚才的建议继续"],
+    ]);
+    assert.equal((await load(id)).messages.length, 4);
+    assert.equal((await billing(follow)).debits, 1);
+  });
+
   for (const model of ["deepseek", "glm", "gpt"]) {
     await t.test(model + " reads defaults first and streams the model's own explanation", async () => {
       const thread = randomUUID(), question = text("帮我排个班"), offset = requests.length;
@@ -592,6 +711,53 @@ test("HTTP gateway, SDK tools, server-owned turns and the ledger stay aligned", 
     assert.equal(unconfirmed.input_tokens, null);
     assert.equal(unconfirmed.output_tokens, null);
   }
+  await t.test("a later choice cannot outlive its planning session before or after worker cleanup", async () => {
+    const { agentScope } = await import("./cloud.ts");
+    const { listThreads, readThread } = await import("./cloud-store.ts");
+    const owner = await agentScope(userId);
+    const id = randomUUID();
+    const choose = async (version, prompt, options, planChoice) => {
+      script.push(tool("request_plan_choice", { question: prompt, options }));
+      const response = await send(id, version, [text(version ? "培养优先" : "结合库存和三日报表评估是否换布局并给培养顺序")],
+        { deepPlan: true, planChoice });
+      assert.match(await response.text(), /confirmationRequired/);
+      const { rows: [task] } = await pool.query(`SELECT task_id,checkpoint->'proposal'->'cursor'->>'sessionId' AS session
+        FROM app.agent_task_run WHERE thread_id=$1 AND user_id=$2 AND kind='choice' AND state='pending'`, [id, userId]);
+      return task;
+    };
+    const first = await choose(0, "侧重哪个目标？", ["培养优先", "产量优先"]);
+    await pool.query("UPDATE app.agent_task_run SET created_at=now()-interval '6 days' WHERE task_id=$1", [first.task_id]);
+    const { rows: [session] } = await pool.query(`UPDATE app.agent_planning_session SET expires_at=now()+interval '1 day'
+      WHERE id=$1 RETURNING expires_at`, [first.session]);
+    const second = await choose(1, "优先哪位干员？", ["煌", "凯尔希"], { taskId: first.task_id, option: 0 });
+    assert.equal(second.session, first.session);
+    const card = thread => thread.messages.flatMap(m => m.parts).find(p => p.output?.taskId === second.task_id).output;
+    const active = await load(id);
+    assert.equal(card(active).taskState, "pending");
+    assert.equal(card(active).expiresAt, session.expires_at.toISOString());
+    const { resumeChoice } = await import("./plan-choice.ts");
+    const { billingTransaction } = await import("../billing/agent-accounting.ts");
+    const inFlight = await resumeChoice(pool, owner, id, { taskId: second.task_id, option: 0 });
+    const count = requests.length;
+    await pool.query("UPDATE app.agent_planning_session SET expires_at=now()-interval '1 day' WHERE id=$1", [first.session]);
+    await assert.rejects(billingTransaction(tx => inFlight.consume(tx, randomUUID())), { status: 409 });
+    for (const pruned of [false, true]) {
+      if (pruned) await pool.query("DELETE FROM app.agent_planning_session WHERE id=$1", [first.session]);
+      assert.equal(card(await load(id)).taskState, "unavailable");
+      const thread = await readThread(pool, owner, id);
+      assert.equal(card(thread).taskState, "unavailable");
+      assert.deepEqual(thread.suspendedTasks, []);
+      assert.equal((await listThreads(pool, owner, 5)).threads.find(item => item.id === id).hasSuspendedTask, false);
+      await assert.rejects(send(id, 2, [text("煌")], { planChoice: { taskId: second.task_id, option: 0 } }),
+        { code: "AIC-DATA-8005" });
+      await assert.rejects(resumeTask(new globalThis.Request("http://localhost"), userId, second.task_id,
+        { decision: "modify", patch: { option: 0 }, idempotencyKey: randomUUID() }, randomUUID()), { status: 409 });
+      assert.equal(requests.length, count);
+      assert.equal((await load(id)).cloudVersion, 2);
+      assert.equal((await pool.query("SELECT 1 FROM app.agent_run WHERE user_id=$1 AND conversation_id=$2", [userId,id])).rowCount, 2);
+    }
+  });
+
   await t.test("a plan resumes in another process with the pinned cursor, budget and tool groups", async () => {
     const id = randomUUID(), start = requests.length;
     const goal = "结合库存和三日报表评估是否换布局并给培养顺序";

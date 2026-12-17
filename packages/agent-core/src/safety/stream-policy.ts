@@ -65,6 +65,7 @@ export function withAgentModelTimeout(model: LanguageModelV4, timeout = AGENT_ST
 
 export function createAgentStreamPolicy(signal: AbortSignal, timeout = AGENT_STREAM_TIMEOUT) {
   let timedOut = false;
+  let finish: UIMessageChunk | undefined;
   return {
     options: {
       abortSignal: signal,
@@ -91,10 +92,14 @@ export function createAgentStreamPolicy(signal: AbortSignal, timeout = AGENT_STR
     // successful stop. Convert only timeouts to errors so retry becomes visible.
     transform: new TransformStream<UIMessageChunk, UIMessageChunk>({
       transform(chunk, controller) {
+        // The SDK calls onEnd during flush. A client seeing "finish" can
+        // immediately start a new turn, so publish it only after commit.
+        if (chunk.type === "finish") { finish = chunk; return; }
         controller.enqueue(chunk.type === "abort" && timedOut
           ? { type: "error", errorText: AGENT_TIMEOUT_ERROR }
           : chunk);
       },
+      flush(controller) { if (finish) controller.enqueue(finish); },
     }),
   };
 }

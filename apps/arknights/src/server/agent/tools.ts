@@ -27,6 +27,7 @@ export interface AgentToolContext {
   scheduleContext?: AgentScheduleContext;
   request: Request;
   userId: string;
+  roleId?: string;
   resourceId?: string;
   resources?: AgentResourcePolicy;
   savePreview?: (settings: ScheduleInput) => Promise<string>;

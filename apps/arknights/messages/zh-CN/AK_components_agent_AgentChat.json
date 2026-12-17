@@ -117,6 +117,7 @@
   "noOrundum": "这个方案无法搓玉。可以让我改成同时生产源石碎片、接开采协力订单。",
   "solveFailed": "求解失败，未收取求解积分。",
   "solveExpired": "任务已过期或当前角色无权查看。",
+  "planChoiceExpired": "这次规划已过期，请重新发起规划。",
   "solveInsufficient": "可用积分不足，尚未开始计算。",
   "solveCheck": "查看进度",
   "solveRunning": "正在获取结果…",

@@ -60,6 +60,7 @@ async function run(segments: Segment[], abort = new AbortController(), onText?: 
   const [, messages] = await Promise.all([(async () => {
     for await (const chunk of wire) {
       chunks.push(chunk);
+      if (chunk.type === "finish") assert.deepEqual(finalized, ["completed"], "finish is visible only after settlement");
       if (chunk.type === "text-delta") onText?.(calls.length);
     }
   })(), (async () => {

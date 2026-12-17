@@ -9,46 +9,48 @@ import {
   type AgentGachaArchiveRef,
 } from "@/server/gacha-agent-service";
 
-async function resolveArchive(userId: string, requestedUid?: string) {
-  const availableArchives: AgentGachaArchiveRef[] = await listSavedGachaArchives(userId);
-  let uid: string | null = null;
-  if (requestedUid) {
-    uid = availableArchives.some((a) => a.uid === requestedUid) ? requestedUid : null;
-  } else {
-    try {
-      const activeUid = activeSklandAccount(await readSklandAccountStore(userId))?.session.selectedUid;
-      if (activeUid && availableArchives.some((a) => a.uid === activeUid)) uid = activeUid;
-    } catch {
-      // Ignore Skland store errors and fall back to most recently saved archive.
-    }
-    uid ??= availableArchives[0]?.uid ?? null;
-  }
+type GachaContext = { userId: string; roleId?: string };
 
-  const history = uid ? await readGachaArchive(userId, uid) : null;
-  if (history) return { history, availableArchives };
-  return {
-    history: null,
-    missing: {
-      hasArchive: false as const,
-      message: requestedUid && availableArchives.length > 0
-        ? `未找到角色 UID ${requestedUid} 的已保存抽卡记录；当前账号可用的角色归档已在 availableArchives 中列出。`
-        : "当前账号尚未保存抽卡记录，请先前往「抽卡分析」页面同步或导入历史记录。",
-      availableArchives,
-    },
-  };
+async function resolveArchive({ userId, roleId }: GachaContext, requestedUid?: string) {
+  const availableArchives: AgentGachaArchiveRef[] = await listSavedGachaArchives(userId);
+  const missing = (message: string, choices: AgentGachaArchiveRef[] = []) => ({
+    history: null, missing: { hasArchive: false as const, message, availableArchives: choices },
+  });
+  if (!availableArchives.length) return missing("当前账号尚未保存抽卡记录，请先前往「抽卡分析」页面同步或导入历史记录。");
+
+  // Cloud turns already resolved the role from the authenticated request.
+  // Local turns must distinguish an unbound session from a failed lookup.
+  if (!requestedUid && roleId === undefined) {
+    try {
+      const account = activeSklandAccount(await readSklandAccountStore(userId));
+      roleId = account ? account.session.selectedUid : "unbound";
+    } catch {
+      return missing("暂时无法确认当前角色，请稍后重试或明确指定要查询的角色 UID。");
+    }
+  }
+  if (!requestedUid && roleId === "unbound" && availableArchives.length > 1) {
+    return missing("当前账号有多个角色的抽卡记录，请先让用户选择角色，再按指定 UID 查询。", availableArchives);
+  }
+  const uid = requestedUid ?? (roleId === "unbound" ? availableArchives[0].uid : roleId);
+  const archive = availableArchives.find(a => a.uid === uid);
+  const history = archive && await readGachaArchive(userId, archive.uid);
+  if (history) return { history, availableArchives: [archive] };
+  return requestedUid
+    ? missing(`未找到角色 UID ${requestedUid} 的已保存抽卡记录，请让用户确认角色。`, availableArchives)
+    : missing("当前角色尚未保存抽卡记录，请先前往「抽卡分析」同步或导入。查询其他角色需要用户明确指定 UID。");
 }
 
-export function buildGachaTools(ctx: { userId: string }, guard: ToolGuard) {
+export function buildGachaTools(ctx: GachaContext, guard: ToolGuard) {
   return gachaTools(guard, {
     get_gacha_summary: async input => {
-      const { history, availableArchives, missing } = await resolveArchive(ctx.userId, input.uid);
-      if (!history) return missing;
-      return computeAgentGachaSummaryFromHistory(history, { timeRange: input.timeRange, availableArchives });
+      const result = await resolveArchive(ctx, input.uid);
+      if (!result.history) return result.missing;
+      return computeAgentGachaSummaryFromHistory(result.history, { timeRange: input.timeRange, availableArchives: result.availableArchives });
     },
     query_gacha_records: async input => {
-      const { history, missing } = await resolveArchive(ctx.userId, input.uid);
-      if (!history) return missing;
-      return queryAgentGachaRecordsFromHistory(history, input);
+      const result = await resolveArchive(ctx, input.uid);
+      if (!result.history) return result.missing;
+      return queryAgentGachaRecordsFromHistory(result.history, input);
     },
   });
 }

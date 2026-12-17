@@ -117,6 +117,7 @@
   "noOrundum": "This setup cannot produce Orundum. Ask me to include both Originium Shards and Orundum orders.",
   "solveFailed": "Scheduling failed. No solver points were charged.",
   "solveExpired": "This task expired or belongs to another account.",
+  "planChoiceExpired": "This planning session has expired. Start a new plan to continue.",
   "solveInsufficient": "Not enough points. Scheduling has not started.",
   "solveCheck": "Check status",
   "solveRunning": "Getting results…",

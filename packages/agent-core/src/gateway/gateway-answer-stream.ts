@@ -35,19 +35,20 @@ export function createGatewayAnswerStream(input: {
   enterContinuation?: () => void;
   deliver?: (toolCallId?: string) => Promise<void>;
   replyModel: () => unknown;
-  finalize: (state: Outcome) => Promise<void>;
-  persist?: (message: UIMessage) => Promise<void>;
+  finalize: (state: Outcome, reply: UIMessage) => Promise<void>;
   suspension?: (output: unknown) => Record<string, unknown> | undefined;
   outputFilter?: { policy: CompiledFilter; record: (ids: string[]) => Promise<void> };
 }) {
   const policy = createAgentStreamPolicy(input.signal);
   const deadline = performance.now() + Math.min(AGENT_STREAM_TIMEOUT.totalMs, input.planner?.remainingMs ?? Infinity);
   const boundary = createContinuableAgentAnswerBoundary(input.model);
+  let outcome: Outcome = "failed";
   const stream = createUIMessageStream({
     onError: policy.errorText,
-    onEnd: input.persist ? ({ responseMessage }) => input.persist!(responseMessage) : undefined,
+    // The SDK assembles the filtered UI message. Keep the run reserved until
+    // the host can commit that exact message together with its charge.
+    onEnd: ({ responseMessage, isCancelled }) => input.finalize(isCancelled ? "cancelled" : outcome, responseMessage),
     execute: async ({ writer }) => {
-      let outcome: Outcome = "failed";
       let pendingEnd: EndChunk | undefined;
       let terminalError: Extract<UIMessageChunk, { type: "error" | "abort" }> | undefined;
       let progress: { status: string; completed: string[] } | undefined;
@@ -239,10 +240,8 @@ export function createGatewayAnswerStream(input: {
           if (hits.size) await input.outputFilter?.record([...hits]);
         } catch (error) {
           if (outcome !== "cancelled") { outcome = "failed"; terminalError ??= { type: "error", errorText: policy.errorText(error) }; }
-        } finally {
-          if (input.signal.aborted) outcome = "cancelled";
-          await input.finalize(outcome);
         }
+        if (input.signal.aborted) outcome = "cancelled";
       }
 
       if (outcome === "failed") writer.write({ type: "message-metadata", messageMetadata: { ...metadata(), answerStatus: "incomplete" } });
