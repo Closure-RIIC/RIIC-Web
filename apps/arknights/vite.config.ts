@@ -52,7 +52,7 @@ export default defineConfig(({ mode }) => {
       ] } } } } },
     },
     server: {
-      host: "0.0.0.0", port: 5174,
+      host: "127.0.0.1", port: 5174,
       fs: { allow: [repoRoot] },
       // Playwright trace HTML is not app source and must not reload preview tabs.
       watch: { ignored: ["**/.tmp/**", "**/test-results/**", "**/playwright-report/**"] },
