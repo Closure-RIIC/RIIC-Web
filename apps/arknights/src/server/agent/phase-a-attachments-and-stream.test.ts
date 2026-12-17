@@ -16,6 +16,7 @@ import {
 import {
   AGENT_BUDGET_LIMIT,
   AGENT_CONTINUATION_BUDGET,
+  AGENT_INCOMPLETE_ANSWER,
   AGENT_INSUFFICIENT_POINTS,
   AGENT_STEP_LIMIT,
   AGENT_USAGE_PENDING,
@@ -32,7 +33,7 @@ import {
 } from "./attachments.ts";
 import { AgentHistoryError, prepareAgentHistory } from "./message-history.ts";
 import { DEFAULT_AGENT_SYSTEM_PROMPT } from "./persona.ts";
-import { createContinuableAgentAnswerBoundary, withAgentAnswerBoundary } from "./answer-boundary.ts";
+import { withAgentAnswerBoundary } from "./answer-boundary.ts";
 import { compileFilterPolicy, createFilteredTextBuffer } from "./filter-policy.ts";
 import { createAgentStreamPolicy } from "./stream-policy.ts";
 import { createGatewayAnswerStream } from "./gateway-answer-stream.ts";
@@ -353,8 +354,8 @@ test("answer-boundary supports >64k single-path output and filter-policy sliding
   }
   assert.equal(collected.length, 70_000);
 
-  // createContinuableAgentAnswerBoundary carries protocol tail & <think> state across length boundaries
-  const continuable = createContinuableAgentAnswerBoundary(makeMockLanguageModel((_, idx) => (
+  // withAgentAnswerBoundary flushes safe prefix on length without carrying stale <think> state across calls
+  const lengthModel = withAgentAnswerBoundary(makeMockLanguageModel((_, idx) => (
     idx === 0
       ? [
           { type: "text-start", id: "c1" },
@@ -370,22 +371,21 @@ test("answer-boundary supports >64k single-path output and filter-policy sliding
         ]
   )));
   let seg1 = "";
-  const r1 = (await continuable.model.doStream({ prompt: [] } as LanguageModelV4CallOptions)).stream.getReader();
+  const r1 = (await lengthModel.doStream({ prompt: [] } as LanguageModelV4CallOptions)).stream.getReader();
   while (true) {
     const { value, done } = await r1.read();
     if (done) break;
     if (value.type === "text-delta") seg1 += value.delta;
   }
-  assert.equal(seg1, "正常前文");
-  assert.equal(continuable.continueFromTail(), "[sys");
+  assert.equal(seg1, "正常前文[sys");
   let seg2 = "";
-  const r2 = (await continuable.model.doStream({ prompt: [] } as LanguageModelV4CallOptions)).stream.getReader();
+  const r2 = (await lengthModel.doStream({ prompt: [] } as LanguageModelV4CallOptions)).stream.getReader();
   while (true) {
     const { value, done } = await r2.read();
     if (done) break;
     if (value.type === "text-delta") seg2 += value.delta;
   }
-  assert.equal(seg2, "[system_note]安全续写");
+  assert.equal(seg2, "tem_note]安全续写");
 
   // Sliding window with allowPrefix lookbehind
   const compiled = compileFilterPolicy({
@@ -505,7 +505,10 @@ test("createGatewayAnswerStream performs multi-segment auto-continuation, single
   const emptyChunks = await readAllChunks(emptyStream);
   assert.equal(emptyDelivered, 0);
   assert.equal(emptyFinal, "failed");
-  assert.ok(emptyChunks.some(c => c.type === "message-metadata" && (c.messageMetadata as { answerStatus?: string })?.answerStatus === "incomplete"));
+  const incompleteMetaIndex = emptyChunks.findIndex(c => c.type === "message-metadata" && (c.messageMetadata as { answerStatus?: string })?.answerStatus === "incomplete");
+  const incompleteErrorIndex = emptyChunks.findIndex(c => c.type === "error" && c.errorText === AGENT_INCOMPLETE_ANSWER);
+  assert.ok(incompleteMetaIndex >= 0, "empty reply emits incomplete message-metadata");
+  assert.ok(incompleteErrorIndex > incompleteMetaIndex, "empty reply emits AGENT_INCOMPLETE_ANSWER error after metadata");
 
   // Step-limit reached on continuous length stops with AGENT_STEP_LIMIT
   const limitStream = createGatewayAnswerStream({
@@ -523,4 +526,65 @@ test("createGatewayAnswerStream performs multi-segment auto-continuation, single
   });
   const limitChunks = await readAllChunks(limitStream);
   assert.ok(limitChunks.some(c => c.type === "error" && c.errorText === AGENT_STEP_LIMIT));
+
+  // Single output filter: hidden <think> does not trip filter, cross-segment allow phrase is preserved,
+  // redacted cross-segment words are not echoed back to Call 3, and empty-stop continuation succeeds.
+  const allowFilter = compileFilterPolicy({
+    rules: [{ id: "r-bad", text: "bad", kind: "word", enabled: true }],
+    allow: ["badminton"],
+  });
+  const allowHits: string[] = [];
+  let allowFinal = "";
+  const allowStream = createGatewayAnswerStream({
+    signal: new AbortController().signal,
+    model: makeMockLanguageModel((_, i) => (
+      i === 0
+        ? [
+            { type: "text-start", id: "a1" },
+            { type: "text-delta", id: "a1", delta: "<think>bad</think>I play bad" },
+            { type: "text-end", id: "a1" },
+            usageFinish("length"),
+          ]
+        : i === 1
+          ? [
+              { type: "text-start", id: "a2" },
+              { type: "text-delta", id: "a2", delta: "minton." },
+              { type: "text-end", id: "a2" },
+              usageFinish("length"),
+            ]
+          : [
+              { type: "text-start", id: "a3" },
+              { type: "text-end", id: "a3" },
+              usageFinish("stop"),
+            ]
+    )),
+    system: "sys",
+    messages: [{ role: "user", content: "sport" }],
+    tools: {},
+    finalize: async (state) => { allowFinal = state; },
+    outputFilter: { policy: allowFilter, record: async (ids) => { allowHits.push(...ids); } },
+  });
+  const allowChunks = await readAllChunks(allowStream);
+  assert.equal(allowChunks.filter((c): c is Extract<UIMessageChunk, { type: "text-delta" }> => c.type === "text-delta").map(c => c.delta).join(""), "I play badminton.");
+  assert.deepEqual(allowHits, [], "hidden <think> and cross-segment allow phrase must not record hits");
+  assert.equal(allowFinal, "completed", "empty stop on continuation after delivered text completes cleanly");
+
+  const seenContinuationPrompts: unknown[] = [];
+  const redactStream = createGatewayAnswerStream({
+    signal: new AbortController().signal,
+    model: makeMockLanguageModel((options, i) => {
+      seenContinuationPrompts.push(options.prompt);
+      if (i === 0) return [{ type: "text-start", id: "r1" }, { type: "text-delta", id: "r1", delta: "x SECRET_" }, { type: "text-end", id: "r1" }, usageFinish("length")];
+      if (i === 1) return [{ type: "text-start", id: "r2" }, { type: "text-delta", id: "r2", delta: "TOKEN y" }, { type: "text-end", id: "r2" }, usageFinish("length")];
+      return [{ type: "text-start", id: "r3" }, { type: "text-delta", id: "r3", delta: " end" }, { type: "text-end", id: "r3" }, usageFinish("stop")];
+    }),
+    system: "sys",
+    messages: [{ role: "user", content: "redact" }],
+    tools: {},
+    finalize: async () => {},
+    outputFilter: { policy: filter, record: async () => {} },
+  });
+  const redactChunks = await readAllChunks(redactStream);
+  assert.equal(redactChunks.filter((c): c is Extract<UIMessageChunk, { type: "text-delta" }> => c.type === "text-delta").map(c => c.delta).join(""), "x *** y end");
+  assert.doesNotMatch(JSON.stringify(seenContinuationPrompts[2]), /SECRET_TOKEN/, "redacted cross-segment hit is not sent back to Call 3");
 });

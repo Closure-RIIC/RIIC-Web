@@ -40,7 +40,7 @@ export async function gatewayChat(request: Request, userId: string, requestId: s
   await check(system, "system");
   const runId = await beginAgentRun({ userId, conversationId, idempotencyKey: attemptId,
     requestHash: createHash("sha256").update(JSON.stringify({ messages, system, resources: resources?.id, planArtifactIds: body.planArtifactIds ?? [] })).digest("hex"), rates: policies.rates, filterVersion: policies.filter.id });
-  const run = createGatewayRun({ runId, sessionId: agentSessionId(userId, conversationId), requestId, userId, filterVersion: policies.filter.id, filter });
+  const run = createGatewayRun({ runId, sessionId: agentSessionId(userId, conversationId), filter });
   try {
     const tools: ToolSet = buildAgentTools({ request, userId, gatewayBilling: true, scheduleContext, resources: resources?.policy });
     const toolReservations = new Map<string, string>();

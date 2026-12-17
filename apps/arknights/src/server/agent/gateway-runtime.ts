@@ -2,14 +2,14 @@ import "@tanstack/react-start/server-only";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import { wrapLanguageModel } from "ai";
 import type { LanguageModelV4StreamPart } from "@ai-sdk/provider";
-import { AgentAccountingError, beginModelCall, finishModelCall, markRunDelivered, recordFilterEvent, settleAgentRun } from "../billing/agent-accounting.ts";
+import { AgentAccountingError, beginModelCall, finishModelCall, markRunDelivered, settleAgentRun } from "../billing/agent-accounting.ts";
 import { estimateModelCallBudget, findModelRate } from "../billing/rate-policy.ts";
-import { createFilteredTextBuffer, type CompiledFilter } from "./filter-policy.ts";
+import type { CompiledFilter } from "./filter-policy.ts";
 import { withAgentModelTimeout } from "./stream-policy.ts";
 import { gatewaySettings } from "./gateway-config.ts";
 import { recordGatewayRoute } from "./gateway-route.ts";
 export { agentGatewayEnabled, gatewaySettings } from "./gateway-config.ts";
-export function createGatewayRun(input: { runId: string; sessionId: string; requestId: string; userId: string; filterVersion: string; filter: CompiledFilter }) {
+export function createGatewayRun(input: { runId: string; sessionId: string; filter: CompiledFilter }) {
   const settings = gatewaySettings();
   let step = 0; let delivered = false; let terminal: Promise<void> | undefined;
   let continuation = false;
@@ -53,13 +53,8 @@ export function createGatewayRun(input: { runId: string; sessionId: string; requ
         try { findModelRate(call.policy, providerId, actualModel); }
         catch (error) { await response.stream.cancel(); throw error; }
         const reader = response.stream.getReader();
-        const buffers = new Map<string, ReturnType<typeof createFilteredTextBuffer>>();
-        const hits = new Set<string>();
         const toolParts = new Map<string, LanguageModelV4StreamPart[]>();
         let bufferedToolBytes = 0;
-        const event = async () => {
-          if (hits.size) await recordFilterEvent({ ...input, version: input.filterVersion, stage: "output", ruleIds: [...hits] });
-        };
         return { ...response, stream: new ReadableStream<LanguageModelV4StreamPart>({
           async pull(controller) {
             try {
@@ -67,28 +62,9 @@ export function createGatewayRun(input: { runId: string; sessionId: string; requ
               const { value, done: eof } = await reader.read();
               if (eof) {
                 if (!finished) await finishModelCall({ id: call!.id, provider: providerId, model: actualModel, gatewayRequestId, error: "missing_finish" });
-                await event(); await trace(); end(); controller.close(); return;
+                await trace(); end(); controller.close(); return;
               }
               if (value.type === "response-metadata" && value.id) gatewayRequestId = value.id;
-              if (value.type === "text-start" || value.type === "reasoning-start") buffers.set(`${value.type.split("-")[0]}:${value.id}`, createFilteredTextBuffer(input.filter, ids => ids.forEach(id => hits.add(id))));
-              if (value.type === "text-delta" || value.type === "reasoning-delta") {
-                const buffer = buffers.get(`${value.type.split("-")[0]}:${value.id}`);
-                if (!buffer) throw new Error("Unexpected text stream sequence");
-                const delta = buffer.push(value.delta);
-                if (delta) {
-                  controller.enqueue({ ...value, delta });
-                }
-                if (delta) return;
-                continue;
-              }
-              if (value.type === "text-end" || value.type === "reasoning-end") {
-                const prefix = value.type.split("-")[0]; const key = `${prefix}:${value.id}`;
-                const delta = buffers.get(key)?.push("", true) ?? "";
-                if (delta) {
-                  controller.enqueue({ type: prefix === "text" ? "text-delta" : "reasoning-delta", id: value.id, delta });
-                }
-                buffers.delete(key);
-              }
               if (value.type === "tool-input-start") { toolParts.set(value.id, [value]); continue; }
               if (value.type === "tool-input-delta" || value.type === "tool-input-end") {
                 if (value.type === "tool-input-delta") bufferedToolBytes += value.delta.length;
@@ -111,12 +87,12 @@ export function createGatewayRun(input: { runId: string; sessionId: string; requ
               return;
               }
             } catch {
-              try { await reader.cancel(); await finishModelCall({ id: call!.id, provider: providerId, model: actualModel, gatewayRequestId, error: "stream_failed" }); await event(); await trace(); }
+              try { await reader.cancel(); await finishModelCall({ id: call!.id, provider: providerId, model: actualModel, gatewayRequestId, error: "stream_failed" }); await trace(); }
               finally { end(); controller.error(new Error("本次回复中断，已保留可核验用量，请稍后重试。")); }
             }
           },
           async cancel(reason) {
-            try { await reader.cancel(reason); await finishModelCall({ id: call!.id, provider: providerId, model: actualModel, gatewayRequestId, error: "cancelled" }); await event(); await trace(); }
+            try { await reader.cancel(reason); await finishModelCall({ id: call!.id, provider: providerId, model: actualModel, gatewayRequestId, error: "cancelled" }); await trace(); }
             finally { end(); }
           },
         }) };

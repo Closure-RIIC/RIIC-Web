@@ -757,7 +757,7 @@ export function AgentChat({ conversationId, initialMessages, userName, userId, b
                 }
                 return null;
                 });
-                if (hasIncompleteAgentAnswer(message)) {
+                if (hasIncompleteAgentAnswer(message) && !(error?.message === AGENT_INCOMPLETE_ANSWER && message.id === messages.at(-1)?.id)) {
                   parts.push(
                     <p key={`${message.id}:incomplete`} role="status" className="text-xs text-muted-foreground">{agentChatErrorMessage(AGENT_INCOMPLETE_ANSWER, en)}</p>,
                   );
