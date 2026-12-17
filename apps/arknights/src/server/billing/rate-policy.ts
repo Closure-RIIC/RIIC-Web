@@ -3,6 +3,13 @@ import { POINT_DECIMAL_PLACES, MIN_POINT_AMOUNT } from "../../billing-points.ts"
 import { POINT_VALUE_RMB, SOLVE_TOOL_POINTS } from "./config.ts";
 import { roundPoints } from "./points.ts";
 
+export const AGENT_MAX_OUTPUT_TOKENS = 20_480;
+export const AGENT_MAX_MODEL_STEPS = 12;
+export const MAX_MODEL_TEXT_BYTES = 512_000;
+export const IMAGE_ATTACHMENT_TOKEN_BUDGET = 8_192;
+const PG_INT4_MAX = 2_147_483_647;
+const MAX_MODEL_INPUT_TOKENS = 1_048_576;
+
 export type ModelRate = {
   provider: string; model: string; currency: "RMB" | "USD"; exchangeRate: string;
   input: string; cachedInput: string; output: string;
@@ -11,6 +18,7 @@ export type ModelRate = {
 };
 export type RatePolicy = { markup: string; pointValueRmb: string; toolPoints: number; models: ModelRate[] };
 export type MeasuredUsage = { inputTokens: number; outputTokens: number; cachedInputTokens: number };
+export type ModelCallBudget = { inputTokens: number; maxOutputTokens: number };
 
 export const OFFICIAL_DEEPSEEK_PROVIDER = "riic-deepseek-official";
 export const OFFICIAL_DEEPSEEK_MODEL = "deepseek-flash";
@@ -78,10 +86,15 @@ export function findModelRate(policy: RatePolicy, provider: string, model: strin
   if (!rate) throw new Error("Unknown actual model rate");
   return rate;
 }
+export function validateMeasuredUsage(usage: MeasuredUsage) {
+  for (const value of [usage.inputTokens, usage.outputTokens, usage.cachedInputTokens]) {
+    if (!Number.isSafeInteger(value) || value < 0 || value > PG_INT4_MAX) throw new Error("Unmeasured token usage");
+  }
+  if (usage.cachedInputTokens > usage.inputTokens) throw new Error("Invalid cache usage");
+}
 export function priceModelCall(policy: RatePolicy, provider: string, model: string, usage: MeasuredUsage, at: Date) {
   const rate = findModelRate(policy, provider, model);
-  for (const value of Object.values(usage)) if (!Number.isSafeInteger(value) || value < 0) throw new Error("Unmeasured token usage");
-  if (usage.cachedInputTokens > usage.inputTokens) throw new Error("Invalid cache usage");
+  validateMeasuredUsage(usage);
   const row = rate.peak && peakTime(at, rate.offPeakDates) ? rate.peak : rate;
   const upstream = new Decimal(usage.inputTokens - usage.cachedInputTokens).mul(row.input)
     .add(new Decimal(usage.cachedInputTokens).mul(row.cachedInput)).add(new Decimal(usage.outputTokens).mul(row.output))
@@ -91,14 +104,84 @@ export function priceModelCall(policy: RatePolicy, provider: string, model: stri
 export function tokenPoints(policy: RatePolicy, amounts: string[]) {
   return roundPoints(amounts.reduce((sum, amount) => sum.add(amount), new Decimal(0)).div(policy.pointValueRmb));
 }
-export function budgetPoints(policy: RatePolicy, serializedBytes: number, maxOutputTokens: number) {
-  if (!Number.isSafeInteger(serializedBytes) || serializedBytes < 0 || serializedBytes > 512_000 || !Number.isSafeInteger(maxOutputTokens) || maxOutputTokens < 1 || maxOutputTokens > 4096) throw new Error("Model request exceeds budget limits");
-  // UTF-8 byte bound plus protocol framing; no gateway prompt rewriting is enabled.
-  const input = serializedBytes + 8192;
+
+/**
+ * Compute input & output token bounds for a model call without charging base64 image bytes as text.
+ * Only real `part.type === "file"` entries in `params.prompt` are redacted; tool outputs remain untouched.
+ */
+export function estimateModelCallBudget(params: {
+  prompt?: readonly unknown[];
+  tools?: unknown;
+  maxOutputTokens?: number;
+}): ModelCallBudget {
+  let imageCount = 0;
+  const redactedPrompt = Array.isArray(params.prompt)
+    ? params.prompt.map(message => {
+        if (!message || typeof message !== "object" || !("content" in message) || !Array.isArray(message.content)) {
+          return message;
+        }
+        return {
+          ...message,
+          content: message.content.map((part: unknown) => {
+            if (!part || typeof part !== "object" || !("type" in part) || part.type !== "file") return part;
+            const mediaType = "mediaType" in part && typeof part.mediaType === "string" ? part.mediaType : "";
+            if (mediaType.startsWith("image/")) imageCount++;
+            return { ...part, data: "reserved-separately" };
+          }),
+        };
+      })
+    : params.prompt;
+  const textBytes = Buffer.byteLength(JSON.stringify({ prompt: redactedPrompt, tools: params.tools }));
+  if (textBytes > MAX_MODEL_TEXT_BYTES) throw new Error("Model request exceeds budget limits");
+  const maxOutputTokens = params.maxOutputTokens ?? AGENT_MAX_OUTPUT_TOKENS;
+  if (!Number.isSafeInteger(maxOutputTokens) || maxOutputTokens < 1 || maxOutputTokens > AGENT_MAX_OUTPUT_TOKENS) {
+    throw new Error("Model request exceeds budget limits");
+  }
+  return {
+    inputTokens: textBytes + 8_192 + imageCount * IMAGE_ATTACHMENT_TOKEN_BUDGET,
+    maxOutputTokens,
+  };
+}
+
+export function budgetPoints(policy: RatePolicy, budget: ModelCallBudget): number;
+export function budgetPoints(policy: RatePolicy, serializedBytes: number, maxOutputTokens: number): number;
+export function budgetPoints(policy: RatePolicy, request: number | ModelCallBudget, legacyMaxOutputTokens?: number) {
+  const legacy = typeof request === "number";
+  if (legacy && (!Number.isSafeInteger(request) || request < 0 || request > MAX_MODEL_TEXT_BYTES)) {
+    throw new Error("Model request exceeds budget limits");
+  }
+  const input = legacy ? request + 8_192 : request.inputTokens;
+  const maxOutputTokens = legacy ? legacyMaxOutputTokens : request.maxOutputTokens;
+  if (!Number.isSafeInteger(input) || input < 0 || input > MAX_MODEL_INPUT_TOKENS
+    || typeof maxOutputTokens !== "number" || !Number.isSafeInteger(maxOutputTokens)
+    || maxOutputTokens < 1 || maxOutputTokens > AGENT_MAX_OUTPUT_TOKENS) {
+    throw new Error("Model request exceeds budget limits");
+  }
   const worst = policy.models.map(rate => {
-    const inputRate = Decimal.max(rate.input, rate.peak?.input ?? rate.input);
-    const outputRate = Decimal.max(rate.output, rate.peak?.output ?? rate.output);
+    const rows = [rate, ...(rate.peak ? [rate.peak] : [])];
+    const inputRate = Decimal.max(...rows.flatMap(row => [row.input, row.cachedInput]));
+    const outputRate = Decimal.max(...rows.map(row => row.output));
     return inputRate.mul(input).add(outputRate.mul(maxOutputTokens)).div(1_000_000).mul(rate.exchangeRate).mul(policy.markup);
   });
   return Math.max(MIN_POINT_AMOUNT, Decimal.max(...worst).div(policy.pointValueRmb).toDecimalPlaces(POINT_DECIMAL_PLACES, Decimal.ROUND_CEIL).toNumber());
+}
+
+/** Fit the whole call, including its current input, within the remaining continuation reservation. */
+export function fitModelCallBudget(policy: RatePolicy, request: ModelCallBudget, availablePoints: number) {
+  const full = budgetPoints(policy, request);
+  if (full <= availablePoints) return { maxOutputTokens: request.maxOutputTokens, points: full };
+  let low = 1;
+  let high = request.maxOutputTokens - 1;
+  let best: { maxOutputTokens: number; points: number } | undefined;
+  while (low <= high) {
+    const maxOutputTokens = Math.floor((low + high) / 2);
+    const points = budgetPoints(policy, { ...request, maxOutputTokens });
+    if (points <= availablePoints) {
+      best = { maxOutputTokens, points };
+      low = maxOutputTokens + 1;
+    } else {
+      high = maxOutputTokens - 1;
+    }
+  }
+  return best;
 }

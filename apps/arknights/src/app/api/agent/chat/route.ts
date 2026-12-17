@@ -22,6 +22,8 @@ import { AgentHistoryError, prepareAgentHistory } from "@/server/agent/message-h
 import { withAgentAnswerBoundary } from "@/server/agent/answer-boundary";
 import { activeAgentResources } from "@/server/agent/resources";
 import { agentPageContextPrompt, normalizeAgentPageContext } from "@/agent-page-context";
+import { MAX_AGENT_ATTACHMENTS, MAX_AGENT_DATA_URL_LENGTH } from "@/agent-attachments";
+import { AGENT_MAX_MODEL_STEPS, AGENT_MAX_OUTPUT_TOKENS } from "@/server/billing/rate-policy";
 
 
 // ── 临时监控（诊断"返回内容异常"用，问题定位后整段删除）──
@@ -146,12 +148,12 @@ export async function POST(request: Request) {
       return failureResponse(new PublicApiError("AIC-REQ-1001", { message: "所选人格卡暂不可用，请重新选择。", cause: error }), requestId, "/api/agent/chat", startedAt);
     }
     const fileParts = body.messages.flatMap((message) => Array.isArray(message?.parts) ? message.parts.filter((part) => part?.type === "file") : []).map((part) => part as unknown as { url?: unknown; mediaType?: unknown; filename?: unknown });
-    if (fileParts.length > 4) {
-      const response = failureResponse(new Error("一次最多发送 4 个附件。"), requestId, "/api/agent/chat", startedAt);
+    if (fileParts.length > MAX_AGENT_ATTACHMENTS) {
+      const response = failureResponse(new Error(`一次最多发送 ${MAX_AGENT_ATTACHMENTS} 个附件。`), requestId, "/api/agent/chat", startedAt);
       return new Response(response.body, { status: 413, headers: response.headers });
     }
     for (const part of fileParts) {
-      if (typeof part.url !== "string" || part.url.length > 12_000_000) {
+      if (typeof part.url !== "string" || part.url.length > MAX_AGENT_DATA_URL_LENGTH) {
         const response = failureResponse(new Error("附件过大，请压缩后重试。"), requestId, "/api/agent/chat", startedAt);
         return new Response(response.body, { status: 413, headers: response.headers });
       }
@@ -190,11 +192,12 @@ export async function POST(request: Request) {
     const streamPolicy = createAgentStreamPolicy(request.signal);
     const result = streamText({
       ...streamPolicy.options,
+      maxOutputTokens: AGENT_MAX_OUTPUT_TOKENS,
       model: withAgentAnswerBoundary(getAgentModel(settings)),
       system: `${await buildAgentSystemPrompt(personaContent, resources?.policy)}${agentPageContextPrompt(pageContext)}${scheduleContext ? await scheduleContextPrompt(scheduleContext) : ""}`,
       messages: await convertToModelMessages(messages, { tools }),
       tools,
-      stopWhen: stepCountIs(12),
+      stopWhen: stepCountIs(AGENT_MAX_MODEL_STEPS),
       onFinish: async (event) => {
         // 临时监控：记录模型逐步原始输出（文本/推理/工具调用与结果/用量）
         await monitorLog({

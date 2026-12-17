@@ -4,7 +4,20 @@ import { Decimal } from "decimal.js";
 import type { PoolClient } from "pg";
 import { getDatabasePool } from "@riic/platform-server/db";
 import { DEFAULT_FILTER_POLICY, parseFilterPolicy, type FilterPolicy } from "../agent/filter-policy.ts";
-import { budgetPoints, defaultRatePolicy, parseRatePolicy, priceModelCall, tokenPoints, type MeasuredUsage, type RatePolicy } from "./rate-policy.ts";
+import {
+  AGENT_MAX_MODEL_STEPS,
+  AGENT_MAX_OUTPUT_TOKENS,
+  budgetPoints,
+  defaultRatePolicy,
+  fitModelCallBudget,
+  parseRatePolicy,
+  priceModelCall,
+  tokenPoints,
+  validateMeasuredUsage,
+  type MeasuredUsage,
+  type ModelCallBudget,
+  type RatePolicy,
+} from "./rate-policy.ts";
 import { sumPoints, validPoints } from "./points.ts";
 
 type Run = { id: string; user_id: string; state: string; settlement: string; policy: RatePolicy; held_paid: number; held_monthly: number; tool_points: number; rate_version: string; delivered: boolean; monthly_expires_at: Date | null; monthly_expired?: boolean };
@@ -79,18 +92,57 @@ export async function beginAgentRun(input: { userId: string; conversationId: str
 export function agentSessionId(userId: string, conversationId: string) {
   return createHash("sha256").update(`${userId}\0${conversationId}`).digest("hex");
 }
-export async function beginModelCall(runId: string, step: number, bytes: number, maxOutputTokens: number) {
-  if (!Number.isInteger(step) || step < 0 || step >= 12) throw new Error("Agent step limit exceeded");
+type ModelCallReservation = { id: string; policy: RatePolicy; outputTokenOverride?: number };
+export async function beginModelCall(runId: string, step: number, request: number, maxOutputTokens?: number): Promise<ModelCallReservation>;
+export async function beginModelCall(runId: string, step: number, request: ModelCallBudget, options?: { continuation: boolean }): Promise<ModelCallReservation>;
+export async function beginModelCall(runId: string, step: number, request: number | ModelCallBudget, options?: number | { continuation: boolean }) {
+  if (!Number.isInteger(step) || step < 0 || step >= AGENT_MAX_MODEL_STEPS) throw new Error("Agent step limit exceeded");
   return billingTransaction(async client => {
     const { run, wallet } = await lockRun(client, runId);
-    const { rows: calls } = await client.query<{ charged_rmb: string | null; status: string }>("SELECT charged_rmb,status FROM app.agent_model_call WHERE run_id=$1", [runId]);
-    if (calls.some(call => call.status !== "measured" && call.status !== "waived")) throw new AgentAccountingError("usage_pending", "本次请求的用量尚未确认，已停止后续调用。");
-    const budget = budgetPoints(run.policy, bytes, maxOutputTokens);
-    const target = sumPoints(tokenPoints(run.policy, calls.flatMap(call => call.charged_rmb ? [call.charged_rmb] : [])), run.tool_points, budget);
+    const { rows: calls } = await client.query<{ charged_rmb: string | null; status: string; continuation_limit_points: unknown }>(
+      "SELECT charged_rmb,status,details->'continuationLimitPoints' AS continuation_limit_points FROM app.agent_model_call WHERE run_id=$1", [runId]);
+    if (calls.some(call => call.status !== "waived" && (call.status !== "measured" || call.charged_rmb === null))) {
+      throw new AgentAccountingError("usage_pending", "本次请求的用量尚未确认，已停止后续调用。");
+    }
+    // The SDK may start its next model step before the UI writer emits the previous tool result.
+    const { rows: [pending] } = await client.query("SELECT coalesce(sum(points),0) AS points FROM app.agent_tool_charge WHERE run_id=$1 AND status='reserved'", [runId]);
+    const spent = sumPoints(tokenPoints(run.policy, calls.flatMap(call => call.charged_rmb ? [call.charged_rmb] : [])), run.tool_points, Number(pending.points));
+    // Store the first continuation's additive reservation target, not its
+    // actual wallet hold (which can still include earlier worst-case calls).
+    const rawLimit = calls.find(call => call.continuation_limit_points !== null && call.continuation_limit_points !== undefined)?.continuation_limit_points;
+    const limit = rawLimit !== undefined ? Number(rawLimit) : undefined;
+    const firstContinuation = limit === undefined && typeof options === "object" && options.continuation;
+    let budget: number;
+    let outputTokenOverride: number | undefined;
+    if (limit !== undefined) {
+      if (!validPoints(limit) || typeof request === "number") throw new Error("Invalid continuation reservation");
+      const remaining = sumPoints(limit, -spent);
+      if (remaining <= 0) throw new AgentAccountingError("continuation_budget", "本次回复的续写预算已用尽。");
+      let fitted;
+      try { fitted = fitModelCallBudget(run.policy, request, remaining); }
+      catch { throw new AgentAccountingError("budget_limit", "本次请求文本超出预算上限，请缩短对话或附件后重试。"); }
+      if (!fitted) throw new AgentAccountingError("continuation_budget", "本次回复的续写预算已用尽。");
+      budget = fitted.points;
+      if (fitted.maxOutputTokens !== request.maxOutputTokens) outputTokenOverride = fitted.maxOutputTokens;
+    } else {
+      try {
+        budget = typeof request === "number"
+          ? budgetPoints(run.policy, request, typeof options === "number" ? options : AGENT_MAX_OUTPUT_TOKENS)
+          : budgetPoints(run.policy, request);
+      } catch {
+        throw new AgentAccountingError("budget_limit", "本次请求文本超出预算上限，请缩短对话或附件后重试。");
+      }
+    }
+    const target = sumPoints(spent, budget);
     await ensureHold(client, run, wallet, target);
     const id = randomUUID();
-    await client.query("INSERT INTO app.agent_model_call (id,run_id,step,budget_points,rate_version) VALUES ($1,$2,$3,$4,$5)", [id, runId, step, budget, run.rate_version]);
-    return { id, policy: run.policy };
+    const details = typeof request === "number" ? {} : {
+      budget: { ...request, maxOutputTokens: outputTokenOverride ?? request.maxOutputTokens },
+      ...(firstContinuation ? { continuationLimitPoints: target } : {}),
+    };
+    await client.query("INSERT INTO app.agent_model_call (id,run_id,step,budget_points,rate_version,details) VALUES ($1,$2,$3,$4,$5,$6)",
+      [id, runId, step, budget, run.rate_version, JSON.stringify(details)]);
+    return { id, policy: run.policy, outputTokenOverride };
   });
 }
 export async function finishModelCall(input: { id: string; provider?: string; model?: string; gatewayRequestId?: string; usage?: MeasuredUsage; error?: string }) {
@@ -99,15 +151,35 @@ export async function finishModelCall(input: { id: string; provider?: string; mo
     if (!call || call.status !== "started") return;
     let pricing: ReturnType<typeof priceModelCall> | undefined;
     let status = input.error === "setup_failed" ? "waived" : "missing";
-    if (input.usage && input.provider && input.model) {
-      try { pricing = priceModelCall(call.policy, input.provider, input.model, input.usage, new Date(call.created_at)); status = "measured"; }
-      catch { status = "unknown_model_or_usage"; }
+    let usage: MeasuredUsage | undefined;
+    let invalidUsage = false;
+    let budgetExceeded = false;
+    if (input.usage) {
+      try { validateMeasuredUsage(input.usage); usage = input.usage; }
+      catch { invalidUsage = true; status = "unknown_model_or_usage"; }
+    }
+    if (usage && input.provider && input.model) {
+      try {
+        const selected = call.details?.budget as ModelCallBudget | undefined;
+        if (selected && (usage.inputTokens > selected.inputTokens || usage.outputTokens > selected.maxOutputTokens)) {
+          budgetExceeded = true;
+          throw new Error("Actual usage exceeds reserved token bounds");
+        }
+        pricing = priceModelCall(call.policy, input.provider, input.model, usage, new Date(call.created_at));
+        status = "measured";
+      } catch {
+        status = "unknown_model_or_usage";
+      }
     }
     await client.query(`UPDATE app.agent_model_call SET provider=$2,model=$3,gateway_request_id=$4,status=$5,input_tokens=$6,output_tokens=$7,cached_input_tokens=$8,
-      upstream_rmb=$9,charged_rmb=$10,details=$11,finished_at=now() WHERE id=$1`,
+      upstream_rmb=$9,charged_rmb=$10,details=coalesce(details,'{}'::jsonb) || $11::jsonb,finished_at=now() WHERE id=$1`,
     [input.id, input.provider ?? null, input.model ?? null, input.gatewayRequestId ?? null, status,
-      input.usage?.inputTokens ?? null, input.usage?.outputTokens ?? null, input.usage?.cachedInputTokens ?? null,
-      pricing?.upstreamRmb ?? null, pricing?.chargedRmb ?? null, JSON.stringify({ reason: input.error ?? null })]);
+      usage?.inputTokens ?? null, usage?.outputTokens ?? null, usage?.cachedInputTokens ?? null,
+      pricing?.upstreamRmb ?? null, pricing?.chargedRmb ?? null, JSON.stringify({
+        reason: input.error ?? null,
+        ...(invalidUsage ? { invalidUsage: true } : {}),
+        ...(budgetExceeded ? { budgetExceeded: true } : {}),
+      })]);
     if (!["measured", "waived"].includes(status)) await client.query("INSERT INTO app.billing_review (id,run_id,kind,evidence) VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING", [`call:${input.id}`, call.run_id, status, JSON.stringify({ callId: input.id })]);
     await client.query("UPDATE app.agent_run SET heartbeat_at=now() WHERE id=$1", [call.run_id]);
   });
@@ -125,6 +197,10 @@ export async function beginToolCharge(runId: string, toolCallId: string, name: s
 }
 export async function finishToolCharge(id: string, success: boolean) {
   await billingTransaction(async client => {
+    // Lock the parent before its charge, in the same order as settlement. Late tool
+    // completions must never change the counters of an already settled run.
+    const { rows: [parent] } = await client.query<{ settlement: string }>("SELECT r.settlement FROM app.agent_run r JOIN app.agent_tool_charge t ON t.run_id=r.id WHERE t.id=$1 FOR UPDATE OF r", [id]);
+    if (parent?.settlement !== "reserved") return;
     const { rows: [row] } = await client.query("UPDATE app.agent_tool_charge SET status=$2 WHERE id=$1 AND status='reserved' RETURNING run_id,points", [id, success ? "completed" : "failed"]);
     if (row && success) await client.query("UPDATE app.agent_run SET tool_points=tool_points+$2,delivered=true,heartbeat_at=now() WHERE id=$1", [row.run_id, row.points]);
   });
@@ -136,12 +212,16 @@ export async function settleAgentRun(id: string, state: "completed" | "failed" |
   return billingTransaction(async client => {
     const { run, wallet } = await lockRun(client, id);
     if (run.settlement !== "reserved") return;
+    await client.query("UPDATE app.agent_tool_charge SET status='failed' WHERE run_id=$1 AND status='reserved'", [id]);
     const { rows: calls } = await client.query("SELECT * FROM app.agent_model_call WHERE run_id=$1 ORDER BY step", [id]);
     const incomplete = calls.some(call => !["measured", "waived"].includes(call.status));
-    const unknownUsage = calls.some(call => call.input_tokens === null || call.output_tokens === null);
+    const tokenFields = ["input_tokens", "output_tokens", "cached_input_tokens"] as const;
+    const tokenTotals = Object.fromEntries(tokenFields.map(field => [field, calls.reduce((total, call) => total + Number(call[field] ?? 0), 0)]));
+    const overflowFields = tokenFields.filter(field => !Number.isSafeInteger(tokenTotals[field]) || tokenTotals[field] < 0 || tokenTotals[field] > 2_147_483_647);
+    const unknownUsage = overflowFields.length > 0 || calls.some(call => tokenFields.some(field => call[field] === null));
     const unknownCost = calls.some(call => call.upstream_rmb === null);
-    const billTokens = state === "completed" || state === "cancelled" || run.delivered;
-    const amounts = billTokens ? calls.filter(call => call.status === "measured").map(call => String(call.charged_rmb)) : [];
+    // Upstream usage is retained even when no answer or successful tool was delivered.
+    const amounts = run.delivered ? calls.filter(call => call.status === "measured").map(call => String(call.charged_rmb)) : [];
     const due = sumPoints(tokenPoints(run.policy, amounts), run.tool_points);
     const held = sumPoints(run.held_paid, run.held_monthly);
     const charged = Math.min(due, held);
@@ -154,20 +234,20 @@ export async function settleAgentRun(id: string, state: "completed" | "failed" |
       monthly_expires_at=CASE WHEN $3::numeric=0 AND monthly_expires_at IS NOT NULL AND monthly_expires_at<=now() THEN NULL ELSE monthly_expires_at END,
       held_paid_points=held_paid_points-$4,
       held_monthly_points=held_monthly_points-$5,updated_at=now() WHERE user_id=$1`, [run.user_id, nextPaid, nextMonthly, run.held_paid, run.held_monthly]);
-    const needsReview = incomplete || due > held;
+    const needsReview = incomplete || due > held || overflowFields.length > 0;
     const metadata = { billingVersion: 5, rateVersion: run.rate_version, paidPoints: paid, monthlyPoints: monthly,
       monthlyExpiresAt: run.monthly_expires_at, tokenPoints: Math.max(0, sumPoints(charged, -run.tool_points)), toolPoints: run.tool_points,
-      duePoints: due, unsettledPoints: Math.max(0, sumPoints(due, -charged)), state };
+      duePoints: due, unsettledPoints: Math.max(0, sumPoints(due, -charged)), state,
+      ...(overflowFields.length ? { usageOverflowFields: overflowFields } : {}) };
     if (charged) await client.query(`INSERT INTO app.billing_ledger (id,user_id,kind,points_delta,paid_points_after,monthly_points_after,reference_type,reference_id,idempotency_key,metadata)
       VALUES ($1,$2,'agent_settlement',$3,$4,$5,'agent_run',$6,$7,$8)`, [randomUUID(), run.user_id, -charged, nextPaid, sumPoints(nextMonthly, expiredRelease), id, `agent_run:settle:${id}`, JSON.stringify(metadata)]);
     if (expiredRelease) await client.query(`INSERT INTO app.billing_ledger (id,user_id,kind,points_delta,paid_points_after,monthly_points_after,reference_type,reference_id,idempotency_key)
       VALUES ($1,$2,'monthly_expiry',$3,$4,$5,'agent_run',$6,$7)`, [randomUUID(), run.user_id, -expiredRelease, nextPaid, nextMonthly, id, `agent_run:expiry:${id}`]);
-    const sum = (field: string) => calls.reduce((total, call) => total + Number(call[field] ?? 0), 0);
     const upstream = calls.reduce((total, call) => total.add(call.upstream_rmb ?? "0"), new Decimal(0));
     const chargedRmb = new Decimal(charged).mul(run.policy.pointValueRmb);
     await client.query(`INSERT INTO app.agent_usage (id,user_id,run_id,tool_name,status,points,input_tokens,output_tokens,cached_input_tokens,upstream_cost_rmb_fen,charged_cost_rmb_fen,idempotency_key,metadata,finalized_at)
       VALUES ($1,$2,$1,'agent_chat',$3,$4,$5,$6,$7,$8,$9,$10,$11,now())`, [id, run.user_id, needsReview ? "completed_unsettled" : "completed", charged,
-      unknownUsage ? null : sum("input_tokens"), unknownUsage ? null : sum("output_tokens"), unknownUsage ? null : sum("cached_input_tokens"),
+      unknownUsage ? null : tokenTotals.input_tokens, unknownUsage ? null : tokenTotals.output_tokens, unknownUsage ? null : tokenTotals.cached_input_tokens,
       unknownCost ? null : upstream.mul(100).toDecimalPlaces(10).toNumber(), chargedRmb.mul(100).toNumber(), `agent_run:${id}`,
       JSON.stringify({ ...metadata, settlement: { ...metadata, settledPoints: charged, settledTokenPoints: metadata.tokenPoints } })]);
     await client.query("UPDATE app.agent_run SET state=$2,settlement=$3,charged_points=$4,held_paid=0,held_monthly=0,finished_at=now(),heartbeat_at=now() WHERE id=$1", [id, state, needsReview ? "needs_review" : "settled", charged]);
