@@ -82,8 +82,8 @@
     ],
     "operatorUpdates": {
       "repository": "https://github.com/rmxlinux/EndfieldData",
-      "revision": "19d202bca3ba1dad4dd7b161393557fc3d8cb44d",
-      "tableCfgUrl": "https://raw.githubusercontent.com/rmxlinux/EndfieldData/19d202bca3ba1dad4dd7b161393557fc3d8cb44d/TableCfg",
+      "revision": "54b0ea00fc2f4b005b2017b95047385deb9a9755",
+      "tableCfgUrl": "https://raw.githubusercontent.com/rmxlinux/EndfieldData/54b0ea00fc2f4b005b2017b95047385deb9a9755/TableCfg",
       "tables": [
         "CharacterTable",
         "CharGrowthTable",
@@ -92,15 +92,16 @@
         "I18nTextTable_CN"
       ],
       "inputs": {
-        "CharacterTable": "c9386e2790ecb2e2978bb9992410d6207dc915d23f0b1a096dd75b6d549bcac7",
-        "CharGrowthTable": "cfc7fe75174c354c88656a247f501f65ddbef897018c21a87d2f28dabfead10a",
-        "SpaceshipCharSkillTable": "68c01c09cd6f633eec9a438be0dc1aa21f63d5f75cb10bff2cd85b35adf4c06f",
-        "SpaceshipSkillTable": "301c6b2a4c39695d6415baf5b55f1b86047daaa6e2ab72a075cceb37c59ce110",
-        "I18nTextTable_CN": "fe2f9b859ce2d028e1f3ffb72e2a1ff648184b59f5b2d414b88134dde97e553b"
+        "CharacterTable": "c4ca2c31b3c0e7770dcd581e38ec94b8413c1b76a6e193c21f2b525cb51e7edf",
+        "CharGrowthTable": "45502d2827acbbd73baeb943d8f6025461629144e682e6fab85d476bfb54ace1",
+        "SpaceshipCharSkillTable": "c3aafa89b8f5813e0fbaad1e835bf39f43963b41f35f4526fc72ed757d6e8141",
+        "SpaceshipSkillTable": "041858ba68ce7075a513fb835806244966555422422188012dc2c408b6236a55",
+        "I18nTextTable_CN": "365dea68efc21b1ca477aee71083ac64318b48d12f8c2b6de751f09f6f127a52"
       },
       "operatorIds": [
         "chr_0037_minghe",
-        "chr_0040_sweetpie"
+        "chr_0040_sweetpie",
+        "chr_0039_mimino"
       ]
     }
   },
@@ -5677,6 +5678,111 @@
           },
           "rawParams": [
             0.18
+          ],
+          "unlock": 4
+        }
+      ]
+    },
+    {
+      "charId": "chr_0039_mimino",
+      "name": "米米诺",
+      "enName": "Mimino",
+      "rarity": 5,
+      "profession": 4,
+      "professionName": "辅助",
+      "charType": "Physical",
+      "charTypeName": "物理",
+      "weaponType": 6,
+      "weaponTypeName": "手铳",
+      "sortOrder": 38,
+      "department": "ENDFIELD INDUSTRIES",
+      "maxSkillCount": 2,
+      "shipSkills": [
+        {
+          "slot": 1,
+          "roomType": 2,
+          "roomName": "培养舱",
+          "skillId": "spaceship_skill_chr_0039_mimino_1_1",
+          "name": "光荣的劳动者·α",
+          "talentName": "光荣的劳动者",
+          "level": 1,
+          "postfix": "α",
+          "icon": "facskill_spaceship_plant_power_consume",
+          "desc": "进驻培养舱时，舱室内干员心情消耗降低10%",
+          "effect": {
+            "type": 1,
+            "key": "RoomMoodConsumeDown",
+            "cn": "舱室内干员心情消耗降低",
+            "rate": 0.1
+          },
+          "rawParams": [
+            0.1
+          ],
+          "unlock": 1
+        },
+        {
+          "slot": 1,
+          "roomType": 2,
+          "roomName": "培养舱",
+          "skillId": "spaceship_skill_chr_0039_mimino_1_2",
+          "name": "光荣的劳动者·β",
+          "talentName": "光荣的劳动者",
+          "level": 2,
+          "postfix": "β",
+          "icon": "facskill_spaceship_plant_power_consume",
+          "desc": "进驻培养舱时，舱室内干员心情消耗降低14%",
+          "effect": {
+            "type": 1,
+            "key": "RoomMoodConsumeDown",
+            "cn": "舱室内干员心情消耗降低",
+            "rate": 0.14
+          },
+          "rawParams": [
+            0.14
+          ],
+          "unlock": 3
+        },
+        {
+          "slot": 2,
+          "roomType": 0,
+          "roomName": "总控中枢",
+          "skillId": "spaceship_skill_chr_0039_mimino_2_1",
+          "name": "团结的胜利·β",
+          "talentName": "团结的胜利",
+          "level": 1,
+          "postfix": "β",
+          "icon": "facskill_spaceship_physical_power",
+          "desc": "进驻总控中枢时，所有干员心情恢复提升12%",
+          "effect": {
+            "type": 0,
+            "key": "MoodRecoveryAll",
+            "cn": "全员心情恢复提升",
+            "rate": 0.12
+          },
+          "rawParams": [
+            0.12
+          ],
+          "unlock": 2
+        },
+        {
+          "slot": 2,
+          "roomType": 0,
+          "roomName": "总控中枢",
+          "skillId": "spaceship_skill_chr_0039_mimino_2_2",
+          "name": "团结的胜利·γ",
+          "talentName": "团结的胜利",
+          "level": 2,
+          "postfix": "γ",
+          "icon": "facskill_spaceship_physical_power",
+          "desc": "进驻总控中枢时，所有干员心情恢复提升16%",
+          "effect": {
+            "type": 0,
+            "key": "MoodRecoveryAll",
+            "cn": "全员心情恢复提升",
+            "rate": 0.16
+          },
+          "rawParams": [
+            0.16
           ],
           "unlock": 4
         }
