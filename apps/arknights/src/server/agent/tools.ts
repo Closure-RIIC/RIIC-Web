@@ -302,8 +302,10 @@ export function buildAgentTools(ctx: AgentToolContext): ToolFactories {
       return buildCalculatorTools(loadPool, guard, () => loadAgentTrainingResources(ctx), ctx.resources);
     },
     "account-health": async () => {
-      const { buildHealthTools } = await import("./health-tools.ts");
-      return buildHealthTools(ctx, guard, async input => {
+      const [{ buildHealthTools }, { buildGachaTools }] = await Promise.all([
+        import("./health-tools.ts"), import("./gacha-tools.ts"),
+      ]);
+      const health = buildHealthTools(ctx, guard, async input => {
         let skland: Awaited<ReturnType<typeof loadSklandSnapshot>> | null = null;
         let sklandError: string | null = null;
         try {
@@ -338,6 +340,7 @@ export function buildAgentTools(ctx: AgentToolContext): ToolFactories {
           savedPlans,
         };
       });
+      return { ...health, ...buildGachaTools(ctx, guard) };
     },
     "knowledge-rag": () => !hasKnowledge ? {} : knowledgeTools(guard, {
       kb_route: async input => {

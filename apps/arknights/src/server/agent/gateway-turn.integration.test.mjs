@@ -792,6 +792,56 @@ test("HTTP gateway, SDK tools, server-owned turns and the ledger stay aligned", 
     assert.ok(health.recommendation);
   });
 
+  await t.test("gacha tools read only the caller's saved archives without solver charges or raw cloud cards", async t => {
+    const { saveGachaArchive } = await import("../gacha-archive.ts");
+    const other = randomUUID();
+    const uid = String(Math.floor(Math.random() * 1e9) + 1e9);
+    const otherUid = String(Number(uid) + 1);
+    await pool.query('INSERT INTO public."user" (id,name,email) VALUES ($1,$1,$2)', [other, other + "@example.test"]);
+    t.after(() => pool.query('DELETE FROM public."user" WHERE id=$1', [other]));
+    const archive = {
+      uid, nickname: "archive-owner", warnings: [], fetchedAt: new Date().toISOString(),
+      records: ["煌", "凯尔希"].map((charName, i) => ({
+        id: "draw-" + i, category: "classic", poolId: "CLASSIC_37_0_1", poolName: "中坚寻访",
+        charId: ["char_017_huang", "char_003_kalts"][i], charName, stars: 6, isNew: false,
+        timestamp: 1765100000000 + i * 10000, pos: 0,
+      })),
+    };
+    const ask = async (model, question, name, input) => {
+      const thread = randomUUID(), start = requests.length;
+      script.push(tool(name, input), reply("已核对寻访档案"));
+      const response = await send(thread, 0, [text(question)], { model });
+      assert.equal(await answerText(response), "已核对寻访档案");
+      const [initial, final] = requests.slice(start);
+      const names = initial.tools.map(t => t.function.name);
+      assert.ok(names.includes("get_gacha_summary") && names.includes("query_gacha_records"));
+      assert.ok(!names.includes("solve_schedule"));
+      assert.equal(final.messages.at(-1).role, "tool");
+      assert.equal((await billing(response)).tool_points, 0);
+      const saved = (await load(thread)).messages[1].parts.find(p => p.type === "tool-" + name);
+      assert.equal(saved.state, "output-available");
+      assert.deepEqual([saved.input, saved.output], [{}, {}]);
+      return JSON.parse(final.messages.at(-1).content);
+    };
+    await saveGachaArchive(other, { ...archive, uid: otherUid, nickname: "other-owner" }, "import");
+    const missing = await ask("deepseek", "查一下抽卡记录", "get_gacha_summary", {});
+    assert.equal(missing.hasArchive, false);
+    assert.deepEqual(missing.availableArchives, []);
+    await saveGachaArchive(userId, archive, "import");
+    const summary = await ask("glm", "我抽卡花了多少合成玉？", "get_gacha_summary", {});
+    assert.equal(summary.uid, uid);
+    assert.equal(summary.overview.totalDraws, 2);
+    assert.equal(summary.overview.orundumEquivalent, 1200);
+    const result = await ask("gpt", "我歪过凯尔希吗？", "query_gacha_records",
+      { uid, groupBy: "pool", operatorName: "凯尔希", onlyOffBanner: true });
+    assert.equal(result.totalMatched, 1);
+    assert.deepEqual([result.items[0].draws, result.items[0].offCount], [2, 1]);
+    const denied = await ask("deepseek", "查一下这个角色的寻访", "query_gacha_records", { uid: otherUid });
+    assert.equal(denied.hasArchive, false);
+    assert.deepEqual(denied.availableArchives, [{ uid, nickname: archive.nickname }]);
+    assert.ok(!JSON.stringify(denied).includes("other-owner"));
+  });
+
   await t.test("a gold follow-up verifies a stored schedule without running the solver again", async () => {
     const { agentScope } = await import("./cloud.ts");
     const { getAgentPlanArtifact, saveAgentPlanArtifact } = await import("./plan-artifact.ts");

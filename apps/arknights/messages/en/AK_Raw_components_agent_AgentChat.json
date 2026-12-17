@@ -78,6 +78,8 @@
   "tool_analyze_stock_and_training": "Inventory and training analysis",
   "tool_analyze_daily_production": "Daily production analysis",
   "tool_diagnose_account_health": "Account health check",
+  "tool_get_gacha_summary": "Headhunting summary",
+  "tool_query_gacha_records": "Headhunting history",
   "tool_preview_solve_defaults": "Schedule settings preview",
   "tool_diagnose_account": "Account diagnostics",
   "tool_solve_schedule": "Schedule calculation",

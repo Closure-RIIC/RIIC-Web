@@ -100,6 +100,8 @@ const TOOL_LABELS: Record<string, keyof typeof RawMessages> = {
   analyze_stock_and_training: "tool_analyze_stock_and_training",
   analyze_daily_production: "tool_analyze_daily_production",
   diagnose_account_health: "tool_diagnose_account_health",
+  get_gacha_summary: "tool_get_gacha_summary",
+  query_gacha_records: "tool_query_gacha_records",
   preview_solve_defaults: "tool_preview_solve_defaults",
   diagnose_account: "tool_diagnose_account",
   solve_schedule: "tool_solve_schedule",

@@ -247,6 +247,7 @@ export async function verifyScheduleClaims({ pool, userId, getWallet }) {
   finish.resolve();
   assert.equal((await inFlight).state, "cancelled");
   await recoverTaskCancellation(pool, runner, late);
+  assert.deepEqual(cancellations.splice(0), [["job-" + late.id, late]]);
 
   const aborting = await create();
   const solverStarted = Promise.withResolvers();
@@ -269,6 +270,7 @@ export async function verifyScheduleClaims({ pool, userId, getWallet }) {
   assert.equal(aborts, 1);
   assert.equal((await decide(pool, aborting, {}, runner)).state, "cancelled");
   await recoverTaskCancellation(pool, runner, aborting);
+  assert.deepEqual(cancellations.splice(0), [["job-" + aborting.id, aborting]]);
 
   const inherited = await create();
   const oldOwnerReady = Promise.withResolvers();
@@ -348,8 +350,13 @@ export async function verifyScheduleClaims({ pool, userId, getWallet }) {
   assert.equal((await getWallet(userId)).reservedPoints, 0);
   assert.equal((await getWallet(userId)).totalPoints, before - 3 * points);
   assert.deepEqual((await taskRow(unreadable)).execution, { jobId: "job-" + unreadable.id });
+  assert.deepEqual((await taskRow(inherited)).execution, { jobId: "job-" + inherited.id });
   await Promise.all([1, 2].map(() => recoverDueTasks(pool, runner, "cancel")));
-  assert.deepEqual(cancellations.pop(), ["job-" + unreadable.id, unreadable]);
+  // Both failed jobs are due. Concurrent workers may finish either one first.
+  const byJob = ([a], [b]) => a.localeCompare(b);
+  assert.deepEqual(cancellations.splice(0).sort(byJob),
+    [inherited, unreadable].map(key => ["job-" + key.id, key]).sort(byJob));
+  assert.equal((await taskRow(inherited)).execution, null);
   assert.equal((await taskRow(unreadable)).execution, null);
   assert.equal((await taskStatus(pool, unreadable)).state, "failed");
   assert.equal(await artifacts(), 3);

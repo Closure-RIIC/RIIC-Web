@@ -54,6 +54,10 @@ export const lookupTools = bind({
   load_agent_skill: d.load_agent_skill,
 });
 export const knowledgeTools = bind({ kb_route: d.kb_route, kb_read: d.kb_read });
+export const gachaTools = bind({
+  get_gacha_summary: d.get_gacha_summary,
+  query_gacha_records: d.query_gacha_records,
+});
 
 export const calculatorTools = (
   environments: Parameters<typeof d.calculate_mastery>[0],

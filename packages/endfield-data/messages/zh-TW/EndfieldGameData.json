@@ -143,6 +143,10 @@
     "name": "小刻",
     "profession": "先鋒"
   },
+  "chr_0039_mimino": {
+    "name": "米米諾",
+    "profession": "輔助"
+  },
   "wpn_claym_0003": {
     "name": "工業零點一"
   },
@@ -403,6 +407,9 @@
   },
   "wpn_lance_0018": {
     "name": "突擊流星"
+  },
+  "wpn_pistol_0013": {
+    "name": "明日之星"
   },
   "spaceship_skill_chr_0015_lifeng_1_1": {
     "name": "少年意氣·β",
@@ -1311,5 +1318,29 @@
     "description": "進駐製造艙時，艙室內幹員心情消耗降低18%",
     "room": "製造艙",
     "effectName": "艙室內幹員心情消耗降低"
+  },
+  "spaceship_skill_chr_0039_mimino_1_1": {
+    "name": "光榮的勞動者·α",
+    "description": "進駐培養艙時，艙室內幹員心情消耗降低10%",
+    "room": "培養艙",
+    "effectName": "艙室內幹員心情消耗降低"
+  },
+  "spaceship_skill_chr_0039_mimino_1_2": {
+    "name": "光榮的勞動者·β",
+    "description": "進駐培養艙時，艙室內幹員心情消耗降低14%",
+    "room": "培養艙",
+    "effectName": "艙室內幹員心情消耗降低"
+  },
+  "spaceship_skill_chr_0039_mimino_2_1": {
+    "name": "團結的勝利·β",
+    "description": "進駐總控中樞時，所有幹員心情恢復提升12%",
+    "room": "總控中樞",
+    "effectName": "全員心情恢復提升"
+  },
+  "spaceship_skill_chr_0039_mimino_2_2": {
+    "name": "團結的勝利·γ",
+    "description": "進駐總控中樞時，所有幹員心情恢復提升16%",
+    "room": "總控中樞",
+    "effectName": "全員心情恢復提升"
   }
 }

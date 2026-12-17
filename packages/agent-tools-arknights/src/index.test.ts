@@ -73,6 +73,10 @@ test("natural requests and short replies reach the original workflow without ext
   }
   assert.deepEqual(route("阿米娅从未专精到专三", "那维娜呢？"), { selected: ["calculators"], planning: false });
   assert.deepEqual(route("帮我排个班", "你好"), { selected: [], planning: false });
+  for (const query of ["抽卡欧不欧", "查最近的尋訪紀錄", "中坚垫了多少抽", "最近抽卡花了多少合成玉", "Which banners did I pull on?", "How close am I to pity?"]) {
+    assert.deepEqual(route(query), { selected: ["account-health"], planning: false });
+  }
+  assert.deepEqual(route("我抽到了谁", "那煌呢？"), { selected: ["account-health"], planning: false });
   assert.deepEqual(route("我当前的基建布局是什么"), { selected: ["account-health"], planning: false });
   assert.deepEqual(route("帮我调整我的布局"), { selected: ["schedule-workflow"], planning: false });
   assert.deepEqual(route("我适合搓玉吗？"), { selected: ["account-health"], planning: false });
@@ -117,11 +121,24 @@ test("default preview lets the assistant speak before a later turn can ask to so
   assert.match(next.rules, /点击确认后才执行/);
 });
 
-test("15 abilities, request-local activation and model-directed escalation",async () => {
+test("gacha tools use strict archive, range, date and pagination inputs", () => {
+  const summary = definitions.get_gacha_summary.inputSchema;
+  const records = definitions.query_gacha_records.inputSchema;
+  assert.deepEqual(summary.parse({ timeRange: "30d" }), { timeRange: "30d" });
+  assert.ok(!summary.safeParse({ uid: "123" }).success);
+  assert.ok(!summary.safeParse({ timeRange: "7d" }).success);
+  assert.ok(!summary.safeParse({ userId: "other" }).success);
+  assert.equal(records.parse({ operatorName: " 煌 ", fromDate: "2024-02-29" }).operatorName, "煌");
+  for (const invalid of [{ operatorName: " " }, { fromDate: "2026-02-29" }, { offset: -1 }, { limit: 51 }, { userId: "other" }]) {
+    assert.ok(!records.safeParse(invalid).success);
+  }
+});
+
+test("17 abilities, request-local activation and model-directed escalation",async () => {
   const names = Object.values(groups).flat();
-  assert.equal(names.length,15);
+  assert.equal(names.length,17);
   assert.deepEqual(Object.keys(definitions).sort(),[...names].sort());
-  assert.equal(new Set(names).size,15);
+  assert.equal(new Set(names).size,17);
   const make = () => Object.fromEntries(names.map(name=>[name,{inputSchema:z.unknown(),execute:async()=>name}])) as ToolSet;
   const tools = make();
   const first = await scopeTools(factories(tools), []);

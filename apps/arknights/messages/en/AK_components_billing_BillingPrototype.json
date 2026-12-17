@@ -32,6 +32,8 @@
   "analyze_stock_and_training": "Inventory and training analysis",
   "analyze_daily_production": "Daily production analysis",
   "diagnose_account_health": "Account health check",
+  "get_gacha_summary": "Headhunting summary",
+  "query_gacha_records": "Headhunting history",
   "query_skills": "Base skill search",
   "topup": "Sponsorship credits received",
   "monthly_grant": "Monthly pass credited",

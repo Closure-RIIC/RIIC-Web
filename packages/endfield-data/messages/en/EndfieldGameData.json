@@ -143,6 +143,10 @@
     "name": "Kay",
     "profession": "Vanguard"
   },
+  "chr_0039_mimino": {
+    "name": "Mimino",
+    "profession": "Support"
+  },
   "wpn_claym_0003": {
     "name": "Industry 0.1"
   },
@@ -403,6 +407,9 @@
   },
   "wpn_lance_0018": {
     "name": "Raid Comet"
+  },
+  "wpn_pistol_0013": {
+    "name": "Star of Tomorrow"
   },
   "spaceship_skill_chr_0015_lifeng_1_1": {
     "name": "Youthful Ambition β",
@@ -1311,5 +1318,29 @@
     "description": "Assign to Manufacturing Cabin to slow Mood Drop of all operators in it by 18%",
     "room": "Manufacturing",
     "effectName": "Room morale consumption"
+  },
+  "spaceship_skill_chr_0039_mimino_1_1": {
+    "name": "Glorious is the Laborer α",
+    "description": "Assign to Growth Chamber to slow Mood Drop of all operators in it by 10%",
+    "room": "Growth",
+    "effectName": "Room morale consumption"
+  },
+  "spaceship_skill_chr_0039_mimino_1_2": {
+    "name": "Glorious is the Laborer β",
+    "description": "Assign to Growth Chamber to slow Mood Drop of all operators in it by 14%",
+    "room": "Growth",
+    "effectName": "Room morale consumption"
+  },
+  "spaceship_skill_chr_0039_mimino_2_1": {
+    "name": "Victory Through Unity β",
+    "description": "Assign to Control Nexus to grant all operators' Mood Regen +12%",
+    "room": "Control center",
+    "effectName": "Ship-wide morale recovery"
+  },
+  "spaceship_skill_chr_0039_mimino_2_2": {
+    "name": "Victory Through Unity γ",
+    "description": "Assign to Control Nexus to grant all operators' Mood Regen +16%",
+    "room": "Control center",
+    "effectName": "Ship-wide morale recovery"
   }
 }

@@ -62,6 +62,7 @@ const toolLabels: Record<string, keyof typeof UiMessages> = {
   agent_chat: "agent_chat", solve_schedule: "solve_schedule", diagnose_account: "diagnose_account",
   analyze_stock_and_training: "analyze_stock_and_training", analyze_daily_production: "analyze_daily_production",
   diagnose_account_health: "diagnose_account_health", query_skills: "query_skills",
+  get_gacha_summary: "get_gacha_summary", query_gacha_records: "query_gacha_records",
 };
 const ledgerLabels: Record<string, keyof typeof UiMessages> = {
   topup: "topup", monthly_grant: "monthly_grant", cdk_issue: "cdk_issue",

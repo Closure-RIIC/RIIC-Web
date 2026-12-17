@@ -78,6 +78,8 @@
   "tool_analyze_stock_and_training": "庫存與養成分析",
   "tool_analyze_daily_production": "每日產出分析",
   "tool_diagnose_account_health": "帳號健檢",
+  "tool_get_gacha_summary": "抽卡統計",
+  "tool_query_gacha_records": "尋訪紀錄查詢",
   "tool_preview_solve_defaults": "排班設定預覽",
   "tool_diagnose_account": "帳號資料診斷",
   "tool_solve_schedule": "排班求解",

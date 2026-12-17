@@ -8,7 +8,10 @@ export const groups = {
   "core-lookup": ["resolve_operator", "query_skills", "load_agent_skill"],
   "knowledge-rag": ["kb_route", "kb_read"],
   calculators: ["calculate_training", "calculate_mastery", "calculate_recruitment"],
-  "account-health": ["diagnose_account", "analyze_stock_and_training", "analyze_daily_production", "diagnose_account_health"],
+  "account-health": [
+    "diagnose_account", "analyze_stock_and_training", "analyze_daily_production", "diagnose_account_health",
+    "get_gacha_summary", "query_gacha_records",
+  ],
   "schedule-workflow": ["preview_solve_defaults", "read_schedule", "solve_schedule"],
 } as const;
 
@@ -19,6 +22,16 @@ const hints: [Group, RegExp][] = [
   ["schedule-workflow", /排(?:一?[个個]|一下|一套)?\s*(?:班|\d{3}(?!\d))|换班|換班|搓玉|合成玉|纯产钱|純產錢|搞钱|搞錢|布局|佈局|schedule|layout|rotation|shift/i],
   ["knowledge-rag", /机制|機制|技能|攻略|知识|知識|原文|skill|mechanic/i],
 ];
+
+const gachaHint = /抽[卡到中过過了数數]|[寻尋][访訪]|卡池|[垫墊][了抽]|[几幾]抽|多少抽|保底|歪[了过過卡率]|[欧歐]非|[欧歐]不[欧歐]|十[连連]|出[货貨]|出.{0,6}六星|\b(?:gacha|headhunting|pulls?|pity|banners?|off[- ]banner)\b/i;
+
+function matchingGroups(query: string) {
+  const gacha = gachaHint.test(query);
+  // An orundum cost in a pull history question does not request a farming schedule.
+  const text = gacha ? query.replaceAll("合成玉", "") : query;
+  return hints.filter(([group, hint]) => (group === "account-health" && gacha) || hint.test(text))
+    .map(([group]) => group);
+}
 
 // A yield question can mention a layout or a schedule without asking for
 // another solve. Explicit requests to create or revise one take precedence.
@@ -48,7 +61,7 @@ export function scheduleReply(messages: UIMessage[]) {
 export function requestedGroups(messages: UIMessage[], hasScheduleReference = false) {
   const questions = messages.filter(m => m.role === "user");
   const query = questionText(questions.at(-1));
-  const selected = hints.filter(([, hint]) => hint.test(query)).map(([group]) => group);
+  const selected = matchingGroups(query);
   const currentLayout = /^(?:请问|請問|帮我看看|幫我看看|查看|查一下)?\s*(?:我(?:的)?)?(?:当前|目前|现在|當前|現在)?的?(?:基建)?(?:布局|佈局)(?:是什么|是什麼|是几几几|是多少)?[？?。！!]*$/;
   if ((currentLayout.test(query) && /我|当前|目前|现在|當前|現在|查|看/.test(query))
     || /^(?:请问|請問)?我(?:的(?:账号|帳號|干员池|幹員池|基建))?(?:现在|現在)?适合搓玉[吗么？?]*$/.test(query)) {
@@ -56,8 +69,8 @@ export function requestedGroups(messages: UIMessage[], hasScheduleReference = fa
   }
   if (!selected.length && /^那.{1,20}呢[?？]?$|^what about\b/i.test(query)) {
     const previous = questionText(questions.at(-2));
-    const matches = hints.filter(([, hint]) => hint.test(previous));
-    if (matches.length === 1) selected.push(matches[0][0]);
+    const matches = matchingGroups(previous);
+    if (matches.length === 1) selected.push(matches[0]);
   }
   const production = productionIntent(query);
   const readOnly = production === "question";
@@ -77,7 +90,7 @@ export function requestedGroups(messages: UIMessage[], hasScheduleReference = fa
   return { selected, planning, ...(readOnly && { productionQuestion: true }) };
 }
 
-export { lookupTools, knowledgeTools, calculatorTools, healthTools, scheduleTools,
+export { lookupTools, knowledgeTools, calculatorTools, healthTools, gachaTools, scheduleTools,
   type ToolGuard, type AccountDiagnosis } from "./adapters.ts";
 
 export type ToolFactories = Record<Group, () => ToolSet | Promise<ToolSet>>;

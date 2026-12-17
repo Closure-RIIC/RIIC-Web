@@ -3,6 +3,7 @@ import type { UIMessage } from "ai";
 const safeCardTypes = new Set([
   "tool-resolve_operator", "tool-calculate_mastery", "tool-calculate_training", "tool-calculate_recruitment",
   "tool-diagnose_account", "tool-diagnose_account_health", "tool-analyze_stock_and_training",
+  "tool-get_gacha_summary", "tool-query_gacha_records",
   "tool-analyze_daily_production", "tool-preview_solve_defaults", "tool-read_schedule",
   "tool-query_skills", "tool-load_agent_skill", "tool-kb_route", "tool-kb_read",
 ]);

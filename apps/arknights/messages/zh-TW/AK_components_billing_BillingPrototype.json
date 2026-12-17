@@ -32,6 +32,8 @@
   "analyze_stock_and_training": "庫存與培養分析",
   "analyze_daily_production": "每日產出分析",
   "diagnose_account_health": "帳號健檢",
+  "get_gacha_summary": "抽卡統計",
+  "query_gacha_records": "尋訪紀錄查詢",
   "query_skills": "基建技能查詢",
   "topup": "贊助積分入帳",
   "monthly_grant": "月卡入帳",

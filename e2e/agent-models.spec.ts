@@ -591,6 +591,43 @@ test("restoring a schedule on mobile polls status without authorizing a solve", 
   expect(await card.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(2);
 });
 
+for (const [locale, summary, records] of [
+  ["zh-CN", "抽卡统计 完成", "寻访记录查询 完成"],
+  ["zh-TW", "抽卡統計 完成", "尋訪紀錄查詢 完成"],
+  ["en", "Headhunting summary completed", "Headhunting history completed"],
+] as const) {
+  test("gacha tool progress uses localized labels without raw archive details in " + locale, async ({ page, baseURL }) => {
+    await page.context().addCookies([{ name: "riic-locale", value: locale, url: baseURL! }]);
+    await setup(page);
+    const chunks = [
+      { type: "start", messageId: "gacha-answer" }, { type: "start-step" },
+      { type: "tool-input-available", toolCallId: "stats", toolName: "get_gacha_summary", input: {} },
+      { type: "tool-output-available", toolCallId: "stats", output: {
+        hasArchive: true, uid: "87700001", overview: { totalDraws: 1 }, availableArchives: [{ uid: "87700001", nickname: "fixture-archive" }],
+      } },
+      { type: "tool-input-available", toolCallId: "pulls", toolName: "query_gacha_records", input: { onlyOffBanner: true } },
+      { type: "tool-output-available", toolCallId: "pulls", output: {
+        hasArchive: true, uid: "87700001", groupBy: "six_star_pulls", items: [], totalMatched: 0, returnedCount: 0, nextOffset: null,
+      } },
+      { type: "finish-step" }, { type: "start-step" }, { type: "text-start", id: "answer" },
+      { type: "text-delta", id: "answer", delta: "已保存 1 抽，未查到歪卡记录。" }, { type: "text-end", id: "answer" },
+      { type: "finish-step" }, { type: "finish", finishReason: "stop" },
+    ];
+    await page.route("**/api/agent/chat", route => route.request().method() !== "POST" ? route.fallback()
+      : route.fulfill({ contentType: "text/event-stream", headers: { "x-vercel-ai-ui-message-stream": "v1" },
+        body: chunks.map(chunk => "data: " + JSON.stringify(chunk) + "\n\n").join("") + "data: [DONE]\n\n" }));
+    await openAgent(page);
+    const input = page.locator("[data-agent-composer] textarea");
+    await input.fill("我有多少抽，歪过谁？");
+    await input.press("Enter");
+    const turn = page.locator("[data-agent-assistant-turn]").first();
+    await expect(turn).toContainText("未查到歪卡记录");
+    await expect(turn).toContainText(summary);
+    await expect(turn).toContainText(records);
+    await expect(turn).not.toContainText(/get_gacha_summary|query_gacha_records|87700001|fixture-archive/);
+  });
+}
+
 function toolReply(toolName: string, output: unknown, messageId = "proposal") {
   const chunks = [
     { type: "start", messageId }, { type: "start-step" },

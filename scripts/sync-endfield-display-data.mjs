@@ -8,7 +8,7 @@ import { endfieldTables, githubEndfieldSource, loadEndfieldTables } from "./endf
 import { writeGenerated } from "./i18n/write-generated.mjs";
 
 // Deliberately pinned: upstream updates are reviewed independently of solver updates.
-const assetRevision = "c7b9bfa4071ae3c525237e77e6daa553f82ceeb9";
+const assetRevision = "b87c1316fd9702954576811e9478b16da510d5a0";
 const root = fileURLToPath(new URL("../", import.meta.url));
 const output = path.join(root, "packages/endfield-data");
 const publicDir = path.join(root, "apps/endfield/public/images/game");

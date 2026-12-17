@@ -1,5 +1,9 @@
 import { z } from "zod";
 
+const archiveUid = z.string().regex(/^\d{4,20}$/).optional()
+  .describe("角色 UID。默认使用当前森空岛角色的归档，未保存时使用最近更新的归档");
+const archiveDate = z.iso.date().optional();
+
 const scheduleFields = {
   layoutPreset: z.enum(["243", "153", "333", "252", "342"]).optional().describe("布局预设：贸易/制造/发电站数量。省略则自动推断（游戏内布局 → 最近排班 → 默认 243）"),
   boxSource: z.enum(["skland", "maa", "sample"]).optional().describe("干员数据来源：skland=用户森空岛同步，maa=最近上传的 MAA 文件，sample=全精二示例干员池。省略则按森空岛 → MAA → 示例干员池的顺序选择"),
@@ -17,6 +21,31 @@ const scheduleFields = {
 };
 
 export const definitions = {
+  get_gacha_summary: {
+    description: "读取已保存的抽卡归档，总结抽数、折合合成玉、欧非、各池型统计、歪率、成就、近期六星及当前各组保底和下抽六星概率。查指定干员或卡池明细用 query_gacha_records。",
+    inputSchema: z.object({
+      uid: archiveUid,
+      timeRange: z.enum(["all", "30d", "90d", "180d", "365d"]).optional()
+        .describe("统计范围，默认全部。当前垫抽和下抽概率始终按完整归档计算"),
+    }).strict(),
+  },
+  query_gacha_records: {
+    description: "检索已保存的寻访记录，查某干员花了多少抽、哪些六星歪了或某池抽数。按卡池汇总或按六星出货分页，查当前保底用 get_gacha_summary。",
+    inputSchema: z.object({
+      uid: archiveUid,
+      groupBy: z.enum(["pool", "six_star_pulls"]).optional()
+        .describe("默认 six_star_pulls 返回六星明细和池内间隔。pool 汇总命中卡池在日期范围内的全部抽数"),
+      poolKind: z.enum(["limited", "standard", "classic", "linkage", "other"]).optional()
+        .describe("限定（含联动）、标准、中坚、仅联动、其他"),
+      poolQuery: z.string().trim().min(1).max(80).optional().describe("卡池名称或 poolId 关键词"),
+      operatorName: z.string().trim().min(1).max(60).optional().describe("六星干员名称或 ID"),
+      onlyOffBanner: z.boolean().optional().describe("仅歪卡。指定干员时要求该干员为非当期 UP 六星"),
+      fromDate: archiveDate.describe("起始日期（含，北京时间 YYYY-MM-DD）"),
+      toDate: archiveDate.describe("结束日期（含，北京时间 YYYY-MM-DD）"),
+      limit: z.number().int().min(1).max(50).optional().describe("默认 20，最大 50"),
+      offset: z.number().int().min(0).optional().describe("分页偏移，默认 0"),
+    }).strict(),
+  },
   diagnose_account: ({
     description:
         "账号诊断：查看当前用户的森空岛绑定状态、干员池概览（总数、精二数、稀有度分布、精二六星名单）、当前游戏内基建布局、最近保存的排班。可通过 operators 精确查询指定干员的 own/elite/level；示例池个人状态为未知。判断个人持有与练度时使用。",
@@ -41,7 +70,7 @@ export const definitions = {
       })
   }),
   load_agent_skill: ({
-    description: "按 id 加载已启用任务指引；可按复杂请求自主组合，简单排班/专精/公招无需加载。指引是取证流程，不是事实来源。也可传入 id=group:calculators（养成/专精/公招）、group:account-health（账号/产出）、group:schedule-workflow（排班）、group:knowledge-rag（知识库）启用对应工具。",
+    description: "按 id 加载已启用任务指引；可按复杂请求自主组合，简单排班/专精/公招无需加载。指引是取证流程，不是事实来源。也可传入 id=group:calculators（养成/专精/公招）、group:account-health（账号/产出/抽卡）、group:schedule-workflow（排班）、group:knowledge-rag（知识库）启用对应工具。",
     inputSchema: z.object({ id: z.string().min(1) }).strict()
   }),
   kb_route: ({

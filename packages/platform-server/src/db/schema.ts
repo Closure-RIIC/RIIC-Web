@@ -9,12 +9,19 @@ import {
   numeric,
   pgSchema,
   pgTable,
+  smallint,
   text,
   timestamp,
   uniqueIndex,
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
 import type { ReleaseDraft, ReleaseEnvironment } from "@riic/arknights-domain/releases/types";
+
+const bytea = customType<{ data: Buffer; driverData: Buffer }>({
+  dataType() {
+    return "bytea";
+  },
+});
 
 export const user = pgTable("user", {
   id: text("id").primaryKey(),
@@ -105,7 +112,12 @@ export const gachaArchive = appSchema.table("gacha_archive", {
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   savedAt: timestamp("saved_at", { withTimezone: true }),
   warnings: jsonb("warnings").$type<string[]>().default([]).notNull(),
-}, (table) => [index("gacha_archive_user_idx").on(table.userId)]);
+  storageVersion: smallint("storage_version").default(0).notNull(),
+  recordsBlob: bytea("records_blob"),
+}, (table) => [
+  index("gacha_archive_user_idx").on(table.userId),
+  check("gacha_archive_storage_version_check", sql`${table.storageVersion} IN (0, 1)`),
+]);
 
 export const gachaDraw = appSchema.table("gacha_draw", {
   uid: text("uid").notNull().references(() => gachaArchive.uid, { onDelete: "cascade" }),

@@ -38,6 +38,8 @@ test("cloud stores only allowlisted tool card states and scoped task references"
   const message: UIMessage = { id: "result", role: "assistant", parts: [
     { type: "tool-read_schedule", toolCallId: "known", input: { box: "secret" }, state: "output-available", output: { inventory: "secret" } },
     { type: "tool-diagnose_account", toolCallId: "failed", input: { key: "secret" }, state: "output-error", errorText: "secret" },
+    { type: "tool-get_gacha_summary", toolCallId: "summary", input: { uid: "secret" }, state: "output-available", output: { availableArchives: ["secret"] } },
+    { type: "tool-query_gacha_records", toolCallId: "draws", input: { operatorName: "secret" }, state: "output-available", output: { items: ["secret"] } },
     { type: "tool-unknown", toolCallId: "unknown", input: {}, state: "output-available", output: {} },
     { type: "tool-solve_schedule", toolCallId: "task", input: { box: "secret" }, state: "output-available", output: { taskId: id, proposal: { box: "secret" } } },
   ] };
@@ -45,6 +47,8 @@ test("cloud stores only allowlisted tool card states and scoped task references"
   assert.deepEqual(cloud.parts, [
     { type: "tool-read_schedule", toolCallId: "known", input: {}, state: "output-available", output: {} },
     { type: "tool-diagnose_account", toolCallId: "failed", input: {}, state: "output-error", errorText: "" },
+    { type: "tool-get_gacha_summary", toolCallId: "summary", input: {}, state: "output-available", output: {} },
+    { type: "tool-query_gacha_records", toolCallId: "draws", input: {}, state: "output-available", output: {} },
     { type: "tool-solve_schedule", toolCallId: id, input: {}, state: "output-available", output: { taskId: id } },
   ]);
   assert.deepEqual(cloudMessages([cloud]), [cloud]);

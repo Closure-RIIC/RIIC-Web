@@ -32,6 +32,8 @@
   "analyze_stock_and_training": "库存与培养分析",
   "analyze_daily_production": "日产出分析",
   "diagnose_account_health": "账号体检",
+  "get_gacha_summary": "抽卡统计",
+  "query_gacha_records": "寻访记录查询",
   "query_skills": "基建技能查询",
   "topup": "赞助积分到账",
   "monthly_grant": "月卡到账",

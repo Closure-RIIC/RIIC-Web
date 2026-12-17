@@ -236,8 +236,15 @@
     {
       "idx": 33,
       "version": "7",
-      "when": 1797410263870,
-      "tag": "0033_agent_runtime",
+      "when": 1797421079627,
+      "tag": "0033_gacha_compact_storage",
+      "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1797446730368,
+      "tag": "0034_agent_runtime",
       "breakpoints": true
     }
   ]
