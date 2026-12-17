@@ -7,7 +7,7 @@ import { githubEndfieldSource, loadEndfieldTables } from "./endfield-upstream.mj
 import { writeGenerated } from "./i18n/write-generated.mjs";
 
 // Only reviewed operator additions are regenerated; facility formulas retain their own snapshot.
-const operatorIds = ["chr_0037_minghe", "chr_0040_sweetpie"];
+const operatorIds = ["chr_0037_minghe", "chr_0040_sweetpie", "chr_0039_mimino"];
 const tableNames = ["CharacterTable", "CharGrowthTable", "SpaceshipCharSkillTable", "SpaceshipSkillTable", "I18nTextTable_CN"];
 
 export function solverOperator(id, tables, ship) {
@@ -48,7 +48,7 @@ export function solverOperator(id, tables, ship) {
         assert.ok(Math.abs(values[0] - rounded) < 1e-7, `${ref.skillId}: review a higher precision effect`);
         return rounded;
       });
-      assert.ok([1, 7].includes(skill.effectType), `${ref.skillId}: review new effect decoding`);
+      assert.ok([0, 1, 7].includes(skill.effectType), `${ref.skillId}: review new effect decoding`);
       assert.equal(rawParams.length, skill.effectType === 7 ? 2 : 1);
       assert.ok(rawParams[0] > 0 && rawParams[0] <= 1, `${ref.skillId}: invalid rate`);
       const effect = { type: skill.effectType, key: effectType.key, cn: effectType.cn, rate: rawParams[0] };
