@@ -38,10 +38,14 @@
   "thisPageSyncsEndfieldCharactersOperatorProgressionAndShip": "本站僅同步終末地角色、幹員練度與帝江號設施；憑證不會寫入本地名單或匯出檔案。",
   "pollFailed": "登入狀態查詢失敗，將繼續重試。",
   "termsSentenceEnd": "。",
-  "forceRebindTitle": "該森空島帳號已綁定其他網站帳號",
-  "forceRebindDescription": "是否強制解綁舊帳號，舊帳號的歷史檔案和積分等資訊無法繼承",
+  "forceRebindTitle": "換綁至目前的網站帳號？",
+  "forceRebindDescription": "原網站帳號將無法再同步此森空島帳號。",
+  "forceRebindMoves": "轉入目前帳號",
+  "forceRebindArchive": "對應角色的明日方舟尋訪檔案",
+  "forceRebindStays": "留在原帳號",
+  "forceRebindWebsiteData": "積分、雲端排班和助理對話等",
   "forceRebindClose": "關閉",
   "forceRebindCancel": "取消",
-  "forceRebindConfirm": "確認強制解綁",
+  "forceRebindConfirm": "確認換綁",
   "forceRebindConfirming": "正在換綁…"
 }

@@ -933,7 +933,17 @@ export const references = [
   {
     "key": "SklandErrors.rateLimited",
     "prefix": false,
-    "source": "apps/endfield/src/skland-feedback.ts:25"
+    "source": "apps/endfield/src/components/SklandLoginPanel.tsx:190"
+  },
+  {
+    "key": "SklandErrors.rebindChanged",
+    "prefix": false,
+    "source": "apps/endfield/src/components/SklandLoginPanel.tsx:186"
+  },
+  {
+    "key": "SklandErrors.rebindExpired",
+    "prefix": false,
+    "source": "apps/endfield/src/components/SklandLoginPanel.tsx:169"
   },
   {
     "key": "SklandErrors.sessionExpired",

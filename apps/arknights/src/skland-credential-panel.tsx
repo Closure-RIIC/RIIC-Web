@@ -19,7 +19,7 @@ import { importSklandCredential, toDisplayError } from "@/api";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { SklandForceRebindDialog } from "@/components/skland/SklandForceRebindDialog";
+import { SklandForceRebindDialog, sklandConflictMessage } from "@/components/skland/SklandForceRebindDialog";
 import { cn } from "@/lib/utils";
 import {
   currentSklandPolicyConsent,
@@ -84,7 +84,7 @@ export function SklandCredentialPanel({
     } catch (error) {
       if (!mountedRef.current) return;
       const detail = toDisplayError(error, rawText.text(rawLocale, "importFailed"));
-      const formattedNotice = `${detail.message}（${detail.code}${detail.requestId ? ` · ${detail.requestId}` : ""}）`;
+      const formattedNotice = sklandConflictMessage(rawLocale, detail) ?? `${detail.message}（${detail.code}${detail.requestId ? ` · ${detail.requestId}` : ""}）`;
       if (detail.code === "AIC-AUTH-2006" && detail.details?.canForceRebind) {
         setCredential("");
         setPendingRebind({

@@ -26,7 +26,7 @@ import { Card } from "@/components/ui/card";
 import { QrCodeFrame } from "@/components/ui/qr-code-frame";
 import { cn } from "@/lib/utils";
 import { buildSklandAppOpenUrl } from "@/skland-auth-url";
-import { SklandForceRebindDialog } from "@/components/skland/SklandForceRebindDialog";
+import { SklandForceRebindDialog, sklandConflictMessage } from "@/components/skland/SklandForceRebindDialog";
 import {
   SklandPolicyConsent,
 } from "@/skland-policy-consent";
@@ -91,7 +91,7 @@ export function SklandLoginPanel({
   const scanUrl = scan?.url;
   const processing = scanState === "scanned" || scanState === "processing";
   const errorText = scanError?.kind === "timeout" ? rawText.text(rawLocale, "requestTimeout")
-    : scanError?.detail?.message || (scanError?.kind === "generation"
+    : sklandConflictMessage(rawLocale, scanError?.detail) || scanError?.detail?.message || (scanError?.kind === "generation"
       ? rawText.text(rawLocale, "qrFailed") : rawText.text(rawLocale, "pollFailed"));
 
   useEffect(() => {

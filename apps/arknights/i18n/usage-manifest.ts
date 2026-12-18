@@ -9721,39 +9721,79 @@ export const references = [
     "source": "apps/arknights/src/skland-components.tsx:126"
   },
   {
+    "key": "AK_Raw_skland_components.forceRebindArchive",
+    "prefix": false,
+    "source": "apps/arknights/src/components/skland/SklandForceRebindDialog.tsx:94"
+  },
+  {
+    "key": "AK_Raw_skland_components.forceRebindBound",
+    "prefix": false,
+    "source": "apps/arknights/src/components/skland/SklandForceRebindDialog.tsx:30"
+  },
+  {
     "key": "AK_Raw_skland_components.forceRebindCancel",
     "prefix": false,
-    "source": "apps/arknights/src/components/skland/SklandForceRebindDialog.tsx:73"
+    "source": "apps/arknights/src/components/skland/SklandForceRebindDialog.tsx:106"
   },
   {
     "key": "AK_Raw_skland_components.forceRebindChanged",
     "prefix": false,
-    "source": "apps/arknights/src/components/skland/SklandForceRebindDialog.tsx:54"
+    "source": "apps/arknights/src/components/skland/SklandForceRebindDialog.tsx:77"
   },
   {
     "key": "AK_Raw_skland_components.forceRebindConfirm",
     "prefix": false,
-    "source": "apps/arknights/src/components/skland/SklandForceRebindDialog.tsx:89"
+    "source": "apps/arknights/src/components/skland/SklandForceRebindDialog.tsx:122"
   },
   {
     "key": "AK_Raw_skland_components.forceRebindConfirming",
     "prefix": false,
-    "source": "apps/arknights/src/components/skland/SklandForceRebindDialog.tsx:89"
+    "source": "apps/arknights/src/components/skland/SklandForceRebindDialog.tsx:122"
+  },
+  {
+    "key": "AK_Raw_skland_components.forceRebindCooldown",
+    "prefix": false,
+    "source": "apps/arknights/src/components/skland/SklandForceRebindDialog.tsx:28"
   },
   {
     "key": "AK_Raw_skland_components.forceRebindDescription",
     "prefix": false,
-    "source": "apps/arknights/src/components/skland/SklandForceRebindDialog.tsx:62"
+    "source": "apps/arknights/src/components/skland/SklandForceRebindDialog.tsx:89"
   },
   {
     "key": "AK_Raw_skland_components.forceRebindExpired",
     "prefix": false,
-    "source": "apps/arknights/src/components/skland/SklandForceRebindDialog.tsx:53"
+    "source": "apps/arknights/src/components/skland/SklandForceRebindDialog.tsx:75"
+  },
+  {
+    "key": "AK_Raw_skland_components.forceRebindMoves",
+    "prefix": false,
+    "source": "apps/arknights/src/components/skland/SklandForceRebindDialog.tsx:93"
+  },
+  {
+    "key": "AK_Raw_skland_components.forceRebindRateLimited",
+    "prefix": false,
+    "source": "apps/arknights/src/components/skland/SklandForceRebindDialog.tsx:79"
+  },
+  {
+    "key": "AK_Raw_skland_components.forceRebindRestricted",
+    "prefix": false,
+    "source": "apps/arknights/src/components/skland/SklandForceRebindDialog.tsx:29"
+  },
+  {
+    "key": "AK_Raw_skland_components.forceRebindStays",
+    "prefix": false,
+    "source": "apps/arknights/src/components/skland/SklandForceRebindDialog.tsx:95"
   },
   {
     "key": "AK_Raw_skland_components.forceRebindTitle",
     "prefix": false,
-    "source": "apps/arknights/src/components/skland/SklandForceRebindDialog.tsx:61"
+    "source": "apps/arknights/src/components/skland/SklandForceRebindDialog.tsx:88"
+  },
+  {
+    "key": "AK_Raw_skland_components.forceRebindWebsiteData",
+    "prefix": false,
+    "source": "apps/arknights/src/components/skland/SklandForceRebindDialog.tsx:96"
   },
   {
     "key": "AK_Raw_skland_components.generateANewQrCode",
@@ -9788,7 +9828,7 @@ export const references = [
   {
     "key": "AK_Raw_skland_components.pollFailed",
     "prefix": false,
-    "source": "apps/arknights/src/components/skland/SklandForceRebindDialog.tsx:55"
+    "source": "apps/arknights/src/components/skland/SklandForceRebindDialog.tsx:81"
   },
   {
     "key": "AK_Raw_skland_components.processing",

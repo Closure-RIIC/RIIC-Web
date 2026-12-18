@@ -260,6 +260,9 @@
 .ef-production-settings { display:grid; gap:18px; }
 .ef-production-settings>.ef-field { max-width:360px; }
 .ef-confirm-dialog .ef-dialog-description { margin-bottom:0; }
+.ef-rebind-data { display:grid; grid-template-columns:auto 1fr; gap:8px 16px; margin-top:12px; padding-block:12px 4px; border-top:1px solid var(--ef-line); font-size:13px; line-height:1.55; }
+.ef-rebind-data dt { font-weight:600; }
+.ef-rebind-data dd { color:var(--ef-muted); }
 .ef-report-body,.ef-report-body .ef-stat strong { font-family:"Bender","Microsoft YaHei","PingFang SC",sans-serif; font-variant-numeric:tabular-nums; }
 .ef-report-body>.ef-section { padding:0; }
 .ef-report-body .ef-dialog-description { margin-bottom:12px; }
