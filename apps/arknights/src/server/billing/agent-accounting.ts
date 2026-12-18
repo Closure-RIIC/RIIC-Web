@@ -114,8 +114,9 @@ export async function beginModelCall(runId: string, step: number, request: numbe
     const { run, wallet } = await lockRun(client, runId);
     const { rows: calls } = await client.query<{ charged_rmb: string | null; status: string; budget_exceeded: boolean | null; continuation_limit_points: number | null }>(
       "SELECT charged_rmb,status,details->'budgetExceeded' AS budget_exceeded,details->'continuationLimitPoints' AS continuation_limit_points FROM app.agent_model_call WHERE run_id=$1", [runId]);
+    if (calls.some(call => call.status !== "waived" && (call.status !== "measured" || call.charged_rmb === null))) throw new AgentAccountingError("usage_pending", "本次请求的用量尚未确认，已停止后续调用。");
     // Even a priced overrun invalidates the estimate for another step.
-    if (calls.some(call => call.budget_exceeded || (call.status !== "waived" && (call.status !== "measured" || call.charged_rmb === null)))) throw new AgentAccountingError("usage_pending", "本次请求的用量尚未确认，已停止后续调用。");
+    if (calls.some(call => call.budget_exceeded)) throw new AgentAccountingError("usage_overrun", "本次用量超过预估，已停止后续调用。");
     // The SDK may start its next model step before the UI writer emits the previous tool result.
     const { rows: [pending] } = await client.query("SELECT coalesce(sum(points),0) AS points FROM app.agent_tool_charge WHERE run_id=$1 AND status='reserved'", [runId]);
     const spent = sumPoints(tokenPoints(run.policy, calls.flatMap(call => call.charged_rmb ? [call.charged_rmb] : [])), run.tool_points, Number(pending.points));

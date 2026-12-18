@@ -3258,7 +3258,7 @@ export const references = [
   {
     "key": "AK_agent_chat_errors.budgetLimit",
     "prefix": false,
-    "source": "apps/arknights/src/agent-chat-errors.ts:13"
+    "source": "apps/arknights/src/agent-chat-errors.ts:14"
   },
   {
     "key": "AK_agent_chat_errors.continuationBudget",
@@ -3273,27 +3273,32 @@ export const references = [
   {
     "key": "AK_agent_chat_errors.stepLimit",
     "prefix": false,
-    "source": "apps/arknights/src/agent-chat-errors.ts:14"
+    "source": "apps/arknights/src/agent-chat-errors.ts:15"
   },
   {
     "key": "AK_agent_chat_errors.theAssistantIsTemporarilyUnavailablePleaseTryAgain",
     "prefix": false,
-    "source": "apps/arknights/src/agent-chat-errors.ts:22"
+    "source": "apps/arknights/src/agent-chat-errors.ts:23"
   },
   {
     "key": "AK_agent_chat_errors.theModelResponseTimedOutYouCanRetry",
     "prefix": false,
-    "source": "apps/arknights/src/agent-chat-errors.ts:16"
+    "source": "apps/arknights/src/agent-chat-errors.ts:17"
   },
   {
     "key": "AK_agent_chat_errors.theReplyWasInterruptedTheReceivedTextIs",
     "prefix": false,
-    "source": "apps/arknights/src/agent-chat-errors.ts:19"
+    "source": "apps/arknights/src/agent-chat-errors.ts:20"
+  },
+  {
+    "key": "AK_agent_chat_errors.usageOverrun",
+    "prefix": false,
+    "source": "apps/arknights/src/agent-chat-errors.ts:12"
   },
   {
     "key": "AK_agent_chat_errors.usagePending",
     "prefix": false,
-    "source": "apps/arknights/src/agent-chat-errors.ts:12"
+    "source": "apps/arknights/src/agent-chat-errors.ts:13"
   },
   {
     "key": "AK_app_admin_issues_issues_client.addToTestBatch",

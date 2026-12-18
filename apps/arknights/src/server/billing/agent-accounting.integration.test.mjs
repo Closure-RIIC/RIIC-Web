@@ -695,7 +695,7 @@ test("durable reservations, settlement, refunds and policy concurrency", async (
       const receipt = { id: reservation.id, ...route, gatewayRequestId: randomUUID(),
         usage: { inputTokens, cachedInputTokens: 0, outputTokens, reportedTotalTokens: inputTokens + outputTokens } };
       await Promise.all([accounting.finishModelCall(receipt), accounting.finishModelCall(receipt)]);
-      await assert.rejects(accounting.beginModelCall(run, 1, 1000, 100), error => error.code === "usage_pending");
+      await assert.rejects(accounting.beginModelCall(run, 1, 1000, 100), { code: covered ? "usage_overrun" : "usage_pending" });
       await accounting.markRunDelivered(run);
       await Promise.all([accounting.settleAgentRun(run, "completed"), accounting.settleAgentRun(run, "completed")]);
       const detail = await admin.billingRunDetail(run);

@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { SOLVER_HTTP_CONTRACT_VERSION, type ContractScheduleModel } from "@riic/contracts/solver-http";
 import { PRESETS } from "@riic/arknights-domain/blueprint";
 import { SESSION_KEY_V5 as sessionStorageKey } from "@riic/arknights-domain/persistence";
@@ -124,7 +124,7 @@ for (const width of [1440, 390, 320]) {
   });
 }
 
-test("unavailable models explain their state and Markdown uploads use plain text", async ({ page }) => {
+test("unavailable models explain their state and Markdown uploads preserve MIME and content", async ({ page }) => {
   const requests = await setup(page, true);
   await openAgent(page);
   const selector = page.getByRole("combobox", { name: "助理模型" });
@@ -135,14 +135,15 @@ test("unavailable models explain their state and Markdown uploads use plain text
   await page.keyboard.press("Escape");
   const upload = page.getByLabel("上传附件", { exact: true });
   await upload.setInputFiles({ name: "notes.pdf", mimeType: "application/pdf", buffer: Buffer.from("unsupported") });
-  await expect(page.getByRole("alert")).toContainText("仅支持 PNG、JPEG、WebP、TXT 和 Markdown");
+  await expect(page.getByRole("alert")).toContainText("notes.pdf 格式不支持或超过 8 MiB。可上传 PNG、JPEG、WebP 图片和 TXT、Markdown、JSON、CSV 文本文件。");
+  expect(requests).toHaveLength(0);
   await upload.setInputFiles({ name: "notes.md", mimeType: "", buffer: Buffer.from("# 笔记") });
   await page.locator("[data-agent-composer] textarea").fill("读笔记");
   await page.getByRole("button", { name: "发送", exact: true }).click();
   await expect(page.getByText("回答 1", { exact: true })).toBeVisible();
   const file = requests[0].messages.flatMap(message => message.parts).find(part => part.type === "file");
-  expect(file?.mediaType).toBe("text/plain");
-  expect(file?.url).toMatch(/^data:text\/plain;base64,/);
+  expect(file?.mediaType).toBe("text/markdown");
+  expect(file?.url).toBe("data:text/markdown;base64," + Buffer.from("# 笔记").toString("base64"));
 });
 
 test("floating assistant exposes the same model choices", async ({ page }) => {
@@ -224,9 +225,16 @@ test("admin image limits allow more than four images and more than eight MiB wit
       window.addEventListener("finish-test-read", () => read.call(this, blob), { once: true });
     };
   });
-  const large = Buffer.concat([pixel, Buffer.alloc(9 * 1024 * 1024)]);
+  // A padded 1px PNG shrinks to a few bytes when WebKit re-encodes it.
+  // Keep the real browser compression path and exceed 16 MiB on the wire.
+  const { default: sharp } = await import("sharp");
+  const photo = sharp(randomBytes(2048 * 2048 * 3), { raw: { width: 2048, height: 2048, channels: 3 } });
+  const large = await photo.clone().jpeg({ quality: 96, chromaSubsampling: "4:4:4" }).toBuffer();
+  const regular = await photo.jpeg({ quality: 86 }).toBuffer();
+  expect(large.length).toBeGreaterThan(8 * 1024 * 1024);
+  expect(large.length).toBeLessThan(10 * 1024 * 1024);
   await upload.setInputFiles([
-    ...Array.from({ length: 5 }, (_, index) => ({ name: `picture-${index}.png`, mimeType: "image/png", buffer: index < 2 ? large : pixel })),
+    ...Array.from({ length: 5 }, (_, index) => ({ name: `picture-${index}.jpg`, mimeType: "image/jpeg", buffer: index < 2 ? large : regular })),
     { name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("test notes") },
   ]);
   await expect(page.getByRole("alert")).toHaveCount(0);
@@ -242,7 +250,7 @@ test("admin image limits allow more than four images and more than eight MiB wit
   await send.click();
   await expect(page.getByText("回答 1", { exact: true })).toBeVisible();
   const files = requests[0].messages.flatMap(message => message.parts).filter(part => part.type === "file");
-  expect(files.filter(part => part.mediaType === "image/png")).toHaveLength(5);
+  expect(files.filter(part => part.mediaType === "image/jpeg")).toHaveLength(5);
   expect(files.filter(part => part.mediaType === "text/plain")).toHaveLength(1);
   expect(Buffer.byteLength(JSON.stringify(requests[0]))).toBeGreaterThan(16 * 1024 * 1024);
   await upload.setInputFiles({ name: "large-notes.txt", mimeType: "text/plain", buffer: Buffer.alloc(8 * 1024 * 1024 + 1) });

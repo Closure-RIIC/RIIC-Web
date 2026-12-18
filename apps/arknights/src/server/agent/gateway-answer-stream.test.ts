@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { jsonSchema, readUIMessageStream, tool, type UIMessageChunk } from "ai";
 import { MockLanguageModelV4 } from "ai/test";
-import { AGENT_CONTINUATION_BUDGET, AGENT_INSUFFICIENT_POINTS, AGENT_STEP_LIMIT, AGENT_USAGE_PENDING } from "@riic/agent-core/safety/agent-chat-errors";
+import { AGENT_CONTINUATION_BUDGET, AGENT_INSUFFICIENT_POINTS, AGENT_STEP_LIMIT, AGENT_USAGE_OVERRUN, AGENT_USAGE_PENDING } from "@riic/agent-core/safety/agent-chat-errors";
 import { restoreAgentMessages } from "../../agent-history.ts";
 import { createGatewayAnswerStream } from "./gateway-answer-stream.ts";
 import { compileFilterPolicy } from "./filter-policy.ts";
@@ -144,7 +144,7 @@ test("length without fresh body text never triggers another paid attempt", async
 });
 
 test("reservation rejection preserves the partial reply and tells the player why", async () => {
-  for (const [code, notice] of [["insufficient_points", AGENT_INSUFFICIENT_POINTS], ["continuation_budget", AGENT_CONTINUATION_BUDGET], ["usage_pending", AGENT_USAGE_PENDING]]) {
+  for (const [code, notice] of [["insufficient_points", AGENT_INSUFFICIENT_POINTS], ["continuation_budget", AGENT_CONTINUATION_BUDGET], ["usage_overrun", AGENT_USAGE_OVERRUN], ["usage_pending", AGENT_USAGE_PENDING]]) {
     const denial = Object.assign(new Error("private detail"), { name: "AgentAccountingError", code });
     const { finalized, chunks, message } = await run([{ reason: "length", text: "A works. B: (" }, denial]);
     assert.deepEqual(finalized, ["failed"]);

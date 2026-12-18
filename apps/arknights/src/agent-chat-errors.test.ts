@@ -13,6 +13,7 @@ const messages = {
   [codes.AGENT_INCOMPLETE_ANSWER]: "answerIncomplete",
   [codes.AGENT_INSUFFICIENT_POINTS]: "insufficientPointsForReply",
   [codes.AGENT_CONTINUATION_BUDGET]: "continuationBudget",
+  [codes.AGENT_USAGE_OVERRUN]: "usageOverrun",
   [codes.AGENT_USAGE_PENDING]: "usagePending",
   [codes.AGENT_BUDGET_LIMIT]: "budgetLimit",
   [codes.AGENT_STEP_LIMIT]: "stepLimit",
