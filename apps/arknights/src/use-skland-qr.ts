@@ -125,7 +125,13 @@ export function useSklandQr({ active, autoStart, onAuthenticated }: {
       });
     } catch (cause) {
       if (!mounted.current || controller.signal.aborted) return;
-      setRebindError(toDisplayError(cause, ""));
+      const detail = toDisplayError(cause, "");
+      if (detail.code === "AIC-AUTH-2006" && detail.details?.canForceRebind) {
+        setPendingRebind({
+          ...pendingRebind, token: detail.details.rebindToken, expiresAt: detail.details.expiresAt, conflictDetail: detail,
+        });
+      }
+      setRebindError(detail);
     } finally {
       if (rebindController.current === controller) rebindController.current = null;
       if (mounted.current) setConfirmingRebind(false);

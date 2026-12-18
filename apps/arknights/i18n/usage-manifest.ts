@@ -9723,32 +9723,37 @@ export const references = [
   {
     "key": "AK_Raw_skland_components.forceRebindCancel",
     "prefix": false,
-    "source": "apps/arknights/src/components/skland/SklandForceRebindDialog.tsx:69"
+    "source": "apps/arknights/src/components/skland/SklandForceRebindDialog.tsx:73"
+  },
+  {
+    "key": "AK_Raw_skland_components.forceRebindChanged",
+    "prefix": false,
+    "source": "apps/arknights/src/components/skland/SklandForceRebindDialog.tsx:54"
   },
   {
     "key": "AK_Raw_skland_components.forceRebindConfirm",
     "prefix": false,
-    "source": "apps/arknights/src/components/skland/SklandForceRebindDialog.tsx:85"
+    "source": "apps/arknights/src/components/skland/SklandForceRebindDialog.tsx:89"
   },
   {
     "key": "AK_Raw_skland_components.forceRebindConfirming",
     "prefix": false,
-    "source": "apps/arknights/src/components/skland/SklandForceRebindDialog.tsx:85"
+    "source": "apps/arknights/src/components/skland/SklandForceRebindDialog.tsx:89"
   },
   {
     "key": "AK_Raw_skland_components.forceRebindDescription",
     "prefix": false,
-    "source": "apps/arknights/src/components/skland/SklandForceRebindDialog.tsx:58"
+    "source": "apps/arknights/src/components/skland/SklandForceRebindDialog.tsx:62"
   },
   {
     "key": "AK_Raw_skland_components.forceRebindExpired",
     "prefix": false,
-    "source": "apps/arknights/src/components/skland/SklandForceRebindDialog.tsx:51"
+    "source": "apps/arknights/src/components/skland/SklandForceRebindDialog.tsx:53"
   },
   {
     "key": "AK_Raw_skland_components.forceRebindTitle",
     "prefix": false,
-    "source": "apps/arknights/src/components/skland/SklandForceRebindDialog.tsx:57"
+    "source": "apps/arknights/src/components/skland/SklandForceRebindDialog.tsx:61"
   },
   {
     "key": "AK_Raw_skland_components.generateANewQrCode",
@@ -9783,7 +9788,7 @@ export const references = [
   {
     "key": "AK_Raw_skland_components.pollFailed",
     "prefix": false,
-    "source": "apps/arknights/src/skland-components.tsx:95"
+    "source": "apps/arknights/src/components/skland/SklandForceRebindDialog.tsx:55"
   },
   {
     "key": "AK_Raw_skland_components.processing",
@@ -9863,52 +9868,52 @@ export const references = [
   {
     "key": "AK_Raw_skland_credential_panel.accountAndCharacters",
     "prefix": false,
-    "source": "apps/arknights/src/skland-credential-panel.tsx:204"
+    "source": "apps/arknights/src/skland-credential-panel.tsx:207"
   },
   {
     "key": "AK_Raw_skland_credential_panel.aLeakedCredentialMayGrantAccessToYourAccount",
     "prefix": false,
-    "source": "apps/arknights/src/skland-credential-panel.tsx:200"
+    "source": "apps/arknights/src/skland-credential-panel.tsx:203"
   },
   {
     "key": "AK_Raw_skland_credential_panel.baseAndSchedules",
     "prefix": false,
-    "source": "apps/arknights/src/skland-credential-panel.tsx:206"
+    "source": "apps/arknights/src/skland-credential-panel.tsx:209"
   },
   {
     "key": "AK_Raw_skland_credential_panel.copied",
     "prefix": false,
-    "source": "apps/arknights/src/skland-credential-panel.tsx:165"
+    "source": "apps/arknights/src/skland-credential-panel.tsx:168"
   },
   {
     "key": "AK_Raw_skland_credential_panel.copyCommand",
     "prefix": false,
-    "source": "apps/arknights/src/skland-credential-panel.tsx:165"
+    "source": "apps/arknights/src/skland-credential-panel.tsx:168"
   },
   {
     "key": "AK_Raw_skland_credential_panel.copyFailedSelectAndCopyTheCommandManually",
     "prefix": false,
-    "source": "apps/arknights/src/skland-credential-panel.tsx:168"
+    "source": "apps/arknights/src/skland-credential-panel.tsx:171"
   },
   {
     "key": "AK_Raw_skland_credential_panel.credentialImportRequiresDesktopBrowserDeveloperToolsOnMobile",
     "prefix": false,
-    "source": "apps/arknights/src/skland-credential-panel.tsx:144"
+    "source": "apps/arknights/src/skland-credential-panel.tsx:147"
   },
   {
     "key": "AK_Raw_skland_credential_panel.credentialsGrantAccountAccessDoNotShareThem",
     "prefix": false,
-    "source": "apps/arknights/src/skland-credential-panel.tsx:199"
+    "source": "apps/arknights/src/skland-credential-panel.tsx:202"
   },
   {
     "key": "AK_Raw_skland_credential_panel.dataTheCredentialMayAccess",
     "prefix": false,
-    "source": "apps/arknights/src/skland-credential-panel.tsx:203"
+    "source": "apps/arknights/src/skland-credential-panel.tsx:206"
   },
   {
     "key": "AK_Raw_skland_credential_panel.ifTheConsoleBlocksPastingTypeOrAndPress",
     "prefix": false,
-    "source": "apps/arknights/src/skland-credential-panel.tsx:160"
+    "source": "apps/arknights/src/skland-credential-panel.tsx:163"
   },
   {
     "key": "AK_Raw_skland_credential_panel.importFailed",
@@ -9918,72 +9923,72 @@ export const references = [
   {
     "key": "AK_Raw_skland_credential_panel.importSignIn",
     "prefix": false,
-    "source": "apps/arknights/src/skland-credential-panel.tsx:231"
+    "source": "apps/arknights/src/skland-credential-panel.tsx:234"
   },
   {
     "key": "AK_Raw_skland_credential_panel.inventoryQuantities",
     "prefix": false,
-    "source": "apps/arknights/src/skland-credential-panel.tsx:207"
+    "source": "apps/arknights/src/skland-credential-panel.tsx:210"
   },
   {
     "key": "AK_Raw_skland_credential_panel.label",
     "prefix": false,
-    "source": "apps/arknights/src/skland-credential-panel.tsx:160"
+    "source": "apps/arknights/src/skland-credential-panel.tsx:163"
   },
   {
     "key": "AK_Raw_skland_credential_panel.openAndSignIn",
     "prefix": false,
-    "source": "apps/arknights/src/skland-credential-panel.tsx:152"
+    "source": "apps/arknights/src/skland-credential-panel.tsx:155"
   },
   {
     "key": "AK_Raw_skland_credential_panel.openTheDeveloperConsoleAndRunThisCommandTo",
     "prefix": false,
-    "source": "apps/arknights/src/skland-credential-panel.tsx:159"
+    "source": "apps/arknights/src/skland-credential-panel.tsx:162"
   },
   {
     "key": "AK_Raw_skland_credential_panel.operatorTrainingLevels",
     "prefix": false,
-    "source": "apps/arknights/src/skland-credential-panel.tsx:205"
+    "source": "apps/arknights/src/skland-credential-panel.tsx:208"
   },
   {
     "key": "AK_Raw_skland_credential_panel.pasteCredToken",
     "prefix": false,
-    "source": "apps/arknights/src/skland-credential-panel.tsx:181"
+    "source": "apps/arknights/src/skland-credential-panel.tsx:184"
   },
   {
     "key": "AK_Raw_skland_credential_panel.pasteTheGeneratedCredential",
     "prefix": false,
-    "source": "apps/arknights/src/skland-credential-panel.tsx:174"
+    "source": "apps/arknights/src/skland-credential-panel.tsx:177"
   },
   {
     "key": "AK_Raw_skland_credential_panel.runTheCommandInTheF12Console",
     "prefix": false,
-    "source": "apps/arknights/src/skland-credential-panel.tsx:158"
+    "source": "apps/arknights/src/skland-credential-panel.tsx:161"
   },
   {
     "key": "AK_Raw_skland_credential_panel.signInToSklandOnTheWeb",
     "prefix": false,
-    "source": "apps/arknights/src/skland-credential-panel.tsx:151"
+    "source": "apps/arknights/src/skland-credential-panel.tsx:154"
   },
   {
     "key": "AK_Raw_skland_credential_panel.theContentShouldBeItIsHeldOnlyBriefly",
     "prefix": false,
-    "source": "apps/arknights/src/skland-credential-panel.tsx:175"
+    "source": "apps/arknights/src/skland-credential-panel.tsx:178"
   },
   {
     "key": "AK_Raw_skland_credential_panel.thisSiteDoesNotReadStoreOrDisplayInventory",
     "prefix": false,
-    "source": "apps/arknights/src/skland-credential-panel.tsx:209"
+    "source": "apps/arknights/src/skland-credential-panel.tsx:212"
   },
   {
     "key": "AK_Raw_skland_credential_panel.useQrSignInOnMobile",
     "prefix": false,
-    "source": "apps/arknights/src/skland-credential-panel.tsx:143"
+    "source": "apps/arknights/src/skland-credential-panel.tsx:146"
   },
   {
     "key": "AK_Raw_skland_credential_panel.verifyingCredential",
     "prefix": false,
-    "source": "apps/arknights/src/skland-credential-panel.tsx:231"
+    "source": "apps/arknights/src/skland-credential-panel.tsx:234"
   },
   {
     "key": "AK_Raw_skland_policy_consent.iHaveReadAndAgreeTo",

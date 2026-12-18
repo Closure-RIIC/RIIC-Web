@@ -16,6 +16,7 @@ import {
   sealSklandRebindChallenge,
   sklandBindingKey,
   unsealSklandRebindChallenge,
+  websiteUserOwnerTag,
   type SklandAppSurface,
   type SklandAuthMethod,
   type SklandPolicyConsent,
@@ -70,13 +71,17 @@ export async function bindSklandAccount(
   let previousUserId: string | null = null;
   try {
     await client.query("BEGIN");
-    await client.query(`INSERT INTO skland_binding (binding_key, user_id, created_at, last_authorized_at)
-      VALUES ($1, $2, now(), now()) ON CONFLICT (binding_key) DO NOTHING`, [bindingKey, websiteUserId]);
-    const result = await client.query<{ user_id: string; created_at: Date }>(
-      "SELECT user_id, created_at FROM skland_binding WHERE binding_key = $1 FOR UPDATE", [bindingKey],
+    // A confirmation may only transfer an existing binding, never recreate one removed in the meantime.
+    if (!options.forceRebind) {
+      await client.query(`INSERT INTO skland_binding (binding_key, user_id, created_at, last_authorized_at)
+        VALUES ($1, $2, now(), now()) ON CONFLICT (binding_key) DO NOTHING`, [bindingKey, websiteUserId]);
+    }
+    const result = await client.query<{ user_id: string; created_at: Date; bound_at: string }>(
+      `SELECT user_id, created_at, extract(epoch FROM created_at)::text AS bound_at
+       FROM skland_binding WHERE binding_key = $1 FOR UPDATE`, [bindingKey],
     );
     const existing = result.rows[0];
-    if (!existing) throw new PublicApiError("AIC-SYS-5000");
+    if (!existing) throw new PublicApiError(options.forceRebind ? "AIC-AUTH-2001" : "AIC-SYS-5000");
 
     if (existing.user_id !== websiteUserId) {
       const ownerState = await client.query<{ is_banned: boolean }>(
@@ -112,40 +117,36 @@ export async function bindSklandAccount(
         );
       }
 
-      if (!options.forceRebind) {
-        if (!options.authMethod || !options.appSurface) {
-          throw new SklandBindingConflictError({ kind: "skland_binding_conflict", canForceRebind: false });
-        }
-        const challenge = sealSklandRebindChallenge({
-          websiteUserId,
-          bindingKey,
-          method: options.authMethod,
-          surface: options.appSurface,
-          scanId: options.scanId,
-        });
+      if (!options.authMethod || !options.appSurface) {
+        if (options.forceRebind) throw new PublicApiError("AIC-REQ-1001");
+        throw new SklandBindingConflictError();
+      }
+
+      // created_at changes on transfer, not on reauthorization. Keep PostgreSQL's full precision.
+      const context = {
+        websiteUserId,
+        bindingKey,
+        bindingRevision: `${websiteUserOwnerTag(existing.user_id)}:${existing.bound_at}`,
+        method: options.authMethod,
+        surface: options.appSurface,
+        scanId: options.scanId,
+      };
+      const verified = options.forceRebind
+        ? unsealSklandRebindChallenge(options.rebindToken ?? "", context)
+        : undefined;
+      if (verified?.status === "expired") {
+        throw new PublicApiError("AIC-AUTH-2001", { message: "换绑确认已超时，请重新扫码或提交凭证。" });
+      }
+      if (verified?.status === "invalid") throw new PublicApiError("AIC-REQ-1001");
+      if (verified?.status !== "valid") {
+        // Ask again without extending the original confirmation window or consuming the QR scan.
+        const challenge = sealSklandRebindChallenge({ ...context, expiresAt: verified?.expiresAt });
         throw new SklandBindingConflictError({
           kind: "skland_binding_conflict",
           canForceRebind: true,
           rebindToken: challenge.token,
           expiresAt: challenge.expiresAt,
-        });
-      }
-
-      if (!options.authMethod || !options.appSurface || !options.rebindToken) {
-        throw new PublicApiError("AIC-REQ-1001");
-      }
-      const verified = unsealSklandRebindChallenge(options.rebindToken, {
-        websiteUserId,
-        bindingKey,
-        method: options.authMethod,
-        surface: options.appSurface,
-        scanId: options.scanId,
-      });
-      if (verified.status === "expired") {
-        throw new PublicApiError("AIC-AUTH-2001", { message: "换绑确认已超时，请重新扫码或提交凭证。" });
-      }
-      if (verified.status !== "valid") {
-        throw new PublicApiError("AIC-REQ-1001");
+        }, verified ? "绑定关系已变化，请重新确认是否换绑。" : undefined);
       }
 
       // Preserve the prior binding identity BEFORE transferring so old Skland accounts

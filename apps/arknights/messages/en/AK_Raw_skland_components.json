@@ -29,5 +29,6 @@
   "forceRebindCancel": "Cancel",
   "forceRebindConfirm": "Force unbind",
   "forceRebindConfirming": "Rebinding…",
+  "forceRebindChanged": "This Skland account is now linked to another website account. Do you still want to link it to your current account?",
   "forceRebindExpired": "Rebind confirmation expired. Scan the QR code or submit your credential again."
 }

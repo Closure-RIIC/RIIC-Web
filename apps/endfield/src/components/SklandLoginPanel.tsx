@@ -69,8 +69,9 @@ export function SklandLoginPanel({ main, onAuthenticated, onMethodChange, render
     return () => clearTimeout(timer);
   }, [pendingRebind]);
 
-  const rebindExpired = Boolean(pendingRebind && !rebindBusy && expiredRebindAt === pendingRebind.expiresAt);
-  const effectiveRebindError = rebindError || (rebindExpired ? "SklandErrors.rebindExpired" : "");
+  const rebindExpired = rebindError === "SklandErrors.rebindExpired"
+    || Boolean(pendingRebind && !rebindBusy && expiredRebindAt === pendingRebind.expiresAt);
+  const effectiveRebindError = rebindExpired ? "SklandErrors.rebindExpired" : rebindError;
 
   function clearPendingRebind() {
     rebindRequest.current?.abort();
@@ -170,7 +171,13 @@ export function SklandLoginPanel({ main, onAuthenticated, onMethodChange, render
         onAuthenticated(value);
       }
     } catch (cause) {
-      if (!controller.signal.aborted) {
+      if (controller.signal.aborted) return;
+      if (cause instanceof SklandRequestError && cause.code === "AIC-AUTH-2006" && cause.details?.canForceRebind) {
+        setPendingRebind({ ...pendingRebind, token: cause.details.rebindToken, expiresAt: cause.details.expiresAt });
+        setRebindError("SklandErrors.rebindChanged");
+      } else if (cause instanceof SklandRequestError && cause.code === "AIC-AUTH-2001") {
+        setRebindError("SklandErrors.rebindExpired");
+      } else {
         setRebindError(sklandErrorKey(cause, "SklandLoginPanel.signInFailedPleaseRetry"));
       }
     } finally {

@@ -16,5 +16,6 @@
   "roleMismatch": "Skland returned a different character. Sync again.",
   "rebindCooldown": "This Skland account has been rebound too recently. Try again later.",
   "rebindRestricted": "Self-service rebinding is currently unavailable for this Skland account. Sign in with the original website account or contact a site administrator.",
+  "rebindChanged": "This Skland account is now linked to another website account. Do you still want to link it to your current account?",
   "rebindExpired": "Rebind confirmation expired. Scan the QR code or submit your credential again."
 }

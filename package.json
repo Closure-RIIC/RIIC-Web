@@ -32,6 +32,7 @@
     "check:frozen-legacy": "node scripts/check-frozen-legacy.mjs",
     "check:required-results": "node scripts/check-required-results.mjs",
     "start": "node scripts/start-standalone.mjs",
+    "test:skland-rebind": "node --experimental-transform-types --import ./scripts/register-hooks.mjs --test packages/platform-server/src/skland/force-rebind.unit.test.ts packages/platform-server/src/skland/force-rebind.integration.test.ts",
     "audit:security": "npm audit --audit-level=high",
     "assets:room-emblems": "node scripts/extract-room-emblems.mjs",
     "assets:sync:arkntools": "node scripts/sync-arkntools-assets.mjs",

@@ -29,5 +29,6 @@
   "forceRebindCancel": "取消",
   "forceRebindConfirm": "確認強制解綁",
   "forceRebindConfirming": "正在換綁…",
+  "forceRebindChanged": "此森空島帳號已換綁至其他網站帳號。仍要換綁至目前的帳號嗎？",
   "forceRebindExpired": "換綁確認已逾時，請重新掃碼或提交憑證。"
 }

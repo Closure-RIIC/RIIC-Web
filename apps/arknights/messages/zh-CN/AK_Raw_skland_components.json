@@ -29,5 +29,6 @@
   "forceRebindCancel": "取消",
   "forceRebindConfirm": "确认强制解绑",
   "forceRebindConfirming": "正在换绑…",
+  "forceRebindChanged": "此森空岛账号已换绑到其他网站账号。仍要换绑到当前账号吗？",
   "forceRebindExpired": "换绑确认已超时，请重新扫码或提交凭证。"
 }

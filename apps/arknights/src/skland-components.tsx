@@ -263,9 +263,7 @@ export function SklandLoginPanel({
         busy={confirmingRebind}
         expiresAt={pendingRebind?.expiresAt}
         layer={dialogPresentation ? "nested" : "base"}
-        error={rebindError
-          ? `${rebindError.message || (rebindError.code === "AIC-AUTH-2001" ? rawText.text(rawLocale, "forceRebindExpired") : rawText.text(rawLocale, "pollFailed"))}（${rebindError.code}${rebindError.requestId ? ` · ${rebindError.requestId}` : ""}）`
-          : null}
+        error={rebindError}
         onCancel={cancelForceRebind}
         onConfirm={() => void confirmForceRebind()}
       />

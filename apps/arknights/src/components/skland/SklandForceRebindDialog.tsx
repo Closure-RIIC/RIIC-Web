@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { LoaderCircle } from "lucide-react";
 import { useLocale as useRawLocale } from "use-intl";
 import { createLocalizer as createRawLocalizer } from "@riic/arknights-domain/i18n/localize";
+import type { DisplayError } from "@riic/arknights-domain/types";
 import type RawMessages from "../../../messages/zh-CN/AK_Raw_skland_components.json";
 
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -32,7 +33,7 @@ export function SklandForceRebindDialog({
   open: boolean;
   busy: boolean;
   expiresAt?: number | null;
-  error: string | null;
+  error: DisplayError | null;
   layer?: "base" | "nested";
   onCancel: () => void;
   onConfirm: () => void;
@@ -47,8 +48,11 @@ export function SklandForceRebindDialog({
     return () => window.clearTimeout(timer);
   }, [open, expiresAt]);
 
-  const expired = Boolean(open && !busy && expiresAt && expiredAt === expiresAt);
-  const displayError = error ?? (expired ? rawText.text(rawLocale, "forceRebindExpired") : null);
+  const expired = error?.code === "AIC-AUTH-2001" || Boolean(open && !busy && expiresAt && expiredAt === expiresAt);
+  const changed = error?.code === "AIC-AUTH-2006" && error.details?.canForceRebind;
+  const displayError = expired ? rawText.text(rawLocale, "forceRebindExpired")
+    : changed ? rawText.text(rawLocale, "forceRebindChanged")
+    : error ? `${error.message || rawText.text(rawLocale, "pollFailed")}（${error.code}${error.requestId ? ` · ${error.requestId}` : ""}）` : null;
 
   return (
     <Dialog open={open} onOpenChange={(next) => { if (!next && !busy) onCancel(); }}>
