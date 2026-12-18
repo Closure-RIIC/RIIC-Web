@@ -2,12 +2,11 @@ import { wrapLanguageModel, type UIMessage } from "ai";
 import type { LanguageModelV4, LanguageModelV4StreamPart } from "@ai-sdk/provider";
 import { findModelRate, type MeasuredUsage, type ModelCallBudget, type RatePolicy } from "../billing-guard/rate-policy.ts";
 import { modelCallBudget } from "../billing-guard/model-budget.ts";
-import { readRuntimeCacheWriteTokens, readRuntimeImageTokens } from "../billing-guard/gateway-usage.ts";
-import { sumAgentCacheWriteTokens } from "../billing-guard/pricing.ts";
+import { readRuntimeMeasurement } from "../billing-guard/gateway-usage.ts";
 import { AgentFilterError, createFilteredTextBuffer, type CompiledFilter } from "../safety/filter-policy.ts";
 import { withAgentModelTimeout } from "../safety/stream-policy.ts";
 
-export type GuardedModelSelection = Parameters<typeof modelCallBudget>[0] & { id: string; label: string };
+export type GuardedModelSelection = Parameters<typeof modelCallBudget>[0] & { id: string; label: string; protocol?: "chat" | "responses" };
 export interface GuardedAgentModelPorts {
   beginModelCall(runId: string, step: number, budget: ModelCallBudget, options: { continuation: boolean }): Promise<{ id: string; policy: RatePolicy; outputTokenOverride?: number }>;
   finishModelCall(input: { id: string; provider?: string; model?: string; gatewayRequestId?: string; usage?: MeasuredUsage; error?: string }): Promise<unknown>;
@@ -79,6 +78,7 @@ export function createGuardedAgentModel(input: {
         const hits = new Set<string>();
         const toolParts = new Map<string, LanguageModelV4StreamPart[]>();
         let bufferedToolBytes = 0;
+        let generated = false;
         const event = async () => {
           if (hits.size) await recordFilterEvent({ ...input, version: input.filterVersion, stage: "output", ruleIds: [...hits] });
         };
@@ -100,6 +100,7 @@ export function createGuardedAgentModel(input: {
               }
               if (value.type === "text-start" || value.type === "reasoning-start") buffers.set(`${value.type.split("-")[0]}:${value.id}`, createFilteredTextBuffer(input.filter, ids => ids.forEach(id => hits.add(id))));
               if (value.type === "text-delta" || value.type === "reasoning-delta") {
+                if (value.delta.length) generated = true;
                 const buffer = buffers.get(`${value.type.split("-")[0]}:${value.id}`);
                 if (!buffer) throw new Error("Unexpected text stream sequence");
                 const delta = buffer.push(value.delta);
@@ -124,6 +125,7 @@ export function createGuardedAgentModel(input: {
                 const list = toolParts.get(value.id); if (!list) throw new Error("Unexpected tool stream sequence"); list.push(value); continue;
               }
               if (value.type === "tool-call") {
+                generated = true;
                 try { input.filter.assert(value.input); }
                 catch (error) {
                   if (error instanceof AgentFilterError) await recordFilterEvent({ ...input, version: input.filterVersion, stage: "tool_input", ruleIds: error.ruleIds });
@@ -133,35 +135,11 @@ export function createGuardedAgentModel(input: {
                 toolParts.delete(value.toolCallId);
               }
               if (value.type === "finish") {
-                let measured = value.usage.inputTokens.total !== undefined && value.usage.outputTokens.total !== undefined;
-                let cacheWriteTokens: number | undefined;
-                let imageTokens: number | undefined;
-                let usageError: string | undefined;
-                if (measured) {
-                  try {
-                    cacheWriteTokens = readRuntimeCacheWriteTokens(value.usage);
-                    if (input.identity === "direct") {
-                      // Anthropic may synthesize a zero when raw creation usage is absent.
-                      // Preserve the legacy direct adapter's explicit-measurement requirement.
-                      cacheWriteTokens = sumAgentCacheWriteTokens([{
-                        inputTokens: value.usage.inputTokens.total,
-                        inputTokenDetails: { cacheReadTokens: value.usage.inputTokens.cacheRead, cacheWriteTokens: cacheWriteTokens },
-                        raw: value.usage.raw,
-                      }]);
-                    }
-                  }
-                  catch { measured = false; usageError = "invalid_cache_write_usage"; }
-                }
-                if (measured && selection.vision) {
-                  try { imageTokens = readRuntimeImageTokens(value.usage); }
-                  catch { measured = false; usageError = "invalid_image_usage"; }
-                }
-                await finishModelCall({ id: call!.id, provider: providerId, model: actualModel, gatewayRequestId,
-                  ...(usageError ? { error: usageError } : {}),
-                  usage: measured ? { inputTokens: value.usage.inputTokens.total!, outputTokens: value.usage.outputTokens.total!, cachedInputTokens: value.usage.inputTokens.cacheRead ?? 0,
-                    ...(cacheWriteTokens === undefined ? {} : { cacheWriteTokens }),
-                    ...(imageTokens === undefined ? {} : { imageTokens }),
-                    ...(value.usage.outputTokens.reasoning === undefined ? {} : { reasoningTokens: value.usage.outputTokens.reasoning }) } : undefined });
+                const measurement = readRuntimeMeasurement(value.usage, {
+                  direct: input.identity === "direct", vision: selection.vision, generated,
+                  responses: selection.protocol === "responses",
+                });
+                await finishModelCall({ id: call!.id, provider: providerId, model: actualModel, gatewayRequestId, ...measurement });
                 finished = true;
               }
               if (value.type === "error") throw new Error("Upstream stream failed");

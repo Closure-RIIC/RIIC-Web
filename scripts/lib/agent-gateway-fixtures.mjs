@@ -65,31 +65,53 @@ function chat(res, body, id, name, firstToken) {
   res.end("data: [DONE]\n\n");
 }
 
+// Emit a native Responses stream, including the item boundaries consumed by AI SDK.
+export function sendResponsesFixture(res, { id, model, text, calls = [], usage, incomplete = false, disconnect = false }) {
+  const event = (type, fields) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...fields })}\n\n`);
+  const response = { id, model, created_at: 1, status: "in_progress", output: [] };
+  event("response.created", { response });
+  if (text !== undefined) {
+    const item = { id: "msg-final", type: "message", role: "assistant", status: "in_progress", content: [] };
+    event("response.output_item.added", { output_index: 0, item });
+    event("response.output_text.delta", { output_index: 0, content_index: 0, item_id: item.id, delta: text });
+    if (disconnect) return res.end();
+    item.status = "completed";
+    item.content.push({ type: "output_text", text, annotations: [] });
+    event("response.output_item.done", { output_index: 0, item });
+    response.output.push(item);
+  }
+  for (const call of calls) {
+    const item = { type: "function_call", id: "fc-" + call.id, call_id: call.id,
+      name: call.name, arguments: "", status: "in_progress" };
+    const index = { output_index: response.output.length, item_id: item.id };
+    event("response.output_item.added", { output_index: index.output_index, item });
+    item.arguments = call.arguments;
+    event("response.function_call_arguments.delta", { ...index, delta: item.arguments });
+    event("response.function_call_arguments.done", { ...index, arguments: item.arguments });
+    item.status = "completed";
+    event("response.output_item.done", { output_index: index.output_index, item });
+    response.output.push(item);
+  }
+  const status = incomplete ? "incomplete" : "completed";
+  event("response." + status, { response: { ...response, status, usage,
+    ...(incomplete ? { incomplete_details: { reason: "max_output_tokens" } } : {}) } });
+  res.end();
+}
+
 function responses(res, body, id, state) {
   assert.equal(body.reasoning?.effort, "medium");
   assert.equal(body.max_output_tokens, 32);
   res.setHeader("Content-Type", "text/event-stream");
-  const event = (type, value) =>
-    res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...value })}\n\n`);
-  const response = { id, model: body.model, status: "in_progress", output: [] };
-  const delta = text => event("response.output_text.delta", {
-    output_index: 0, content_index: 0, item_id: "msg-final", delta: text,
-  });
-  event("response.created", { response });
   const serialized = JSON.stringify(body.input);
+  const base = { id, model: body.model };
   if (serialized.includes("stream-limit") || serialized.includes("stream-eof")) {
-    delta("cut short");
-    if (serialized.includes("stream-limit")) {
-      event("response.incomplete", { response: {
-        ...response, status: "incomplete", incomplete_details: { reason: "max_output_tokens" },
-        usage: { input_tokens: 10, output_tokens: 2, total_tokens: 12 },
-      } });
-    }
-    return res.end();
+    return sendResponsesFixture(res, { ...base, text: "cut short", disconnect: serialized.includes("stream-eof"),
+      incomplete: true, usage: { input_tokens: 10, output_tokens: 2, total_tokens: 12 } });
   }
   if (serialized.includes("cancel-contract")) {
     res.once("close", () => { state.cancelled = true; });
-    delta("waiting");
+    res.write(`event: response.created\ndata: ${JSON.stringify({ type: "response.created", response: { ...base, created_at: 1, status: "in_progress", output: [] } })}\n\n`);
+    res.write('event: response.output_text.delta\ndata: {"type":"response.output_text.delta","output_index":0,"content_index":0,"item_id":"msg-final","delta":"waiting"}\n\n');
     return;
   }
   const content = body.input.flatMap(item => Array.isArray(item.content) ? item.content : []);
@@ -102,27 +124,12 @@ function responses(res, body, id, state) {
     assert.equal(result.output, '{"result":"verified"}');
     assert.ok(body.input.some(item => item.type === "function_call" &&
       item.call_id === result.call_id && item.name === "contract_tool"));
-    const text = "image understood";
-    delta(text);
-    response.output.push({ id: "msg-final", type: "message", role: "assistant", status: "completed",
-      content: [{ type: "output_text", text, annotations: [] }] });
-  } else {
-    const item = { type: "function_call", id: "fc-contract", call_id: "call-contract",
-      name: "contract_tool", arguments: "", status: "in_progress" };
-    const index = { output_index: 0, item_id: item.id };
-    event("response.output_item.added", { output_index: 0, item });
-    item.arguments = '{"ok":true}';
-    event("response.function_call_arguments.delta", { ...index, delta: item.arguments });
-    event("response.function_call_arguments.done", { ...index, arguments: item.arguments });
-    item.status = "completed";
-    event("response.output_item.done", { output_index: 0, item });
-    response.output.push(item);
   }
-  response.usage = { input_tokens: 110, output_tokens: 12, total_tokens: 122,
-    input_tokens_details: { cached_tokens: 30, cache_write_tokens: 20, image_tokens: 40 },
-    output_tokens_details: { reasoning_tokens: 5 } };
-  event("response.completed", { response: { ...response, status: "completed" } });
-  res.end();
+  return sendResponsesFixture(res, { ...base,
+    ...(result ? { text: "image understood" } : { calls: [{ id: "call-contract", name: "contract_tool", arguments: '{"ok":true}' }] }),
+    usage: { input_tokens: 110, output_tokens: 12, total_tokens: 122,
+      input_tokens_details: { cached_tokens: 30, cache_write_tokens: 20, image_tokens: 40 },
+      output_tokens_details: { reasoning_tokens: 5 } } });
 }
 
 export async function localProviders(t, firstToken) {

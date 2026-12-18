@@ -57,7 +57,8 @@ async function importPage(rows: Usage[]) {
 
 // Match the same SHA-256(user + NUL + conversation) as agentSessionId. A
 // provider may reuse response IDs across sessions, or even within one session.
-// Test uniqueness before the limit. Link and flag discrepancies atomically.
+// Test uniqueness before the limit. Late receipts are evidence for review only.
+// The reconciliation worker never reopens a settled run or debits a released hold.
 async function reconcileMeasurements() {
   await getDatabasePool().query(`WITH candidates AS (
     SELECT g.id,g.created_at,c.id AS call_id,c.run_id,
@@ -69,7 +70,8 @@ async function reconcileMeasurements() {
       ) AS mismatch
     FROM app.agent_gateway_usage g
     JOIN app.agent_model_call c ON c.gateway_request_id=g.details->>'responseId'
-      AND c.provider=g.provider AND c.model=g.model AND c.status='measured'
+      AND c.provider=g.provider AND c.model=g.model
+      AND c.status IN ('measured','missing','unknown_model_or_usage')
     JOIN app.agent_run r ON r.id=c.run_id
     WHERE g.call_id IS NULL AND g.created_at > now()-interval '8 days'
       AND g.session_id=encode(sha256(convert_to(r.user_id,'UTF8') || decode('00','hex')

@@ -165,7 +165,7 @@ test("gateway replies and accounting use verified stream member identity instead
       assert.deepEqual(run.replyModel(), { id: returned.provider, label: returned.model });
       assert.equal(finished.length, 1);
       assert.equal(finished[0].provider, returned.provider); assert.equal(finished[0].model, returned.model);
-      assert.deepEqual(finished[0].usage, { inputTokens: 10, outputTokens: 2, cachedInputTokens: 0, reasoningTokens: 0 });
+      assert.deepEqual(finished[0].usage, { inputTokens: 10, outputTokens: 2, cachedInputTokens: 0, reasoningTokens: 0, reportedTotalTokens: 12 });
       assert.equal(finished[0].gatewayRequestId, "reply:test");
       const usage = finished[0].usage as { inputTokens: number; outputTokens: number; cachedInputTokens: number };
       const at = new Date("2026-11-22T00:00:00Z");

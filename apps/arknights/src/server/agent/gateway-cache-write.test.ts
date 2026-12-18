@@ -16,7 +16,7 @@ test("real SDK streaming preserves cache writes for accounting without inventing
   t.after(() => { process.env = originalEnv; });
   process.env.AGENT_GATEWAY_KEY = "test-only";
   const policy = defaultRatePolicy("1.2");
-  policy.models.push({ provider: "riic-gpt", model: "gpt-6.1-sol", currency: "RMB", exchangeRate: "1", input: "2", cachedInput: "0.1", cacheWrite: "2.5", output: "10" });
+  policy.models.find(row => row.provider === "riic-deepseek")!.cacheWrite = "2.5";
   const finished: Array<{ usage?: { inputTokens: number; cachedInputTokens: number; cacheWriteTokens?: number }; error?: string }> = [];
   await t.mock.module(new URL("../billing/agent-accounting.ts", import.meta.url), { namedExports: {
     beginModelCall: async () => ({ id: "call:test", policy }),
@@ -32,11 +32,11 @@ test("real SDK streaming preserves cache writes for accounting without inventing
       let raw = ""; for await (const chunk of request) raw += chunk;
       const body = JSON.parse(raw);
       assert.equal(request.url, "/v1/chat/completions");
-      assert.equal(body.model, "riic-gpt/gpt-6.1-sol");
-      assert.equal(body.reasoning_effort, "medium");
+      assert.equal(body.model, "riic-deepseek/deepseek-v4.1-flash");
+      assert.equal(body.stream_options.include_usage, true);
       assert.equal(request.headers["x-magpie-response-model"], "member");
       response.writeHead(200, { "Content-Type": "text/event-stream", "X-Magpie-Provider": "riic-gpt", "X-Magpie-Model": "gpt-6.1-sol" });
-      const chunk = { id: "cache-write:test", object: "chat.completion.chunk", created: 1, model: "riic-gpt/gpt-6.1-sol" };
+      const chunk = { id: "cache-write:test", object: "chat.completion.chunk", created: 1, model: "riic-deepseek/deepseek-v4.1-flash" };
       for (const event of [
         { ...chunk, choices: [{ index: 0, delta: { content: "Verified reply." }, finish_reason: null }] },
         { ...chunk, choices: [{ index: 0, delta: {}, finish_reason: "stop" }] },
@@ -49,7 +49,9 @@ test("real SDK streaming preserves cache writes for accounting without inventing
   t.after(async () => { gateway.closeAllConnections(); await new Promise<void>(resolve => gateway.close(() => resolve())); });
   const address = gateway.address(); assert.ok(address && typeof address !== "string");
   process.env.AGENT_GATEWAY_URL = `http://127.0.0.1:${address.port}/v1`;
-  const selection: AgentModelSelection = { id: "gpt", label: "GPT", enabled: true, provider: "riic-gpt", model: "gpt-6.1-sol", protocol: "chat", upstreamProtocol: "responses", vision: true, policyVersion: "models:test", maxImages: 1, maxImageBytes: 1024, maxImagePixels: 1024, imageTokensPerImage: 100 };
+  const selection: AgentModelSelection = { id: "deepseek", label: "DeepSeek", enabled: true,
+    provider: "riic-deepseek", model: "deepseek-v4.1-flash", protocol: "chat", upstreamProtocol: "chat",
+    vision: false, policyVersion: "models:test", maxImages: 0, maxImageBytes: 1024, maxImagePixels: 1024, imageTokensPerImage: 0 };
   for (const [name, cacheDetails, expected, invalid] of [
     ["nonzero", { cached_tokens: 12000, cache_write_tokens: 3000 }, 3000, false],
     ["explicit zero", { cached_tokens: 12000, cache_write_tokens: 0 }, 0, false],

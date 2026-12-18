@@ -24,7 +24,8 @@ test("catalog requires an enabled, configured, priced route and an image reserva
   process.env.AGENT_LLM_GPT_API_KEY = "private-model-test";
   const selected = selectAgentModel("gpt", { id: "models:2", policy }, rates);
   assert.equal(selected.provider, "riic-gpt");
-  assert.equal(selected.protocol, "chat");
+  assert.equal(selected.protocol, "responses");
+  assert.equal(selectAgentModel("glm", { id: "models:2", policy }, rates).protocol, "chat");
   assert.equal(selected.upstreamProtocol, "responses");
   assert.equal(selected.policyVersion, "models:2"); assert.equal(selected.vision, true);
   assert.doesNotMatch(JSON.stringify(selected), /private-model-test/);

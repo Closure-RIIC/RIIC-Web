@@ -10,7 +10,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, URL } from "node:url";
 import { promisify } from "node:util";
 import { readUIMessageStream } from "ai";
-import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
+import { sendResponsesFixture } from "../../../../../scripts/lib/agent-gateway-fixtures.mjs";
 
 register("../../../../../scripts/ts-path-loader.mjs", import.meta.url);
 registerHooks({ resolve(id, ctx, next) {
@@ -33,6 +33,7 @@ const { defaultRatePolicy } = await import("../billing/rate-policy.ts");
 const { defaultModelPolicy } = await import("./model-policy.ts");
 const { readCloud } = await import("./cloud.ts");
 const { gatewayChat } = await import("./gateway-chat.ts");
+const { getAgentModel } = await import("./llm.ts");
 const { resumeTask } = await import("./resume-task.ts");
 
 async function answerText(response) {
@@ -49,6 +50,17 @@ function tool(name, input) {
   return { delta: { tool_calls: [{ index: 0, id: randomUUID(), type: "function",
     function: { name, arguments: JSON.stringify(input) } }] }, reason: "tool_calls" };
 }
+const toolDefinitions = body => (body.tools ?? []).map(tool => tool.function ?? tool);
+const lastToolOutput = body => {
+  if (body.input) {
+    const item = body.input.at(-1);
+    assert.equal(item.type, "function_call_output");
+    assert.ok(body.input.some(call => call.type === "function_call" && call.call_id === item.call_id));
+    return JSON.parse(item.output);
+  }
+  assert.equal(body.messages.at(-1).role, "tool");
+  return JSON.parse(body.messages.at(-1).content);
+};
 function parallel(...calls) {
   return { delta: { tool_calls: calls.map((call, index) => ({ ...call.delta.tool_calls[0], index })) }, reason: "tool_calls" };
 }
@@ -78,6 +90,14 @@ test("HTTP gateway, SDK tools, server-owned turns and the ledger stay aligned", 
       const base = { id: randomUUID(), object: "chat.completion.chunk", created: 1, model: member };
       res.writeHead(200, { "content-type": "text/event-stream" });
       if (step.wait) await step.wait;
+      if (req.url === "/v1/responses") {
+        assert.equal(body.store, false);
+        assert.equal(body.model, "riic-gpt/gpt-6.1-sol");
+        return sendResponsesFixture(res, { id: base.id, model: member, text: step.delta.content,
+          calls: step.delta.tool_calls?.map(call => ({ id: call.id, ...call.function })),
+          incomplete: step.reason === "length", disconnect: step.disconnect,
+          usage: { input_tokens: 2400, output_tokens: 100, total_tokens: 2500, ...step.usage } });
+      }
       const send = data => res.write("data: " + JSON.stringify({ ...base, ...data }) + "\n\n");
       send({ choices: [{ index: 0, delta: step.delta, finish_reason: null }] });
       if (step.disconnect) return res.end();
@@ -122,6 +142,7 @@ test("HTTP gateway, SDK tools, server-owned turns and the ledger stay aligned", 
     script.push(reply("跨设备可见的回答"));
     const response = await send(id, 0, [question]);
     assert.equal(await answerText(response), "跨设备可见的回答");
+    assert.equal(requests.at(-1).stream_options?.include_usage, true);
     const { rows: [row] } = await pool.query(`SELECT r.delivered, r.settlement, m.payload->>'role' AS role,
       r.xmin=l.xmin AND l.xmin=m.xmin AS atomic
       FROM app.agent_run r JOIN app.billing_ledger l ON l.reference_id=r.id AND l.kind='agent_settlement'
@@ -244,20 +265,21 @@ test("HTTP gateway, SDK tools, server-owned turns and the ledger stay aligned", 
       const response = await send(thread, 0, [question], { model });
       assert.equal(await answerText(response), explanation);
       const [initial, final] = requests.slice(offset);
-      assert.equal(initial.reasoning_effort, model === "gpt" ? "medium" : undefined);
-      assert.equal(final.reasoning_effort, initial.reasoning_effort);
-      assert.ok(initial.tools.some(t => t.function.name === "preview_solve_defaults"));
-      assert.ok(!final.tools?.some(t => t.function.name === "solve_schedule"));
-      assert.match(initial.messages[0].content, /保持所选角色的表达习惯/);
-      assert.match(initial.messages[0].content, /统一回答约束/);
-      const preview = JSON.parse(final.messages.at(-1).content);
+      assert.equal(initial.reasoning?.effort, model === "gpt" ? "medium" : undefined);
+      assert.equal(final.reasoning?.effort, initial.reasoning?.effort);
+      assert.ok(toolDefinitions(initial).some(t => t.name === "preview_solve_defaults"));
+      assert.ok(!toolDefinitions(final).some(t => t.name === "solve_schedule"));
+      const system = (initial.messages ?? initial.input)[0].content;
+      assert.match(system, /保持所选角色的表达习惯/);
+      assert.match(system, /统一回答约束/);
+      const preview = lastToolOutput(final);
       assert.equal(preview.layoutSummary, "2 贸易 / 4 制造 / 3 发电");
       assert.deepEqual(preview.factoryProducts.toSorted(), ["作战记录", "作战记录", "赤金", "赤金"]);
       assert.deepEqual(preview.tradingProducts, ["龙门商法", "龙门商法"]);
       assert.match(preview.layoutSource, /默认值/);
       assert.match(preview.boxSourceNote, /全精二示例干员池/);
       assert.doesNotMatch(preview.boxSourceNote, /\d/);
-      const schema = initial.tools.find(t => t.function.name === "preview_solve_defaults").function.parameters;
+      const schema = toolDefinitions(initial).find(t => t.name === "preview_solve_defaults").parameters;
       assert.doesNotMatch(schema.properties.boxSource.description, /243/);
       assert.match(preview.note, /点击「确认并计算」才会求解/);
       assert.match(preview.rotationNote, /12\/12\/12.*一天两换/);
@@ -275,8 +297,8 @@ test("HTTP gateway, SDK tools, server-owned turns and the ledger stay aligned", 
       assert.ok(previewRef);
       const consent = await send(thread, 1, [question, saved, text("就按这个来")], { model, previousSchedulePreview: true, previewRef });
       assert.match(await consent.text(), /confirmationRequired/);
-      assert.ok(!requests.at(-1).tools.some(t => t.function.name === "preview_solve_defaults"));
-      assert.ok(requests.at(-1).tools.some(t => t.function.name === "solve_schedule"));
+      assert.ok(!toolDefinitions(requests.at(-1)).some(t => t.name === "preview_solve_defaults"));
+      assert.ok(toolDefinitions(requests.at(-1)).some(t => t.name === "solve_schedule"));
       assert.equal((await billing(consent)).tool_points, 0);
       const jobs = await pool.query("SELECT state FROM app.agent_task_run WHERE user_id=$1 AND thread_id=$2", [userId, thread]);
       assert.deepEqual(jobs.rows, [{ state: "pending" }]);
@@ -622,6 +644,43 @@ test("HTTP gateway, SDK tools, server-owned turns and the ledger stay aligned", 
     assert.deepEqual(restored.messages, delivered.messages);
   });
 
+  await t.test("delivered text with zero, partial or contradictory counts stays under review", async () => {
+    for (const usage of [
+      { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 },
+      { prompt_tokens: undefined, total_tokens: 100 },
+      { completion_tokens: 0, total_tokens: 2400 },
+      { total_tokens: 2501 },
+    ]) {
+      script.push({ ...reply("用量待核对"), usage });
+      const response = await send(randomUUID(), 0, [text("测试回复")]);
+      assert.equal(await answerText(response), "用量待核对");
+      assert.deepEqual(await billing(response), { state: "completed", settlement: "needs_review", tool_points: 0, calls: 1, debits: 0 });
+      const { rows: [bill] } = await pool.query(
+        "SELECT status,input_tokens,metadata FROM app.agent_usage WHERE run_id=$1", [response.headers.get("X-Agent-Run-Id")]);
+      assert.equal(bill.status, "completed_unsettled");
+      assert.equal(bill.input_tokens, null);
+      assert.equal(bill.metadata.settlement.duePoints, null);
+      assert.equal(bill.metadata.settlement.unsettledPoints, null);
+    }
+  });
+
+  await t.test("native Responses retains explicit zeros and rejects missing or conflicting usage", async () => {
+    const priced = globalThis.structuredClone(policies);
+    priced.rates.policy.models.find(rate => rate.provider === "riic-gpt").cacheWrite = "8";
+    for (const [write, total, expected] of [[undefined, 2500, false], [0, 2500, true], [100, 2500, true], [0, 2501, false]]) {
+      script.push({ ...reply("原生回执"), usage: { total_tokens: total, input_tokens_details: { cache_write_tokens: write } } });
+      const response = await gatewayChat(new globalThis.Request("http://localhost/api/agent/chat"), userId, randomUUID(),
+        { conversationId: randomUUID(), attemptId: randomUUID(), messages: [text("查看基建")], model: "gpt" }, null, undefined, priced);
+      assert.equal(await answerText(response), "原生回执");
+      const { rows: [call] } = await pool.query("SELECT cache_write_tokens FROM app.agent_model_call WHERE run_id=$1",
+        [response.headers.get("X-Agent-Run-Id")]);
+      assert.equal(call.cache_write_tokens, expected ? write : null);
+      const charge = await billing(response);
+      assert.equal(charge.settlement, expected ? "settled" : "needs_review");
+      assert.equal(charge.debits, expected ? 1 : 0);
+    }
+  });
+
   await t.test("vision reserves each transmitted image, settles inclusive usage once and keeps files local", async () => {
     const { default: sharp } = await import("sharp");
     const { priceModelCall } = await import("../billing/rate-policy.ts");
@@ -636,15 +695,16 @@ test("HTTP gateway, SDK tools, server-owned turns and the ledger stay aligned", 
     }
     assert.equal(requests.length, start);
     const thread = randomUUID();
-    script.push({ ...reply("已比较两张图片"), usage: { prompt_tokens_details: { cached_tokens: 120, image_tokens: 700 } } });
+    script.push({ ...reply("已比较两张图片"), usage: { input_tokens_details: { cached_tokens: 120, image_tokens: 700 } } });
     const response = await send(thread, 0, [question], { model: "gpt" });
     assert.equal(await answerText(response), "已比较两张图片");
     const sent = requests.at(-1);
     assert.equal(sent.model, "riic-gpt/gpt-6.1-sol");
-    assert.equal(sent.reasoning_effort, "medium");
-    const images = sent.messages.flatMap(m => Array.isArray(m.content) ? m.content : []).filter(p => p.type === "image_url");
+    assert.equal(sent.reasoning.effort, "medium");
+    assert.equal(sent.store, false);
+    const images = sent.input.flatMap(m => Array.isArray(m.content) ? m.content : []).filter(p => p.type === "input_image");
     assert.equal(images.length, 2);
-    assert.ok(images.every(p => p.image_url.url.startsWith("data:image/png;base64,")));
+    assert.ok(images.every(p => p.image_url.startsWith("data:image/png;base64,")));
     const { rows: [call] } = await pool.query(`SELECT status,details,input_tokens,cached_input_tokens,charged_rmb,created_at
       FROM app.agent_model_call WHERE run_id=$1`, [response.headers.get("X-Agent-Run-Id")]);
     assert.equal(call.status, "measured");
@@ -657,6 +717,23 @@ test("HTTP gateway, SDK tools, server-owned turns and the ledger stay aligned", 
       { inputTokens: 2400, cachedInputTokens: 120, outputTokens: 100 }, call.created_at).chargedRmb));
     assert.equal((await billing(response)).debits, 1);
     assert.doesNotMatch(JSON.stringify([await load(thread), call.details]), /base64|image_url/);
+    // Same request and model, just one more input token than estimated.
+    const input = call.details.budget.inputTokens + 1;
+    script.push({ ...reply("核对完成"), usage: { input_tokens: input, total_tokens: input + 100,
+      input_tokens_details: { cached_tokens: 120, image_tokens: input - 500 } } });
+    const over = await send(randomUUID(), 0, [question], { model: "gpt" });
+    assert.equal(await answerText(over), "核对完成");
+    const { rows: [actual] } = await pool.query(`SELECT c.details,c.charged_rmb,c.created_at,r.charged_points
+      FROM app.agent_model_call c JOIN app.agent_run r ON r.id=c.run_id WHERE c.run_id=$1`,
+    [over.headers.get("X-Agent-Run-Id")]);
+    assert.equal(actual.details.budget.inputTokens, input - 1);
+    assert.equal(actual.details.budgetExceeded, true);
+    const expected = priceModelCall(rates, "riic-gpt", "gpt-6.1-sol",
+      { inputTokens: input, cachedInputTokens: 120, outputTokens: 100 }, actual.created_at);
+    assert.equal(Number(actual.charged_rmb), Number(expected.chargedRmb));
+    assert.deepEqual(await billing(over), { state: "completed", settlement: "settled", tool_points: 0, calls: 1, debits: 1 });
+    assert.ok(Number(actual.charged_points) > 0);
+
     script.push(reply("仅文本续聊"));
     const next = await send(thread, 1, [question, text("改用文字继续")], { model: "glm", images: "exclude" });
     assert.equal(await answerText(next), "仅文本续聊");
@@ -666,8 +743,8 @@ test("HTTP gateway, SDK tools, server-owned turns and the ledger stay aligned", 
 
   const thread = randomUUID();
   for (const [provider, modelId] of [["deepseek", "deepseek-v4.1-flash"], ["glm", "glm-5.3-flash"]]) {
-    const directProvider = createOpenAICompatible({ name: "isolated-direct", baseURL: process.env.AGENT_GATEWAY_URL, apiKey: "isolated-loopback" });
-    const direct = { model: directProvider.chatModel(modelId), selection: {
+    const direct = { model: getAgentModel({ provider, configured: true, model: modelId,
+      baseURL: process.env.AGENT_GATEWAY_URL, apiKey: "isolated-loopback" }), selection: {
       ...models.models.find(row => row.id === provider), provider: "riic-" + provider, model: modelId,
       policyVersion: policies.models.id, protocol: "chat", vision: false, maxImages: 0,
     } };
@@ -695,6 +772,12 @@ test("HTTP gateway, SDK tools, server-owned turns and the ledger stay aligned", 
     await assert.rejects(sendDirect());
     assert.equal(requests.length, beforeDuplicate);
     assert.equal((await billing(response)).debits, 1);
+
+    assert.equal(requests.at(-1).stream_options?.include_usage, true);
+    script.push(reply(""));
+    const empty = await sendDirect({ ...body, attemptId: randomUUID() });
+    await empty.text();
+    assert.equal((await billing(empty)).debits, 0);
 
     script.push({ ...reply("身份错误的回复不可交付"), member: "unexpected-model" });
     const rejected = await sendDirect({ ...body, attemptId: randomUUID() });
@@ -979,15 +1062,14 @@ test("HTTP gateway, SDK tools, server-owned turns and the ledger stay aligned", 
       const response = await send(thread, 0, [text(question)], { model });
       assert.equal(await answerText(response), "已核对寻访档案");
       const [initial, final] = requests.slice(start);
-      const names = initial.tools.map(t => t.function.name);
+      const names = toolDefinitions(initial).map(t => t.name);
       assert.ok(names.includes("get_gacha_summary") && names.includes("query_gacha_records"));
       assert.ok(!names.includes("solve_schedule"));
-      assert.equal(final.messages.at(-1).role, "tool");
       assert.equal((await billing(response)).tool_points, 0);
       const saved = (await load(thread)).messages[1].parts.find(p => p.type === "tool-" + name);
       assert.equal(saved.state, "output-available");
       assert.deepEqual([saved.input, saved.output], [{}, {}]);
-      return JSON.parse(final.messages.at(-1).content);
+      return lastToolOutput(final);
     };
     await saveGachaArchive(other, { ...archive, uid: otherUid, nickname: "other-owner" }, "import");
     const missing = await ask("deepseek", "查一下抽卡记录", "get_gacha_summary", {});

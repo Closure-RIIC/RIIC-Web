@@ -10,6 +10,7 @@ import path from "node:path";
 import process from "node:process";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import { createOpenAI } from "@ai-sdk/openai";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import { streamText } from "ai";
 import { buildAgentGatewayConfig } from "../deploy/agent-model-gateway-config.mjs";
@@ -154,7 +155,7 @@ test("Magpie v0.1.1203 with the deployed provider configuration", async t => {
       return { member: res.headers.get("x-magpie-model"), text, events: chunks(text) };
     }
 
-    let responseId;
+    let responseId, nativeId;
     await restart();
     await t.test("normal traffic, input guard and split tool arguments", async () => {
       const normal = await chat("normal");
@@ -244,6 +245,28 @@ test("Magpie v0.1.1203 with the deployed provider configuration", async t => {
       const next = await chat("vision-followup", gpt, { tools, messages: continuation(messages, "call-contract") });
       assert.match(next.text, /image understood/);
     });
+    await t.test("native Responses keeps the receipt id, model, image and cache counters", async () => {
+      const sdk = createOpenAI({ baseURL, apiKey: "contract-only", headers: headers("native") });
+      const { stream } = await sdk.responses(gpt).doStream({
+        maxOutputTokens: 32, abortSignal: globalThis.AbortSignal.timeout(10000),
+        providerOptions: { openai: { store: false, forceReasoning: true, reasoningEffort: "medium" } },
+        prompt: [{ role: "user", content: [
+          { type: "text", text: "Read image" },
+          { type: "file", mediaType: "image/png", data: { type: "data", data: image.split(",")[1] } },
+        ] }],
+        tools: [{ type: "function", name: "contract_tool", inputSchema: tools[0].function.parameters }],
+      });
+      const events = await Array.fromAsync(stream);
+      if (state.error) throw state.error;
+      const metadata = events.find(event => event.type === "response-metadata");
+      assert.equal(metadata.modelId, gpt);
+      nativeId = metadata.id;
+      assert.match(metadata.id, /contract-responses-\d+$/);
+      assert.equal(events.find(event => event.type === "tool-call")?.toolCallId, "call-contract");
+      const usage = events.find(event => event.type === "finish").usage;
+      assert.deepEqual([usage.inputTokens.total, usage.inputTokens.cacheRead, usage.inputTokens.cacheWrite,
+        usage.raw.input_tokens_details.image_tokens, usage.outputTokens.total, usage.raw.total_tokens], [110, 30, 20, 40, 12, 122]);
+    });
     for (const model of [primary, backup, gpt]) {
       await t.test(model + " distinguishes the output limit from an unexpected end of stream", async () => {
         const limit = await chat("stream-limit", model);
@@ -273,14 +296,17 @@ test("Magpie v0.1.1203 with the deployed provider configuration", async t => {
       assert.ok(state.cancelled);
     });
     await t.test("ordinary inputs and cache partitions reconstruct billed totals", async () => {
-      let normal, vision;
-      for (let i = 0; i < 30 && (!normal || !vision); i++) {
+      let normal, vision, native;
+      for (let i = 0; i < 30 && (!normal || !vision || !native); i++) {
         const { rows } = await (await fetch("/magpie/usage/requests?limit=100&period=all")).json();
         normal = rows.find(row => row.session === "contract-normal" && row.status === 200);
         vision = rows.find(row => row.session === "contract-vision" && row.status === 200);
-        if (!normal || !vision) await delay(100);
+        native = rows.find(row => row.session === "contract-native" && row.status === 200);
+        if (!normal || !vision || !native) await delay(100);
       }
       assert.ok(normal?.response_id && vision?.response_id);
+      assert.equal(native.response_id, nativeId);
+      assert.deepEqual([native.in, native.cache_read, native.cache_write, native.out], [60, 30, 20, 12]);
       assert.equal(normal.priced, false);
       assert.deepEqual([normal.in, normal.cache_read, normal.out], [7, 3, 2]);
       assert.deepEqual([vision.in, vision.cache_read, vision.cache_write, vision.out], [60, 30, 20, 12]);

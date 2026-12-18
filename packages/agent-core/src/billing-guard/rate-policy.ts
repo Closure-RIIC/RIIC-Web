@@ -19,6 +19,8 @@ export type ModelRate = {
 export type RatePolicy = { markup: string; pointValueRmb: string; toolPoints: number; models: ModelRate[] };
 export type MeasuredUsage = {
   inputTokens: number; outputTokens: number; cachedInputTokens: number; cacheWriteTokens?: number;
+  // Only present when the provider supplied a separate total. Never infer this from a budget.
+  reportedTotalTokens?: number;
   // These are subsets of the totals, never additional billable buckets.
   reasoningTokens?: number; imageTokens?: number;
 };
@@ -110,6 +112,7 @@ export function validateMeasuredUsage(usage: MeasuredUsage) {
   // Token counters are stored in PostgreSQL integer columns. Untrusted upstream
   // counters must not turn an accounting exception into a failed SQL transaction.
   for (const value of [usage.inputTokens, usage.outputTokens, usage.cachedInputTokens]) if (!Number.isSafeInteger(value) || value < 0 || value > 2_147_483_647) throw new Error("Unmeasured token usage");
+  if (usage.reportedTotalTokens !== undefined && usage.reportedTotalTokens !== usage.inputTokens + usage.outputTokens) throw new Error("Inconsistent token total");
   if (usage.cachedInputTokens > usage.inputTokens) throw new Error("Invalid cache usage");
   if (usage.cacheWriteTokens !== undefined && (!Number.isSafeInteger(usage.cacheWriteTokens) || usage.cacheWriteTokens < 0
     || usage.cacheWriteTokens > usage.inputTokens - usage.cachedInputTokens)) throw new Error("Invalid cache-write usage");

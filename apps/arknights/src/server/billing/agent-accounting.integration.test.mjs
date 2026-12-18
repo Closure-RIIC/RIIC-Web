@@ -538,6 +538,7 @@ test("durable reservations, settlement, refunds and policy concurrency", async (
     // never a failed integer write or a fabricated zero-token bill.
     for (const badUsage of [
       {inputTokens:NaN,cachedInputTokens:0,outputTokens:1},
+      {inputTokens:100,cachedInputTokens:0,outputTokens:10,reportedTotalTokens:111},
       {inputTokens:100,cachedInputTokens:0,outputTokens:Infinity},
       {inputTokens:100,cachedInputTokens:0,outputTokens:2_147_483_648},
       {inputTokens:100,cachedInputTokens:101,outputTokens:1},
@@ -685,6 +686,26 @@ test("durable reservations, settlement, refunds and policy concurrency", async (
     const oldSummary=(await pool.query("SELECT input_tokens,cached_input_tokens,cache_write_tokens,output_tokens,status FROM app.agent_usage WHERE id=$1",[oldRun])).rows[0];
     assert.deepEqual(oldSummary,{input_tokens:27000,cached_input_tokens:12000,cache_write_tokens:null,output_tokens:0,status:"completed"});
     assert.equal((await getWallet(userId)).reservedPoints,0);
+    // A verified receipt can cross one token estimate within its monetary
+    // hold. It still stops new model steps and cannot spend any other hold.
+    for (const [inputTokens, outputTokens, covered] of [[1001, 50, true], [100, 101, true], [1000000, 101, false]]) {
+      const run = await begin();
+      const route = { provider: "riic-deepseek", model: "deepseek-v4.1-flash" };
+      const reservation = await accounting.beginModelCall(run, 0, { ...route, inputTokens: 1000, maxOutputTokens: 100 });
+      const receipt = { id: reservation.id, ...route, gatewayRequestId: randomUUID(),
+        usage: { inputTokens, cachedInputTokens: 0, outputTokens, reportedTotalTokens: inputTokens + outputTokens } };
+      await Promise.all([accounting.finishModelCall(receipt), accounting.finishModelCall(receipt)]);
+      await assert.rejects(accounting.beginModelCall(run, 1, 1000, 100), error => error.code === "usage_pending");
+      await accounting.markRunDelivered(run);
+      await Promise.all([accounting.settleAgentRun(run, "completed"), accounting.settleAgentRun(run, "completed")]);
+      const detail = await admin.billingRunDetail(run);
+      assert.equal(detail.calls[0].details.budgetExceeded, true);
+      assert.equal(detail.run.settlement, covered ? "settled" : "needs_review");
+      assert.equal(detail.run.charged_points > 0, covered);
+      assert.equal((await pool.query("SELECT count(*)::int AS n FROM app.billing_ledger WHERE reference_id=$1 AND kind='agent_settlement'", [run])).rows[0].n, covered ? 1 : 0);
+      assert.equal((await getWallet(userId)).reservedPoints, 0);
+    }
+
     // The new per-image reservation admits a small wallet and releases unused holds.
     const imageSelection = { ...defaultModelPolicy().models[2], id: "gpt", enabled: true,
       provider: "riic-gpt", model: "gpt-6.1-sol", vision: true, protocol: "chat", upstreamProtocol: "responses", policyVersion: "test-image-models" };

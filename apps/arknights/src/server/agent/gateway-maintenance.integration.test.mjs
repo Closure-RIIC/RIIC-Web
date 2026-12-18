@@ -66,11 +66,11 @@ test("gateway reconciliation paginates, verifies the full identity and records d
     FROM app.agent_policy_version WHERE kind='rates' HAVING count(*) FILTER (WHERE status='active')=0`,
     [rateFixture, JSON.stringify(defaultRatePolicy("1.2"))]);
   const { rates, filter } = await activeAgentPolicies();
-  const start = async (conversationId, gatewayRequestId) => {
+  const start = async (conversationId, gatewayRequestId, missing = false) => {
     const run = await beginAgentRun({ userId, conversationId, idempotencyKey: randomUUID(), requestHash: "probe", rates, filterVersion: filter.id });
     const call = await beginModelCall(run, 0, 2000, 2048);
     await finishModelCall({ id: call.id, provider: "riic-deepseek", model: "deepseek-v4.1-flash", gatewayRequestId,
-      usage: { inputTokens: 10, cachedInputTokens: 3, cacheWriteTokens: 2, outputTokens: 2 } });
+      usage: missing ? undefined : { inputTokens: 10, cachedInputTokens: 3, cacheWriteTokens: 2, outputTokens: 2 } });
     await markRunDelivered(run);
     await settleAgentRun(run, "completed");
     return { id: call.id, run };
@@ -103,6 +103,17 @@ test("gateway reconciliation paginates, verifies the full identity and records d
   assert.equal((await maintainAgentGateway()).imported, 0);
   const reviews = await pool.query("SELECT run_id,evidence FROM app.billing_review WHERE id=$1", ["gateway:" + ids[0]]);
   assert.deepEqual(reviews.rows, [{ run_id: target.run, evidence: { gatewayUsageId: ids[0], callId: target.id } }]);
+  assert.deepEqual(await balance(), before);
+
+  // A late gateway record can support review, never a new wallet debit.
+  const late = { ...row, route_id: 4, response_id: randomUUID() };
+  const missing = await start(thread, late.response_id, true);
+  ids.push(gatewayUsageIdentity(late));
+  pages = [{ rows: [late] }];
+  assert.equal((await maintainAgentGateway()).imported, 1);
+  assert.equal((await maintainAgentGateway()).imported, 0);
+  assert.equal((await select(ids.at(-1))).call_id, missing.id);
+  assert.equal((await pool.query("SELECT settlement FROM app.agent_run WHERE id=$1", [missing.run])).rows[0].settlement, "needs_review");
   assert.deepEqual(await balance(), before);
 
   // A failed maintenance pass must not erase the cursor saved by the last good pass.

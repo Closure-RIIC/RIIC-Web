@@ -120,6 +120,12 @@ test("configured image bytes and aggregate transport exceed the old eight and si
   const { default: sharp } = await import("sharp");
   const png = await sharp(randomBytes(1800 * 1800 * 3), { raw: { width: 1800, height: 1800, channels: 3 } }).png().toBuffer();
   assert.ok(png.length > 8 * 1024 * 1024 && png.length < 10 * 1024 * 1024);
+  // Detailed photos can exceed the PNG ceiling after decoding, even when
+  // the source and the sanitized JPEG both fit the original upload limit.
+  const jpeg = await sharp(png).jpeg({ quality: 90 }).toBuffer();
+  const photo = await prepareAgentHistory(fileMessage("image/jpeg", jpeg), async () => {}, { selection });
+  assert.equal(photo[0].parts[1].type, "file");
+  assert.equal(photo[0].parts[1].mediaType, "image/jpeg");
   const messages = fileMessage("image/png", png);
   await assert.rejects(prepareAgentHistory(messages, async () => {}, { selection }), /过大|超过大小/);
   messages[0].parts.push(messages[0].parts[1]);

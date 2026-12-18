@@ -1,4 +1,5 @@
 import "@tanstack/react-start/server-only";
+import { createOpenAI } from "@ai-sdk/openai";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import type { LanguageModelV4 } from "@ai-sdk/provider";
 import { defaultSettingsMiddleware, wrapLanguageModel } from "ai";
@@ -14,16 +15,20 @@ export function createGatewayRun(input: { runId: string; sessionId: string; requ
   billing?: Pick<GuardedAgentModelPorts, "markRunDelivered" | "settleAgentRun">) {
   const model = input.directModel ?? (() => {
     const settings = gatewaySettings(input.selection);
-    const provider = createOpenAICompatible({ name: "riic-magpie", baseURL: settings.baseURL, apiKey: settings.apiKey,
-      headers: { "X-Magpie-Session": input.sessionId, "X-Magpie-Response-Model": "member", "User-Agent": "RIIC-Agent/1" } });
-    const chat = provider.chatModel(settings.model);
-    if (input.selection.upstreamProtocol !== "responses") return chat;
-    return wrapLanguageModel({
-      model: chat,
-      middleware: defaultSettingsMiddleware({ settings: {
-        providerOptions: { openaiCompatible: { reasoningEffort: "medium" } },
-      } }),
-    });
+    const options = { baseURL: settings.baseURL, apiKey: settings.apiKey,
+      headers: { "X-Magpie-Session": input.sessionId, "X-Magpie-Response-Model": "member", "User-Agent": "RIIC-Agent/1" } };
+    if (input.selection.protocol === "responses") {
+      // A Chat conversion loses the original total, image details and the
+      // distinction between a missing cache-write counter and an explicit zero.
+      const native = createOpenAI(options).responses(settings.model);
+      return wrapLanguageModel({
+        model: native,
+        middleware: defaultSettingsMiddleware({ settings: {
+          providerOptions: { openai: { store: false, forceReasoning: true, reasoningEffort: "medium" } },
+        } }),
+      });
+    }
+    return createOpenAICompatible({ ...options, name: "riic-magpie", includeUsage: true }).chatModel(settings.model);
   })();
   return createGuardedAgentModel({ ...input, model, identity: input.directModel ? "direct" : "gateway" }, {
     beginModelCall, finishModelCall, recordFilterEvent, recordGatewayRoute,
