@@ -6,5 +6,6 @@
   "insufficientPointsForReply": "Not enough available credits to continue generating.",
   "continuationBudget": "The remaining budget for this reply cannot cover another continuation.",
   "usagePending": "Generation stopped because usage for the previous step is unconfirmed.",
+  "budgetLimit": "This request text exceeds the budget limit. Shorten the conversation or attachment and retry.",
   "stepLimit": "This reply reached its maximum number of model steps."
 }

@@ -64,7 +64,7 @@
   "personaReadFailed": "读取人格卡失败，请重试。",
   "avatarNotSaved": "头像未能保存，请检查浏览器存储空间后重试。",
   "avatarReadFailed": "读取头像失败，请换一张图片重试。",
-  "attachmentUnsupported": "{name} 不受支持，或超过 {limit} MiB。仅支持 PNG、JPEG、WebP、TXT 和 Markdown。",
+  "attachmentUnsupported": "{name} 格式不支持或超过 {limit} MiB。可上传 PNG、JPEG、WebP 图片和 TXT、Markdown、JSON、CSV 文本文件。",
   "remainingMaterials": " 等 {count} 项",
   "toolRunning": "正在调用 {label}…",
   "toolStopped": "{label} 已停止",

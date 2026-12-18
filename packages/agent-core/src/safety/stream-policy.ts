@@ -1,6 +1,6 @@
 import { wrapLanguageModel, type UIMessageChunk } from "ai";
 import type { LanguageModelV4 } from "@ai-sdk/provider";
-import { AGENT_CONTINUATION_BUDGET, AGENT_INSUFFICIENT_POINTS, AGENT_INTERRUPTED_ERROR, AGENT_TIMEOUT_ERROR, AGENT_UNAVAILABLE_ERROR, AGENT_USAGE_PENDING } from "./agent-chat-errors.ts";
+import { AGENT_BUDGET_LIMIT, AGENT_CONTINUATION_BUDGET, AGENT_INSUFFICIENT_POINTS, AGENT_INTERRUPTED_ERROR, AGENT_TIMEOUT_ERROR, AGENT_UNAVAILABLE_ERROR, AGENT_USAGE_PENDING } from "./agent-chat-errors.ts";
 
 export const AGENT_STREAM_TIMEOUT = {
   firstChunkMs: 60_000,
@@ -84,6 +84,7 @@ export function createAgentStreamPolicy(signal: AbortSignal, timeout = AGENT_STR
       if (error instanceof Error && error.name === "AgentAccountingError" && "code" in error) {
         if (error.code === "insufficient_points") return AGENT_INSUFFICIENT_POINTS;
         if (error.code === "continuation_budget") return AGENT_CONTINUATION_BUDGET;
+        if (error.code === "budget_limit") return AGENT_BUDGET_LIMIT;
         if (error.code === "usage_pending") return AGENT_USAGE_PENDING;
       }
       return AGENT_UNAVAILABLE_ERROR;

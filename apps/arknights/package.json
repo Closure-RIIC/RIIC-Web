@@ -50,6 +50,7 @@
     "recharts": "^3.10.1",
     "resend": "^6.34.1",
     "resize-observer-polyfill": "1.5.1",
+    "sharp": "0.35.5",
     "skland-kit": "0.3.5",
     "tailwind-merge": "^3.7.0",
     "three": "^0.186.1",

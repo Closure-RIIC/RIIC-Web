@@ -1,9 +1,10 @@
 import { answerStatusFields } from "@riic/agent-core/memory/cloud-messages";
 import { compactHistory } from "@riic/agent-core/runtime/steps";
 import type { UIMessage } from "ai";
-import { createInlineThinkingFilter, INTERNAL_ANSWER_MARKERS } from "../../agent-answer.ts";
+import { createInlineThinkingFilter, INTERNAL_ANSWER_MARKERS, isThinkingBoundaryPart } from "../../agent-answer.ts";
 import { hasAgentImageBudget, type AgentModelSelection } from "./model-policy.ts";
-import { AGENT_TEXT_ATTACHMENT_BYTES, AGENT_TEXT_ATTACHMENT_COUNT, AGENT_TEXT_PAYLOAD_BYTES, agentTextPayloadBytes, imageDataUrlLimit } from "../../agent-image-limits.ts";
+import { AgentAttachmentError, MAX_TOTAL_ATTACHMENT_TEXT_CHARS, processInboundAttachment } from "./attachments.ts";
+import { AGENT_TEXT_ATTACHMENT_COUNT, AGENT_TEXT_PAYLOAD_BYTES, agentTextPayloadBytes } from "../../agent-image-limits.ts";
 
 export class AgentHistoryError extends Error {}
 
@@ -55,6 +56,7 @@ export async function prepareAgentHistory(messages: UIMessage[], check: (text: s
   }
   const prepared: UIMessage[] = [];
   let textAttachments = 0;
+  let totalAttachmentTextChars = 0;
   for (const message of messages) {
     if (!message || !["user", "assistant"].includes(message.role) || !Array.isArray(message.parts)) throw new AgentHistoryError("对话格式无效。");
     const parts: UIMessage["parts"] = [];
@@ -63,7 +65,7 @@ export async function prepareAgentHistory(messages: UIMessage[], check: (text: s
     const lastTool = message.role === "assistant" ? message.parts.reduce((last, part, index) => part && typeof part.type === "string" && (part.type.startsWith("tool-") || part.type === "dynamic-tool") ? index : last, -1) : -1;
     for (const [index, part] of message.parts.entries()) {
       if (!part || typeof part.type !== "string") throw new AgentHistoryError("对话格式无效。");
-      if (part.type === "step-start" || part.type.startsWith("tool-") || part.type === "dynamic-tool") {
+      if (isThinkingBoundaryPart(part)) {
         stripThinking = createInlineThinkingFilter();
       }
       if (part.type === "text") {
@@ -74,33 +76,30 @@ export async function prepareAgentHistory(messages: UIMessage[], check: (text: s
         await check(text, "input");
         parts.push({ type: "text", text });
       } else if (part.type === "file" && message.role === "user") {
-        if (part.mediaType.startsWith("image/") && options?.images === "exclude") continue;
-        const textAttachment = part.mediaType === "text/plain" || part.mediaType === "text/markdown";
-        if (!textAttachment && !["image/png", "image/jpeg", "image/webp"].includes(part.mediaType)) throw new AgentHistoryError("仅支持 PNG、JPEG、WebP 图片与文本附件。");
-        const byteLimit = textAttachment ? AGENT_TEXT_ATTACHMENT_BYTES : (selection?.maxImageBytes ?? 0);
-        if (typeof part.url !== "string" || part.url.length > imageDataUrlLimit(byteLimit)) throw new AgentHistoryError("附件过大，请压缩后重试。");
-        const match = /^data:(image\/(?:png|jpeg|webp)|text\/(?:plain|markdown));base64,([A-Za-z0-9+/]*={0,2})$/.exec(part.url);
-        if (!match || match[1] !== part.mediaType) throw new AgentHistoryError("仅支持 PNG、JPEG、WebP 图片与文本附件。");
-        if (textAttachment) {
-          if (++textAttachments > AGENT_TEXT_ATTACHMENT_COUNT || Buffer.byteLength(match[2], "base64") > AGENT_TEXT_ATTACHMENT_BYTES) throw new AgentHistoryError("文本附件过多或过大，请压缩后重试。");
-          const text = Buffer.from(match[2], "base64").toString("utf8");
-          await check(text, "attachment"); parts.push({ type: "text", text });
+        const image = part.mediaType.startsWith("image/");
+        if (image && options?.images === "exclude") continue;
+        if (image && (!selection?.vision || !hasAgentImageBudget(selection))) {
+          throw new AgentHistoryError("当前模型不支持图片，请选择已配置的识图模型，或仅携带文字继续。");
+        }
+        if (!image && ++textAttachments > AGENT_TEXT_ATTACHMENT_COUNT) {
+          throw new AgentHistoryError("文本附件过多，请减少附件后重试。");
+        }
+        let attachment;
+        try {
+          attachment = await processInboundAttachment(part, selection);
+        } catch (error) {
+          if (error instanceof AgentAttachmentError) throw new AgentHistoryError(error.message);
+          throw error;
+        }
+        if (attachment.kind === "text") {
+          totalAttachmentTextChars += attachment.text.length;
+          if (totalAttachmentTextChars > MAX_TOTAL_ATTACHMENT_TEXT_CHARS) {
+            throw new AgentHistoryError("文档附件总字数超过限制，请精简后重试。");
+          }
+          await check(attachment.text, "attachment");
+          parts.push({ type: "text", text: attachment.text });
         } else {
-          if (options?.images === "exclude") continue;
-          const selection = options?.selection;
-          if (!selection?.vision || !hasAgentImageBudget(selection)) throw new AgentHistoryError("当前模型不支持图片，请选择已配置的识图模型，或仅携带文字继续。");
-          const data = Buffer.from(match[2], "base64");
-          if (!data.length || data.length > selection.maxImageBytes || data.toString("base64") !== match[2]) throw new AgentHistoryError("图片数据无效或超过大小限制。");
-          try {
-            const { default: sharp } = await import("sharp");
-            const image = sharp(data, { failOn: "error", limitInputPixels: selection.maxImagePixels, animated: false });
-            const metadata = await image.metadata();
-            if (`image/${metadata.format}` !== part.mediaType || !metadata.width || !metadata.height || (metadata.pages ?? 1) !== 1) throw new Error("Invalid image format");
-            // Decode before upstream, strip metadata, and keep a fixed maximum image dimension.
-            const normalized = await image.rotate().resize({ width: 2048, height: 2048, fit: "inside", withoutEnlargement: true }).png().toBuffer();
-            if (normalized.length > selection.maxImageBytes) throw new Error("Image exceeds normalized byte limit");
-            parts.push({ type: "file", url: `data:image/png;base64,${normalized.toString("base64")}`, mediaType: "image/png" });
-          } catch { throw new AgentHistoryError("图片无法读取或尺寸过大，请上传有效的 PNG、JPEG、WebP 静态图片。"); }
+          parts.push({ type: "file", mediaType: attachment.mediaType, url: attachment.url });
         }
       }
       // Ignore browser tool results, reasoning and executable states.

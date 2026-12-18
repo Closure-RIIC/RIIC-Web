@@ -6,5 +6,6 @@
   "insufficientPointsForReply": "可用积分不足，无法继续生成。",
   "continuationBudget": "本条回答的剩余预算不足以再次续写。",
   "usagePending": "上一步用量尚未确认，已停止生成。",
+  "budgetLimit": "本次请求文本超出预算上限，请缩短对话或附件后重试。",
   "stepLimit": "本条回答已达到模型调用次数上限。"
 }

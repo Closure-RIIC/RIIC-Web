@@ -3,6 +3,10 @@ export const INTERNAL_ANSWER_MARKERS = /\[客户端提供的历史工具结果|\
 
 const THINK_TAGS = ["<think>", "</think>"];
 
+export function isThinkingBoundaryPart(part: { type: string }): boolean {
+  return part.type === "step-start" || part.type.startsWith("tool-") || part.type === "dynamic-tool";
+}
+
 /** Hold only a possible split tag, never the hidden text itself. */
 export function createInlineThinkingFilter() {
   let depth = 0;
@@ -22,4 +26,19 @@ export function createInlineThinkingFilter() {
     pending = suffix && THINK_TAGS.some(tag => tag.startsWith(suffix.toLowerCase())) ? suffix : "";
     return depth ? visible : visible + tail.slice(0, tail.length - pending.length);
   };
+}
+
+/** Strip inline `<think>...</think>` blocks across a message's parts, resetting on step/tool boundaries. */
+export function sanitizeAssistantTextParts<T extends { type: string; text?: string }>(parts: readonly T[]): Array<string | null> {
+  let stripThinking = createInlineThinkingFilter();
+  return parts.map((part) => {
+    if (isThinkingBoundaryPart(part)) {
+      stripThinking = createInlineThinkingFilter();
+      return null;
+    }
+    if (part.type === "text" && typeof part.text === "string") {
+      return stripThinking(part.text);
+    }
+    return null;
+  });
 }

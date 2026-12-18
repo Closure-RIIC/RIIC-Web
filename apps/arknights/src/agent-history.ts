@@ -1,7 +1,7 @@
 import { cloudMessages, taskReference } from "@riic/agent-core/memory/cloud-messages";
 import type { UIMessage } from "ai";
 import type { AgentModelId } from "./agent-models.ts";
-import { createInlineThinkingFilter } from "./agent-answer.ts";
+import { createInlineThinkingFilter, isThinkingBoundaryPart } from "./agent-answer.ts";
 import { hasIncompleteAgentAnswer } from "./agent-response-layout.ts";
 
 export const AGENT_HISTORY_LIMIT = 5;
@@ -91,7 +91,7 @@ export function restoreAgentMessages(messages: UIMessage[]): UIMessage[] {
     return {
       ...message,
       parts: message.parts.flatMap<UIMessage["parts"][number]>((part) => {
-        if (part.type === "step-start" || part.type.startsWith("tool-") || part.type === "dynamic-tool") {
+        if (isThinkingBoundaryPart(part)) {
           stripThinking = createInlineThinkingFilter();
         }
         if (message.role === "assistant" && part.type === "text") {

@@ -64,7 +64,7 @@
   "personaReadFailed": "Could not read the persona card. Please retry.",
   "avatarNotSaved": "Could not save the avatar. Check browser storage and retry.",
   "avatarReadFailed": "Could not read the avatar. Try another image.",
-  "attachmentUnsupported": "{name} is unsupported or exceeds {limit} MiB. Use PNG, JPEG, WebP, TXT or Markdown.",
+  "attachmentUnsupported": "{name} is unsupported or exceeds {limit} MiB. Upload PNG, JPEG, WebP, TXT, Markdown, JSON or CSV files.",
   "remainingMaterials": " ({count} items total)",
   "toolRunning": "Running {label}…",
   "toolStopped": "{label} stopped",

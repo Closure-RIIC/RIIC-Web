@@ -12,7 +12,8 @@ import { createLocalizer as createUiLocalizer } from "@riic/arknights-domain/i18
 import type UiMessages from "../../../messages/zh-CN/AK_components_agent_AgentChat.json";
 const uiText = createUiLocalizer<typeof UiMessages>("AK_components_agent_AgentChat");
 
-import { INTERNAL_ANSWER_MARKERS } from "@/agent-answer";
+import { INTERNAL_ANSWER_MARKERS, sanitizeAssistantTextParts } from "@/agent-answer";
+import { AGENT_ATTACHMENT_ACCEPT, AgentAttachmentClientError, prepareAttachmentFiles, resolveAttachmentMediaType } from "@/agent-attachments";
 import { ScheduleApproval } from "./ScheduleApproval";
 import { WorkbenchPageHeading } from "@/components/workbench/WorkbenchPageHeading";
 import { WorkbenchCard } from "@/components/workbench/WorkbenchCard";
@@ -20,7 +21,7 @@ import { WorkbenchCard } from "@/components/workbench/WorkbenchCard";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { Chat, useChat } from "@ai-sdk/react";
-import { convertFileListToFileUIParts, type FileUIPart, type UIMessage } from "ai";
+import { type FileUIPart, type UIMessage } from "ai";
 import { ArrowDown, ArrowUpRight, Bot, ChevronDown, CloudUpload, Workflow, FileText, Paperclip, Plus, RotateCcw, Settings2, Trash2, Upload, X } from "lucide-react";
 import { Link } from "@tanstack/react-router";
 import { useLocale, useTranslations } from "use-intl";
@@ -68,20 +69,6 @@ type AgentStatus = "loading" | "ready" | "unconfigured" | "unauthenticated" | "p
 type PersonaCard = UploadedAgentPersona;
 
 const BUILTIN_PERSONA_THEMES = { blue: billingStyles.monthly, red: personaStyles.closure, yellow: personaStyles.sunny } satisfies Record<BuiltinAgentPersona["theme"], string>;
-const ACCEPTED_IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp"];
-const TEXT_ATTACHMENT_EXTENSION = /\.(?:txt|md|markdown)$/i;
-
-function attachmentMediaType(file: File): string | undefined {
-  if (ACCEPTED_IMAGE_TYPES.includes(file.type)) return file.type;
-  if (TEXT_ATTACHMENT_EXTENSION.test(file.name) && ["", "text/plain", "text/markdown", "application/octet-stream"].includes(file.type)) return "text/plain";
-  if (!file.type) {
-    if (/\.png$/i.test(file.name)) return "image/png";
-    if (/\.jpe?g$/i.test(file.name)) return "image/jpeg";
-    if (/\.webp$/i.test(file.name)) return "image/webp";
-  }
-  return undefined;
-}
-
 function isImagePart(part: UIMessage["parts"][number]): part is FileUIPart {
   return part.type === "file" && part.mediaType.startsWith("image/");
 }
@@ -348,7 +335,7 @@ function AttachmentPreview({ file, onRemove }: { file: FileUIPart; onRemove?: ()
   const image = file.mediaType.startsWith("image/");
   return <div className="group relative flex min-w-0 items-center gap-2 rounded-xl border border-border/80 bg-background/80 px-2.5 py-2 text-xs shadow-sm">
     {image ? <img src={file.url} alt={file.filename ?? rawText.text(rawLocale, "imageAttachment")} className="size-10 shrink-0 rounded-lg object-cover" /> : <span className="grid size-10 shrink-0 place-items-center rounded-lg bg-muted text-muted-foreground"><FileText className="size-5" aria-hidden="true" /></span>}
-    <span className="min-w-0"><span className="block max-w-44 truncate font-medium">{file.filename ?? rawText.text(rawLocale, "unnamedFile")}</span><span className="block text-[11px] text-muted-foreground">{image ? rawText.text(rawLocale, "image") : file.mediaType || rawText.text(rawLocale, "file")}</span></span>
+    <span className="min-w-0"><span className="block max-w-44 truncate font-medium">{file.filename ?? rawText.text(rawLocale, "unnamedFile")}</span><span className="block max-w-44 truncate text-[11px] text-muted-foreground">{image ? rawText.text(rawLocale, "image") : file.mediaType || rawText.text(rawLocale, "file")}</span></span>
     {onRemove ? <Button type="button" variant="ghost" size="icon-xs" aria-label={rawText.text(rawLocale, "removeAttachment", { name: file.filename ?? rawText.text(rawLocale, "attachment") })} className="absolute -top-1 -right-1 size-7 rounded-full border bg-background text-muted-foreground shadow-sm" onClick={onRemove}><X className="size-3" aria-hidden="true" /></Button> : null}
   </div>;
 }
@@ -710,7 +697,7 @@ function ActiveAgentChat({ conversationId, initialMessages, openedCloudMessages,
     if (!fileList?.length) return;
     setUploadError(null);
     const incoming = Array.from(fileList);
-    const imageFiles = incoming.filter(file => attachmentMediaType(file)?.startsWith("image/"));
+    const imageFiles = incoming.filter(file => resolveAttachmentMediaType(file.name, file.type)?.startsWith("image/"));
     if (imageFiles.length + attachments.filter(isImagePart).length > imageLimits.maxImages) {
       setUploadError(rawText.text(rawLocale, "imageAttachmentLimit", { count: imageLimits.maxImages }));
       return;
@@ -718,23 +705,17 @@ function ActiveAgentChat({ conversationId, initialMessages, openedCloudMessages,
     if (incoming.length - imageFiles.length + attachments.filter(part => !isImagePart(part)).length > AGENT_TEXT_ATTACHMENT_COUNT) {
       setUploadError(rawText.text(rawLocale, "textAttachmentLimit", { count: AGENT_TEXT_ATTACHMENT_COUNT })); return;
     }
-    const byteLimit = (file: File) => attachmentMediaType(file)?.startsWith("image/") ? imageLimits.maxImageBytes : AGENT_TEXT_ATTACHMENT_BYTES;
-    const invalid = incoming.find((file) => file.size > byteLimit(file) || !attachmentMediaType(file));
-    if (invalid) {
-      setUploadError(rawText.text(rawLocale, "attachmentUnsupported", { name: invalid.name, limit: byteLimit(invalid) / 1024 / 1024 }));
-      return;
-    }
     // File selection and drop can overlap. Keep the draft unsent until both finish.
     setPendingAttachmentReads(count => count + 1);
     try {
-      const next = await convertFileListToFileUIParts(fileList);
-      for (const [index, part] of next.entries()) {
-        part.mediaType = attachmentMediaType(incoming[index])!;
-        part.url = part.url.replace(/^data:[^;]*;base64,/, `data:${part.mediaType};base64,`);
-      }
+      const next = await prepareAttachmentFiles(incoming, imageLimits.maxImageBytes);
       if (currentModel?.vision && next.some(isImagePart)) setImageMode("include");
       setAttachments((current) => [...current, ...next]);
-    } catch {
+    } catch (error) {
+      if (error instanceof AgentAttachmentClientError && error.code !== "read_failed") {
+        setUploadError(rawText.text(rawLocale, "attachmentUnsupported", { name: error.filename, limit: error.maxBytes / 1024 / 1024 }));
+        return;
+      }
       setUploadError(rawText.text(rawLocale, "attachmentReadFailed"));
     } finally {
       setPendingAttachmentReads(count => count - 1);
@@ -876,7 +857,7 @@ function ActiveAgentChat({ conversationId, initialMessages, openedCloudMessages,
               <Button type="button" size="sm" disabled={busy} variant={deepPlan ? "default" : "ghost"}
                 aria-pressed={deepPlan} title={uiText.text(en, "deepPlanHint")} className={dialogueStyles.deepPlan}
                 onClick={() => setDeepPlan(value => !value)}><Workflow aria-hidden="true" /><span>{uiText.text(en, "deepPlan")}</span></Button>
-              <input ref={fileInputRef} type="file" aria-label={uiText.text(en, "attachFiles")} multiple accept="image/png,image/jpeg,image/webp,.md,.markdown,.txt" className="hidden" onChange={(event) => { void addFiles(event.target.files); event.currentTarget.value = ""; }} />
+              <input ref={fileInputRef} type="file" aria-label={uiText.text(en, "attachFiles")} multiple accept={AGENT_ATTACHMENT_ACCEPT} className="hidden" onChange={(event) => { void addFiles(event.target.files); event.currentTarget.value = ""; }} />
               {!compact ? <Button type="button" variant="ghost" size="icon" className="hidden md:inline-flex size-9 rounded-lg text-muted-foreground" aria-label={uiText.text(en, "addAttachment")} title={uiText.text(en, "addAttachment")} onClick={() => fileInputRef.current?.click()}><Paperclip className="size-4" aria-hidden="true" /></Button> : null}
               <Button type="button" variant="ghost" size="sm" disabled={busy} className={compact ? dialogueStyles.compactPersonaButton : "hidden md:inline-flex max-w-40 rounded-lg text-xs text-muted-foreground"} aria-label={compact ? `${uiText.text(en, "persona")}：${personaName}` : undefined} onClick={() => setPersonaOpen(true)}>{compact ? null : <Settings2 className="size-3.5 shrink-0" aria-hidden="true" />}<span className="truncate">{compact ? personaName : `${uiText.text(en, "persona")}：${personaName}`}</span>{compact ? <ChevronDown className="size-3 shrink-0" aria-hidden="true" /> : null}</Button>
             </>}
@@ -946,11 +927,17 @@ function ActiveAgentChat({ conversationId, initialMessages, openedCloudMessages,
               {turn.messages.flatMap((message) => {
                 const active = turn.pending && status !== "submitted" && message.id === messages.at(-1)?.id;
                 const animate = !restoredMessageIds.has(message.id);
+                const visibleTexts = sanitizeAssistantTextParts(message.parts);
                 const activeAvatarIndex = active ? message.parts.reduce((last, part, index) =>
-                  part.type === "text" && part.state === "streaming" && !!part.text.trim() ? index : last, -1) : -1;
+                  part.type === "text" && part.state === "streaming" && Boolean(visibleTexts[index]?.trim()) ? index : last, -1) : -1;
                 const parts = message.parts.map((part, partIndex) => {
                 const key = `${message.id}:${partIndex}`;
-                if (part.type === "text") return part.text.trim() ? <ChatBubble key={key} speaker="assistant" eagerAvatar={latestReply} name={personaName} label={uiText.text(en, "reply", { value1: personaName })} avatar={<PersonaAvatar name={personaName} src={personaAvatar} mascot={personaMascot} appearance={replyAppearance} active={partIndex === activeAvatarIndex} />}><StreamingText content={INTERNAL_ANSWER_MARKERS.test(part.text) ? (uiText.text(en, "thisSavedReplyContainsInvalidFormattingPleaseAsk")) : part.text} running={active && part.state === "streaming"} animate={animate} previousParts={message.parts.slice(0, partIndex).flatMap((previous) => previous.type === "text" && !INTERNAL_ANSWER_MARKERS.test(previous.text) ? [previous.text] : [])} /></ChatBubble> : null;
+                if (part.type === "text") {
+                  const visibleText = visibleTexts[partIndex] ?? "";
+                  return visibleText.trim() ? <ChatBubble key={key} speaker="assistant" eagerAvatar={latestReply} name={personaName} label={uiText.text(en, "reply", { value1: personaName })} avatar={<PersonaAvatar name={personaName} src={personaAvatar} mascot={personaMascot} appearance={replyAppearance} active={partIndex === activeAvatarIndex} />}><StreamingText content={INTERNAL_ANSWER_MARKERS.test(visibleText) ? (uiText.text(en, "thisSavedReplyContainsInvalidFormattingPleaseAsk")) : visibleText} running={active && part.state === "streaming"} animate={animate} previousParts={visibleTexts.slice(0, partIndex).flatMap((prevVisible) => {
+                    return prevVisible && prevVisible.trim() && !INTERNAL_ANSWER_MARKERS.test(prevVisible) ? [prevVisible] : [];
+                  })} /></ChatBubble> : null;
+                }
                 if (part.type === "reasoning") return part.text.trim() || (active && part.state === "streaming") ? <div key={key} className={dialogueStyles.activity}><ThinkingState label={uiText.text(en, "thinking")} activeLabel={uiText.text(en, "thinking2")} running={active && part.state === "streaming"} animate={animate}>{part.text}</ThinkingState></div> : null;
                 if (isToolPart(part)) {
                   if (!hasVisibleAgentPart(part, active)) return null;
@@ -989,9 +976,11 @@ function ActiveAgentChat({ conversationId, initialMessages, openedCloudMessages,
                 }
                 return null;
                 });
-                if (hasIncompleteAgentAnswer(message)) parts.push(
-                  <p key={`${message.id}:incomplete`} role="status" className="text-xs text-muted-foreground">{agentChatErrorMessage(AGENT_INCOMPLETE_ANSWER, en)}</p>,
-                );
+                if (hasIncompleteAgentAnswer(message) && !(error?.message === AGENT_INCOMPLETE_ANSWER && message.id === messages.at(-1)?.id)) {
+                  parts.push(
+                    <p key={`${message.id}:incomplete`} role="status" className="text-xs text-muted-foreground">{agentChatErrorMessage(AGENT_INCOMPLETE_ANSWER, en)}</p>,
+                  );
+                }
                 return parts;
               })}
               {waiting ? <div key="waiting" className={dialogueStyles.activity}><LoadingState label={uiText.text(en, "workingOnYourRequest")} /></div> : null}

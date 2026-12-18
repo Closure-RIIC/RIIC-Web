@@ -172,6 +172,7 @@ export function createFilteredTextBuffer(filter: CompiledFilter, onHit: (ids: st
         throw error;
       }
     },
+    pending: () => pending,
     discard,
   };
 }

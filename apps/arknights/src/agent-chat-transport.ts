@@ -2,7 +2,8 @@ import { hasIncompleteAgentAnswer, previewReference, taskReference } from "@riic
 import { compactHistory } from "@riic/agent-core/memory/history";
 import { DefaultChatTransport, type PrepareSendMessagesRequest, type UIMessage } from "ai";
 import { agentPlanReferences } from "./agent-plan-reference.ts";
-import { createInlineThinkingFilter, INTERNAL_ANSWER_MARKERS } from "./agent-answer.ts";
+import { createInlineThinkingFilter, INTERNAL_ANSWER_MARKERS, isThinkingBoundaryPart } from "./agent-answer.ts";
+import { isAllowedAttachmentMediaType, resolveAttachmentMediaType } from "./agent-attachments.ts";
 import { AGENT_UNAVAILABLE_ERROR } from "./agent-chat-errors.ts";
 
 /** Mirror the server's history allowlist before serialization; never mutate the local chat. */
@@ -13,15 +14,24 @@ export function agentRequestMessages(messages: readonly UIMessage[], excludeImag
     const parts: UIMessage["parts"] = [];
     let stripThinking = createInlineThinkingFilter();
     for (const [index, part] of message.parts.entries()) {
-      if (part.type === "step-start" || part.type.startsWith("tool-") || part.type === "dynamic-tool") stripThinking = createInlineThinkingFilter();
+      if (isThinkingBoundaryPart(part)) stripThinking = createInlineThinkingFilter();
       if (part.type === "text") {
         if (message.role === "assistant" && index <= lastTool) continue;
         const text = message.role === "assistant" ? stripThinking(part.text) : part.text;
         if (message.role === "assistant" && (!text.trim() || INTERNAL_ANSWER_MARKERS.test(text))) continue;
         parts.push({ type: "text", text });
       } else if (message.role === "user" && part.type === "file") {
-        if (excludeImages && part.mediaType.startsWith("image/")) continue;
-        parts.push({ type: "file", mediaType: part.mediaType, url: part.url, ...(part.filename ? { filename: part.filename } : {}) });
+        // Older chats stored the browser's MIME verbatim. Keep the actual MIME of re-encoded images.
+        let { mediaType, url } = part;
+        const resolved = resolveAttachmentMediaType(part.filename, mediaType);
+        if (!resolved && message !== messages.at(-1)) continue;
+        if (resolved && !isAllowedAttachmentMediaType(mediaType)) {
+          mediaType = resolved;
+          const payload = url.indexOf(";base64,");
+          if (url.startsWith("data:") && payload >= 5) url = `data:${mediaType}${url.slice(payload)}`;
+        }
+        if (excludeImages && mediaType.startsWith("image/")) continue;
+        parts.push({ type: "file", mediaType, url, ...(part.filename ? { filename: part.filename } : {}) });
       }
     }
     return parts.length ? [{ id: message.id, role: message.role, parts }] : [];

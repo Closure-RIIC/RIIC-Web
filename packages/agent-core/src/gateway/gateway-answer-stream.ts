@@ -1,6 +1,6 @@
 import { createUIMessageStream, stepCountIs, streamText, type PrepareStepFunction, type ModelMessage, type ToolSet, type UIMessage, type UIMessageChunk } from "ai";
 import type { LanguageModelV4 } from "@ai-sdk/provider";
-import { AGENT_STEP_LIMIT } from "../safety/agent-chat-errors.ts";
+import { AGENT_INCOMPLETE_ANSWER, AGENT_STEP_LIMIT } from "../safety/agent-chat-errors.ts";
 import { AGENT_MAX_MODEL_STEPS, AGENT_MAX_OUTPUT_TOKENS } from "./execution-limits.ts";
 import { AGENT_STREAM_TIMEOUT, createAgentStreamPolicy } from "../safety/stream-policy.ts";
 import { createFilteredTextBuffer, type CompiledFilter } from "../safety/filter-policy.ts";
@@ -60,6 +60,7 @@ export function createGatewayAnswerStream(input: {
       const internalCalls = new Set<string>();
       let delivered = false;
       let stepHasText = false;
+      let emittedText = "";
       const write = async (chunk: UIMessageChunk) => {
         if (input.signal.aborted && (chunk.type === "text-delta" || chunk.type === "tool-output-available")) return;
         // Model-only setup must neither leak instructions into the UI nor
@@ -72,6 +73,7 @@ export function createGatewayAnswerStream(input: {
           && !(typeof chunk.output === "object" && ("error" in chunk.output || ("ok" in chunk.output && chunk.output.ok === false)));
         // Mark only content released by the last filter, not buffered or hidden text.
         writer.write(chunk);
+        if (chunk.type === "text-delta") emittedText += chunk.delta;
         if (chunk.type === "tool-output-available" && !chunk.preliminary && input.suspension) {
           const data = input.suspension(chunk.output);
           if (data) writer.write({ type: "data-task-suspended", data, transient: true });
@@ -106,6 +108,13 @@ export function createGatewayAnswerStream(input: {
         const end = pendingEnd;
         pendingEnd = undefined;
         if (end) await send(end);
+      };
+
+      // Only replay visible, filtered text. A split protocol marker remains
+      // held by the boundary until the next segment can disambiguate it.
+      const continuationAnswer = () => {
+        const tail = pendingEnd ? buffers.get(pendingEnd.id)?.pending() ?? "" : "";
+        return emittedText + (tail && input.outputFilter ? input.outputFilter.policy.mask(tail).text : tail);
       };
 
       async function generate(continuation: boolean, messages: ModelMessage[], readOnly = false) {
@@ -149,7 +158,7 @@ export function createGatewayAnswerStream(input: {
             await closeText(); pendingEnd = chunk;
           } else {
             if (chunk.type !== "finish-step" && chunk.type !== "message-metadata") await closeText();
-            if (chunk.type === "start-step") stepHasText = false;
+            if (chunk.type === "start-step") { stepHasText = false; emittedText = ""; }
             await send(chunk);
           }
         }
@@ -205,7 +214,12 @@ export function createGatewayAnswerStream(input: {
               outcome = "completed";
               break;
             }
-            if (!last || last.toolCalls.length) break;
+            if (!last || last.toolCalls.length) {
+              if (last?.toolCalls.length && stepsUsed + steps.length >= AGENT_MAX_MODEL_STEPS) {
+                terminalError = { type: "error", errorText: AGENT_STEP_LIMIT };
+              }
+              break;
+            }
             stepsUsed += steps.length;
             const reason = last.finishReason;
             // A prefix held from the previous call belongs in the transcript only
@@ -213,7 +227,9 @@ export function createGatewayAnswerStream(input: {
             const newText = last.text.startsWith(previousTail) ? last.text.slice(previousTail.length) : last.text;
             if (reason === "stop") {
               await closeText();
-              if (newText.trim() && stepHasText) outcome = "completed";
+              // An explicit empty stop may terminate a previous complete segment.
+              // A reasoning-only response still leaves the visible answer incomplete.
+              if (stepHasText && (newText.trim() || (history && !last.text && !last.reasoningText && !previousTail))) outcome = "completed";
               break;
             }
             if (reason !== "length" || !newText.trim()) break;
@@ -223,11 +239,11 @@ export function createGatewayAnswerStream(input: {
             }
             if (!history) {
               input.enterContinuation?.();
-              history = [...initial, ...steps.flatMap(step => step.response.messages)];
-            } else history = appendAnswer(history, last.text);
+              history = [...initial, ...steps.slice(0, -1).flatMap(step => step.response.messages)];
+            }
             // Preview the held prefix for the next call without storing it twice.
             previousTail = boundary.continueFromTail();
-            result = await generate(true, [...appendAnswer(history, previousTail), CONTINUE]);
+            result = await generate(true, [...appendAnswer(history, continuationAnswer() + previousTail), CONTINUE]);
           }
         }
       } catch (error) {
@@ -244,7 +260,10 @@ export function createGatewayAnswerStream(input: {
         if (input.signal.aborted) outcome = "cancelled";
       }
 
-      if (outcome === "failed") writer.write({ type: "message-metadata", messageMetadata: { ...metadata(), answerStatus: "incomplete" } });
+      if (outcome === "failed") {
+        writer.write({ type: "message-metadata", messageMetadata: { ...metadata(), answerStatus: "incomplete" } });
+        terminalError ??= { type: "error", errorText: AGENT_INCOMPLETE_ANSWER };
+      }
       if (terminalError) writer.write(terminalError);
       else if (outcome === "cancelled") writer.write({ type: "abort" });
       else if (outcome === "completed") writer.write({ type: "finish", finishReason: "stop", messageMetadata: metadata() });

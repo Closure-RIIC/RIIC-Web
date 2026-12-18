@@ -22,7 +22,11 @@ export function modelCallBudget(selection: BudgetSelection, params: Pick<Languag
   // Only real message file parts are replaced. Arbitrary JSON in tool results
   // and schemas must retain its text budget even if it contains a type=file key.
   const serialized = JSON.stringify({ prompt, tools: params.tools });
-  const textTokens = Buffer.byteLength(serialized) + 8192;
+  const textBytes = Buffer.byteLength(serialized);
+  if (textBytes > 512_000) {
+    throw Object.assign(new Error("Model request exceeds budget limits"), { name: "AgentAccountingError", code: "budget_limit" });
+  }
+  const textTokens = textBytes + 8192;
   if (images && (!selection.vision || !Number.isSafeInteger(selection.maxImages) || images > selection.maxImages
     || !Number.isSafeInteger(selection.imageTokensPerImage) || selection.imageTokensPerImage <= 0)) throw new Error("Image budget is not configured");
   const inputTokens = textTokens + (images ? images * selection.imageTokensPerImage : 0);
