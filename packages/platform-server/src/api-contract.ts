@@ -10,6 +10,7 @@ import {
 import { validateLayoutJson } from "@riic/arknights-domain/layout-validation";
 import { assertOperbox } from "@riic/arknights-domain/operbox";
 import { isRotationProfile, isSubmittableRotationTiming } from "@riic/arknights-domain/rotation-settings";
+import type { SklandBindingConflictDetails } from "@riic/contracts/api";
 import type {
   ApiFieldError,
   AppErrorCode,
@@ -72,6 +73,7 @@ export class PublicApiError extends Error {
   readonly retryable: boolean;
   readonly fieldErrors?: ApiFieldError[];
   readonly retryAfter?: number;
+  readonly details?: SklandBindingConflictDetails;
 
   constructor(
     code: AppErrorCode,
@@ -81,6 +83,7 @@ export class PublicApiError extends Error {
       fieldErrors?: ApiFieldError[];
       retryAfter?: number;
       retryable?: boolean;
+      details?: SklandBindingConflictDetails;
       cause?: unknown;
     } = {}
   ) {
@@ -92,6 +95,7 @@ export class PublicApiError extends Error {
     this.retryable = options.retryable ?? definition.retryable;
     this.fieldErrors = options.fieldErrors;
     this.retryAfter = options.retryAfter;
+    this.details = options.details;
   }
 }
 
@@ -158,6 +162,7 @@ export function failureResponse(
         retryable: known.retryable,
         ...(known.retryAfter ? { retryAfterSeconds: known.retryAfter } : {}),
         ...(known.fieldErrors?.length ? { fieldErrors: known.fieldErrors } : {}),
+        ...(known.details ? { details: known.details } : {}),
       },
     },
     { status: known.status, headers }

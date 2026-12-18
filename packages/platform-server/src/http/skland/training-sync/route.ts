@@ -1,13 +1,14 @@
 import { assertEmptyBody, assertSameOrigin, createRequestId, enforceRateLimit, requestClientIp, successResponse } from "../../../api-contract";
 import { requireWebsiteSession } from "../../../auth/authorization";
 import { SklandServiceError, syncSessionSnapshot } from "../../../skland/adapter";
-import { activeSklandAccount, assertSklandAvailable, assertSklandFeatureEnabled, readSklandAccountStore, sklandAccountSummaries, sklandErrorResponse } from "../../../skland/http";
+import { activeSklandAccount, assertSklandAvailable, assertSklandFeatureEnabled, clearSklandCookies, readSklandAccountStore, sklandAccountSummaries, sklandErrorResponse, type SklandAccountStore } from "../../../skland/http";
 
 
 /** Background reads never write selection cookies: a late response must not undo a role switch. */
 export async function POST(request: Request) {
   const requestId = createRequestId();
   const startedAt = performance.now();
+  let store: SklandAccountStore | null = null;
   try {
     assertSklandFeatureEnabled();
     const website = await requireWebsiteSession(request);
@@ -15,7 +16,7 @@ export async function POST(request: Request) {
     assertSameOrigin(request);
     await assertEmptyBody(request, 1024);
     enforceRateLimit("skland-action", requestClientIp(request), 30, 60 * 60_000);
-    const store = await readSklandAccountStore(website.user.id);
+    store = await readSklandAccountStore(website.user.id);
     const account = activeSklandAccount(store);
     if (!account) throw new SklandServiceError("AUTH_EXPIRED", "请先登录森空岛。", 401);
     const result = await syncSessionSnapshot(account.session);
@@ -29,8 +30,11 @@ export async function POST(request: Request) {
       scheduleSnapshot: result.snapshot, statusSnapshot: result.statusSnapshot,
     }, requestId);
     response.headers.set("Cache-Control", "private, no-store");
+    clearSklandCookies(response, request, store.staleCookieNames);
     return response;
   } catch (error) {
-    return sklandErrorResponse(error, requestId, "/api/skland/training-sync", startedAt, request);
+    const response = sklandErrorResponse(error, requestId, "/api/skland/training-sync", startedAt, request);
+    if (store) clearSklandCookies(response, request, store.staleCookieNames);
+    return response;
   }
 }

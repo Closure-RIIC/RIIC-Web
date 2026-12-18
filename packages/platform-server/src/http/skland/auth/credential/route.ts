@@ -18,6 +18,8 @@ import {
 import {
   assertSklandAvailable,
   assertSklandFeatureEnabled,
+  enforceForceRebindRateLimit,
+  parseForceRebindInput,
   setSklandAccountStoreCookies,
   sklandErrorResponse,
 } from "../../../../skland/http";
@@ -32,14 +34,14 @@ export async function POST(request: Request) {
     assertSklandAvailable(request);
     if (!request.headers.get("origin")) throw new PublicApiError("AIC-AUTH-2002");
     assertSameOrigin(request);
+    const ip = requestClientIp(request);
     enforceRateLimit("skland-credential-account", website.user.id, 10, 10 * 60_000);
-    enforceRateLimit("skland-credential-ip", requestClientIp(request), 20, 10 * 60_000);
+    enforceRateLimit("skland-credential-ip", ip, 20, 10 * 60_000);
 
-    const body = await readJsonBody(request, 16 * 1024) as {
-      credential?: unknown;
-      consent?: unknown;
-    } | null;
+    const body = await readJsonBody(request, 16 * 1024) as Record<string, unknown> | null;
     if (!isCurrentPolicyConsent(body?.consent)) throw new PublicApiError("AIC-AUTH-2005");
+    const { forceRebind, rebindToken } = parseForceRebindInput(body);
+    if (forceRebind) enforceForceRebindRateLimit(website.user.id, ip);
 
     let credential: ReturnType<typeof parseSklandCredential>;
     try {
@@ -54,7 +56,12 @@ export async function POST(request: Request) {
       privacyVersion: body.consent.privacyVersion,
       acceptedAt: Date.now(),
     });
-    const completed = await finalizeSklandAuthentication(website.user.id, result);
+    const completed = await finalizeSklandAuthentication(website.user.id, result, undefined, {
+      forceRebind,
+      rebindToken,
+      authMethod: "credential",
+      appSurface: "arknights",
+    });
     const response = successResponse(completed.data, requestId);
     setSklandAccountStoreCookies(response, request, completed.next, completed.previous);
     return response;

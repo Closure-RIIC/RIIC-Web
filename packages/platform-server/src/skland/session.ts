@@ -10,6 +10,21 @@ export const LEGACY_SKLAND_ACCOUNT_INDEX_COOKIE = "skland_accounts_v2";
 export const LEGACY_SKLAND_ACCOUNT_COOKIE_PREFIX = "skland_account_v2_";
 export const SKLAND_ACCOUNT_LIMIT = 5;
 export const SKLAND_SESSION_TTL_SECONDS = 7 * 24 * 60 * 60;
+export const SKLAND_REBIND_CHALLENGE_TTL_MS = 120_000;
+
+export type SklandAuthMethod = "qr" | "credential";
+export type SklandAppSurface = "arknights" | "endfield";
+
+export interface SklandRebindChallengePayload {
+  kind: "skland-rebind-challenge";
+  version: 1;
+  uid: string;
+  bk: string;
+  method: SklandAuthMethod;
+  surface: SklandAppSurface;
+  scanId?: string;
+  exp: number;
+}
 
 export interface SklandPolicyConsent {
   termsVersion: typeof TERMS_VERSION;
@@ -265,6 +280,79 @@ export function sklandDataOwnerTag(userId: string, secret?: string): string {
 
 export function sklandBindingKey(userId: string, secret?: string): string {
   return createHmac("sha256", keyFor(secret)).update(`binding:${userId}`).digest("hex");
+}
+
+export function sealSklandRebindChallenge(
+  params: {
+    websiteUserId: string;
+    bindingKey: string;
+    method: SklandAuthMethod;
+    surface: SklandAppSurface;
+    scanId?: string;
+    expiresAt?: number;
+  },
+  secret?: string,
+  now = Date.now(),
+): { token: string; expiresAt: number } {
+  const expiresAt = params.expiresAt ?? now + SKLAND_REBIND_CHALLENGE_TTL_MS;
+  const payload: SklandRebindChallengePayload = {
+    kind: "skland-rebind-challenge",
+    version: 1,
+    uid: params.websiteUserId,
+    bk: params.bindingKey,
+    method: params.method,
+    surface: params.surface,
+    ...(params.scanId ? { scanId: params.scanId } : {}),
+    exp: expiresAt,
+  };
+  return { token: sealValue(payload, secret), expiresAt };
+}
+
+export type SklandRebindChallengeResult =
+  | { status: "valid"; payload: SklandRebindChallengePayload }
+  | { status: "expired" }
+  | { status: "invalid" };
+
+export function unsealSklandRebindChallenge(
+  token: string,
+  expected: {
+    websiteUserId: string;
+    bindingKey: string;
+    method: SklandAuthMethod;
+    surface: SklandAppSurface;
+    scanId?: string;
+  },
+  secret?: string,
+  now = Date.now(),
+): SklandRebindChallengeResult {
+  if (!token || token.length > 1024) return { status: "invalid" };
+  const raw = unsealValue(token, secret);
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { status: "invalid" };
+  const decoded = raw as Partial<SklandRebindChallengePayload>;
+  if (
+    decoded.kind !== "skland-rebind-challenge"
+    || decoded.version !== 1
+    || typeof decoded.uid !== "string"
+    || typeof decoded.bk !== "string"
+    || (decoded.method !== "qr" && decoded.method !== "credential")
+    || (decoded.surface !== "arknights" && decoded.surface !== "endfield")
+    || (decoded.scanId !== undefined && typeof decoded.scanId !== "string")
+    || typeof decoded.exp !== "number"
+    || !Number.isFinite(decoded.exp)
+  ) {
+    return { status: "invalid" };
+  }
+  if (
+    decoded.uid !== expected.websiteUserId
+    || decoded.bk !== expected.bindingKey
+    || decoded.method !== expected.method
+    || decoded.surface !== expected.surface
+    || (expected.method === "qr" ? decoded.scanId !== expected.scanId : decoded.scanId !== undefined)
+  ) {
+    return { status: "invalid" };
+  }
+  if (decoded.exp <= now) return { status: "expired" };
+  return { status: "valid", payload: decoded as SklandRebindChallengePayload };
 }
 
 export function upsertSklandAccount(

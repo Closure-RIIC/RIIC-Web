@@ -239,6 +239,13 @@
       "when": 1797421079627,
       "tag": "0033_gacha_compact_storage",
       "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1797590621567,
+      "tag": "0034_skland_force_rebind",
+      "breakpoints": true
     }
   ]
 }

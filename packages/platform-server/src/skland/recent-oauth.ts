@@ -5,7 +5,7 @@ const MAX_ENTRIES = 512;
 
 /** Server memory only; bind reuse to both the website owner and the exact Skland login. */
 export class RecentSklandOAuth {
-  private entries = new Map<string, { token: string; expiresAt: number; timer: ReturnType<typeof setTimeout> }>();
+  private entries = new Map<string, { owner: string; token: string; expiresAt: number; timer: ReturnType<typeof setTimeout> }>();
 
   private key(owner: string, cred: string) {
     return createHash("sha256").update(JSON.stringify([owner, cred])).digest("hex");
@@ -22,7 +22,7 @@ export class RecentSklandOAuth {
     if (this.entries.size >= MAX_ENTRIES) this.remove(this.entries.keys().next().value!);
     const timer = setTimeout(() => this.remove(key), TTL_MS);
     timer.unref();
-    this.entries.set(key, { token, expiresAt: now + TTL_MS, timer });
+    this.entries.set(key, { owner, token, expiresAt: now + TTL_MS, timer });
   }
 
   get(owner: string, cred: string, now = Date.now()): string | null {
@@ -31,6 +31,12 @@ export class RecentSklandOAuth {
     if (!entry) return null;
     if (entry.expiresAt <= now) { this.remove(key); return null; }
     return entry.token;
+  }
+
+  forgetOwner(owner: string) {
+    for (const [key, entry] of this.entries) {
+      if (entry.owner === owner) this.remove(key);
+    }
   }
 }
 

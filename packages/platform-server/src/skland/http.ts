@@ -4,9 +4,13 @@ import { setResponseCookie } from "../response-cookies";
 
 import { isSklandFeatureEnabled } from "@riic/arknights-domain/deployment";
 import type { SklandAccountSummary, SklandScheduleSnapshot, SklandStatusSnapshot } from "@riic/arknights-domain/types";
-import { failureResponse, PublicApiError } from "../api-contract";
+import {
+  enforceRateLimit,
+  failureResponse,
+  PublicApiError,
+} from "../api-contract";
 import { websiteSession } from "../auth";
-import { SklandBindingConflictError } from "./bindings";
+import { getOwnedSklandBindings, SklandBindingConflictError } from "./bindings";
 import { loadSessionSnapshot, SklandServiceError } from "./adapter";
 import {
   createSklandStoredAccount,
@@ -23,6 +27,7 @@ import {
   SKLAND_SESSION_COOKIE,
   SKLAND_SESSION_TTL_SECONDS,
   sklandAccountCookieName,
+  sklandBindingKey,
   toPublicSklandAccount,
   type SklandStoredAccount,
   type SklandSessionPayload,
@@ -43,7 +48,7 @@ export interface SklandAccountStore {
   websiteOwnerTag: string | null;
 }
 
-function cookieOptions(request: Request, maxAge = SKLAND_SESSION_TTL_SECONDS) {
+export function sklandCookieOptions(request: Request, maxAge = SKLAND_SESSION_TTL_SECONDS) {
   const url = new URL(request.url);
   const forwarded = request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim();
   return {
@@ -55,16 +60,25 @@ function cookieOptions(request: Request, maxAge = SKLAND_SESSION_TTL_SECONDS) {
   };
 }
 
+export function clearSklandCookies(response: Response, request: Request, cookieNames: readonly string[]): void {
+  if (cookieNames.length === 0) return;
+  const options = sklandCookieOptions(request, 0);
+  for (const name of new Set(cookieNames)) {
+    setResponseCookie(response, name, "", options);
+  }
+}
+
 export async function readSklandAccountStore(
   verifiedWebsiteUserId?: string,
   requestHeaders?: Headers,
+  options?: { ownedBindingKeys?: ReadonlySet<string> },
 ): Promise<SklandAccountStore> {
   if (!isSklandConfigured()) {
     return { accounts: [], activeAccountId: null, staleCookieNames: [], migratedSnapshot: null, websiteOwnerTag: null };
   }
   const websiteUserId = verifiedWebsiteUserId ?? (await websiteSession(requestHeaders ?? getRequestHeaders()))?.user.id;
   const websiteOwnerTag = websiteUserId ? websiteUserOwnerTag(websiteUserId) : null;
-  if (!websiteOwnerTag) return { accounts: [], activeAccountId: null, staleCookieNames: [], migratedSnapshot: null, websiteOwnerTag: null };
+  if (!websiteUserId || !websiteOwnerTag) return { accounts: [], activeAccountId: null, staleCookieNames: [], migratedSnapshot: null, websiteOwnerTag: null };
   const cookieValues = requestHeaders
     ? Object.fromEntries(Object.entries(parseCookie(requestHeaders.get("cookie") ?? "")).filter((entry): entry is [string, string] => entry[1] !== undefined))
     : getCookies();
@@ -85,7 +99,7 @@ export async function readSklandAccountStore(
     .map((cookie) => cookie.name)
     .filter((name) => name.startsWith(SKLAND_ACCOUNT_COOKIE_PREFIX) && !indexedNames.includes(name));
   const accountNames = [...indexedNames, ...extraNames];
-  const accounts: SklandStoredAccount[] = [];
+  const candidateAccounts: SklandStoredAccount[] = [];
 
   for (const name of accountNames) {
     const value = byName.get(name);
@@ -95,8 +109,8 @@ export async function readSklandAccountStore(
       continue;
     }
     if (
-      accounts.length >= SKLAND_ACCOUNT_LIMIT ||
-      accounts.some((current) =>
+      candidateAccounts.length >= SKLAND_ACCOUNT_LIMIT ||
+      candidateAccounts.some((current) =>
         current.accountId === account.accountId ||
         current.session.userId === account.session.userId
       )
@@ -104,7 +118,23 @@ export async function readSklandAccountStore(
       staleCookieNames.push(name);
       continue;
     }
-    accounts.push(account);
+    candidateAccounts.push(account);
+  }
+
+  let accounts = candidateAccounts;
+  if (candidateAccounts.length > 0) {
+    const ownedBindingKeys = options?.ownedBindingKeys ?? (await getOwnedSklandBindings(websiteUserId)).ownedBindingKeys;
+    accounts = [];
+    for (const account of candidateAccounts) {
+      if (ownedBindingKeys.has(sklandBindingKey(account.session.userId))) {
+        accounts.push(account);
+      } else {
+        staleCookieNames.push(sklandAccountCookieName(account.accountId));
+      }
+    }
+    if (indexCookie && accounts.length === 0) {
+      staleCookieNames.push(SKLAND_ACCOUNT_INDEX_COOKIE);
+    }
   }
 
   const legacyValue = store.get(SKLAND_SESSION_COOKIE)?.value;
@@ -208,16 +238,14 @@ export function setSklandAccountStoreCookies(
     || name.startsWith(LEGACY_SKLAND_ACCOUNT_COOKIE_PREFIX)
   ) && !currentNames.has(name));
 
-  for (const name of new Set(removedNames)) {
-    setResponseCookie(response, name, "", cookieOptions(request, 0));
-  }
-  setResponseCookie(response, SKLAND_SESSION_COOKIE, "", cookieOptions(request, 0));
-  setResponseCookie(response, LEGACY_SKLAND_ACCOUNT_INDEX_COOKIE, "", cookieOptions(request, 0));
+  clearSklandCookies(response, request, [
+    ...removedNames,
+    SKLAND_SESSION_COOKIE,
+    LEGACY_SKLAND_ACCOUNT_INDEX_COOKIE,
+    ...(store.accounts.length === 0 ? [SKLAND_ACCOUNT_INDEX_COOKIE] : []),
+  ]);
 
-  if (store.accounts.length === 0) {
-    setResponseCookie(response, SKLAND_ACCOUNT_INDEX_COOKIE, "", cookieOptions(request, 0));
-    return;
-  }
+  if (store.accounts.length === 0) return;
 
   const now = Date.now();
   const latestExpiry = Math.max(...store.accounts.map((account) => account.session.expiresAt));
@@ -231,14 +259,14 @@ export function setSklandAccountStoreCookies(
       activeAccountId: store.activeAccountId,
       expiresAt: latestExpiry,
     }),
-    cookieOptions(request, indexMaxAge)
+    sklandCookieOptions(request, indexMaxAge)
   );
   for (const account of store.accounts) {
     const accountMaxAge = Math.max(1, Math.ceil((account.session.expiresAt - now) / 1000));
     setResponseCookie(response,
       sklandAccountCookieName(account.accountId),
       sealOwnedSklandAccount(account, store.websiteOwnerTag),
-      cookieOptions(request, accountMaxAge)
+      sklandCookieOptions(request, accountMaxAge)
     );
   }
 }
@@ -268,6 +296,27 @@ export function assertSklandFeatureEnabled(): void {
   if (!isSklandFeatureEnabled()) throw new PublicApiError("AIC-AUTH-2007");
 }
 
+export function parseForceRebindInput(
+  body: Record<string, unknown> | null | undefined,
+): { forceRebind: boolean; rebindToken?: string } {
+  const rawForce = body?.forceRebind;
+  const rawToken = body?.rebindToken;
+  if (rawForce !== undefined && typeof rawForce !== "boolean") throw new PublicApiError("AIC-REQ-1001");
+  if (rawForce === true) {
+    if (typeof rawToken !== "string" || !rawToken.trim() || rawToken.length > 1024) {
+      throw new PublicApiError("AIC-REQ-1001");
+    }
+    return { forceRebind: true, rebindToken: rawToken.trim() };
+  }
+  if (rawToken !== undefined) throw new PublicApiError("AIC-REQ-1001");
+  return { forceRebind: false };
+}
+
+export function enforceForceRebindRateLimit(websiteUserId: string, ip: string): void {
+  enforceRateLimit("skland-force-rebind-account", websiteUserId, 3, 10 * 60_000);
+  enforceRateLimit("skland-force-rebind-ip", ip, 6, 10 * 60_000);
+}
+
 export function sklandErrorResponse(
   error: unknown,
   requestId: string,
@@ -279,7 +328,18 @@ export function sklandErrorResponse(
     return failureResponse(error, requestId, route, startedAt, "AIC-SYS-5000", request);
   }
   if (error instanceof SklandBindingConflictError) {
-    return failureResponse(new PublicApiError("AIC-AUTH-2006"), requestId, route, startedAt, "AIC-SYS-5000", request);
+    return failureResponse(
+      new PublicApiError("AIC-AUTH-2006", {
+        message: error.message,
+        details: error.details,
+        retryAfter: error.retryAfter,
+      }),
+      requestId,
+      route,
+      startedAt,
+      "AIC-SYS-5000",
+      request,
+    );
   }
   if (error instanceof Error && error.message === "请求来源无效。") {
     return failureResponse(new PublicApiError("AIC-AUTH-2002"), requestId, route, startedAt, "AIC-SYS-5000", request);

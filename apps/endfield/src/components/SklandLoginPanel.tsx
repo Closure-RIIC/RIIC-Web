@@ -1,7 +1,8 @@
 import { lazy, Suspense, useEffect, useEffectEvent, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { ClientOnly } from "@tanstack/react-router";
+import { Dialog } from "@base-ui/react/dialog";
 import { Check, Clipboard, ExternalLink, KeyRound, LoaderCircle, RefreshCw, ScanLine, ShieldCheck, TriangleAlert } from "lucide-react";
-import { Action, ActionLink, Notice } from "@riic/endfield-ui";
+import { Action, ActionContent, ActionLink, actionClassName, Notice } from "@riic/endfield-ui";
 import type { EndfieldRole } from "@riic/endfield-skland/model";
 import { PRIVACY_VERSION, TERMS_VERSION } from "@riic/platform/legal-policy";
 import { buildSklandAppOpenUrl } from "@riic/platform/skland-auth-url";
@@ -9,13 +10,18 @@ import { nextSklandQrPollDelay } from "@riic/platform/skland-qr-polling";
 import { sklandApi, SklandRequestError } from "../skland-client";
 import { sklandErrorKey, type SklandFeedbackKey } from "../skland-feedback";
 import { sklandFeedbackText } from "../skland-feedback-text";
+import { DialogFrame } from "./DialogFrame";
 import { useWorkspace } from "../state";
 
 const QrCode = lazy(() => import("qrcode.react").then(module => ({ default: module.QRCodeSVG })));
 const COPY_CREDENTIAL = "copy(localStorage.getItem('SK_OAUTH_CRED_KEY')+','+localStorage.getItem('SK_TOKEN_CACHE_KEY'))";
 const consent = () => ({ termsAccepted: true, privacyAccepted: true, termsVersion: TERMS_VERSION, privacyVersion: PRIVACY_VERSION });
+const expiryFromSeconds = (seconds: number) => Date.now() + seconds * 1000;
 export type EndfieldLogin = { accountId: string; roles: EndfieldRole[] };
 type Scan = { scanId: string; scanUrl: string; expiresAt: number };
+type PendingEndfieldRebind =
+  | { method: "qr"; scanId: string; token: string; expiresAt: number }
+  | { method: "credential"; credential: string; token: string; expiresAt: number };
 
 /** Same layout and interaction pattern as Arknights, with Endfield-only endpoints. */
 export function SklandLoginPanel({ main, onAuthenticated, onMethodChange, renderDialog }: {
@@ -32,9 +38,15 @@ export function SklandLoginPanel({ main, onAuthenticated, onMethodChange, render
   const [scanState, setScanState] = useState<"idle" | "waiting" | "scanned" | "expired">("idle");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<SklandFeedbackKey | "">("");
+  const [pendingRebind, setPendingRebind] = useState<PendingEndfieldRebind | null>(null);
+  const [rebindBusy, setRebindBusy] = useState(false);
+  const [rebindError, setRebindError] = useState<SklandFeedbackKey | "">("");
+  const [expiredRebindAt, setExpiredRebindAt] = useState<number | null>(null);
   const [copied, setCopied] = useState(false);
   const tabs = useId();
   const request = useRef<AbortController | null>(null);
+  const rebindRequest = useRef<AbortController | null>(null);
+  const cancelRebindRef = useRef<HTMLButtonElement>(null);
   const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mounted = useRef(false);
   const notify = useEffectEvent(onAuthenticated);
@@ -42,12 +54,41 @@ export function SklandLoginPanel({ main, onAuthenticated, onMethodChange, render
 
   useEffect(() => {
     mounted.current = true;
-    return () => { mounted.current = false; request.current?.abort(); if (copyTimer.current) clearTimeout(copyTimer.current); };
+    return () => {
+      mounted.current = false;
+      request.current?.abort();
+      rebindRequest.current?.abort();
+      if (copyTimer.current) clearTimeout(copyTimer.current);
+    };
   }, []);
+
+  useEffect(() => {
+    if (!pendingRebind) return;
+    const delay = Math.max(0, pendingRebind.expiresAt - Date.now());
+    const timer = setTimeout(() => setExpiredRebindAt(pendingRebind.expiresAt), delay);
+    return () => clearTimeout(timer);
+  }, [pendingRebind]);
+
+  const rebindExpired = Boolean(pendingRebind && !rebindBusy && expiredRebindAt === pendingRebind.expiresAt);
+  const effectiveRebindError = rebindError || (rebindExpired ? "SklandErrors.rebindExpired" : "");
+
+  function clearPendingRebind() {
+    rebindRequest.current?.abort();
+    rebindRequest.current = null;
+    setPendingRebind(null);
+    setRebindBusy(false);
+    setRebindError("");
+  }
+
+  function cancelPendingRebind() {
+    clearPendingRebind();
+    setError("SklandErrors.accountBound");
+  }
 
   function changeMethod(next: typeof method) {
     if (next === method) return;
     request.current?.abort(); request.current = null;
+    clearPendingRebind();
     setMethod(next); setScan(null); setScanState("idle"); setBusy(false); setError(""); setCredential("");
     onMethodChange();
   }
@@ -61,29 +102,88 @@ export function SklandLoginPanel({ main, onAuthenticated, onMethodChange, render
   async function submit() {
     if (!canSubmit || request.current || (method === "credential" && !credential.trim())) return;
     const controller = new AbortController(); request.current = controller;
+    clearPendingRebind();
     setBusy(true); setError(""); setScan(null);
     const submitted = credential; setCredential("");
     try {
       if (method === "qr") {
         const result = await sklandApi<{ scanId: string; scanUrl: string; expiresInSeconds: number }>("qr", controller.signal, { consent: consent() });
         if (controller.signal.aborted) return;
-        setScan({ ...result, expiresAt: Date.now() + result.expiresInSeconds * 1000 }); setScanState("waiting");
+        setScan({ ...result, expiresAt: expiryFromSeconds(result.expiresInSeconds) }); setScanState("waiting");
       } else {
         const result = await sklandApi<EndfieldLogin>("credential", controller.signal, { credential: submitted, consent: consent() });
         if (!controller.signal.aborted) onAuthenticated(result);
       }
     } catch (cause) {
-      if (!controller.signal.aborted) setError(sklandErrorKey(cause, "SklandLoginPanel.signInFailedPleaseRetry"));
+      if (controller.signal.aborted) return;
+      if (method === "credential" && cause instanceof SklandRequestError && cause.code === "AIC-AUTH-2006" && cause.details?.canForceRebind) {
+        setPendingRebind({
+          method: "credential",
+          credential: submitted,
+          token: cause.details.rebindToken,
+          expiresAt: cause.details.expiresAt,
+        });
+        return;
+      }
+      setError(sklandErrorKey(cause, "SklandLoginPanel.signInFailedPleaseRetry"));
     } finally {
       if (request.current === controller) { request.current = null; setBusy(false); }
     }
   }
+  async function confirmForceRebind() {
+    if (!pendingRebind || rebindBusy) return;
+    if (Date.now() >= pendingRebind.expiresAt) {
+      setExpiredRebindAt(pendingRebind.expiresAt);
+      return;
+    }
+    const controller = new AbortController();
+    rebindRequest.current = controller;
+    setRebindBusy(true);
+    setRebindError("");
+    try {
+      if (pendingRebind.method === "qr") {
+        const value = await sklandApi<Partial<EndfieldLogin> & { status: string }>("qr-status", controller.signal, {
+          scanId: pendingRebind.scanId,
+          forceRebind: true,
+          rebindToken: pendingRebind.token,
+        });
+        if (controller.signal.aborted) return;
+        if (value.status === "authenticated" && value.accountId && value.roles) {
+          setPendingRebind(null);
+          setRebindError("");
+          setScan(null);
+          setScanState("idle");
+          onAuthenticated({ accountId: value.accountId, roles: value.roles });
+          return;
+        }
+        setRebindError("SklandErrors.rebindExpired");
+      } else {
+        const value = await sklandApi<EndfieldLogin>("credential", controller.signal, {
+          credential: pendingRebind.credential,
+          consent: consent(),
+          forceRebind: true,
+          rebindToken: pendingRebind.token,
+        });
+        if (controller.signal.aborted) return;
+        setPendingRebind(null);
+        setRebindError("");
+        onAuthenticated(value);
+      }
+    } catch (cause) {
+      if (!controller.signal.aborted) {
+        setRebindError(sklandErrorKey(cause, "SklandLoginPanel.signInFailedPleaseRetry"));
+      }
+    } finally {
+      if (rebindRequest.current === controller) rebindRequest.current = null;
+      if (mounted.current) setRebindBusy(false);
+    }
+  }
   const startWhenReady = useEffectEvent(submit);
   useEffect(() => {
-    if (method === "qr" && canSubmit && !scan && !busy && !error && (scanState === "idle" || scanState === "expired")) {
+    if (method === "qr" && canSubmit && !scan && !busy && !error && !pendingRebind && (scanState === "idle" || scanState === "expired")) {
       void startWhenReady();
     }
-  }, [method, canSubmit, scan, busy, error, scanState]);
+  }, [method, canSubmit, scan, busy, error, pendingRebind, scanState]);
   // Poll only while visible and online. Reuse the existing backoff and expiry policy.
   useEffect(() => {
     if (!scan || method !== "qr" || !canSubmit) return;
@@ -115,6 +215,21 @@ export function SklandLoginPanel({ main, onAuthenticated, onMethodChange, render
         setScanState(value.status === "scanned" ? "scanned" : "waiting");
       } catch (cause) {
         if (stopped || active.signal.aborted) return;
+        if (cause instanceof SklandRequestError && cause.code === "AIC-AUTH-2006" && cause.details?.canForceRebind) {
+          stopped = true;
+          clearTimeout(expiry);
+          setScan(null);
+          setScanState("idle");
+          setError("");
+          setRebindError("");
+          setPendingRebind({
+            method: "qr",
+            scanId: scan.scanId,
+            token: cause.details.rebindToken,
+            expiresAt: cause.details.expiresAt,
+          });
+          return;
+        }
         setError(sklandErrorKey(cause, "SklandLoginPanel.pollFailed"));
         failures++;
         if (cause instanceof SklandRequestError) {
@@ -141,7 +256,11 @@ export function SklandLoginPanel({ main, onAuthenticated, onMethodChange, render
 
   function updateConsent(kind: "terms" | "privacy", value: boolean) {
     if (kind === "terms") setTerms(value); else setPrivacy(value);
-    if (!value) { request.current?.abort(); request.current = null; setBusy(false); setScan(null); setScanState("idle"); }
+    if (!value) {
+      request.current?.abort(); request.current = null;
+      clearPendingRebind();
+      setBusy(false); setScan(null); setScanState("idle");
+    }
   }
   const policies = <div className="ef-login-consent" data-skland-policy-consent>
     <label><input type="checkbox" checked={terms} onChange={e => updateConsent("terms", e.target.checked)} /><span>{t("SklandLoginPanel.iHaveReadAndAgreeToThe")} <a href={`${main}terms`} target="_blank" rel="noreferrer">{t("SklandLoginPanel.termsOfService")}</a>{t("SklandLoginPanel.termsSentenceEnd")}</span></label>
@@ -196,5 +315,28 @@ export function SklandLoginPanel({ main, onAuthenticated, onMethodChange, render
       </form>}
     </div>
   </div>;
-  return renderDialog ? renderDialog(body, actions) : body;
+  const rebindDialog = <Dialog.Root open={Boolean(pendingRebind)} onOpenChange={open => { if (!open && !rebindBusy) cancelPendingRebind(); }}>
+    <Dialog.Portal>
+      <Dialog.Backdrop className="ef-dialog-backdrop" />
+      <DialogFrame
+        className="ef-confirm-dialog"
+        data-skland-force-rebind-dialog
+        title={t("SklandLoginPanel.forceRebindTitle")}
+        description={t("SklandLoginPanel.forceRebindDescription")}
+        closeLabel={t("SklandLoginPanel.forceRebindClose")}
+        initialFocus={cancelRebindRef}
+        footer={<>
+          <Dialog.Close ref={cancelRebindRef} disabled={rebindBusy} className={actionClassName({ size: "sm" })} data-skland-force-rebind-cancel>
+            <ActionContent>{t("SklandLoginPanel.forceRebindCancel")}</ActionContent>
+          </Dialog.Close>
+          <Action size="sm" variant="red" disabled={rebindBusy || rebindExpired} onClick={() => void confirmForceRebind()} data-skland-force-rebind-confirm>
+            {rebindBusy ? t("SklandLoginPanel.forceRebindConfirming") : t("SklandLoginPanel.forceRebindConfirm")}
+          </Action>
+        </>}
+      >
+        {effectiveRebindError ? <Notice error>{sklandFeedbackText(effectiveRebindError, t)}</Notice> : null}
+      </DialogFrame>
+    </Dialog.Portal>
+  </Dialog.Root>;
+  return <>{renderDialog ? renderDialog(body, actions) : body}{rebindDialog}</>;
 }

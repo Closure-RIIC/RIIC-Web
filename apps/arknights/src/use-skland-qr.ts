@@ -8,6 +8,7 @@ import type { DisplayError, SklandSessionData } from "@riic/arknights-domain/typ
 type ScanState = "idle" | "waiting" | "scanned" | "processing" | "expired" | "error" | "authenticated";
 type Scan = { id: string; url: string; expiresAt: number };
 type ScanError = { kind: "generation" | "query" | "timeout"; detail?: DisplayError };
+type PendingQrRebind = { scanId: string; token: string; expiresAt: number; conflictDetail: DisplayError };
 
 /** Own the lifetime of a QR attempt independently of presentation and locale. */
 export function useSklandQr({ active, autoStart, onAuthenticated }: {
@@ -21,9 +22,13 @@ export function useSklandQr({ active, autoStart, onAuthenticated }: {
   const [creating, setCreating] = useState(false);
   const [refreshAt, setRefreshAt] = useState(0);
   const [refreshSeconds, setRefreshSeconds] = useState(0);
+  const [pendingRebind, setPendingRebind] = useState<PendingQrRebind | null>(null);
+  const [confirmingRebind, setConfirmingRebind] = useState(false);
+  const [rebindError, setRebindError] = useState<DisplayError | null>(null);
   const revision = useRef(0);
   const mounted = useRef(true);
   const createController = useRef<AbortController | null>(null);
+  const rebindController = useRef<AbortController | null>(null);
   const notifyAuthenticated = useEffectEvent(onAuthenticated);
 
   useEffect(() => {
@@ -32,6 +37,7 @@ export function useSklandQr({ active, autoStart, onAuthenticated }: {
       mounted.current = false;
       revision.current += 1;
       createController.current?.abort();
+      rebindController.current?.abort();
     };
   }, []);
 
@@ -51,6 +57,11 @@ export function useSklandQr({ active, autoStart, onAuthenticated }: {
     const currentRevision = ++revision.current;
     const controller = new AbortController();
     createController.current = controller;
+    rebindController.current?.abort();
+    rebindController.current = null;
+    setPendingRebind(null);
+    setConfirmingRebind(false);
+    setRebindError(null);
     setCreating(true);
     setError(null);
     let timedOut = false;
@@ -74,9 +85,56 @@ export function useSklandQr({ active, autoStart, onAuthenticated }: {
     }
   }, [refreshAt]);
 
+  const cancelForceRebind = useCallback(() => {
+    const conflictDetail = pendingRebind?.conflictDetail;
+    rebindController.current?.abort();
+    rebindController.current = null;
+    setPendingRebind(null);
+    setConfirmingRebind(false);
+    setRebindError(null);
+    if (conflictDetail) setError({ kind: "query", detail: conflictDetail });
+    setState("error");
+  }, [pendingRebind]);
+
+  const confirmForceRebind = useCallback(async () => {
+    if (!pendingRebind || confirmingRebind) return;
+    const controller = new AbortController();
+    rebindController.current = controller;
+    setConfirmingRebind(true);
+    setRebindError(null);
+    try {
+      const result = await pollSklandQr(pendingRebind.scanId, controller.signal, {
+        forceRebind: true,
+        rebindToken: pendingRebind.token,
+      });
+      if (!mounted.current || controller.signal.aborted) return;
+      if (result.status !== "authenticated" || !result.scheduleSnapshot || !result.accounts || !result.activeAccountId) {
+        setRebindError({ code: "AIC-AUTH-2001", message: "", retryable: false });
+        return;
+      }
+      setPendingRebind(null);
+      setRebindError(null);
+      setState("authenticated");
+      setError(null);
+      onAuthenticated({
+        authenticated: true, configured: true, authMethods: { qr: true, credential: true },
+        accounts: result.accounts, activeAccountId: result.activeAccountId,
+        bindingCount: result.bindingCount ?? result.accounts.length, bindingSummary: result.bindingSummary,
+        scheduleSnapshot: result.scheduleSnapshot, statusSnapshot: result.statusSnapshot,
+        ...(result.reassigned ? { reassigned: true } : {}),
+      });
+    } catch (cause) {
+      if (!mounted.current || controller.signal.aborted) return;
+      setRebindError(toDisplayError(cause, ""));
+    } finally {
+      if (rebindController.current === controller) rebindController.current = null;
+      if (mounted.current) setConfirmingRebind(false);
+    }
+  }, [pendingRebind, confirmingRebind, onAuthenticated]);
+
   useEffect(() => {
-    if (active && autoStart && state === "idle" && !creating && !error) void createQr();
-  }, [active, autoStart, state, creating, error, createQr]);
+    if (active && autoStart && state === "idle" && !creating && !error && !pendingRebind) void createQr();
+  }, [active, autoStart, state, creating, error, pendingRebind, createQr]);
 
   useEffect(() => {
     if (!scan) return;
@@ -165,6 +223,20 @@ export function useSklandQr({ active, autoStart, onAuthenticated }: {
       } catch (cause) {
         if (!isCurrent() || (controller.signal.aborted && !timedOut)) return;
         const detail = toDisplayError(cause, "");
+        if (!timedOut && detail.code === "AIC-AUTH-2006" && detail.details?.canForceRebind) {
+          stopped = true;
+          setScan(null);
+          setError(null);
+          setRebindError(null);
+          setPendingRebind({
+            scanId,
+            token: detail.details.rebindToken,
+            expiresAt: detail.details.expiresAt,
+            conflictDetail: detail,
+          });
+          setState("idle");
+          return;
+        }
         setError(timedOut ? { kind: "timeout" } : { kind: "query", detail });
         failedAttempts += 1;
         retryAfterSeconds = detail.retryAfterSeconds;
@@ -201,5 +273,17 @@ export function useSklandQr({ active, autoStart, onAuthenticated }: {
     };
   }, [active, scan, creating]);
 
-  return { scan, state, error, creating, refreshSeconds, createQr };
+  return {
+    scan,
+    state,
+    error,
+    creating,
+    refreshSeconds,
+    createQr,
+    pendingRebind,
+    confirmingRebind,
+    rebindError,
+    confirmForceRebind,
+    cancelForceRebind,
+  };
 }

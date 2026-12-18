@@ -37,5 +37,11 @@
   "credentialsGrantAccountAccessDoNotShareThem": "憑證等同登入許可權，請勿傳送給任何人",
   "thisPageSyncsEndfieldCharactersOperatorProgressionAndShip": "本站僅同步終末地角色、幹員練度與帝江號設施；憑證不會寫入本地名單或匯出檔案。",
   "pollFailed": "登入狀態查詢失敗，將繼續重試。",
-  "termsSentenceEnd": "。"
+  "termsSentenceEnd": "。",
+  "forceRebindTitle": "該森空島帳號已綁定其他網站帳號",
+  "forceRebindDescription": "是否強制解綁舊帳號，舊帳號的歷史檔案和積分等資訊無法繼承",
+  "forceRebindClose": "關閉",
+  "forceRebindCancel": "取消",
+  "forceRebindConfirm": "確認強制解綁",
+  "forceRebindConfirming": "正在換綁…"
 }

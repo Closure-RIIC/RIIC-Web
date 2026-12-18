@@ -18,20 +18,22 @@ import {
   setSklandAccountStoreCookies,
   sklandAccountSummaries,
   sklandErrorResponse,
+  type SklandAccountStore,
   withUpdatedSklandSession,
 } from "./http";
 
 export async function handleRefreshSklandStatus(request: Request, route: string) {
   const requestId = createRequestId();
   const startedAt = performance.now();
+  let previous: SklandAccountStore | null = null;
   try {
     assertSklandFeatureEnabled();
-    await requireWebsiteSession(request);
+    const website = await requireWebsiteSession(request);
     assertSklandAvailable(request);
     assertSameOrigin(request);
     await assertEmptyBody(request, 1024);
     enforceRateLimit("skland-action", requestClientIp(request), 30, 60 * 60_000);
-    const previous = await readSklandAccountStore();
+    previous = await readSklandAccountStore(website.user.id);
     const account = activeSklandAccount(previous);
     if (!account) throw new SklandServiceError("AUTH_EXPIRED", "请先登录森空岛。", 401);
     const loaded = await loadStatusSnapshot(account.session);
@@ -44,7 +46,11 @@ export async function handleRefreshSklandStatus(request: Request, route: string)
     setSklandAccountStoreCookies(response, request, next, previous);
     return response;
   } catch (error) {
-    return sklandErrorResponse(error, requestId, route, startedAt, request);
+    const response = sklandErrorResponse(error, requestId, route, startedAt, request);
+    if (previous && error instanceof SklandServiceError && error.code === "AUTH_EXPIRED" && previous.staleCookieNames.length > 0) {
+      setSklandAccountStoreCookies(response, request, previous, previous);
+    }
+    return response;
   }
 }
 

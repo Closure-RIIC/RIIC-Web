@@ -23,5 +23,11 @@
   "processing": "Confirmed. Linking your account…",
   "requestTimeout": "Request timed out. Check your connection and refresh the QR code.",
   "stopped": "Sign-in did not finish. Refresh the QR code to try again.",
-  "refreshCooldown": "You can refresh the QR code in {seconds} seconds"
+  "refreshCooldown": "You can refresh the QR code in {seconds} seconds",
+  "forceRebindTitle": "This Skland account is already linked to another website account",
+  "forceRebindDescription": "Force unbind the previous website account? Its saved archives, points, and other account data cannot be inherited.",
+  "forceRebindCancel": "Cancel",
+  "forceRebindConfirm": "Force unbind",
+  "forceRebindConfirming": "Rebinding…",
+  "forceRebindExpired": "Rebind confirmation expired. Scan the QR code or submit your credential again."
 }
