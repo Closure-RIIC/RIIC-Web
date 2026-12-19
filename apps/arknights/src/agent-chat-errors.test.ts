@@ -25,7 +25,7 @@ for (const locale of APP_LOCALES) {
     const catalog = JSON.parse(readFileSync(url, "utf8"));
     for (const [code, key] of Object.entries(messages)) {
       assert.ok(catalog[key]?.trim(), key);
-      assert.equal(agentChatErrorMessage(code, locale), catalog[key].replace("{tokens}", "512"), code);
+      assert.equal(agentChatErrorMessage(code, locale), catalog[key], code);
     }
     assert.equal(agentChatErrorMessage("custom error", locale), "custom error");
   });
