@@ -3,7 +3,7 @@
   "theReplyWasInterruptedTheReceivedTextIs": "回答中途斷開，已收到的內容仍然保留，可以重試這條問題。",
   "theAssistantIsTemporarilyUnavailablePleaseTryAgain": "助理服務暫時不可用，請稍後重試或切換模型。",
   "answerIncomplete": "回答未完成。",
-  "insufficientPointsForReply": "可用積分不足，無法繼續生成。",
+  "insufficientPointsForReply": "可用積分不足以預留本次輸入和 {tokens} 個輸出 token 的費用。請縮短對話、減少圖片或儲值後重試。",
   "continuationBudget": "本則回答的剩餘預算不足以再次續寫。",
   "usageOverrun": "本次用量超過預估，已停止產生回覆。已交付的內容按實際用量計費。",
   "usagePending": "上一步用量尚未確認，已停止生成。",

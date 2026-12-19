@@ -9,7 +9,7 @@ import { createContinuableAgentAnswerBoundary } from "../safety/answer-boundary.
 import type { Planner } from "../runtime/planner.ts";
 import { approvalForStep, approvalPolicy, type ApprovalHandlers } from "../runtime/approval.ts";
 
-import { planningMessages, waitingForApproval } from "../runtime/steps.ts";
+import { finalPlanSystem, planningMessages, waitingForApproval } from "../runtime/steps.ts";
 
 type Outcome = "completed" | "failed" | "cancelled";
 type EndChunk = Extract<UIMessageChunk, { type: "text-end" }>;
@@ -124,8 +124,7 @@ export function createGatewayAnswerStream(input: {
         const result = streamText({ ...policy.options, timeout: { totalMs: remaining }, maxRetries: 0,
           maxOutputTokens: AGENT_MAX_OUTPUT_TOKENS, model: boundary.model, messages,
           system: input.planner
-            ? input.system + "\n请仅根据已核实的依据交付最终答复。未核实处明确说明，不能补造工具结果。" +
-              (progress?.status === "errors" || progress?.status === "limit" ? "规划已触发上限，简述已完成步骤和未完成项。" : "")
+            ? finalPlanSystem(input.system, progress?.status === "errors" || progress?.status === "limit")
             : input.system,
           ...(continuation || input.planner || readOnly ? {} : {
             tools: input.tools, prepareStep: input.prepareStep, toolApproval: approvalPolicy(input.approvals),

@@ -4,7 +4,7 @@ import { DefaultChatTransport, type PrepareSendMessagesRequest, type UIMessage }
 import { agentPlanReferences } from "./agent-plan-reference.ts";
 import { createInlineThinkingFilter, INTERNAL_ANSWER_MARKERS, isThinkingBoundaryPart } from "./agent-answer.ts";
 import { isAllowedAttachmentMediaType, resolveAttachmentMediaType } from "./agent-attachments.ts";
-import { AGENT_UNAVAILABLE_ERROR } from "./agent-chat-errors.ts";
+import { AGENT_INSUFFICIENT_POINTS, AGENT_UNAVAILABLE_ERROR } from "./agent-chat-errors.ts";
 
 /** Mirror the server's history allowlist before serialization; never mutate the local chat. */
 export function agentRequestMessages(messages: readonly UIMessage[], excludeImages = false): UIMessage[] {
@@ -85,7 +85,9 @@ export async function agentChatFetch(input: RequestInfo | URL, init?: RequestIni
     const envelope: unknown = await response.json();
     if (envelope && typeof envelope === "object" && "error" in envelope && envelope.error && typeof envelope.error === "object") {
       const error = envelope.error as Record<string, unknown>;
-      if (typeof error.code === "string" && /^AIC-[A-Z]+-\d{4}$/.test(error.code) && typeof error.message === "string" && error.message.length <= 1000) {
+      if (response.status === 402 && error.code === "AIC-BILLING-4101") {
+        message = AGENT_INSUFFICIENT_POINTS;
+      } else if (typeof error.code === "string" && /^AIC-[A-Z]+-\d{4}$/.test(error.code) && typeof error.message === "string" && error.message.length <= 1000) {
         message = error.message;
         const id = error.requestId;
         if (typeof id === "string" && /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(id)) message += ` (${id})`;
@@ -93,6 +95,26 @@ export async function agentChatFetch(input: RequestInfo | URL, init?: RequestIni
     }
   } catch { /* HTML proxy failures and malformed bodies retain the safe generic message. */ }
   throw new Error(message);
+}
+
+class AgentChatTransport extends DefaultChatTransport<UIMessage> {
+  private refusedQuestionId?: string;
+
+  override async sendMessages(options: Parameters<DefaultChatTransport<UIMessage>["sendMessages"]>[0]) {
+    const last = options.messages.at(-1);
+    // A 402 rolls back the new cloud question. Retrying it as an existing
+    // answer would conflict with the last accepted turn in this conversation.
+    const submit = options.trigger === "submit-message" || (last?.role === "user" && last.id === this.refusedQuestionId);
+    this.refusedQuestionId = undefined;
+    try {
+      return await super.sendMessages(submit ? { ...options, trigger: "submit-message" } : options);
+    } catch (error) {
+      if (submit && last?.role === "user" && error instanceof Error && error.message === AGENT_INSUFFICIENT_POINTS) {
+        this.refusedQuestionId = last.id;
+      }
+      throw error;
+    }
+  }
 }
 
 export function createAgentChatTransport(onAdmission?: (version: number) => void, localCheckpoint?: () => Promise<void>) {
@@ -103,5 +125,5 @@ export function createAgentChatTransport(onAdmission?: (version: number) => void
     else await localCheckpoint?.();
     return response;
   };
-  return new DefaultChatTransport({ api: "/api/agent/chat", prepareSendMessagesRequest: prepareAgentRequest, fetch });
+  return new AgentChatTransport({ api: "/api/agent/chat", prepareSendMessagesRequest: prepareAgentRequest, fetch });
 }

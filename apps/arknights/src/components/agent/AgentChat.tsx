@@ -51,7 +51,7 @@ import { builtinAgentPersona, type AgentPersona, type BuiltinAgentPersona, type 
 import { MAX_PERSONA_LENGTH, removeLocalPersona, saveLocalPersona, setAgentPersonaSelection, updateLocalPersonaAvatar, useAgentPersona } from "./agent-persona-store";
 import { buildAgentDisplayTurns, hasActiveAgentContent, hasVisibleAgentPart, hasIncompleteAgentAnswer, readAgentReplyPersona, snapshotAgentReplyPersona } from "@/agent-response-layout";
 import { agentRequestMessages, createAgentChatTransport } from "@/agent-chat-transport";
-import { AGENT_INCOMPLETE_ANSWER, agentChatErrorMessage } from "@/agent-chat-errors";
+import { AGENT_INCOMPLETE_ANSWER, AGENT_INSUFFICIENT_POINTS, agentChatErrorMessage } from "@/agent-chat-errors";
 import { useAgentRuntime } from "./AgentRuntimeProvider";
 import { useAgentHistory } from "@/hooks/use-agent-history";
 import { restoreAgentMessages, type AgentConversation } from "@/agent-history";
@@ -884,7 +884,7 @@ function ActiveAgentChat({ conversationId, initialMessages, openedCloudMessages,
           {agentStatus === "unconfigured" ? <div className="my-auto grid justify-items-start gap-3 text-sm"><Bot className="size-6 text-muted-foreground" aria-hidden="true" /><h2 className="font-medium">{uiText.text(en, "assistantIsNotAvailableYet")}</h2><p className="text-muted-foreground">{uiText.text(en, "theModelConnectionNeedsToBeConfiguredPlease")}</p></div> : null}
           {agentStatus === "unavailable" ? <div role="alert" className="my-auto grid justify-items-start gap-3 text-sm"><h2 className="font-medium">{uiText.text(en, "couldNotConnectToTheAssistant")}</h2><p className="text-muted-foreground">{uiText.text(en, "pleaseRefreshThePageAndTryAgain")}</p></div> : null}
           {agentStatus === "unauthenticated" ? <div className="my-auto grid justify-items-start gap-3 text-sm"><Bot className="size-6 text-muted-foreground" aria-hidden="true" /><h2 className="font-medium">{uiText.text(en, "signInToMeetClosure")}</h2><p className="text-muted-foreground">{uiText.text(en, "useYourWebsiteAccountToAccessTheAssistant")}</p><Button onClick={event => requestAccountSignIn(event.currentTarget)} size="sm" className="h-9 rounded-full px-4">{uiText.text(en, "signIn")}</Button></div> : null}
-          {agentStatus === "payment_required" ? <div className="my-auto grid justify-items-start gap-3 text-sm"><h2 className="font-medium">{uiText.text(en, "addCreditsToGetStarted")}</h2><p className="text-muted-foreground">{uiText.text(en, "youNeedAtLeast1CreditToUse")}</p>{billingAllowed ? <Button nativeButton={false} render={<Link to="/billing" />} size="sm" className={billingStyles.pill}>{uiText.text(en, "viewPaymentPlans")}</Button> : null}</div> : null}
+          {agentStatus === "payment_required" ? <div className="my-auto grid justify-items-start gap-3 text-sm"><h2 className="font-medium">{uiText.text(en, "addCreditsToGetStarted")}</h2><p className="text-muted-foreground">{agentChatErrorMessage(AGENT_INSUFFICIENT_POINTS, en)}</p>{billingAllowed ? <Button nativeButton={false} render={<Link to="/billing" />} size="sm" className={billingStyles.pill}>{uiText.text(en, "viewPaymentPlans")}</Button> : null}</div> : null}
 
           {messages.length === 0 && agentStatus === "ready" ? <div className={compact ? dialogueStyles.compactWelcome : "my-auto grid gap-5 py-4 sm:py-8"} data-agent-welcome>
             {compact ? <>

@@ -717,6 +717,32 @@ test("HTTP gateway, SDK tools, server-owned turns and the ledger stay aligned", 
       { inputTokens: 2400, cachedInputTokens: 120, outputTokens: 100 }, call.created_at).chargedRmb));
     assert.equal((await billing(response)).debits, 1);
     assert.doesNotMatch(JSON.stringify([await load(thread), call.details]), /base64|image_url/);
+
+    // One point quantum short: no turn, call, debit or consumed retry key.
+    const { budgetPoints } = await import("../billing/rate-policy.ts");
+    const minimum = budgetPoints(rates, { ...call.details.budget, maxOutputTokens: 512 });
+    const deniedThread = randomUUID(), options = { model: "gpt", attemptId: randomUUID() };
+    const balance = async points => pool.query("UPDATE app.billing_wallet SET paid_points=$2 WHERE user_id=$1", [userId, points]);
+    const wallet = async () => (await pool.query("SELECT paid_points,held_paid_points FROM app.billing_wallet WHERE user_id=$1", [userId])).rows[0];
+    const saved = await wallet();
+    try {
+      await balance((minimum - 0.0001).toFixed(4));
+      const before = await wallet(), count = requests.length;
+      await assert.rejects(send(deniedThread, 0, [question], options), { code: "insufficient_points" });
+      assert.equal(requests.length, count);
+      assert.deepEqual(await wallet(), before);
+      assert.equal(await load(deniedThread), undefined);
+      assert.equal((await pool.query("SELECT 1 FROM app.agent_run WHERE user_id=$1 AND conversation_id=$2", [userId, deniedThread])).rowCount, 0);
+      await balance(minimum);
+      script.push(reply("刚好够用"));
+      const accepted = await send(deniedThread, 0, [question], options);
+      assert.equal(await answerText(accepted), "刚好够用");
+      assert.equal(requests.length, count + 1);
+      assert.ok(requests.at(-1).max_output_tokens >= 512);
+      assert.equal(Number((await wallet()).held_paid_points), 0);
+      assert.equal((await billing(accepted)).debits, 1);
+    } finally { await balance(saved.paid_points); }
+
     // Same request and model, just one more input token than estimated.
     const input = call.details.budget.inputTokens + 1;
     script.push({ ...reply("核对完成"), usage: { input_tokens: input, total_tokens: input + 100,
@@ -875,6 +901,14 @@ test("HTTP gateway, SDK tools, server-owned turns and the ledger stay aligned", 
     const planChoice = { taskId: saved.task_id, option: 0 };
     const body = { conversationId: id, attemptId: randomUUID(), messages: [text("第一项")], model: "deepseek",
       cloudScope: scope, cloudVersion: 1, planChoice };
+    const previous = await pool.query("SELECT paid_points FROM app.billing_wallet WHERE user_id=$1", [userId]);
+    try {
+      await pool.query("UPDATE app.billing_wallet SET paid_points=0.0001 WHERE user_id=$1", [userId]);
+      await assert.rejects(send(id, 1, body.messages, { planChoice, attemptId: body.attemptId }), { code: "insufficient_points" });
+      assert.equal(requests.length, start + 1);
+      assert.equal((await load(id)).cloudVersion, 1);
+      assert.equal((await pool.query("SELECT state FROM app.agent_task_run WHERE task_id=$1", [saved.task_id])).rows[0].state, "pending");
+    } finally { await pool.query("UPDATE app.billing_wallet SET paid_points=$2 WHERE user_id=$1", [userId, previous.rows[0].paid_points]); }
     script.push(reply("不应公开的草稿"), reply("恢复完成"));
     await promisify(execFile)(process.execPath, ["--experimental-transform-types",
       fileURLToPath(new URL("./plan-resume.fixture.mjs",import.meta.url)), JSON.stringify({ userId, body, policies })],

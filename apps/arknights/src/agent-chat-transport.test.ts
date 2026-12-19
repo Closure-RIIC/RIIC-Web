@@ -6,7 +6,7 @@ import { cloudMessages } from "@riic/agent-core/memory/cloud-messages";
 import { agentRequestMessages, createAgentChatTransport, prepareAgentRequest, agentChatFetch } from "./agent-chat-transport.ts";
 import { AGENT_TEXT_PAYLOAD_BYTES, agentTextPayloadBytes } from "./agent-image-limits.ts";
 import { prepareAgentHistory } from "./server/agent/message-history.ts";
-import { AGENT_UNAVAILABLE_ERROR } from "./agent-chat-errors.ts";
+import { AGENT_INSUFFICIENT_POINTS, AGENT_UNAVAILABLE_ERROR } from "./agent-chat-errors.ts";
 
 const question: UIMessage = { id: "follow-up", role: "user", parts: [{ type: "text", text: "按照我的排班，贸易站出售后还剩多少赤金？" }] };
 function history(output: object): UIMessage[] {
@@ -123,6 +123,25 @@ test("SDK retries and normal sends both use projected messages and retain reques
     assert.match(JSON.stringify(body), /data:text\/plain/);
   }
   assert.ok(messages[0]!.parts.some(part => part.type === "file" && part.mediaType === "image/png"));
+});
+test("only a rejected new question is resubmitted on retry, never an admitted answer", async t => {
+  const triggers: string[] = [];
+  t.mock.method(globalThis, "fetch", async (_: unknown, init: RequestInit) => {
+    triggers.push(JSON.parse(String(init.body)).trigger);
+    if (triggers.length !== 2) {
+      return Response.json({ error: { code: "AIC-BILLING-4101", message: "积分不足" } }, { status: 402 });
+    }
+    return new Response("data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } });
+  });
+  const transport = createAgentChatTransport();
+  const send = (trigger: "submit-message" | "regenerate-message") => transport.sendMessages({
+    chatId: "chat", trigger, messages: [question], messageId: question.id, abortSignal: undefined,
+  });
+  await assert.rejects(send("submit-message"), { message: AGENT_INSUFFICIENT_POINTS });
+  await (await send("regenerate-message")).getReader().read();
+  await assert.rejects(send("regenerate-message"), { message: AGENT_INSUFFICIENT_POINTS });
+  await assert.rejects(send("regenerate-message"), { message: AGENT_INSUFFICIENT_POINTS });
+  assert.deepEqual(triggers, ["submit-message", "submit-message", "regenerate-message", "regenerate-message"]);
 });
 test("413 envelopes display the public message and request reference instead of JSON", async t => {
   const requestId = "11111111-2222-4333-8444-555555555555";

@@ -3253,52 +3253,52 @@ export const references = [
   {
     "key": "AK_agent_chat_errors.answerIncomplete",
     "prefix": false,
-    "source": "apps/arknights/src/agent-chat-errors.ts:9"
+    "source": "apps/arknights/src/agent-chat-errors.ts:10"
   },
   {
     "key": "AK_agent_chat_errors.budgetLimit",
     "prefix": false,
-    "source": "apps/arknights/src/agent-chat-errors.ts:14"
+    "source": "apps/arknights/src/agent-chat-errors.ts:15"
   },
   {
     "key": "AK_agent_chat_errors.continuationBudget",
     "prefix": false,
-    "source": "apps/arknights/src/agent-chat-errors.ts:11"
+    "source": "apps/arknights/src/agent-chat-errors.ts:12"
   },
   {
     "key": "AK_agent_chat_errors.insufficientPointsForReply",
     "prefix": false,
-    "source": "apps/arknights/src/agent-chat-errors.ts:10"
+    "source": "apps/arknights/src/agent-chat-errors.ts:11"
   },
   {
     "key": "AK_agent_chat_errors.stepLimit",
     "prefix": false,
-    "source": "apps/arknights/src/agent-chat-errors.ts:15"
+    "source": "apps/arknights/src/agent-chat-errors.ts:16"
   },
   {
     "key": "AK_agent_chat_errors.theAssistantIsTemporarilyUnavailablePleaseTryAgain",
     "prefix": false,
-    "source": "apps/arknights/src/agent-chat-errors.ts:23"
+    "source": "apps/arknights/src/agent-chat-errors.ts:24"
   },
   {
     "key": "AK_agent_chat_errors.theModelResponseTimedOutYouCanRetry",
     "prefix": false,
-    "source": "apps/arknights/src/agent-chat-errors.ts:17"
+    "source": "apps/arknights/src/agent-chat-errors.ts:18"
   },
   {
     "key": "AK_agent_chat_errors.theReplyWasInterruptedTheReceivedTextIs",
     "prefix": false,
-    "source": "apps/arknights/src/agent-chat-errors.ts:20"
+    "source": "apps/arknights/src/agent-chat-errors.ts:21"
   },
   {
     "key": "AK_agent_chat_errors.usageOverrun",
     "prefix": false,
-    "source": "apps/arknights/src/agent-chat-errors.ts:12"
+    "source": "apps/arknights/src/agent-chat-errors.ts:13"
   },
   {
     "key": "AK_agent_chat_errors.usagePending",
     "prefix": false,
-    "source": "apps/arknights/src/agent-chat-errors.ts:13"
+    "source": "apps/arknights/src/agent-chat-errors.ts:14"
   },
   {
     "key": "AK_app_admin_issues_issues_client.addToTestBatch",
@@ -4349,11 +4349,6 @@ export const references = [
     "key": "AK_components_agent_AgentChat.workingOnYourRequest",
     "prefix": false,
     "source": "apps/arknights/src/components/agent/AgentChat.tsx:986"
-  },
-  {
-    "key": "AK_components_agent_AgentChat.youNeedAtLeast1CreditToUse",
-    "prefix": false,
-    "source": "apps/arknights/src/components/agent/AgentChat.tsx:887"
   },
   {
     "key": "AK_components_agent_AgentChat.yourAccountBaseAndTrainingInOneConversation",

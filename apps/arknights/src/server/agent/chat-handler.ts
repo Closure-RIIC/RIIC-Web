@@ -150,6 +150,12 @@ export async function POST(request: Request) {
         policyVersion: directPolicies.models.id, vision: false, protocol: "chat", maxImages: 0 },
     });
   } catch (error) {
+    if (error instanceof Error && error.name === "AgentAccountingError" && "code" in error && error.code === "budget_limit") {
+      return failureResponse(new PublicApiError("AIC-REQ-1002"), requestId, "/api/agent/chat", startedAt);
+    }
+    if (error instanceof AgentAccountingError && error.code === "insufficient_points") {
+      return failureResponse(new PublicApiError("AIC-BILLING-4101", { message: error.message }), requestId, "/api/agent/chat", startedAt);
+    }
     return failureResponse(error instanceof AgentFilterError || error instanceof AgentAccountingError || error instanceof AgentHistoryError
       ? new PublicApiError("AIC-REQ-1001", { message: error.message }) : error, requestId, "/api/agent/chat", startedAt);
   }

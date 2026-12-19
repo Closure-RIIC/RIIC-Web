@@ -267,8 +267,13 @@ test("continuation fitting reserves grown input at the worst applicable tier and
   const costAt = (maxOutputTokens: number) => budgetPoints(policy, { ...request, maxOutputTokens });
   assert.deepEqual(fitModelCallBudget(policy, request, costAt(1000)), { maxOutputTokens: 1000, points: costAt(1000) });
   assert.deepEqual(fitModelCallBudget(policy, request, costAt(613)), { maxOutputTokens: 613, points: costAt(613) });
-  assert.deepEqual(fitModelCallBudget(policy, request, costAt(1)), { maxOutputTokens: 1, points: costAt(1) });
-  assert.equal(fitModelCallBudget(policy, request, sumPoints(costAt(1), -0.0001)), undefined);
+  assert.deepEqual(fitModelCallBudget(policy, request, costAt(512)), { maxOutputTokens: 512, points: costAt(512) });
+  const short = sumPoints(costAt(512), -0.0001);
+  assert.ok(short >= costAt(1));
+  assert.equal(fitModelCallBudget(policy, request, short), undefined);
+  assert.equal(fitModelCallBudget(policy, { ...request, maxOutputTokens: 1 }, short), undefined);
+  assert.deepEqual(fitModelCallBudget(policy, { ...request, maxOutputTokens: 100 }, costAt(512)),
+    { maxOutputTokens: 100, points: costAt(100) });
 });
 
 test("cache-write prices are explicit and consistent across every configured tier", () => {

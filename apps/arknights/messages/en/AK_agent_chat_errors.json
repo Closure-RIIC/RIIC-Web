@@ -3,7 +3,7 @@
   "theReplyWasInterruptedTheReceivedTextIs": "The reply was interrupted. The received text is preserved; you can retry your question.",
   "theAssistantIsTemporarilyUnavailablePleaseTryAgain": "The assistant is temporarily unavailable. Please try again shortly or choose another model.",
   "answerIncomplete": "Incomplete reply.",
-  "insufficientPointsForReply": "Not enough available credits to continue generating.",
+  "insufficientPointsForReply": "You need enough credits for this input and {tokens} output tokens. Shorten the conversation, remove images or top up and try again.",
   "continuationBudget": "The remaining budget for this reply cannot cover another continuation.",
   "usageOverrun": "Generation stopped because usage exceeded the estimate. Only delivered content is billed at actual usage.",
   "usagePending": "Generation stopped because usage for the previous step is unconfirmed.",

@@ -1,7 +1,7 @@
 import { Annotation, Command, END, interrupt, START, StateGraph, type BaseCheckpointSaver } from "@langchain/langgraph";
 import { stepCountIs, streamText, type ModelMessage, type ToolSet } from "ai";
 import type { LanguageModelV4 } from "@ai-sdk/provider";
-import { planningMessages } from "./steps.ts";
+import { finalPlanSystem, planningMessages } from "./steps.ts";
 import { approvalForStep, approvalPolicy, type ApprovalHandlers } from "./approval.ts";
 
 export type Evidence = { toolName: string; toolCallId: string; input: unknown; output: unknown };
@@ -41,6 +41,16 @@ const Progress = Annotation.Root({
   status: Annotation<PlanOutcome | "continue" | "choose">(),
 });
 type ProgressState = typeof Progress.State;
+
+function chosenContext(state: ProgressState, option: number) {
+  if (!state.decision) throw new Error("Missing planning decision");
+  const { question, options, basis } = state.decision.input as { question: string; options: string[]; basis?: string };
+  if (!Number.isInteger(option) || !options[option]) throw new Error("Invalid planning decision");
+  const findings = [...state.findings, JSON.stringify({ question, selected: options[option], basis })];
+  const text = "已完成的规划阶段和用户取舍（仅作参考，当前账号数据须重新核实）\n" +
+    JSON.stringify({ goal: state.goal, findings, completed: state.completed, steps: state.steps });
+  return { findings, text };
+}
 
 export async function planLoop(input: {
   initial: ModelMessage[];
@@ -89,12 +99,8 @@ export async function planLoop(input: {
     if (!state.decision || !session) throw new Error("Missing planning decision");
     // No model call or database effect precedes interrupt in this replayable node.
     const option = interrupt<{ call: string }, number>({ call: state.decision.toolCallId });
-    const { question, options, basis } = state.decision.input as { question: string; options: string[]; basis?: string };
-    if (!Number.isInteger(option) || !options[option]) throw new Error("Invalid planning decision");
+    const { findings, text } = chosenContext(state, option);
     deadline = Math.min(deadline, performance.now() + state.remainingMs);
-    const findings = [...state.findings, JSON.stringify({ question, selected: options[option], basis })];
-    const text = "已完成的规划阶段和用户取舍（仅作参考，当前账号数据须重新核实）\n" +
-      JSON.stringify({ goal: state.goal, findings, completed: state.completed, steps: state.steps });
     await session.checkContext(text);
     messages.push({ role: "user", content: text });
     return { findings, decision: null, status: "continue", remainingMs: remaining() };
@@ -133,6 +139,25 @@ const instructions = [
   "已有足够依据时结束工具调用，最终答复由下一步根据工具返回生成。",
 ].join("\n");
 
+const maxRounds = 6;
+const planningSystem = (system: string) => system + "\n" + instructions;
+
+// Reading a saved choice must not consume it. The same text is appended by
+// the graph only after the wallet and thread have accepted the turn.
+export async function initialPlanningPrompt(system: string, messages: ModelMessage[], planner: Planner) {
+  const { session } = planner;
+  if (session?.resume) {
+    const { checkpointId, option } = session.resume;
+    const saved = await session.saver.get({ configurable: { thread_id: session.id, checkpoint_id: checkpointId } });
+    if (!saved) throw new Error("Missing planning checkpoint");
+    const state = saved.channel_values as ProgressState;
+    const { text } = chosenContext(state, option);
+    messages = [...messages, { role: "user", content: text }];
+    if (state.steps >= maxRounds) return { messages, system: finalPlanSystem(system, true), activeTools: [] };
+  }
+  return { messages, system: planningSystem(system), activeTools: planner.activeTools() };
+}
+
 export async function runIsolatedPlan(input: {
   model: LanguageModelV4; system: string; messages: ModelMessage[]; tools: ToolSet;
   approvals?: ApprovalHandlers;
@@ -142,11 +167,11 @@ export async function runIsolatedPlan(input: {
   const { model, tools, signal, planner } = input;
   const seen = new Set<string>();
   return planLoop({
-    initial: input.messages, signal, deadline: input.deadline, maxRounds: 6, session: planner.session,
+    initial: input.messages, signal, deadline: input.deadline, maxRounds, session: planner.session,
     async next(messages, remaining) {
       const result = streamText({
         model, messages, tools, activeTools: planner.activeTools(), toolApproval: approvalPolicy(input.approvals),
-        system: input.system + "\n" + instructions,
+        system: planningSystem(input.system),
         maxOutputTokens: 2048, abortSignal: signal, maxRetries: 0, timeout: { totalMs: remaining },
         stopWhen: stepCountIs(1), onError: () => {},
       });

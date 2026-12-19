@@ -21,6 +21,7 @@ test("gateway replies and accounting use verified stream member identity instead
   process.env.AGENT_GATEWAY_KEY = "test-only";
   const rates = { id: "rates:test", policy: defaultRatePolicy("1.2") };
   const primaryModel = rates.policy.models.find(row => row.provider === "riic-deepseek")!.model;
+  let minimum: ModelCallBudget | undefined;
   const budgets: ModelCallBudget[] = [];
   const finished: Array<Record<string, unknown>> = [];
   const traces: Array<Record<string, unknown>> = [];
@@ -45,6 +46,8 @@ test("gateway replies and accounting use verified stream member identity instead
     [new URL("../billing/agent-accounting.ts", import.meta.url), {
       activeAgentPolicies: async () => ({ rates, models: { id: "models:test", policy: defaultModelPolicy() }, filter: { id: "filter:test", policy: { rules: [], allow: [] } } }),
       agentSessionId: () => "session:test",
+      billingTransaction: async (fn: () => Promise<unknown>) => fn(),
+      reserveFirstReply: async (_tx: unknown, _id: string, budget: ModelCallBudget) => { minimum = budget; },
       beginAgentRun: async () => "run:test",
       beginModelCall: async (_run: string, _step: number, budget: ModelCallBudget) => { budgets.push(budget); return { id: "call:test", policy: rates.policy }; },
       finishModelCall: async (input: Record<string, unknown>) => { finished.push(input); },
@@ -104,6 +107,7 @@ test("gateway replies and accounting use verified stream member identity instead
       const outsideGroup = actual.provider === "riic-gpt";
       assert.equal(chunks.some(chunk => chunk.type === "text-delta"), !outsideGroup);
       assert.equal(budgets.length, 1);
+      assert.deepEqual(minimum, { ...budgets[0], maxOutputTokens: 512 });
       assert.deepEqual(budgets[0].routes?.map(route => route.provider), ["riic-deepseek", "riic-glm", "riic-deepseek-official"]);
       if (!outsideGroup) {
         const metadata = chunks.flatMap(chunk => chunk.messageMetadata ? [chunk.messageMetadata as { replyModel: { id: string; label: string } }] : []);

@@ -2,7 +2,7 @@ import { Decimal } from "decimal.js";
 import { POINT_DECIMAL_PLACES, MIN_POINT_AMOUNT } from "./billing-points.ts";
 import { POINT_VALUE_RMB, SOLVE_TOOL_POINTS } from "./defaults.ts";
 import { roundPoints } from "./points.ts";
-import { AGENT_MAX_OUTPUT_TOKENS } from "../gateway/execution-limits.ts";
+import { AGENT_MAX_OUTPUT_TOKENS, AGENT_MIN_OUTPUT_TOKENS } from "../gateway/execution-limits.ts";
 
 export type LongContextRate = {
   inputTokenThreshold: 272000; input: string; cachedInput: string; cacheWrite?: string; output: string;
@@ -183,10 +183,15 @@ export function budgetPoints(policy: RatePolicy, request: number | ModelCallBudg
 /** Fit the whole call, including its current input, on the same grid as the hold. */
 export function fitModelCallBudget(policy: RatePolicy, request: ModelCallBudget, availablePoints: number) {
   const full = budgetPoints(policy, request);
-  if (full <= availablePoints) return { maxOutputTokens: request.maxOutputTokens, points: full };
+  if (full <= availablePoints) {
+    // An explicit short cap cannot lower the admission floor or be raised by it.
+    if (request.maxOutputTokens < AGENT_MIN_OUTPUT_TOKENS &&
+      budgetPoints(policy, { ...request, maxOutputTokens: AGENT_MIN_OUTPUT_TOKENS }) > availablePoints) return;
+    return { maxOutputTokens: request.maxOutputTokens, points: full };
+  }
 
   // Reservation is monotonic in output tokens for a fixed input and route set.
-  let low = 1; let high = request.maxOutputTokens - 1;
+  let low = AGENT_MIN_OUTPUT_TOKENS; let high = request.maxOutputTokens - 1;
   let best: { maxOutputTokens: number; points: number } | undefined;
   while (low <= high) {
     const maxOutputTokens = Math.floor((low + high) / 2);

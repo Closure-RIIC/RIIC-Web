@@ -62,6 +62,8 @@ test("direct requests preserve all seven gateway filter stages before delivery o
     [new URL("../billing/agent-accounting.ts", import.meta.url), {
       activeAgentPolicies: async () => policies,
       agentSessionId: () => "session:test",
+      billingTransaction: async (fn: () => Promise<unknown>) => fn(),
+      reserveFirstReply: async () => {},
       beginAgentRun: async () => { admitted++; return "run:test"; },
       beginModelCall: async () => ({ id: "call:test", policy: rates.policy }),
       finishModelCall: async () => {}, markRunDelivered: async () => {}, settleAgentRun: async () => {},

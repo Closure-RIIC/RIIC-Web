@@ -15,6 +15,11 @@ export function planningMessages(initial: ModelMessage[], responses: ModelMessag
   return history;
 }
 
+export function finalPlanSystem(system: string, limited: boolean) {
+  return system + "\n请仅根据已核实的依据交付最终答复。未核实处明确说明，不能补造工具结果。" +
+    (limited ? "规划已触发上限，简述已完成步骤和未完成项。" : "");
+}
+
 export function waitingForApproval(step?: { content?: { type: string }[]; toolResults: { output: unknown }[] }) {
   if (step?.content?.some(part => part.type === "tool-approval-request")) return true;
   return step?.toolResults.some(({ output }) => !!output && typeof output === "object"

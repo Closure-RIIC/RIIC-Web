@@ -1,3 +1,4 @@
+import { minimumReplyBudget } from "@riic/agent-core/gateway/admission-budget";
 import { summaryPrefix } from "@riic/agent-core/memory/history";
 import { assemblePrompt } from "@riic/agent-core/runtime/prompt";
 import type { LanguageModelV4 } from "@ai-sdk/provider";
@@ -12,7 +13,7 @@ import { accountConsentGeneration } from "@riic/platform-server/data-consent";
 import type { Scope } from "./cloud-store.ts";
 import { convertToModelMessages, createUIMessageStreamResponse, type UIMessage } from "ai";
 import { PublicApiError } from "@riic/platform-server/api-contract";
-import { activeAgentPolicies, agentSessionId, beginAgentRun, recordFilterEvent, settleAgentRun, type ActiveAgentPolicies } from "../billing/agent-accounting.ts";
+import { activeAgentPolicies, agentSessionId, beginAgentRun, billingTransaction, reserveFirstReply, recordFilterEvent, settleAgentRun, type ActiveAgentPolicies } from "../billing/agent-accounting.ts";
 import { AgentFilterError, compileFilterPolicy } from "./filter-policy.ts";
 import { createGatewayRun } from "./gateway-runtime.ts";
 import { gatewaySettings } from "./gateway-config.ts";
@@ -169,20 +170,26 @@ export async function gatewayChat(request: Request, userId: string, requestId: s
   if (choice && !choice.cursor) await check(choice.context, "history");
   const admission = { userId, conversationId, idempotencyKey: attemptId,
     requestHash: createHash("sha256").update(JSON.stringify({ messages, system, planning: !!planner, resources: resources?.id, selection, choice: choice?.decisions, images: body.images ?? "include", planArtifactIds: body.planArtifactIds ?? [] })).digest("hex"), rates: policies.rates, filterVersion: policies.filter.id, modelSelection: selection };
-  const runId = planner || turn
-    ? await (await import("../billing/agent-accounting.ts")).billingTransaction(async tx => {
-        await tx.query("SELECT pg_advisory_xact_lock(hashtext($1))", [userId]);
-        if (await accountConsentGeneration(tx, userId) !== consentGeneration) throw new PublicApiError("AIC-DATA-8004");
-        const id = await beginAgentRun(admission, tx);
-        await turn?.begin(tx);
-        await choice?.consume(tx, id);
-        if (planner?.session && planScope) {
-          const { bindPlanningSession } = await import("./plan-choice.ts");
-          await bindPlanningSession(tx, planScope, conversationId, id, planner.session.id, !!choice?.cursor);
-        }
-        return id;
-      })
-    : await beginAgentRun(admission);
+  const initial = await convertToModelMessages(messages, { tools });
+  if (choice && !choice.cursor) initial.push({ role: "user", content: choice.context });
+  const minimum = await minimumReplyBudget({
+    selection, system, messages: initial, tools, planner, activeTools: () => sessionTools.prepareStep().activeTools,
+  });
+  const runId = await billingTransaction(async tx => {
+    if (planner || turn) {
+      await tx.query("SELECT pg_advisory_xact_lock(hashtext($1))", [userId]);
+      if (await accountConsentGeneration(tx, userId) !== consentGeneration) throw new PublicApiError("AIC-DATA-8004");
+    }
+    const id = await beginAgentRun(admission, tx);
+    await turn?.begin(tx);
+    await choice?.consume(tx, id);
+    if (planner?.session && planScope) {
+      const { bindPlanningSession } = await import("./plan-choice.ts");
+      await bindPlanningSession(tx, planScope, conversationId, id, planner.session.id, !!choice?.cursor);
+    }
+    await reserveFirstReply(tx, id, minimum);
+    return id;
+  });
   let run: ReturnType<typeof createGatewayRun>;
   try {
     run = createGatewayRun({ runId, sessionId: agentSessionId(userId, conversationId), requestId, userId, filterVersion: policies.filter.id, filter, selection, directModel: direct?.model }, turn?.billing);
@@ -191,8 +198,6 @@ export async function gatewayChat(request: Request, userId: string, requestId: s
     throw error;
   }
   try {
-    const initial = await convertToModelMessages(messages, { tools });
-    if (choice && !choice.cursor) initial.push({ role: "user", content: choice.context });
     const stream = createGatewayAnswerStream({ signal: request.signal, planner, approvals: sessionTools.approvals,
       model: run.model, system, prepareStep: adaptiveSteps(sessionTools.prepareStep), messages: initial, tools, internalTools: ["load_agent_skill"],
       deliver: () => run.deliver(), suspension: suspendedTask,
