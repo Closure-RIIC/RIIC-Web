@@ -14,7 +14,7 @@ import { activeSklandAccount, readSklandAccountStore } from "@riic/platform-serv
 import { sklandDataOwnerTag } from "@riic/platform-server/skland/session";
 import { getMaaOperboxSnapshot, listSavedPlans } from "@riic/platform-server/workspace";
 import { createRequestId } from "@riic/platform-server/api-contract";
-import type { BaseBlueprint, OperBoxEntry, RotationProfile } from "@riic/arknights-domain/types";
+import type { BaseBlueprint, OperBoxEntry, PresetDef, RotationProfile } from "@riic/arknights-domain/types";
 import { projectPlanResult, saveAgentPlanArtifact } from "./plan-artifact.ts";
 import { readKnowledgeDoc, searchKnowledgeBase } from "./knowledge.ts";
 import { readAgentSkill } from "./knowledge-policy.ts";
@@ -28,6 +28,13 @@ import { chargeAgentTool, refundFailedAgentTool } from "@/server/billing/service
 import { SOLVE_TOOL_POINTS } from "@/server/billing/config";
 import { resourceSkill, type AgentResourcePolicy } from "./resource-policy.ts";
 import { buildScheduleContextTools, scheduleGoldBalance, type AgentScheduleContext } from "./schedule-context.ts";
+import {
+  LAYOUT_SOURCE_LABELS,
+  layoutRoomLevels,
+  resolveScheduleLayout,
+  type LayoutSource,
+  type SklandLayoutCandidate,
+} from "./layout-defaults.ts";
 
 export interface AgentToolContext {
   scheduleContext?: AgentScheduleContext;
@@ -76,7 +83,9 @@ interface SklandSnapshotForTools {
     operatorCount: number | null;
   };
   infrastructure: {
-    layoutLabel: string | null;
+    layoutLabel: PresetDef["label"] | null;
+    layoutSuggestion: BaseBlueprint | null;
+    layoutWarning: string | null;
     rooms: Array<{ key: string; group: string; level: number; operatorCount: number }>;
   };
   warnings: string[];
@@ -102,6 +111,8 @@ async function loadSklandSnapshot(ctx: AgentToolContext): Promise<SklandSnapshot
     },
     infrastructure: {
       layoutLabel: snapshot.infrastructure.layoutLabel,
+      layoutSuggestion: snapshot.infrastructure.layoutSuggestion,
+      layoutWarning: snapshot.infrastructure.layoutWarning,
       rooms: snapshot.infrastructure.rooms.map((room) => ({
         key: room.key,
         group: room.group,
@@ -144,7 +155,10 @@ type SolveScenario = "balanced" | "orundum" | "money";
 
 interface SolveDefaults {
   layoutPreset: string;
-  layoutSource: "skland_layout" | "saved_plan" | "fallback";
+  layoutSource: LayoutSource;
+  layout: BaseBlueprint;
+  layoutUsesActual: boolean;
+  layoutWarning: string | null;
   boxSource: "skland" | "maa" | "sample";
 }
 
@@ -173,21 +187,22 @@ const ORUNDUM_SCENARIOS: Partial<Record<string, { tradeOrders: TradeOrder[]; man
  * 依次从「当前游戏内基建布局（森空岛）→ 最近保存的排班 → 243」推断布局；
  * 干员来源按「森空岛 → MAA 上传文件 → 示例 Box」三级降级。
  */
-async function resolveSolveDefaults(ctx: AgentToolContext): Promise<SolveDefaults> {
-  let layoutPreset: string | null = null;
-  let layoutSource: SolveDefaults["layoutSource"] = "fallback";
+async function resolveSolveDefaults(ctx: AgentToolContext, requestedPreset?: string): Promise<SolveDefaults> {
+  let layoutCandidate: SklandLayoutCandidate | null = null;
+  let sklandError: string | null = null;
   let boxSource: SolveDefaults["boxSource"] = "sample";
   try {
     const skland = await loadSklandSnapshot(ctx);
     // 森空岛登录正常但干员池为空时不能作为求解干员来源，继续按 MAA → 示例降级。
     if (skland.operbox.length > 0) boxSource = "skland";
-    const label = skland.infrastructure.layoutLabel;
-    if (label && PRESETS.some((preset) => preset.label === label)) {
-      layoutPreset = label;
-      layoutSource = "skland_layout";
-    }
-  } catch {
+    layoutCandidate = {
+      layoutLabel: skland.infrastructure.layoutLabel,
+      layoutSuggestion: skland.infrastructure.layoutSuggestion,
+      layoutWarning: skland.infrastructure.layoutWarning,
+    };
+  } catch (error) {
     // 森空岛不可用：干员来源继续探测 MAA 上传。
+    sklandError = error instanceof Error ? error.message : "森空岛数据不可用。";
   }
   if (boxSource === "sample") {
     try {
@@ -197,30 +212,34 @@ async function resolveSolveDefaults(ctx: AgentToolContext): Promise<SolveDefault
       // MAA 快照不可用：降级为 sample。
     }
   }
-  if (!layoutPreset) {
+  const savedPlanPresetLabels: Array<string | null | undefined> = [];
+  const actualAvailable = Boolean(layoutCandidate?.layoutLabel && layoutCandidate.layoutSuggestion);
+  if (!actualAvailable && requestedPreset === undefined) {
     try {
       const plans = await listSavedPlans(ctx.userId);
-      const label = plans.plans[0]?.calculationContext?.presetLabel ?? null;
-      if (label && PRESETS.some((preset) => preset.label === label)) {
-        layoutPreset = label;
-        layoutSource = "saved_plan";
-      }
+      savedPlanPresetLabels.push(...plans.plans.map((plan) => plan.calculationContext?.presetLabel ?? null));
     } catch {
       // 历史排班不可用：走兜底。
     }
   }
+  const resolved = resolveScheduleLayout({
+    requestedPreset,
+    skland: layoutCandidate,
+    sklandError,
+    savedPlanPresetLabels,
+    presets: PRESETS,
+    buildBlueprint,
+    fallbackLabel: FALLBACK_LAYOUT_PRESET,
+  });
   return {
-    layoutPreset: layoutPreset ?? FALLBACK_LAYOUT_PRESET,
-    layoutSource,
+    layoutPreset: resolved.preset.label,
+    layoutSource: resolved.layoutSource,
+    layout: resolved.layout,
+    layoutUsesActual: resolved.usesActualLayout,
+    layoutWarning: resolved.layoutWarning,
     boxSource,
   };
 }
-
-const LAYOUT_SOURCE_LABELS: Record<SolveDefaults["layoutSource"], string> = {
-  skland_layout: "来自当前游戏内基建布局",
-  saved_plan: "来自最近一次保存的排班",
-  fallback: "未找到可推断的布局，使用默认值",
-};
 
 function boxSourceNote(boxSource: "skland" | "maa" | "sample"): string {
   if (boxSource === "skland") return "干员数据来自森空岛同步";
@@ -228,20 +247,28 @@ function boxSourceNote(boxSource: "skland" | "maa" | "sample"): string {
   return "森空岛未绑定、MAA 未上传，将自动改用 243 全精二示例 Box；如需真实干员池请先绑定森空岛或在工作台上传 MAA 文件";
 }
 
-/** 按场景把配方/订单应用到布局；返回应用后的说明。搓玉会做必要的房间等级修正。 */
+/** 按场景把配方/订单应用到布局；返回应用后的说明。只有标准模板允许为搓玉修正预设等级。 */
 function applyScenario(
   layout: BaseBlueprint,
   presetLabel: string,
-  scenario: SolveScenario
-): { layout: BaseBlueprint; scenarioNote: string } {
+  scenario: SolveScenario,
+  preserveRoomLevels: boolean
+): { layout: BaseBlueprint; scenarioNote: string; scenarioWarnings: string[] } {
   if (scenario === "orundum") {
     const config = ORUNDUM_SCENARIOS[presetLabel];
     if (!config) {
-      return { layout, scenarioNote: `${presetLabel} 布局当前没有标准搓玉默认配置，已沿用布局默认配方；如需使用内置搓玉配置请换 243/333/342 布局。` };
+      return {
+        layout,
+        scenarioNote: `${presetLabel} 布局当前没有标准搓玉默认配置，已沿用布局默认配方；如需使用内置搓玉配置请换 243/333/342 布局。`,
+        scenarioWarnings: [],
+      };
     }
     let next = layout;
-    for (const [roomId, level] of Object.entries(config.roomLevelOverrides ?? {})) {
-      next = updateRoomLevel(next, roomId, level);
+    // 等级覆盖是标准模板的理论配置；真实游戏内布局的等级不能被暗中改高。
+    if (!preserveRoomLevels) {
+      for (const [roomId, level] of Object.entries(config.roomLevelOverrides ?? {})) {
+        next = updateRoomLevel(next, roomId, level);
+      }
     }
     const factoryRooms = next.rooms.filter((room) => room.kind === "factory");
     for (const [index, recipe] of config.manufactureRecipes.entries()) {
@@ -253,7 +280,35 @@ function applyScenario(
       const room = tradeRooms[index];
       if (room) next = updateTradeOrder(next, room.id, order);
     }
-    return { layout: next, scenarioNote: "搓玉默认配置已应用（贸易线 + 碎片线两条都配齐）。" };
+    const warnings: string[] = [];
+    const finalFactories = next.rooms.filter((room) => room.kind === "factory");
+    for (const [index, expected] of config.manufactureRecipes.entries()) {
+      const room = finalFactories[index];
+      if (room && factoryRecipeFor(room) !== expected) {
+        warnings.push(`第 ${index + 1} 个制造站的配方未应用为 ${expected}（当前等级 ${room.level}，实际仍为 ${factoryRecipeFor(room)}）`);
+      }
+    }
+    const finalTrades = next.rooms.filter((room) => room.kind === "trade_post");
+    for (const [index, expected] of config.tradeOrders.entries()) {
+      const room = finalTrades[index];
+      if (room && tradeOrderFor(room) !== expected) {
+        warnings.push(`第 ${index + 1} 个贸易站的订单未应用为 ${expected}（当前等级 ${room.level}，实际仍为 ${tradeOrderFor(room)}）`);
+      }
+    }
+    if (warnings.length) {
+      return {
+        layout: next,
+        scenarioNote: `${preserveRoomLevels ? "已保留当前游戏内实际房间等级" : "已按标准预设等级运行"}；搓玉默认配置未完全生效。未生效项：${warnings.join("；")}。`,
+        scenarioWarnings: warnings,
+      };
+    }
+    return {
+      layout: next,
+      scenarioNote: preserveRoomLevels
+        ? "已按当前游戏内实际房间等级应用搓玉默认配置（未改动任何等级）。"
+        : "搓玉默认配置已应用（贸易线 + 碎片线两条都配齐）。",
+      scenarioWarnings: [],
+    };
   }
   if (scenario === "money") {
     let next = layout;
@@ -261,9 +316,9 @@ function applyScenario(
     for (const room of factoryRooms) next = updateFactoryRecipe(next, room.id, "gold");
     const tradeRooms = next.rooms.filter((room) => room.kind === "trade_post");
     for (const room of tradeRooms) next = updateTradeOrder(next, room.id, "gold");
-    return { layout: next, scenarioNote: "产钱配置已应用：全部贸易站交龙门商法、全部制造站产赤金。" };
+    return { layout: next, scenarioNote: "产钱配置已应用：全部贸易站交龙门商法、全部制造站产赤金。", scenarioWarnings: [] };
   }
-  return { layout, scenarioNote: "沿用布局默认配方。" };
+  return { layout, scenarioNote: "沿用布局默认配方。", scenarioWarnings: [] };
 }
 
 async function loadAgentOperatorPool(ctx: AgentToolContext): Promise<AgentOperatorPool> {
@@ -354,31 +409,24 @@ export function buildAgentTools(ctx: AgentToolContext) {
 
     preview_solve_defaults: tool({
       description:
-        "排班配置预览：返回简化指令下 solve_schedule 将自动采用的默认配置（布局预设及推断来源、干员来源、换班节奏、菲亚梅塔、按场景的制造配方与贸易订单）。用户说「帮我排个班」「帮我搓玉」「纯产钱」这类没说全布局/换班/菲亚梅塔/产物的请求时，先调用本工具，把配置报给博士确认，确认后再调 solve_schedule。scene 选 orundum（搓玉）或 money（产钱）可预览对应场景默认配方。本工具只读配置，不占求解器算力。",
+        "排班配置预览：返回简化指令下 solve_schedule 将自动采用的默认配置（布局预设、推断来源、layoutUsesActual/layoutWarning/实际房间等级、干员来源、换班节奏、菲亚梅塔、按场景的制造配方与贸易订单）。layoutUsesActual=true 才表示用上了森空岛读到的真实房间等级与产物；否则只是标准预设模板，必须如实说明。用户说「帮我排个班」「帮我搓玉」「纯产钱」这类没说全布局/换班/菲亚梅塔/产物的请求时，先调用本工具，把配置报给博士确认，确认后再调 solve_schedule。scene 选 orundum（搓玉）或 money（产钱）可预览对应场景默认配方。本工具只读配置，不占求解器算力。",
       inputSchema: z.object({
         scene: z.enum(["balanced", "orundum", "money"]).optional().describe("场景：balanced=常规（默认配方）、orundum=搓玉（仅 243/333/342 默认配齐碎片线+贸易线；153/252 无搓玉默认）、money=纯产钱（全龙门商法+全赤金）。省略为 balanced"),
       }).strict(),
       execute: async (input) => guarded(ctx.userId, "preview_solve_defaults", input, async () => {
         const defaults = await resolveSolveDefaults(ctx);
         const presetLabel = defaults.layoutPreset;
-        const preset = PRESETS.find((candidate) => candidate.label === presetLabel);
         const scenario = input.scene ?? "balanced";
-        let layout = preset ? buildBlueprint(preset) : null;
-        let scenarioNote = "沿用布局默认配方。";
-        if (layout) {
-          const applied = applyScenario(layout, presetLabel, scenario);
-          layout = applied.layout;
-          scenarioNote = applied.scenarioNote;
-        }
-        const factoryRecipes = layout
-          ? layout.rooms.filter((room) => room.kind === "factory").map((room) => factoryRecipeFor(room))
-          : [];
-        const tradeOrders = layout
-          ? layout.rooms.filter((room) => room.kind === "trade_post").map((room) => tradeOrderFor(room))
-          : [];
+        const applied = applyScenario(defaults.layout, presetLabel, scenario, defaults.layoutUsesActual);
+        const layout = applied.layout;
+        const factoryRecipes = layout.rooms.filter((room) => room.kind === "factory").map((room) => factoryRecipeFor(room));
+        const tradeOrders = layout.rooms.filter((room) => room.kind === "trade_post").map((room) => tradeOrderFor(room));
         return {
           layoutPreset: presetLabel,
           layoutSource: LAYOUT_SOURCE_LABELS[defaults.layoutSource],
+          layoutUsesActual: defaults.layoutUsesActual,
+          layoutWarning: defaults.layoutWarning,
+          layoutRoomLevels: layoutRoomLevels(layout),
           boxSource: defaults.boxSource,
           boxSourceNote: boxSourceNote(defaults.boxSource),
           rotation: DEFAULT_ROTATION,
@@ -387,7 +435,8 @@ export function buildAgentTools(ctx: AgentToolContext) {
           scenario,
           factoryRecipes,
           tradeOrders,
-          scenarioNote,
+          scenarioNote: applied.scenarioNote,
+          scenarioWarnings: applied.scenarioWarnings,
           note: "把以上默认配置报给博士确认；博士要调整哪项就改哪项，确认后再调 solve_schedule。",
         };
       }),
@@ -400,9 +449,9 @@ export function buildAgentTools(ctx: AgentToolContext) {
         return { type: "text", value: JSON.stringify(projection) };
       },
       description:
-        "排班求解：向站内求解器提交一次真正的排班计算，返回三班（或所选节奏）排班表、日产出与练卡建议。用户已给全配置、或已通过 preview_solve_defaults 报默认配置并经博士确认后调用；省略的参数服务端自动兜底（布局从游戏内基建/历史排班推断，干员按森空岛→MAA 上传→示例 Box 三级降级）。搓玉请求用 scene=orundum（仅 243/333/342 布局默认配齐碎片线＋贸易线；153/252 无搓玉默认配置，沿用布局默认配方，需搓玉时必须显式传 manufactureRecipes/tradeOrders），纯产钱用 scene=money（全龙门商法+全赤金），其余情况无需手写 manufactureRecipes/tradeOrders。计算耗时通常 2-3 秒。本工具只做计算，不做知识检索；机制解释类问题用 kb_route。",
+        "排班求解：向站内求解器提交一次真正的排班计算，返回三班（或所选节奏）排班表、日产出与练卡建议。用户已给全配置、或已通过 preview_solve_defaults 报默认配置并经博士确认后调用；省略的参数服务端自动兜底（布局优先读取当前游戏内实际布局（含真实等级与产物），仅无法读取时回退历史排班/243 标准模板并用 layoutUsesActual/layoutWarning 标明；干员按森空岛→MAA 上传→示例 Box 三级降级）。搓玉请求用 scene=orundum（仅 243/333/342 布局默认配齐碎片线＋贸易线；153/252 无搓玉默认配置，沿用布局默认配方，需搓玉时必须显式传 manufactureRecipes/tradeOrders）；使用实际布局时不会自动改房间等级，等级不足的默认项会列入 scenarioWarnings。纯产钱用 scene=money（全龙门商法+全赤金），其余情况无需手写 manufactureRecipes/tradeOrders。计算耗时通常 2-3 秒。本工具只做计算，不做知识检索；机制解释类问题用 kb_route。",
       inputSchema: z.object({
-        layoutPreset: z.enum(["243", "153", "333", "252", "342"]).optional().describe("布局预设：贸易/制造/发电站数量。省略则自动推断（游戏内布局 → 最近排班 → 默认 243）"),
+        layoutPreset: z.enum(["243", "153", "333", "252", "342"]).optional().describe("布局类型：贸易/制造/发电站数量。省略则优先使用当前游戏内实际布局（含真实等级与产物）；无法读取时才回退最近排班或默认 243 标准模板，并会在 layoutWarning 说明。显式传入与当前实际布局相同的编号仍使用实际等级与产物；显式传入不同编号才按该编号标准模板计算。"),
         boxSource: z.enum(["skland", "maa", "sample"]).optional().describe("干员数据来源：skland=用户森空岛同步，maa=最近上传的 MAA 文件，sample=243 全精二示例。省略则按森空岛 → MAA → 示例 Box 三级降级"),
         scene: z.enum(["balanced", "orundum", "money"]).optional().describe("场景默认配方：balanced=常规（沿用布局默认配方）、orundum=搓玉（仅 243/333/342 默认配齐碎片线+贸易线两条；153/252 无搓玉默认，沿用布局默认配方且不含碎片线）、money=纯产钱（全贸易站龙门商法+全制造站赤金）。用户提到搓玉/合成玉必选 orundum；提到纯产钱/产龙门币必选 money。省略为 balanced"),
         rotation: z.enum(["single_24", "abc_12_6_6", "abc_12_12_12", "main_backup_12_12"]).optional().describe(
@@ -417,13 +466,13 @@ export function buildAgentTools(ctx: AgentToolContext) {
         fiammettaEnable: z.boolean().optional().describe("是否启用菲亚梅塔换班加成，默认 false"),
       }),
       execute: async (input) => guarded(ctx.userId, "solve_schedule", input, async () => {
-        const defaults = await resolveSolveDefaults(ctx);
-        const presetLabel = input.layoutPreset ?? defaults.layoutPreset;
+        const defaults = await resolveSolveDefaults(ctx, input.layoutPreset);
+        const presetLabel = defaults.layoutPreset;
         const preset = PRESETS.find((candidate) => candidate.label === presetLabel);
         if (!preset) return { error: `未知布局预设：${presetLabel}` };
-        let layout: BaseBlueprint = buildBlueprint(preset);
+        let layout: BaseBlueprint = defaults.layout;
         const scenario = input.scene ?? "balanced";
-          const applied = applyScenario(layout, presetLabel, scenario);
+        const applied = applyScenario(layout, presetLabel, scenario, defaults.layoutUsesActual);
         layout = applied.layout;
         if (input.manufactureRecipes?.length) {
           const factoryRooms = layout.rooms.filter((room) => room.kind === "factory");
@@ -518,12 +567,16 @@ export function buildAgentTools(ctx: AgentToolContext) {
             defaultsApplied: {
               layoutPreset: preset.label,
               layoutSource: LAYOUT_SOURCE_LABELS[defaults.layoutSource],
+              layoutUsesActual: defaults.layoutUsesActual,
+              layoutWarning: defaults.layoutWarning,
+              layoutRoomLevels: layoutRoomLevels(layout),
               boxSource,
               boxSourceNote: boxSourceNote(boxSource),
               rotation,
               rotationNote: rotation === DEFAULT_ROTATION ? "abc_12_12_12（三班 12/12/12 小时，一天两换）" : null,
               scenario,
               scenarioNote: applied.scenarioNote,
+              scenarioWarnings: applied.scenarioWarnings,
             },
             factoryRecipes: recipes,
             tradeOrders,
