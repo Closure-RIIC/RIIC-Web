@@ -37,5 +37,11 @@
   "credentialsGrantAccountAccessDoNotShareThem": "凭证等同登录权限，请勿发送给任何人",
   "thisPageSyncsEndfieldCharactersOperatorProgressionAndShip": "本站仅同步终末地角色、干员练度与帝江号设施；凭证不会写入本地名单或导出文件。",
   "pollFailed": "登录查询失败，将继续重试。",
-  "termsSentenceEnd": "。"
+  "termsSentenceEnd": "。",
+  "forceRebindTitle": "该森空岛账号已绑定其他网站账号",
+  "forceRebindDescription": "是否强制解绑旧账号，旧账号的历史档案和积分等信息无法继承",
+  "forceRebindClose": "关闭",
+  "forceRebindCancel": "取消",
+  "forceRebindConfirm": "确认强制解绑",
+  "forceRebindConfirming": "正在换绑…"
 }

@@ -29,6 +29,14 @@ const codeMessages: Readonly<Record<string, SklandFeedbackKey>> = {
 export function sklandErrorKey(error: unknown, fallback: SklandFeedbackKey): SklandFeedbackKey {
   if (error instanceof SklandFeedbackError) return error.messageKey;
   if (!(error instanceof PlatformRequestError)) return fallback;
+  if (error.code === "AIC-AUTH-2006") {
+    if (error.details && !error.details.canForceRebind) {
+      if (error.details.blockedReason === "cooldown") return "SklandErrors.rebindCooldown";
+      if (error.details.blockedReason === "source_account_restricted") return "SklandErrors.rebindRestricted";
+      if (error.details.blockedReason === "binding_changed") return "SklandErrors.rebindChanged";
+    }
+    return "SklandErrors.accountBound";
+  }
   if (error.code && Object.hasOwn(codeMessages, error.code)) return codeMessages[error.code];
   if (error.status === 401) return "SklandErrors.sessionExpired";
   if (error.status === 403) return "SklandErrors.forbidden";

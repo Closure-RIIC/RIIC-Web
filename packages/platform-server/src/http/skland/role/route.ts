@@ -34,7 +34,7 @@ export async function POST(request: Request) {
     assertSklandAvailable(request);
     assertSameOrigin(request);
     enforceRateLimit("skland-action", requestClientIp(request), 30, 60 * 60_000);
-    previous = await readSklandAccountStore();
+    previous = await readSklandAccountStore(website.user.id);
     const body = await readJsonBody(request, 16 * 1024) as { accountId?: unknown; uid?: unknown } | null;
     if (typeof body?.uid !== "string") throw new PublicApiError("AIC-REQ-1001");
     if (body.accountId !== undefined && typeof body.accountId !== "string") throw new PublicApiError("AIC-REQ-1001");
@@ -59,26 +59,25 @@ export async function POST(request: Request) {
     return response;
   } catch (error) {
     const response = sklandErrorResponse(error, requestId, "/api/skland/role", startedAt, request);
-    if (
-      previous &&
-      targetAccountId &&
-      error instanceof SklandServiceError &&
-      error.code === "AUTH_EXPIRED"
-    ) {
-      const removed = removeSklandAccount(
-        previous.accounts,
-        previous.activeAccountId === targetAccountId ? previous.activeAccountId : null,
-        targetAccountId
-      );
-      const next = {
-        ...previous,
-        accounts: removed.accounts,
-        activeAccountId: previous.activeAccountId === targetAccountId
-          ? removed.activeAccountId
-          : previous.activeAccountId,
-        migratedSnapshot: null,
-      };
-      setSklandAccountStoreCookies(response, request, next, previous);
+    if (previous && error instanceof SklandServiceError && error.code === "AUTH_EXPIRED") {
+      if (targetAccountId && previous.accounts.some((current) => current.accountId === targetAccountId)) {
+        const removed = removeSklandAccount(
+          previous.accounts,
+          previous.activeAccountId === targetAccountId ? previous.activeAccountId : null,
+          targetAccountId
+        );
+        const next = {
+          ...previous,
+          accounts: removed.accounts,
+          activeAccountId: previous.activeAccountId === targetAccountId
+            ? removed.activeAccountId
+            : previous.activeAccountId,
+          migratedSnapshot: null,
+        };
+        setSklandAccountStoreCookies(response, request, next, previous);
+      } else if (previous.staleCookieNames.length > 0) {
+        setSklandAccountStoreCookies(response, request, previous, previous);
+      }
     }
     return response;
   }
