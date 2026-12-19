@@ -22,7 +22,7 @@ import {
   UserRoundPlus,
   type LucideIcon,
 } from "lucide-react";
-import { Link, useRouterState } from "@tanstack/react-router";
+import { Link, useHydrated, useRouterState } from "@tanstack/react-router";
 import { createContext, Suspense, useContext, useEffect, useId, useState, type ReactNode } from "react";
 import { useRouter } from "@/navigation";
 import { LayoutGroup, motion, useReducedMotion } from "motion/react";
@@ -76,7 +76,9 @@ function AppNavigationItem({
 }: AppNavigationItemProps) {
   const { isMobile, setOpenMobile } = useSidebar();
   const href = workbenchHref(target);
-  const pending = useRouterState({ select: state => state.status === "pending" && state.location.pathname === href });
+  // The router can still be pending while React hydrates the server-rendered icon.
+  const hydrated = useHydrated();
+  const pending = useRouterState({ select: state => hydrated && state.status === "pending" && state.location.pathname === href });
   const highlight = useContext(SidebarHighlight);
   const reducedMotion = useReducedMotion();
   const router = useRouter();

@@ -1,10 +1,9 @@
 import type { FileUIPart } from "ai";
 
-export const MAX_AGENT_ATTACHMENTS = 4;
-export const MAX_AGENT_ATTACHMENT_BYTES = 8 * 1024 * 1024;
+import { AGENT_TEXT_ATTACHMENT_BYTES, DEFAULT_AGENT_IMAGE_LIMITS, imageDataUrlLimit } from "./agent-image-limits.ts";
+
+export const MAX_AGENT_ATTACHMENT_BYTES = AGENT_TEXT_ATTACHMENT_BYTES;
 export const MAX_AGENT_IMAGE_DIMENSION = 2048;
-export const MAX_AGENT_IMAGE_PIXELS = 16_000_000;
-export const MAX_AGENT_DATA_URL_LENGTH = Math.ceil(MAX_AGENT_ATTACHMENT_BYTES / 3) * 4 + 128;
 
 export const AGENT_IMAGE_MEDIA_TYPES = ["image/png", "image/jpeg", "image/webp"] as const;
 export const AGENT_TEXT_MEDIA_TYPES = ["text/plain", "text/markdown", "application/json", "text/csv"] as const;
@@ -74,11 +73,13 @@ export function resolveAttachmentMediaType(filename?: string, mediaType?: string
 export class AgentAttachmentClientError extends Error {
   readonly code: "unsupported" | "too_large" | "read_failed";
   readonly filename: string;
-  constructor(code: AgentAttachmentClientError["code"], filename: string) {
+  readonly maxBytes: number;
+  constructor(code: AgentAttachmentClientError["code"], filename: string, maxBytes = MAX_AGENT_ATTACHMENT_BYTES) {
     super(`${code}: ${filename}`);
     this.name = "AgentAttachmentClientError";
     this.code = code;
     this.filename = filename;
+    this.maxBytes = maxBytes;
   }
 }
 
@@ -108,6 +109,7 @@ function canvasToBlob(canvas: HTMLCanvasElement, mimeType: string, quality?: num
 async function maybeResizeBrowserImage(
   file: File,
   mediaType: AgentImageMediaType,
+  maxBytes: number,
 ): Promise<{ blob: Blob; mediaType: AgentImageMediaType }> {
   if (typeof createImageBitmap !== "function" || typeof document === "undefined") {
     return { blob: file, mediaType };
@@ -148,7 +150,7 @@ async function maybeResizeBrowserImage(
 
     for (const candidate of candidates) {
       const encoded = await canvasToBlob(canvas, candidate.mime, candidate.quality);
-      if (!encoded || encoded.size === 0 || encoded.size > MAX_AGENT_ATTACHMENT_BYTES) continue;
+      if (!encoded || encoded.size === 0 || encoded.size > maxBytes) continue;
       if (encoded.type && normalizeRawMime(encoded.type) !== candidate.mime) continue;
       if (candidate.maxBytes && encoded.size > candidate.maxBytes) continue;
       if (!needsResize && encoded.size >= file.size) continue;
@@ -163,31 +165,28 @@ async function maybeResizeBrowserImage(
 }
 
 /** Validate, pre-resize large images in the browser, and build normalized FileUIParts. */
-export async function prepareAttachmentFiles(files: readonly File[]): Promise<FileUIPart[]> {
+export async function prepareAttachmentFiles(files: readonly File[], maxImageBytes = DEFAULT_AGENT_IMAGE_LIMITS.maxImageBytes): Promise<FileUIPart[]> {
   const parts: FileUIPart[] = [];
   for (const file of files) {
-    if (file.size > MAX_AGENT_ATTACHMENT_BYTES) {
-      throw new AgentAttachmentClientError("too_large", file.name);
-    }
     const resolved = resolveAttachmentMediaType(file.name, file.type);
-    if (!resolved) {
-      throw new AgentAttachmentClientError("unsupported", file.name);
-    }
+    if (!resolved) throw new AgentAttachmentClientError("unsupported", file.name);
+    const maxBytes = isImageAttachmentMediaType(resolved) ? maxImageBytes : MAX_AGENT_ATTACHMENT_BYTES;
+    if (file.size > maxBytes) throw new AgentAttachmentClientError("too_large", file.name, maxBytes);
     try {
       let blob: Blob = file;
       let mediaType: AgentAttachmentMediaType = resolved;
       if (isImageAttachmentMediaType(resolved)) {
-        const processed = await maybeResizeBrowserImage(file, resolved);
+        const processed = await maybeResizeBrowserImage(file, resolved, maxBytes);
         blob = processed.blob;
         mediaType = processed.mediaType;
       }
-      if (blob.size > MAX_AGENT_ATTACHMENT_BYTES) {
-        throw new AgentAttachmentClientError("too_large", file.name);
+      if (blob.size > maxBytes) {
+        throw new AgentAttachmentClientError("too_large", file.name, maxBytes);
       }
       const base64 = await readBlobAsBase64(blob);
       const url = `data:${mediaType};base64,${base64}`;
-      if (url.length > MAX_AGENT_DATA_URL_LENGTH) {
-        throw new AgentAttachmentClientError("too_large", file.name);
+      if (url.length > imageDataUrlLimit(maxBytes)) {
+        throw new AgentAttachmentClientError("too_large", file.name, maxBytes);
       }
       parts.push({
         type: "file",

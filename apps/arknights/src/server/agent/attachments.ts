@@ -1,12 +1,11 @@
 import sharp, { type Metadata } from "sharp";
+import { DEFAULT_AGENT_IMAGE_LIMITS, imageDataUrlLimit, type AgentImageLimits } from "../../agent-image-limits.ts";
 import {
   isAllowedAttachmentMediaType,
   isImageAttachmentMediaType,
   resolveAttachmentMediaType,
   MAX_AGENT_ATTACHMENT_BYTES,
-  MAX_AGENT_DATA_URL_LENGTH,
   MAX_AGENT_IMAGE_DIMENSION,
-  MAX_AGENT_IMAGE_PIXELS,
   type AgentImageMediaType,
   type AgentTextMediaType,
 } from "../../agent-attachments.ts";
@@ -52,33 +51,34 @@ export function sanitizeAttachmentFilename(filename?: string): string {
   return out.replace(/\s+/g, " ").trim().slice(0, 100);
 }
 
-/** Validate and normalize PNG/JPEG/WebP images with sharp: real format, static, <=16MP, strip EXIF, <=2048px. */
+/** Validate and normalize PNG/JPEG/WebP images with sharp: real format, configured pixel and byte limits, static, strip EXIF, <=2048px. */
 export async function normalizeImageAttachment(
   buffer: Buffer,
   mediaType: AgentImageMediaType,
+  { maxImageBytes, maxImagePixels }: AgentImageLimits = DEFAULT_AGENT_IMAGE_LIMITS,
 ): Promise<{ mediaType: AgentImageMediaType; url: string }> {
-  if (buffer.byteLength === 0 || buffer.byteLength > MAX_AGENT_ATTACHMENT_BYTES) {
-    throw new AgentAttachmentError("图片附件大小无效或超过 8 MB 限制。");
+  if (buffer.byteLength === 0 || buffer.byteLength > maxImageBytes) {
+    throw new AgentAttachmentError("图片附件大小无效或超过大小限制。");
   }
   let metadata: Metadata;
   try {
     metadata = await sharp(buffer, {
       failOn: "error",
-      limitInputPixels: MAX_AGENT_IMAGE_PIXELS,
+      limitInputPixels: maxImagePixels,
       animated: false,
     }).metadata();
   } catch {
-    throw new AgentAttachmentError("图片内容无法安全解析或分辨率超限（上限 1600 万像素），请重新导出后上传。");
+    throw new AgentAttachmentError("图片无法读取或分辨率超限，请重新导出后上传。");
   }
 
   const detectedMime = metadata.format ? SHARP_FORMAT_TO_MIME[metadata.format] : undefined;
   if (detectedMime !== mediaType) {
-    throw new AgentAttachmentError("图片实际格式与声明类型不匹配，请使用标准 PNG、JPEG 或 WebP 图片。");
+    throw new AgentAttachmentError("图片无法读取，实际格式与声明类型不匹配，请使用标准 PNG、JPEG 或 WebP 图片。");
   }
   const width = metadata.width ?? 0;
   const height = metadata.height ?? 0;
-  if (width <= 0 || height <= 0 || width * height > MAX_AGENT_IMAGE_PIXELS) {
-    throw new AgentAttachmentError("图片分辨率无效或超过 1600 万像素限制。");
+  if (width <= 0 || height <= 0 || width * height > maxImagePixels) {
+    throw new AgentAttachmentError("图片无法读取或分辨率超限。");
   }
   if ((metadata.pages ?? 1) !== 1) {
     throw new AgentAttachmentError("暂不支持动图，请上传静态 PNG、JPEG 或 WebP 图片。");
@@ -88,7 +88,7 @@ export async function normalizeImageAttachment(
     const base = () =>
       sharp(buffer, {
         failOn: "error",
-        limitInputPixels: MAX_AGENT_IMAGE_PIXELS,
+        limitInputPixels: maxImagePixels,
         animated: false,
       })
         .rotate()
@@ -103,7 +103,7 @@ export async function normalizeImageAttachment(
     let outBuffer: Buffer;
     if (mediaType === "image/png") {
       outBuffer = await base().png({ compressionLevel: 9 }).toBuffer();
-      if (outBuffer.byteLength > MAX_AGENT_ATTACHMENT_BYTES) {
+      if (outBuffer.byteLength > maxImageBytes) {
         outMime = "image/webp";
         outBuffer = await base().webp({ quality: 82 }).toBuffer();
       }
@@ -113,8 +113,8 @@ export async function normalizeImageAttachment(
       outBuffer = await base().jpeg({ quality: 86 }).toBuffer();
     }
 
-    if (outBuffer.byteLength === 0 || outBuffer.byteLength > MAX_AGENT_ATTACHMENT_BYTES) {
-      throw new AgentAttachmentError("图片规范化后仍超过 8 MB 限制，请压缩后重试。");
+    if (outBuffer.byteLength === 0 || outBuffer.byteLength > maxImageBytes) {
+      throw new AgentAttachmentError("图片规范化后仍超过大小限制，请压缩后重试。");
     }
     return {
       mediaType: outMime,
@@ -156,10 +156,11 @@ export async function processInboundAttachment(part: {
   url?: unknown;
   mediaType?: unknown;
   filename?: unknown;
-}): Promise<ProcessedAttachment> {
+}, limits: AgentImageLimits = DEFAULT_AGENT_IMAGE_LIMITS): Promise<ProcessedAttachment> {
   const filename = typeof part.filename === "string" ? part.filename : undefined;
   const declaredMediaType = typeof part.mediaType === "string" ? part.mediaType : "";
-  if (typeof part.url !== "string" || part.url.length > MAX_AGENT_DATA_URL_LENGTH) {
+  const maxBytes = isImageAttachmentMediaType(declaredMediaType) ? limits.maxImageBytes : MAX_AGENT_ATTACHMENT_BYTES;
+  if (typeof part.url !== "string" || part.url.length > imageDataUrlLimit(maxBytes)) {
     throw new AgentAttachmentError("附件过大，请压缩后重试。");
   }
   const prefix = `data:${declaredMediaType};base64,`;
@@ -168,9 +169,9 @@ export async function processInboundAttachment(part: {
     || !part.url.startsWith(prefix)) {
     throw new AgentAttachmentError(UNSUPPORTED_ATTACHMENT_MESSAGE);
   }
-  const buffer = decodeCanonicalBase64(part.url.slice(prefix.length), MAX_AGENT_ATTACHMENT_BYTES);
+  const buffer = decodeCanonicalBase64(part.url.slice(prefix.length), maxBytes);
   if (isImageAttachmentMediaType(declaredMediaType)) {
-    const normalized = await normalizeImageAttachment(buffer, declaredMediaType);
+    const normalized = await normalizeImageAttachment(buffer, declaredMediaType, limits);
     return { kind: "image", ...normalized };
   }
   const rawText = extractPlainTextAttachment(buffer);

@@ -24,7 +24,14 @@ process.env.DATABASE_URL = dbUrl;
 const { getDatabasePool } = await import("@riic/platform-server/db");
 const accounting = await import("./agent-accounting.ts");
 const admin = await import("./admin.ts");
-const { AGENT_MAX_OUTPUT_TOKENS, budgetPoints } = await import("./rate-policy.ts");
+const { AGENT_MAX_OUTPUT_TOKENS } = await import("@riic/agent-core/gateway/execution-limits");
+const { budgetPoints, defaultRatePolicy } = await import("./rate-policy.ts");
+const route = { provider: "riic-deepseek", model: "deepseek-v4.1-flash" };
+// Isolated snapshots keep this test independent of the admin publication suite.
+const phasePolicies = () => ({
+  rates: { id: "phase-a-rates", policy: defaultRatePolicy("1.2") },
+  filter: { id: "phase-a-filter" },
+});
 const { getWallet } = await import("./service.ts");
 
 test.after(async () => {
@@ -37,7 +44,7 @@ test("Phase A accounting: budgeted continuation lock, undelivered 0-charge, late
   await pool.query('INSERT INTO public."user" (id,name,email,role) VALUES ($1,$2,$3,$4)', [userId, "Tester", `${userId}@example.test`, "user"]);
   await pool.query("INSERT INTO app.billing_wallet (user_id,paid_points) VALUES ($1,20)", [userId]);
 
-  const policies = await accounting.activeAgentPolicies();
+  const policies = phasePolicies();
   // Remove wall-clock peak variance for deterministic assertions.
   for (const model of policies.rates.policy.models) delete model.peak;
 
@@ -50,7 +57,7 @@ test("Phase A accounting: budgeted continuation lock, undelivered 0-charge, late
     rates: policies.rates,
     filterVersion: policies.filter.id,
   });
-  const call0 = await accounting.beginModelCall(run1, 0, { inputTokens: 10_000, maxOutputTokens: AGENT_MAX_OUTPUT_TOKENS }, { continuation: false });
+  const call0 = await accounting.beginModelCall(run1, 0, { ...route, inputTokens: 10_000, maxOutputTokens: AGENT_MAX_OUTPUT_TOKENS }, { continuation: false });
   assert.equal(call0.outputTokenOverride, undefined);
   await accounting.finishModelCall({
     id: call0.id,
@@ -60,7 +67,7 @@ test("Phase A accounting: budgeted continuation lock, undelivered 0-charge, late
   });
 
   // First continuation locks continuationLimitPoints = spent + budget(call1)
-  const call1 = await accounting.beginModelCall(run1, 1, { inputTokens: 15_000, maxOutputTokens: AGENT_MAX_OUTPUT_TOKENS }, { continuation: true });
+  const call1 = await accounting.beginModelCall(run1, 1, { ...route, inputTokens: 15_000, maxOutputTokens: AGENT_MAX_OUTPUT_TOKENS }, { continuation: true });
   const call1Row = (await pool.query("SELECT details FROM app.agent_model_call WHERE id=$1", [call1.id])).rows[0];
   assert.ok(typeof call1Row.details.continuationLimitPoints === "number" && call1Row.details.continuationLimitPoints > 0);
   // Consume roughly half of the continuation budget in call1 so call2 fits only with trimmed outputTokenOverride
@@ -76,7 +83,7 @@ test("Phase A accounting: budgeted continuation lock, undelivered 0-charge, late
   assert.equal(call1After.details.budget.maxOutputTokens, AGENT_MAX_OUTPUT_TOKENS);
 
   // Second continuation must trim maxOutputTokens via fitModelCallBudget to stay inside continuationLimitPoints
-  const call2 = await accounting.beginModelCall(run1, 2, { inputTokens: 15_000, maxOutputTokens: AGENT_MAX_OUTPUT_TOKENS }, { continuation: true });
+  const call2 = await accounting.beginModelCall(run1, 2, { ...route, inputTokens: 15_000, maxOutputTokens: AGENT_MAX_OUTPUT_TOKENS }, { continuation: true });
   assert.ok(call2.outputTokenOverride !== undefined && call2.outputTokenOverride < AGENT_MAX_OUTPUT_TOKENS);
   await accounting.finishModelCall({
     id: call2.id,
@@ -87,7 +94,7 @@ test("Phase A accounting: budgeted continuation lock, undelivered 0-charge, late
 
   // Third continuation has zero/insufficient remaining continuation budget -> continuation_budget error
   await assert.rejects(
-    accounting.beginModelCall(run1, 3, { inputTokens: 15_000, maxOutputTokens: AGENT_MAX_OUTPUT_TOKENS }, { continuation: true }),
+    accounting.beginModelCall(run1, 3, { ...route, inputTokens: 15_000, maxOutputTokens: AGENT_MAX_OUTPUT_TOKENS }, { continuation: true }),
     (err) => err instanceof accounting.AgentAccountingError && err.code === "continuation_budget",
   );
 
@@ -110,7 +117,7 @@ test("Phase A accounting: budgeted continuation lock, undelivered 0-charge, late
     rates: policies.rates,
     filterVersion: policies.filter.id,
   });
-  const callEmpty = await accounting.beginModelCall(run2, 0, { inputTokens: 10_000, maxOutputTokens: 2048 }, { continuation: false });
+  const callEmpty = await accounting.beginModelCall(run2, 0, { ...route, inputTokens: 10_000, maxOutputTokens: 2048 }, { continuation: false });
   await accounting.finishModelCall({
     id: callEmpty.id,
     provider: "riic-deepseek",
@@ -153,7 +160,7 @@ test("Phase A accounting: budgeted continuation lock, undelivered 0-charge, late
     filterVersion: policies.filter.id,
   });
   await assert.rejects(
-    accounting.beginModelCall(runExp, 0, { inputTokens: 10_000, maxOutputTokens: 2048 }, { continuation: false }),
+    accounting.beginModelCall(runExp, 0, { ...route, inputTokens: 10_000, maxOutputTokens: 2048 }, { continuation: false }),
     (err) => err instanceof accounting.AgentAccountingError && err.code === "insufficient_points",
   );
   await accounting.settleAgentRun(runExp, "failed");
@@ -167,8 +174,8 @@ test("Phase A accounting: budgeted continuation lock, undelivered 0-charge, late
     rates: policies.rates,
     filterVersion: policies.filter.id,
   });
-  const callOver = await accounting.beginModelCall(runOver, 0, { inputTokens: 10_000, maxOutputTokens: 100 }, { continuation: false });
-  assert.ok(budgetPoints(policies.rates.policy, { inputTokens: 10_000, maxOutputTokens: 100 }) > 0);
+  const callOver = await accounting.beginModelCall(runOver, 0, { ...route, inputTokens: 10_000, maxOutputTokens: 100 }, { continuation: false });
+  assert.ok(budgetPoints(policies.rates.policy, { ...route, inputTokens: 10_000, maxOutputTokens: 100 }) > 0);
   await accounting.finishModelCall({
     id: callOver.id,
     provider: "riic-deepseek",
@@ -195,7 +202,7 @@ test("Phase A admin billing (#784): 7-table case-insensitive email search, orpha
   ]);
   await pool.query("INSERT INTO app.billing_wallet (user_id,paid_points) VALUES ($1,10)", [userId]);
 
-  const policies = await accounting.activeAgentPolicies();
+  const policies = phasePolicies();
   const runId = await accounting.beginAgentRun({
     userId,
     conversationId: `c-${token}`,

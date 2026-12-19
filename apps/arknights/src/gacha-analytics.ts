@@ -123,7 +123,9 @@ function achievements(records: readonly GachaRecord[]) {
   return { multiSix: [...multiSix].sort(([a], [b]) => a - b), longestUpStreak, fullSparks };
 }
 
-export function analyzeGachaHistory(records: readonly GachaRecord[], now = Date.now()) {
+export function analyzeGachaHistory(
+  records: readonly GachaRecord[], now = Date.now(), pityRecords: readonly GachaRecord[] = records,
+) {
   const kinds = GACHA_POOL_KINDS.filter((kind) => kind.id !== "linkage").map((kind) => ({
     ...kind,
     ...gachaStatistics(records.filter((record) => {
@@ -144,12 +146,13 @@ export function analyzeGachaHistory(records: readonly GachaRecord[], now = Date.
       active: info?.openTime !== undefined && info?.endTime !== undefined
         ? info.openTime * 1000 <= now && now < info.endTime * 1000 : null }];
   }));
+  // A reporting window must not reset the current streak, including shared pity across banners.
   const pityTracks: GachaPityTrack[] = [];
   const activeLimited = Object.entries(metadata).filter(([, info]) => (info.ruleType === "LIMITED" || info.ruleType === "LINKAGE")
     && info.openTime !== undefined && info.endTime !== undefined && info.openTime * 1000 <= now && now < info.endTime * 1000);
   if (!activeLimited.length) pityTracks.push({ id: "limited", label: "限定已垫", count: null, atLeast: false, probability: null, note: "暂无进行中的限定池" });
   for (const [id] of activeLimited) {
-    const draws = records.filter((record) => record.poolId === id);
+    const draws = pityRecords.filter((record) => record.poolId === id);
     const stats = gachaStatistics(draws);
     pityTracks.push({ id, label: activeLimited.length > 1 ? draws[0]?.poolName ?? id : "限定已垫",
       count: draws.length ? stats.pity : null, atLeast: stats.pityAtLeast,
@@ -157,7 +160,9 @@ export function analyzeGachaHistory(records: readonly GachaRecord[], now = Date.
       note: draws.length ? "本期独立累计" : "未保存本期记录" });
   }
   for (const id of ["standard", "classic"]) {
-    const stats = kinds.find((kind) => kind.id === id)!;
+    const stats = pityRecords === records
+      ? kinds.find((kind) => kind.id === id)!
+      : gachaStatistics(pityRecords.filter((record) => gachaPoolKind(record.poolId) === id));
     pityTracks.push({ id, label: id === "standard" ? "标准已垫" : "中坚已垫", count: stats.draws ? stats.pity : null,
       atLeast: stats.pityAtLeast, probability: stats.draws ? nextSixStarProbability(stats.pity) : null,
       note: stats.draws ? "同类卡池共享" : "未保存记录" });

@@ -34,7 +34,7 @@ type BillingData = {
   wallet: { paidPoints: number; monthlyPoints: number; monthlyExpiresAt: string | null; totalPoints: number; reservedPoints?: number };
   ledger: Array<{ id: string; kind: string; pointsDelta: number; createdAt: string; metadata?: Record<string, unknown> | null }>;
   orders: Array<{ id: string; productId: string; status: string; amountFen: number; points: number; paymentUrl: string | null; createdAt: string; paidAt: string | null }>;
-  usage: Array<{ id: string; toolName: string; status: string; points: number; toolFeePoints?: number; tokenPoints?: number | null; inputTokens: number | null; outputTokens: number | null; cachedInputTokens: number | null; upstreamCostRmb: number | null; chargedCostRmb: number | null; createdAt: string }>;
+  usage: Array<{ id: string; toolName: string; status: string; points: number; toolFeePoints?: number; tokenPoints?: number | null; unsettledPoints?: number | null; pendingAction?: string | null; inputTokens: number | null; outputTokens: number | null; cachedInputTokens: number | null; upstreamCostRmb: number | null; chargedCostRmb: number | null; createdAt: string }>;
 };
 
 function formatMinute(value: string, locale: AppLocale): string {
@@ -62,6 +62,7 @@ const toolLabels: Record<string, keyof typeof UiMessages> = {
   agent_chat: "agent_chat", solve_schedule: "solve_schedule", diagnose_account: "diagnose_account",
   analyze_stock_and_training: "analyze_stock_and_training", analyze_daily_production: "analyze_daily_production",
   diagnose_account_health: "diagnose_account_health", query_skills: "query_skills",
+  get_gacha_summary: "get_gacha_summary", query_gacha_records: "query_gacha_records",
 };
 const ledgerLabels: Record<string, keyof typeof UiMessages> = {
   topup: "topup", monthly_grant: "monthly_grant", cdk_issue: "cdk_issue",
@@ -367,13 +368,13 @@ export function BillingPrototype() {
             {data.usage.slice(0, 8).map((item) => <li key={item.id}>
               <details className={styles.usage}>
                 <summary className={styles.row}>
-                  <div><p className={styles.recordTitle}>{toolLabels[item.toolName] ? uiText.text(locale, toolLabels[item.toolName]) : item.toolName}</p><p className={styles.meta}><time dateTime={item.createdAt}>{formatMinute(item.createdAt, locale)}</time></p>{item.status === "completed_unsettled" ? <p className="mt-1 text-[11px] text-amber-700 dark:text-amber-400">{rawText.text(rawLocale, "someChargesArePendingSettlement")}</p> : null}</div>
+                  <div><p className={styles.recordTitle}>{toolLabels[item.toolName] ? uiText.text(locale, toolLabels[item.toolName]) : item.toolName}</p><p className={styles.meta}><time dateTime={item.createdAt}>{formatMinute(item.createdAt, locale)}</time></p>{item.status === "completed_unsettled" ? <p className="mt-1 text-[11px] text-amber-700 dark:text-amber-400">{pendingCharge(item, locale)}</p> : null}</div>
                   <div className={styles.usageTotal}><p className={`${styles.amount} font-number`}>{item.points > 0 ? "−" : ""}{formatPoints(item.points, locale)}<small>{rawText.text(rawLocale, "points")}</small></p><ChevronDown className={styles.chevron} aria-hidden="true" /></div>
                 </summary>
                 <dl className={styles.breakdown}>
                   {item.toolFeePoints != null ? <div><dt>{rawText.text(rawLocale, "toolCharges")}</dt><dd>{rawText.rich(rawLocale, "credits2", { part1: richValue((formatPoints(item.toolFeePoints, locale))) })}</dd></div> : null}
                   {item.tokenPoints != null ? <div><dt>{rawText.text(rawLocale, "tokenCharges")}</dt><dd>{rawText.rich(rawLocale, "credits2", { part1: richValue((formatPoints(item.tokenPoints, locale))) })}</dd></div> : null}
-                  <div><dt>{rawText.text(rawLocale, "settlementStatus")}</dt><dd>{usageStatusLabels[item.status] ? uiText.text(locale, usageStatusLabels[item.status]) : rawText.text(rawLocale, "unknownStatus")}</dd></div>
+                  <div><dt>{rawText.text(rawLocale, "settlementStatus")}</dt><dd>{item.status === "completed_unsettled" && item.pendingAction === "closed" ? uiText.text(locale, "reviewed") : usageStatusLabels[item.status] ? uiText.text(locale, usageStatusLabels[item.status]) : rawText.text(rawLocale, "unknownStatus")}</dd></div>
                 </dl>
               </details>
             </li>)}
@@ -383,7 +384,7 @@ export function BillingPrototype() {
           <div className={styles.sectionHeading}><h2 id="billing-ledger-heading">{rawText.text(rawLocale, "creditLedger")}</h2><p className={styles.caption}>{rawText.text(rawLocale, "latest8CreditsReceivedAndSpent")}</p></div>
           {data.ledger.length === 0 ? <p className={styles.empty}>{rawText.text(rawLocale, "creditChangesWillAppearAfterYouTopUpOr")}</p> : <ul className={styles.records}>
             {data.ledger.slice(0, 8).map((item) => <li key={item.id} className={styles.row}>
-              <div><h3 className={styles.recordTitle}>{ledgerLabels[item.kind] ? uiText.text(locale, ledgerLabels[item.kind]) : rawText.text(rawLocale, "creditChange")}</h3><p className={styles.meta}><time dateTime={item.createdAt}>{formatMinute(item.createdAt, locale)}</time></p></div>
+              <div><h3 className={styles.recordTitle}>{item.kind === "token_settlement" && item.metadata?.billingVersion === 6 ? uiText.text(locale, "agentSupplement") : ledgerLabels[item.kind] ? uiText.text(locale, ledgerLabels[item.kind]) : rawText.text(rawLocale, "creditChange")}</h3><p className={styles.meta}><time dateTime={item.createdAt}>{formatMinute(item.createdAt, locale)}</time></p></div>
               <p className={`${styles.amount} font-number ${item.pointsDelta > 0 ? "text-emerald-700 dark:text-emerald-400" : ""}`}>{item.pointsDelta > 0 ? "+" : item.pointsDelta < 0 ? "−" : ""}{formatPoints(Math.abs(item.pointsDelta), locale)}<small>{rawText.text(rawLocale, "points")}</small></p>
             </li>)}
           </ul>}
@@ -391,4 +392,13 @@ export function BillingPrototype() {
       </div>
     </section>
   );
+}
+
+function pendingCharge(item: BillingData["usage"][number], locale: AppLocale) {
+  if (item.pendingAction === "balance" && item.unsettledPoints != null) {
+    return uiText.text(locale, "pendingBalance", { points: formatPoints(item.unsettledPoints, locale) });
+  }
+  if (item.pendingAction === "receipt") return uiText.text(locale, "pendingReceipt");
+  if (item.pendingAction === "closed") return uiText.text(locale, "reviewed");
+  return rawText.text(locale, "someChargesArePendingSettlement");
 }

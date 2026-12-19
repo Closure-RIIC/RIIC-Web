@@ -150,14 +150,25 @@
   .headerSlot { display: grid; grid-template-rows: 1fr; opacity: 1; transition: grid-template-rows 180ms ease-out, opacity 140ms ease-out; }
   .headerSlot[data-hidden="true"] { grid-template-rows: 0fr; opacity: 0; pointer-events: none; }
   .header { min-height: 0; overflow: hidden; gap: 2px; }
-  .headerActions { gap: 2px; }
+  .headerActions { gap: 2px; min-width: 0; flex: 1 1 auto; justify-content: flex-end; }
+  .header > div:first-of-type { flex: 0 0 auto; max-width: 25%; }
+  .headerActions .modeTrigger { flex: 1; max-width: 152px; width: auto; }
   .modeTrigger { width: 116px; padding-inline: 6px; border-color: transparent; background: transparent; }
   .newConversation { width: 44px; height: 44px; padding: 0; }
   .prompt { display: grid; grid-template-columns: 44px minmax(0, 1fr) 44px; align-items: center; gap: 2px; padding: 4px; border-radius: 28px; }
   .promptInput { grid-column: 2; grid-row: 1; height: 44px; min-height: 44px; max-height: min(168px, calc(var(--agent-viewport-height, 100dvh) * .35)); padding: 10px 2px; font-size: 16px; line-height: 24px; }
   .promptControls, .promptTools { display: contents; }
   .promptTools > button { grid-column: 1; grid-row: 1; }
+  .chat:not(.compactChat) .prompt { grid-template-columns: 44px 44px minmax(0, 1fr) 44px; }
+  .chat:not(.compactChat) .deepPlan { grid-column: 2; width: 44px; height: 44px; padding: 0; border-radius: 50%; }
+  .chat:not(.compactChat) .deepPlan span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .chat:not(.compactChat) .promptInput { grid-column: 3; }
+  .chat:not(.compactChat) .sendButton { grid-column: 4; }
   .sendButton { grid-column: 3; grid-row: 1; width: 44px; height: 44px; }
+}
+
+@media (max-width: 369px) {
+  .header > div:first-of-type { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -226,4 +237,14 @@
   .compactChat .promptInput { font-size: 16px; line-height: 24px; }
   .compactChat .promptTools > button, .compactChat .sendButton { min-width: 40px; height: 40px; }
   .compactPersonaButton { max-width: 160px; }
+}
+
+.deepPlan { flex-shrink: 0; border-radius: 8px; padding-inline: 8px; font-size: 12px; }
+.deepPlan[aria-pressed="true"] { background: var(--dialogue-accent); color: var(--billing-accent-foreground, #18293b); }
+@media (min-width: 768px) and (max-height: 720px) {
+  .chat:not(.compactChat) { padding-block: 4px; gap: 6px; }
+  .header > div:first-of-type > p { display: none; }
+  .chat:not(.compactChat) .prompt { padding-block: 8px; gap: 4px; }
+  .chat:not(.compactChat) .promptInput { min-height: 32px; }
+  .chat:not(.compactChat) [data-agent-composer] { padding-top: 4px; }
 }

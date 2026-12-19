@@ -1,6 +1,9 @@
 import type { UIMessage } from "ai";
+import { coalesceContinuation, continuationFor, hasIncompleteAgentAnswer } from "@riic/agent-core/memory/cloud-messages";
 import type { AgentPersona, BuiltinAgentPersona } from "./agent-personas.ts";
 import { parsePersonaAvatar } from "./agent-persona-avatar.ts";
+
+export { continuationFor, hasIncompleteAgentAnswer };
 
 export type AgentReplyPersona = { mode?: "pure"; name?: string; avatarUrl?: string; mascot?: BuiltinAgentPersona["avatar"] };
 
@@ -28,13 +31,14 @@ export type AgentDisplayTurn =
   | { kind: "user"; key: string; message: UIMessage }
   | { kind: "response"; key: string; messages: UIMessage[]; pending: boolean; persona: AgentReplyPersona };
 
-export function hasIncompleteAgentAnswer(message: UIMessage): boolean {
-  return message.role === "assistant" && (message.metadata as { answerStatus?: unknown } | null)?.answerStatus === "incomplete";
-}
-
 export function hasVisibleAgentPart(part: UIMessage["parts"][number], active: boolean): boolean {
   if (part.type === "text") return Boolean(part.text.trim());
   if (part.type === "reasoning") return Boolean(part.text.trim()) || (active && part.state === "streaming");
+  // Group activation is internal. Preserve named guides and actual failures.
+  if (part.type === "tool-load_agent_skill" && part.state === "output-available") {
+    const output = part.output;
+    return !!output && typeof output === "object" && ("error" in output || "title" in output);
+  }
   return part.type.startsWith("tool-");
 }
 
@@ -60,7 +64,7 @@ export function buildAgentDisplayTurns(messages: UIMessage[], busy: boolean): Ag
         response = { kind: "response", key: `response:${message.id}`, messages: [], pending: false, persona: readAgentReplyPersona(message.metadata) };
         turns.push(response);
       }
-      response.messages.push(message);
+      response.messages.push(coalesceContinuation(message));
     }
   }
   if (busy && response) response.pending = true;

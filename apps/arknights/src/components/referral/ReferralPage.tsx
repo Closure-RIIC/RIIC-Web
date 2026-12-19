@@ -43,7 +43,10 @@ export function ReferralPage() {
         <WorkbenchPageHeading page="referral" accentColor="var(--billing-highlight)">{text.text(locale, "title")}</WorkbenchPageHeading>
         <p className="mt-2 text-sm text-muted-foreground">{text.text(locale, "description")}</p>
       </div>
-      {session ? <div className="flex flex-wrap gap-2"><SetupActionButton nativeButton={false} variant="outline" className="!min-w-0" render={<Link to="/skland" />}>{text.text(locale, "authenticate")}<ArrowUpRight className="size-3.5" /></SetupActionButton>{features.billing ? <SetupActionButton nativeButton={false} variant="outline" className="!min-w-0" render={<Link to="/billing" />}>{text.text(locale, "wallet")}<ArrowUpRight className="size-3.5" /></SetupActionButton> : null}</div> : null}
+      {session ? <div className="flex flex-wrap gap-2">
+        {process.env.APP_CLIENT_SKLAND_ENABLED === "1" && <SetupActionButton nativeButton={false} variant="outline" className="!min-w-0" render={<Link to="/skland" />}>{text.text(locale, "authenticate")}<ArrowUpRight className="size-3.5" /></SetupActionButton>}
+        {features.billing ? <SetupActionButton nativeButton={false} variant="outline" className="!min-w-0" render={<Link to="/billing" />}>{text.text(locale, "wallet")}<ArrowUpRight className="size-3.5" /></SetupActionButton> : null}
+      </div> : null}
     </header>
     {isPending ? <p role="status" className="py-8 text-center text-sm text-muted-foreground">{text.text(locale, "loading")}</p> : <ReferralContent key={session?.user.id ?? "guest"} signedIn={Boolean(session)} />}
   </section>;

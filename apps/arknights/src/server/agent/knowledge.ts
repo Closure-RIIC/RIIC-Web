@@ -1,5 +1,7 @@
 import "@tanstack/react-start/server-only";
 
+import operatorAliases from "../../generated/i18n/operator-aliases.json" with { type: "json" };
+import { expandTerms, operatorSearchTerms } from "@riic/agent-tools-arknights";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 
@@ -14,10 +16,13 @@ export interface KbCatalogEntry {
 export interface KbRouteResult {
   query: string;
   matched: KbCatalogEntry[];
+  expandedQuery: string;
+  exactPaths: string[];
   hint: string;
   disambiguation: unknown[];
 }
 
+const localizedTerms = operatorSearchTerms(operatorAliases);
 const MAX_DOC_CHARS = 16_000;
 const ROUTE_RESULT_LIMIT = 8;
 
@@ -81,11 +86,13 @@ export async function searchKnowledgeBase(query: string, resources?: AgentResour
   const expanded = typeof canonical === "string" ? `${query} ${canonical}` : query;
   const disambiguation: unknown[] = [];
   const additions: string[] = [];
+  const exactPaths = new Set<string>();
   for (const section of ["combination_aliases", "operator_aliases", "skill_equivalence"]) {
     for (const [alias, raw] of Object.entries((dictionary[section] ?? {}) as Record<string, unknown>)) {
       if (!normalizeForMatch(expanded).includes(normalizeForMatch(alias))) continue;
       const value = raw as { canonical?: string; targets?: string[]; file?: string; groups?: Array<{ equivalent: string[]; holders: string[] }> };
       disambiguation.push({ alias, ...value });
+      if (typeof value.file === "string") exactPaths.add(value.file);
       if (value.canonical) additions.push(value.canonical);
       additions.push(...(value.targets ?? []));
       for (const group of value.groups ?? []) additions.push(...group.equivalent, ...group.holders.map((name) => name.split("☆")[0]));
@@ -111,6 +118,8 @@ export async function searchKnowledgeBase(query: string, resources?: AgentResour
   return {
     query,
     disambiguation,
+    expandedQuery: expandTerms([expanded, ...additions, ...localizedTerms(query)].join(" ")),
+    exactPaths: [...exactPaths],
     matched: scored,
     hint: scored.length
       ? "以上是候选文档（path 为知识库内相对路径）。用 kb_read 读取正文；都不相关时可换关键词重试。"

@@ -1,5 +1,6 @@
 import type { ContractScheduleModel } from "@riic/contracts/solver-http";
 import type { BaseBlueprint } from "@riic/arknights-domain/types";
+import { DAILY_GOLD_UNITS } from "./daily-production-presentation.ts";
 import { createCalculatorProductionPresentation } from "./production-summary-adapters.ts";
 import { originiumLmdCost, type OriginiumShardRecipe } from "./originium-lmd-cost.ts";
 
@@ -15,7 +16,37 @@ export interface AgentProductionProduct {
   breakdown: Array<{ label: string; value: number | null; unit: string }>;
 }
 
+const amount = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && value >= 0;
+
+/** Uses the same solver value-domain accounting as the production summary, without rounding inputs. */
+export function scheduleGoldBalance(result: unknown) {
+  const schedule = record(result) && record(result.schedule) ? result.schedule : null;
+  const daily = schedule && record(schedule.daily) ? schedule.daily : null;
+  const p = daily && record(daily.production) ? daily.production : null;
+  const d = daily && record(daily.drone_production) ? daily.drone_production : null;
+  const equivalentGold = p?.equivalent_gold === undefined || p?.equivalent_gold === null ? 0 : p.equivalent_gold;
+  if (!p || !d || !amount(p.pure_gold) || !amount(p.lmd) || !amount(equivalentGold) || !amount(d.pure_gold) || !amount(d.lmd)) return {
+    available: false as const, reason: "这份排班缺少完整的赤金、订单或无人机产出数据，无法可靠计算余量。",
+  };
+  const netGoldBars = (p.pure_gold + equivalentGold + d.pure_gold - p.lmd - d.lmd) / 500;
+  return {
+    available: true as const, periodHours: 24,
+    factoryGoldBars: p.pure_gold / 500,
+    tradeLmd: p.lmd, tradeEquivalentGoldBars: equivalentGold / 500,
+    tradeGoldEquivalentDemandBars: (p.lmd - equivalentGold) / 500,
+    droneGoldEquivalentBars: d.pure_gold / 500, droneTradeLmd: d.lmd,
+    netGoldBars, surplus: netGoldBars > 0,
+    dailyGiftGoldBars: DAILY_GOLD_UNITS, netGoldBarsWithDaily: netGoldBars + DAILY_GOLD_UNITS,
+    formula: "(制造赤金价值 + 贸易等效赤金价值 + 无人机赤金价值 - 自然订单龙门币 - 无人机订单龙门币) / 500",
+    scope: "每24小时，netGoldBars 只计排班，netGoldBarsWithDaily 加入日常获取。两者均不代表仓库库存。贸易等效赤金是特殊机制补偿项，不应另称实物制造产量。",
+  };
+}
+
+type GoldBalance = Pick<Extract<ReturnType<typeof scheduleGoldBalance>, { available: true }>,
+  "netGoldBars" | "dailyGiftGoldBars" | "netGoldBarsWithDaily">;
+
 export interface AgentDailyProduction {
+  goldBalance?: GoldBalance;
   schemaVersion: 1;
   basis: "daily_24h";
   includesDrones: true;
@@ -56,6 +87,7 @@ export function createAgentDailyProduction(input: {
   const shardRecipe = input.shardRecipe ?? "orirock";
   const presentation = createCalculatorProductionPresentation({ layout: input.layout, schedule: input.schedule });
   const products = presentation.groups.flatMap((group) => [group.primary, ...(group.supporting ? [group.supporting] : [])]);
+  const balance = scheduleGoldBalance(input);
   const shards = products.find((product) => product.id === "shards")?.amount;
   const hasShardCosts = !!shards && shards.value !== 0;
   const { cost } = originiumLmdCost(shards?.value ?? null, shardRecipe);
@@ -64,6 +96,10 @@ export function createAgentDailyProduction(input: {
     basis: "daily_24h",
     includesDrones: true,
     source: presentation.source,
+    ...(balance.available && presentation.source === "solver" ? { goldBalance: {
+      netGoldBars: balance.netGoldBars, dailyGiftGoldBars: balance.dailyGiftGoldBars,
+      netGoldBarsWithDaily: balance.netGoldBarsWithDaily,
+    } } : {}),
     products: PRODUCT_IDS.map((id) => {
       const product = products.find((item) => item.id === id)!;
       const net = id === "lmd-orders" && hasShardCosts;
@@ -147,6 +183,18 @@ export function readAgentDailyProduction(value: unknown): AgentDailyProduction |
         && ["trading", "manufacture"].includes(String(item.room))
         && Number.isInteger(item.index) && Number(item.index) > 0)
     ) return null;
+    // Old cards have no breakdown. Drop a malformed extension without losing
+    // their previously validated product amounts.
+    if ("goldBalance" in value) {
+      const balance = value.goldBalance;
+      if (value.source !== "solver" || !record(balance) || finiteNumber(balance.netGoldBars) === null ||
+        !amount(balance.dailyGiftGoldBars) || finiteNumber(balance.netGoldBarsWithDaily) === null ||
+        balance.netGoldBarsWithDaily !== Number(balance.netGoldBars) + balance.dailyGiftGoldBars) {
+        const cleaned = { ...value };
+        delete cleaned.goldBalance;
+        return cleaned as unknown as AgentDailyProduction;
+      }
+    }
     return value as unknown as AgentDailyProduction;
   }
 
