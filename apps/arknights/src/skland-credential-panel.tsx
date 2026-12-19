@@ -19,13 +19,13 @@ import { importSklandCredential, toDisplayError } from "@/api";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { SklandForceRebindDialog } from "@/components/skland/SklandForceRebindDialog";
+import { SklandForceRebindDialog, sklandConflictMessage } from "@/components/skland/SklandForceRebindDialog";
 import { cn } from "@/lib/utils";
 import {
   currentSklandPolicyConsent,
   SklandPolicyConsent,
 } from "@/skland-policy-consent";
-import type { SklandSessionData } from "@riic/arknights-domain/types";
+import type { DisplayError, SklandSessionData } from "@riic/arknights-domain/types";
 
 const SKLAND_CREDENTIAL_COPY_COMMAND = "copy(localStorage.getItem('SK_OAUTH_CRED_KEY')+','+localStorage.getItem('SK_TOKEN_CACHE_KEY')),console.log('已复制到粘贴板，回到网页粘贴')";
 
@@ -43,7 +43,7 @@ export function SklandCredentialPanel({
   const [submitting, setSubmitting] = useState(false);
   const [importError, setImportError] = useState<string | null>(null);
   const [pendingRebind, setPendingRebind] = useState<{ credential: string; token: string; expiresAt: number; conflictNotice: string } | null>(null);
-  const [rebindError, setRebindError] = useState<string | null>(null);
+  const [rebindError, setRebindError] = useState<DisplayError | null>(null);
   const [copyState, setCopyState] = useState<"idle" | "copied" | "error">("idle");
   const credentialInputId = useId();
   const mountedRef = useRef(true);
@@ -84,7 +84,7 @@ export function SklandCredentialPanel({
     } catch (error) {
       if (!mountedRef.current) return;
       const detail = toDisplayError(error, rawText.text(rawLocale, "importFailed"));
-      const formattedNotice = `${detail.message}（${detail.code}${detail.requestId ? ` · ${detail.requestId}` : ""}）`;
+      const formattedNotice = sklandConflictMessage(rawLocale, detail) ?? `${detail.message}（${detail.code}${detail.requestId ? ` · ${detail.requestId}` : ""}）`;
       if (detail.code === "AIC-AUTH-2006" && detail.details?.canForceRebind) {
         setCredential("");
         setPendingRebind({
@@ -118,7 +118,7 @@ export function SklandCredentialPanel({
     } catch (error) {
       if (!mountedRef.current) return;
       const detail = toDisplayError(error, rawText.text(rawLocale, "importFailed"));
-      setRebindError(`${detail.message}（${detail.code}${detail.requestId ? ` · ${detail.requestId}` : ""}）`);
+      setRebindError(detail);
     } finally {
       if (mountedRef.current) setSubmitting(false);
     }

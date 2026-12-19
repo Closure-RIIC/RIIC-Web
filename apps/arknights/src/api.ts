@@ -115,11 +115,10 @@ async function requestData<T>(path: string, init?: RequestInit): Promise<T> {
     const retryAfterSeconds = retryAfter && /^\d+$/.test(retryAfter)
       ? Number.parseInt(retryAfter, 10)
       : undefined;
-    const details = parseSklandBindingConflictDetails(body.error.details);
     throw new ApiClientError({
       ...body.error,
       retryAfterSeconds: body.error.retryAfterSeconds ?? retryAfterSeconds,
-      ...(details ? { details } : {}),
+      details: parseSklandBindingConflictDetails(body.error.details),
     });
   }
   throw nonApiResponseError(path, response);

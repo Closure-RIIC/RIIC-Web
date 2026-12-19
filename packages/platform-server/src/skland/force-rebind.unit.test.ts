@@ -15,77 +15,38 @@ import { PRIVACY_VERSION, TERMS_VERSION } from "@riic/platform/legal-policy";
 
 const TEST_SECRET = "0123456789abcdef0123456789abcdef0123456789abcdef";
 
-test("sealSklandRebindChallenge / unsealSklandRebindChallenge enforces binding, method, surface, scanId, and expiry", () => {
+test("sealSklandRebindChallenge / unsealSklandRebindChallenge enforces binding, revision, method, surface, scanId, and expiry", () => {
   const now = 1_750_000_000_000;
   const bindingKey = sklandBindingKey("skland-user-1", TEST_SECRET);
-  const challenge = sealSklandRebindChallenge(
-    {
-      websiteUserId: "web-user-b",
-      bindingKey,
-      method: "qr",
-      surface: "arknights",
-      scanId: "scan-123",
-    },
-    TEST_SECRET,
-    now,
-  );
+  const context = {
+    websiteUserId: "web-user-b",
+    bindingKey,
+    bindingRevision: "revision-a",
+    method: "qr",
+    surface: "arknights",
+    scanId: "scan-123",
+  } as const;
+  const challenge = sealSklandRebindChallenge(context, TEST_SECRET, now);
   assert.equal(challenge.expiresAt, now + 120_000);
   assert.ok(challenge.token.length > 32 && challenge.token.length <= 1024);
 
-  const valid = unsealSklandRebindChallenge(
-    challenge.token,
-    {
-      websiteUserId: "web-user-b",
-      bindingKey,
-      method: "qr",
-      surface: "arknights",
-      scanId: "scan-123",
-    },
-    TEST_SECRET,
-    now + 60_000,
-  );
-  assert.equal(valid.status, "valid");
+  const changed = { ...context, bindingRevision: "revision-b" };
+  const verify = (expected: Parameters<typeof unsealSklandRebindChallenge>[1], elapsed = 1000) =>
+    unsealSklandRebindChallenge(challenge.token, expected, TEST_SECRET, now + elapsed);
 
-  // Expired token
-  const expired = unsealSklandRebindChallenge(
-    challenge.token,
-    {
-      websiteUserId: "web-user-b",
-      bindingKey,
-      method: "qr",
-      surface: "arknights",
-      scanId: "scan-123",
-    },
-    TEST_SECRET,
-    now + 120_001,
-  );
-  assert.equal(expired.status, "expired");
+  assert.equal(verify(context, 60_000).status, "valid");
+  assert.deepEqual(verify(changed), { status: "stale" });
+  assert.equal(verify(context, 120_001).status, "expired");
+  assert.equal(verify(changed, 120_000).status, "expired");
 
-  // Wrong website user / bindingKey / method / surface / scanId / tampered
-  assert.equal(
-    unsealSklandRebindChallenge(challenge.token, { websiteUserId: "web-user-c", bindingKey, method: "qr", surface: "arknights", scanId: "scan-123" }, TEST_SECRET, now + 1000).status,
-    "invalid",
-  );
-  assert.equal(
-    unsealSklandRebindChallenge(challenge.token, { websiteUserId: "web-user-b", bindingKey: sklandBindingKey("other", TEST_SECRET), method: "qr", surface: "arknights", scanId: "scan-123" }, TEST_SECRET, now + 1000).status,
-    "invalid",
-  );
-  assert.equal(
-    unsealSklandRebindChallenge(challenge.token, { websiteUserId: "web-user-b", bindingKey, method: "credential", surface: "arknights" }, TEST_SECRET, now + 1000).status,
-    "invalid",
-  );
-  assert.equal(
-    unsealSklandRebindChallenge(challenge.token, { websiteUserId: "web-user-b", bindingKey, method: "qr", surface: "endfield", scanId: "scan-123" }, TEST_SECRET, now + 1000).status,
-    "invalid",
-  );
-  assert.equal(
-    unsealSklandRebindChallenge(challenge.token, { websiteUserId: "web-user-b", bindingKey, method: "qr", surface: "arknights", scanId: "scan-other" }, TEST_SECRET, now + 1000).status,
-    "invalid",
-  );
-  assert.equal(
-    unsealSklandRebindChallenge(`${challenge.token.slice(0, -2)}AA`, { websiteUserId: "web-user-b", bindingKey, method: "qr", surface: "arknights", scanId: "scan-123" }, TEST_SECRET, now + 1000).status,
-    "invalid",
-  );
+  // Wrong website user / bindingKey / method / surface / scanId / tampered must always be invalid (never stale)
+  assert.equal(verify({ ...changed, websiteUserId: "web-user-c" }).status, "invalid");
+  assert.equal(verify({ ...context, bindingKey: sklandBindingKey("other", TEST_SECRET) }).status, "invalid");
+  assert.equal(verify({ ...context, method: "credential", scanId: undefined }).status, "invalid");
+  assert.equal(verify({ ...context, surface: "endfield" }).status, "invalid");
+  assert.equal(verify({ ...context, scanId: "scan-other" }).status, "invalid");
+  const tampered = (challenge.token[0] === "A" ? "B" : "A") + challenge.token.slice(1);
+  assert.equal(unsealSklandRebindChallenge(tampered, context, TEST_SECRET, now + 1000).status, "invalid");
 
   // A sealed Skland session cookie must NEVER be accepted as a rebind challenge token.
   const stored = createSklandStoredAccount(
@@ -104,7 +65,7 @@ test("sealSklandRebindChallenge / unsealSklandRebindChallenge enforces binding, 
   );
   const cookieToken = sealOwnedSklandAccount(stored, websiteUserOwnerTag("web-user-b", TEST_SECRET), TEST_SECRET);
   assert.equal(
-    unsealSklandRebindChallenge(cookieToken, { websiteUserId: "web-user-b", bindingKey, method: "credential", surface: "arknights" }, TEST_SECRET, now + 1000).status,
+    unsealSklandRebindChallenge(cookieToken, { ...context, method: "credential", scanId: undefined }, TEST_SECRET, now + 1000).status,
     "invalid",
   );
 });
@@ -150,6 +111,32 @@ test("parseSklandBindingConflictDetails whitelists conflict fields and drops unk
     blockedReason: "cooldown",
     retryAfterSeconds: 3601,
   });
+
+  // Blocked binding_changed payload parses cleanly while unknown blockedReason is stripped
+  assert.deepEqual(
+    parseSklandBindingConflictDetails({
+      kind: "skland_binding_conflict",
+      canForceRebind: false,
+      blockedReason: "binding_changed",
+      ownerEmail: "leaked@example.com",
+    }),
+    {
+      kind: "skland_binding_conflict",
+      canForceRebind: false,
+      blockedReason: "binding_changed",
+    },
+  );
+  assert.deepEqual(
+    parseSklandBindingConflictDetails({
+      kind: "skland_binding_conflict",
+      canForceRebind: false,
+      blockedReason: "unknown_reason",
+    }),
+    {
+      kind: "skland_binding_conflict",
+      canForceRebind: false,
+    },
+  );
 });
 
 test("RecentSklandOAuth.forgetOwner removes only the evicted owner's cached OAuth tokens", () => {

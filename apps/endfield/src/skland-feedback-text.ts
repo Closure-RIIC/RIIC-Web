@@ -9,6 +9,7 @@ const feedbackMessages = {
   "SklandErrors.accountBound": (t: MessageTranslator) => t("SklandErrors.accountBound"),
   "SklandErrors.rebindCooldown": (t: MessageTranslator) => t("SklandErrors.rebindCooldown"),
   "SklandErrors.rebindRestricted": (t: MessageTranslator) => t("SklandErrors.rebindRestricted"),
+  "SklandErrors.rebindChanged": (t: MessageTranslator) => t("SklandErrors.rebindChanged"),
   "SklandErrors.rebindExpired": (t: MessageTranslator) => t("SklandErrors.rebindExpired"),
   "SklandErrors.notAvailable": (t: MessageTranslator) => t("SklandErrors.notAvailable"),
   "SklandErrors.signInRequired": (t: MessageTranslator) => t("SklandErrors.signInRequired"),

@@ -3,7 +3,9 @@
 import { useEffect, useState } from "react";
 import { LoaderCircle } from "lucide-react";
 import { useLocale as useRawLocale } from "use-intl";
+import type { AppLocale } from "@riic/arknights-domain/i18n/config";
 import { createLocalizer as createRawLocalizer } from "@riic/arknights-domain/i18n/localize";
+import type { DisplayError } from "@riic/arknights-domain/types";
 import type RawMessages from "../../../messages/zh-CN/AK_Raw_skland_components.json";
 
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -20,6 +22,15 @@ import {
 
 const rawText = createRawLocalizer<typeof RawMessages>("AK_Raw_skland_components");
 
+export function sklandConflictMessage(locale: AppLocale, error?: DisplayError) {
+  if (error?.code !== "AIC-AUTH-2006") return;
+  const reason = error.details && !error.details.canForceRebind ? error.details.blockedReason : null;
+  if (reason === "cooldown") return rawText.text(locale, "forceRebindCooldown");
+  if (reason === "source_account_restricted") return rawText.text(locale, "forceRebindRestricted");
+  if (reason === "binding_changed") return rawText.text(locale, "forceRebindChanged");
+  return rawText.text(locale, "forceRebindBound");
+}
+
 export function SklandForceRebindDialog({
   open,
   busy,
@@ -32,13 +43,14 @@ export function SklandForceRebindDialog({
   open: boolean;
   busy: boolean;
   expiresAt?: number | null;
-  error: string | null;
+  error: DisplayError | null;
   layer?: "base" | "nested";
   onCancel: () => void;
   onConfirm: () => void;
 }) {
   const rawLocale = useRawLocale();
   const [expiredAt, setExpiredAt] = useState<number | null>(null);
+  const [releasedLimit, setReleasedLimit] = useState<DisplayError | null>(null);
 
   useEffect(() => {
     if (!open || !expiresAt) return;
@@ -47,8 +59,28 @@ export function SklandForceRebindDialog({
     return () => window.clearTimeout(timer);
   }, [open, expiresAt]);
 
-  const expired = Boolean(open && !busy && expiresAt && expiredAt === expiresAt);
-  const displayError = error ?? (expired ? rawText.text(rawLocale, "forceRebindExpired") : null);
+  useEffect(() => {
+    if (!open || !expiresAt || error?.code !== "AIC-RATE-6001" || !error.retryAfterSeconds) return;
+    const delay = error.retryAfterSeconds * 1000;
+    if (Date.now() + delay >= expiresAt) return;
+    const release = window.setTimeout(() => setReleasedLimit(error), delay);
+    return () => window.clearTimeout(release);
+  }, [open, expiresAt, error]);
+
+  const expired = error?.code === "AIC-AUTH-2001" || Boolean(open && !busy && expiresAt && expiredAt === expiresAt);
+  const conflict = error?.code === "AIC-AUTH-2006";
+  const limited = error?.code === "AIC-RATE-6001" && error !== releasedLimit;
+  const blocked = conflict || limited;
+  let displayError: string | undefined;
+  if (conflict) {
+    displayError = sklandConflictMessage(rawLocale, error);
+  } else if (expired) {
+    displayError = rawText.text(rawLocale, "forceRebindExpired");
+  } else if (limited) {
+    displayError = rawText.text(rawLocale, "forceRebindRateLimited");
+  } else if (error && error !== releasedLimit) {
+    displayError = `${error.message || rawText.text(rawLocale, "pollFailed")}（${error.code}${error.requestId ? ` · ${error.requestId}` : ""}）`;
+  }
 
   return (
     <Dialog open={open} onOpenChange={(next) => { if (!next && !busy) onCancel(); }}>
@@ -71,8 +103,9 @@ export function SklandForceRebindDialog({
           <Button
             type="button"
             variant="destructive"
-            disabled={busy || expired}
+            disabled={busy || expired || blocked}
             onClick={() => {
+              if (blocked) return;
               if (expiresAt && Date.now() >= expiresAt) {
                 setExpiredAt(expiresAt);
                 return;

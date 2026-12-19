@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { randomInt, randomUUID } from "node:crypto";
 import test from "node:test";
 
 import { PRIVACY_VERSION, TERMS_VERSION } from "@riic/platform/legal-policy";
@@ -10,6 +10,7 @@ import {
   bindSklandAccount,
   getOwnedSklandBindings,
   SklandBindingConflictError,
+  type BindSklandAccountOptions,
 } from "./bindings.ts";
 import { readSklandAccountStore } from "./http.ts";
 import {
@@ -20,12 +21,13 @@ import {
   sklandAccountCookieName,
   sklandBindingKey,
   websiteUserOwnerTag,
+  type SklandPolicyConsent,
 } from "./session.ts";
 
 const dbUrl = process.env.FORCE_REBIND_TEST_DATABASE_URL?.trim();
 const TEST_SECRET = "0123456789abcdef0123456789abcdef0123456789abcdef";
 
-function buildCookieHeader(websiteUserId: string, sklandUserId: string, accountId: string): Headers {
+function buildCookieHeader(websiteUserId: string, sklandUserId: string, accountId: string, roleUid: string): Headers {
   const now = Date.now();
   const stored = createSklandStoredAccount(
     {
@@ -34,12 +36,12 @@ function buildCookieHeader(websiteUserId: string, sklandUserId: string, accountI
       token: `token-${sklandUserId}`,
       dId: `did-${sklandUserId}`,
       userId: sklandUserId,
-      selectedUid: "100001",
+      selectedUid: roleUid,
       refreshedAt: now,
       expiresAt: now + 7 * 24 * 60 * 60 * 1000,
       policyConsent: { termsVersion: TERMS_VERSION, privacyVersion: PRIVACY_VERSION, acceptedAt: now },
     },
-    [{ uid: "100001", nickname: "Doctor", channelName: "官服", isDefault: true }],
+    [{ uid: roleUid, nickname: "Doctor", channelName: "官服", isDefault: true }],
     accountId,
   );
   const indexCookie = sealSklandAccountIndex({
@@ -62,8 +64,8 @@ test("Skland force rebind end-to-end DB invariants (conflict, zero-PII, old cook
   process.env.SKLAND_FEATURE_ENABLED = "1";
 
   const pool = getDatabasePool();
-  const consent = { termsVersion: TERMS_VERSION, privacyVersion: PRIVACY_VERSION, acceptedAt: Date.now() };
-  const suffix = randomUUID().slice(0, 8);
+  const consent: SklandPolicyConsent = { termsVersion: TERMS_VERSION, privacyVersion: PRIVACY_VERSION, acceptedAt: Date.now() };
+  const suffix = randomUUID();
   const inviterId = `inviter-${suffix}`;
   const userA = `user-a-${suffix}`;
   const userB = `user-b-${suffix}`;
@@ -71,11 +73,11 @@ test("Skland force rebind end-to-end DB invariants (conflict, zero-PII, old cook
   const userD = `user-d-${suffix}`;
   const sklandUserId = `skland-uid-${suffix}`;
   const bindingKey = sklandBindingKey(sklandUserId);
-  const roleUid = "100001";
+  const roleUid = String(randomInt(1_000_000_000_000, 10_000_000_000_000));
   const referralCode = randomUUID().replaceAll("-", "").slice(0, 24).toUpperCase();
 
   try {
-    // 1. Seed users, inviter referral code, active referral campaign, User A wallet & gacha archive
+    // 1. Seed users, inviter referral code, User A wallet & gacha archive without mutating database-wide site settings
     for (const [id, email, name, signupCode] of [
       [inviterId, `inviter-${suffix}@example.com`, "Inviter", null],
       [userA, `old-secret-${suffix}@example.com`, "OldSecretName", null],
@@ -90,11 +92,6 @@ test("Skland force rebind end-to-end DB invariants (conflict, zero-PII, old cook
       );
     }
     await pool.query(
-      `INSERT INTO app.site_setting (key, value, updated_at)
-       VALUES ('agent_referral', '{"enabled":true,"rewardPoints":10,"inviteePoints":10,"rewardLimit":20}'::jsonb, now())
-       ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = now()`,
-    );
-    await pool.query(
       `INSERT INTO app.referral_code (user_id, code, created_at) VALUES ($1, $2, now() - interval '5 minutes')`,
       [inviterId, referralCode],
     );
@@ -105,18 +102,18 @@ test("Skland force rebind end-to-end DB invariants (conflict, zero-PII, old cook
       [userA],
     );
 
-    // User A binds Skland X and owns gacha archive for role 100001
+    // Claim a fresh fixture UID before binding so User A owns the gacha archive
+    await pool.query(
+      `INSERT INTO app.gacha_archive (uid, user_id, nickname, saved_at, storage_version)
+       VALUES ($1, $2, 'DoctorA', now(), 1)`,
+      [roleUid, userA],
+    );
     const boundA = await bindSklandAccount(userA, sklandUserId, consent, {
       authMethod: "qr",
       appSurface: "arknights",
       arknightsRoleUids: [roleUid],
     });
     assert.equal(boundA.reassigned, false);
-    await pool.query(
-      `INSERT INTO app.gacha_archive (uid, user_id, nickname, saved_at, storage_version)
-       VALUES ($1, $2, 'DoctorA', now(), 1)`,
-      [roleUid, userA],
-    );
 
     // Simulate a legacy pre-2026-11-18 binding (present in skland_binding, absent from referral_identity)
     // to verify the in-transaction pre-transfer backfill double-guard!
@@ -169,9 +166,21 @@ test("Skland force rebind end-to-end DB invariants (conflict, zero-PII, old cook
     );
 
     // 4. User B confirms force rebind (#1) -> succeeds, evicts User A cookies, transfers gacha, rejects referral
-    const headersA = buildCookieHeader(userA, sklandUserId, "acct-a-1");
+    const headersA = buildCookieHeader(userA, sklandUserId, "acct-a-1", roleUid);
     const storeABefore = await readSklandAccountStore(userA, headersA);
     assert.equal(storeABefore.accounts.length, 1);
+
+    // User C also starts a rebind confirmation while User A still owns the Skland account.
+    const endfield: BindSklandAccountOptions = { authMethod: "credential", appSurface: "endfield", arknightsRoleUids: [roleUid] };
+    let staleTokenC = "";
+    await assert.rejects(
+      () => bindSklandAccount(userC, sklandUserId, consent, endfield),
+      (error: unknown) => {
+        assert.ok(error instanceof SklandBindingConflictError && error.details.canForceRebind);
+        staleTokenC = error.details.rebindToken;
+        return true;
+      },
+    );
 
     const boundB = await bindSklandAccount(userB, sklandUserId, consent, {
       forceRebind: true,
@@ -183,6 +192,28 @@ test("Skland force rebind end-to-end DB invariants (conflict, zero-PII, old cook
     });
     assert.equal(boundB.reassigned, true);
     assert.equal(boundB.previousUserId, userA);
+
+    // Concurrent ownership change: User C's stale confirmation must be directly blocked (no new token, no DB mutation, no quota consumed).
+    await assert.rejects(
+      () => bindSklandAccount(userC, sklandUserId, consent, {
+        ...endfield,
+        forceRebind: true,
+        rebindToken: staleTokenC,
+      }),
+      (error: unknown) => {
+        assert.ok(error instanceof SklandBindingConflictError);
+        assert.deepEqual(error.details, {
+          kind: "skland_binding_conflict",
+          canForceRebind: false,
+          blockedReason: "binding_changed",
+        });
+        assert.equal(error.message, "此森空岛账号已换绑到其他网站账号，请稍后重试。");
+        const serialized = JSON.stringify({ message: error.message, details: error.details });
+        assert.equal(serialized.includes(userA), false);
+        assert.equal(serialized.includes(userB), false);
+        return true;
+      },
+    );
 
     // Unique binding now belongs exclusively to User B
     const bindingRows = await pool.query<{ user_id: string }>(
@@ -200,7 +231,7 @@ test("Skland force rebind end-to-end DB invariants (conflict, zero-PII, old cook
     assert.ok(storeAAfter.staleCookieNames.includes(sklandAccountCookieName("acct-a-1")));
 
     // New Website Account B's cookie works normally
-    const headersB = buildCookieHeader(userB, sklandUserId, "acct-b-1");
+    const headersB = buildCookieHeader(userB, sklandUserId, "acct-b-1", roleUid);
     const storeBAfter = await readSklandAccountStore(userB, headersB);
     assert.equal(storeBAfter.accounts.length, 1);
 
@@ -320,6 +351,14 @@ test("Skland force rebind end-to-end DB invariants (conflict, zero-PII, old cook
       (error: unknown) => error instanceof PublicApiError && error.code === "AIC-RATE-6001" && (error.retryAfter ?? 0) > 0,
     );
   } finally {
-    await pool.end();
+    try {
+      // These three records deliberately outlive deleted website accounts.
+      await pool.query("DELETE FROM app.skland_binding_transfer WHERE binding_key = $1", [bindingKey]);
+      await pool.query("DELETE FROM app.referral_identity WHERE binding_key = $1", [bindingKey]);
+      await pool.query("DELETE FROM app.referral_registration WHERE invitee_user_id = $1", [userB]);
+      await pool.query('DELETE FROM public."user" WHERE id = ANY($1::text[])', [[inviterId, userA, userB, userC, userD]]);
+    } finally {
+      await pool.end();
+    }
   }
 });

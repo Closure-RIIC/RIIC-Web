@@ -16,6 +16,7 @@ import {
   sealSklandRebindChallenge,
   sklandBindingKey,
   unsealSklandRebindChallenge,
+  websiteUserOwnerTag,
   type SklandAppSurface,
   type SklandAuthMethod,
   type SklandPolicyConsent,
@@ -72,8 +73,10 @@ export async function bindSklandAccount(
     await client.query("BEGIN");
     await client.query(`INSERT INTO skland_binding (binding_key, user_id, created_at, last_authorized_at)
       VALUES ($1, $2, now(), now()) ON CONFLICT (binding_key) DO NOTHING`, [bindingKey, websiteUserId]);
-    const result = await client.query<{ user_id: string; created_at: Date }>(
-      "SELECT user_id, created_at FROM skland_binding WHERE binding_key = $1 FOR UPDATE", [bindingKey],
+    const result = await client.query<{ user_id: string; created_at: Date; bound_at: string }>(
+      `SELECT user_id, created_at, extract(epoch FROM created_at)::text AS bound_at
+       FROM skland_binding WHERE binding_key = $1 FOR UPDATE`,
+      [bindingKey],
     );
     const existing = result.rows[0];
     if (!existing) throw new PublicApiError("AIC-SYS-5000");
@@ -112,6 +115,9 @@ export async function bindSklandAccount(
         );
       }
 
+      // created_at changes on transfer, not on reauthorization. Keep PostgreSQL's full precision.
+      const bindingRevision = `${websiteUserOwnerTag(existing.user_id)}:${existing.bound_at}`;
+
       if (!options.forceRebind) {
         if (!options.authMethod || !options.appSurface) {
           throw new SklandBindingConflictError({ kind: "skland_binding_conflict", canForceRebind: false });
@@ -119,6 +125,7 @@ export async function bindSklandAccount(
         const challenge = sealSklandRebindChallenge({
           websiteUserId,
           bindingKey,
+          bindingRevision,
           method: options.authMethod,
           surface: options.appSurface,
           scanId: options.scanId,
@@ -137,12 +144,19 @@ export async function bindSklandAccount(
       const verified = unsealSklandRebindChallenge(options.rebindToken, {
         websiteUserId,
         bindingKey,
+        bindingRevision,
         method: options.authMethod,
         surface: options.appSurface,
         scanId: options.scanId,
       });
       if (verified.status === "expired") {
         throw new PublicApiError("AIC-AUTH-2001", { message: "换绑确认已超时，请重新扫码或提交凭证。" });
+      }
+      if (verified.status === "stale") {
+        throw new SklandBindingConflictError(
+          { kind: "skland_binding_conflict", canForceRebind: false, blockedReason: "binding_changed" },
+          "此森空岛账号已换绑到其他网站账号，请稍后重试。",
+        );
       }
       if (verified.status !== "valid") {
         throw new PublicApiError("AIC-REQ-1001");

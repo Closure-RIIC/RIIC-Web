@@ -33,6 +33,7 @@ export function sklandErrorKey(error: unknown, fallback: SklandFeedbackKey): Skl
     if (error.details && !error.details.canForceRebind) {
       if (error.details.blockedReason === "cooldown") return "SklandErrors.rebindCooldown";
       if (error.details.blockedReason === "source_account_restricted") return "SklandErrors.rebindRestricted";
+      if (error.details.blockedReason === "binding_changed") return "SklandErrors.rebindChanged";
     }
     return "SklandErrors.accountBound";
   }

@@ -17,9 +17,10 @@ export type SklandAppSurface = "arknights" | "endfield";
 
 export interface SklandRebindChallengePayload {
   kind: "skland-rebind-challenge";
-  version: 1;
+  version: 2;
   uid: string;
   bk: string;
+  revision: string;
   method: SklandAuthMethod;
   surface: SklandAppSurface;
   scanId?: string;
@@ -282,24 +283,27 @@ export function sklandBindingKey(userId: string, secret?: string): string {
   return createHmac("sha256", keyFor(secret)).update(`binding:${userId}`).digest("hex");
 }
 
+export interface SklandRebindContext {
+  websiteUserId: string;
+  bindingKey: string;
+  bindingRevision: string;
+  method: SklandAuthMethod;
+  surface: SklandAppSurface;
+  scanId?: string;
+}
+
 export function sealSklandRebindChallenge(
-  params: {
-    websiteUserId: string;
-    bindingKey: string;
-    method: SklandAuthMethod;
-    surface: SklandAppSurface;
-    scanId?: string;
-    expiresAt?: number;
-  },
+  params: SklandRebindContext & { expiresAt?: number },
   secret?: string,
   now = Date.now(),
 ): { token: string; expiresAt: number } {
   const expiresAt = params.expiresAt ?? now + SKLAND_REBIND_CHALLENGE_TTL_MS;
   const payload: SklandRebindChallengePayload = {
     kind: "skland-rebind-challenge",
-    version: 1,
+    version: 2,
     uid: params.websiteUserId,
     bk: params.bindingKey,
+    revision: params.bindingRevision,
     method: params.method,
     surface: params.surface,
     ...(params.scanId ? { scanId: params.scanId } : {}),
@@ -310,18 +314,13 @@ export function sealSklandRebindChallenge(
 
 export type SklandRebindChallengeResult =
   | { status: "valid"; payload: SklandRebindChallengePayload }
+  | { status: "stale" }
   | { status: "expired" }
   | { status: "invalid" };
 
 export function unsealSklandRebindChallenge(
   token: string,
-  expected: {
-    websiteUserId: string;
-    bindingKey: string;
-    method: SklandAuthMethod;
-    surface: SklandAppSurface;
-    scanId?: string;
-  },
+  expected: SklandRebindContext,
   secret?: string,
   now = Date.now(),
 ): SklandRebindChallengeResult {
@@ -331,9 +330,11 @@ export function unsealSklandRebindChallenge(
   const decoded = raw as Partial<SklandRebindChallengePayload>;
   if (
     decoded.kind !== "skland-rebind-challenge"
-    || decoded.version !== 1
+    || decoded.version !== 2
     || typeof decoded.uid !== "string"
     || typeof decoded.bk !== "string"
+    || typeof decoded.revision !== "string"
+    || decoded.revision.length === 0
     || (decoded.method !== "qr" && decoded.method !== "credential")
     || (decoded.surface !== "arknights" && decoded.surface !== "endfield")
     || (decoded.scanId !== undefined && typeof decoded.scanId !== "string")
@@ -352,6 +353,7 @@ export function unsealSklandRebindChallenge(
     return { status: "invalid" };
   }
   if (decoded.exp <= now) return { status: "expired" };
+  if (decoded.revision !== expected.bindingRevision) return { status: "stale" };
   return { status: "valid", payload: decoded as SklandRebindChallengePayload };
 }
 

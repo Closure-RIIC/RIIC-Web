@@ -1,4 +1,4 @@
-export type SklandForceRebindBlockedReason = "cooldown" | "source_account_restricted";
+export type SklandForceRebindBlockedReason = "cooldown" | "source_account_restricted" | "binding_changed";
 
 export type SklandBindingConflictDetails =
   | {
@@ -40,7 +40,11 @@ export function parseSklandBindingConflictDetails(value: unknown): SklandBinding
     kind: "skland_binding_conflict",
     canForceRebind: false,
   };
-  if (raw.blockedReason === "cooldown" || raw.blockedReason === "source_account_restricted") {
+  if (
+    raw.blockedReason === "cooldown"
+    || raw.blockedReason === "source_account_restricted"
+    || raw.blockedReason === "binding_changed"
+  ) {
     details.blockedReason = raw.blockedReason;
   }
   if (typeof raw.retryAfterSeconds === "number" && Number.isFinite(raw.retryAfterSeconds) && raw.retryAfterSeconds > 0) {

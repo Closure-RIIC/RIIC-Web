@@ -92,7 +92,7 @@ export function useSklandQr({ active, autoStart, onAuthenticated }: {
     setPendingRebind(null);
     setConfirmingRebind(false);
     setRebindError(null);
-    if (conflictDetail) setError({ kind: "query", detail: conflictDetail });
+    if (conflictDetail) setError({ kind: "query", detail: { ...conflictDetail, details: undefined } });
     setState("error");
   }, [pendingRebind]);
 
