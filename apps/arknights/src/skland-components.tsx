@@ -26,6 +26,7 @@ import { Card } from "@/components/ui/card";
 import { QrCodeFrame } from "@/components/ui/qr-code-frame";
 import { cn } from "@/lib/utils";
 import { buildSklandAppOpenUrl } from "@/skland-auth-url";
+import { SklandForceRebindDialog, sklandConflictMessage } from "@/components/skland/SklandForceRebindDialog";
 import {
   SklandPolicyConsent,
 } from "@/skland-policy-consent";
@@ -70,7 +71,19 @@ export function SklandLoginPanel({
   const [privacyAccepted, setPrivacyAccepted] = useState(false);
   const authTabsId = useId();
   const consentReady = termsAccepted && privacyAccepted;
-  const { scan, state: scanState, error: scanError, creating, refreshSeconds, createQr } = useSklandQr({
+  const {
+    scan,
+    state: scanState,
+    error: scanError,
+    creating,
+    refreshSeconds,
+    createQr,
+    pendingRebind,
+    confirmingRebind,
+    rebindError,
+    confirmForceRebind,
+    cancelForceRebind,
+  } = useSklandQr({
     active: authMethod === "qr" && configured,
     autoStart: consentReady && !dialogPresentation,
     onAuthenticated,
@@ -78,7 +91,7 @@ export function SklandLoginPanel({
   const scanUrl = scan?.url;
   const processing = scanState === "scanned" || scanState === "processing";
   const errorText = scanError?.kind === "timeout" ? rawText.text(rawLocale, "requestTimeout")
-    : scanError?.detail?.message || (scanError?.kind === "generation"
+    : sklandConflictMessage(rawLocale, scanError?.detail) || scanError?.detail?.message || (scanError?.kind === "generation"
       ? rawText.text(rawLocale, "qrFailed") : rawText.text(rawLocale, "pollFailed"));
 
   useEffect(() => {
@@ -98,6 +111,7 @@ export function SklandLoginPanel({
         : null;
     if (!nextMethod) return;
     event.preventDefault();
+    if (pendingRebind) cancelForceRebind();
     setAuthMethod(nextMethod);
     window.requestAnimationFrame(() => document.getElementById(`${authTabsId}-${nextMethod}-tab`)?.focus());
   }
@@ -145,7 +159,10 @@ export function SklandLoginPanel({
                     "flex min-h-9 items-center justify-center gap-2 rounded-md px-3 text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
                     authMethod === method && "bg-background text-foreground shadow-sm",
                   )}
-                  onClick={() => setAuthMethod(method)}
+                  onClick={() => {
+                    if (pendingRebind && method !== authMethod) cancelForceRebind();
+                    setAuthMethod(method);
+                  }}
                   onKeyDown={handleAuthTabKeyDown}
                 >
                   {method === "qr" ? <>{rawText.rich(rawLocale, "qrSignIn", { part1: richValue((<ScanLine />)) })}</> : <>{rawText.rich(rawLocale, "importCredential", { part1: richValue((<KeyRound />)) })}</>}
@@ -241,6 +258,15 @@ export function SklandLoginPanel({
           </div>
         )}
       </div>
+      <SklandForceRebindDialog
+        open={Boolean(pendingRebind)}
+        busy={confirmingRebind}
+        expiresAt={pendingRebind?.expiresAt}
+        layer={dialogPresentation ? "nested" : "base"}
+        error={rebindError}
+        onCancel={cancelForceRebind}
+        onConfirm={() => void confirmForceRebind()}
+      />
     </Card>
   );
 }

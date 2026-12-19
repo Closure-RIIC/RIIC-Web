@@ -1,3 +1,4 @@
+import { parseSklandBindingConflictDetails } from "@riic/contracts/api";
 import type { MoodSimulateV2Response } from "@riic/arknights-domain/mood-v2-contract";
 import type {
   ApiFailure,
@@ -45,6 +46,7 @@ export class ApiClientError extends Error implements DisplayError {
   readonly retryable: boolean;
   readonly retryAfterSeconds?: number;
   readonly fieldErrors?: ApiFailure["error"]["fieldErrors"];
+  readonly details?: DisplayError["details"];
   readonly isNetworkError?: boolean;
 
   constructor(error: DisplayError, options?: { isNetworkError?: boolean }) {
@@ -55,6 +57,7 @@ export class ApiClientError extends Error implements DisplayError {
     this.retryable = error.retryable;
     this.retryAfterSeconds = error.retryAfterSeconds;
     this.fieldErrors = error.fieldErrors;
+    this.details = error.details;
     this.isNetworkError = options?.isNetworkError;
   }
 }
@@ -115,6 +118,7 @@ async function requestData<T>(path: string, init?: RequestInit): Promise<T> {
     throw new ApiClientError({
       ...body.error,
       retryAfterSeconds: body.error.retryAfterSeconds ?? retryAfterSeconds,
+      details: parseSklandBindingConflictDetails(body.error.details),
     });
   }
   throw nonApiResponseError(path, response);
@@ -138,6 +142,7 @@ export function toDisplayError(error: unknown, fallback: string): DisplayError {
       retryable: error.retryable,
       retryAfterSeconds: error.retryAfterSeconds,
       fieldErrors: error.fieldErrors,
+      ...(error.details ? { details: error.details } : {}),
     };
   }
   return {
@@ -293,11 +298,16 @@ export function startSklandQr(consent: SklandPolicyConsentRequest, signal?: Abor
 export function importSklandCredential(
   credential: string,
   consent: SklandPolicyConsentRequest,
+  rebind?: { forceRebind: true; rebindToken: string },
 ): Promise<SklandSessionData> {
   return requestData(sklandApiPath("/auth/credential"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ credential, consent }),
+    body: JSON.stringify({
+      credential,
+      consent,
+      ...(rebind ? { forceRebind: true, rebindToken: rebind.rebindToken } : {}),
+    }),
   });
 }
 
@@ -321,11 +331,18 @@ export function postGameReport(days: GameReportRecord["days"], sourceType: GameR
   });
 }
 
-export function pollSklandQr(scanId: string, signal?: AbortSignal): Promise<SklandQrStatusData> {
+export function pollSklandQr(
+  scanId: string,
+  signal?: AbortSignal,
+  rebind?: { forceRebind: true; rebindToken: string },
+): Promise<SklandQrStatusData> {
   return requestData(sklandApiPath("/auth/qr/status"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ scanId }),
+    body: JSON.stringify({
+      scanId,
+      ...(rebind ? { forceRebind: true, rebindToken: rebind.rebindToken } : {}),
+    }),
     signal,
   });
 }
