@@ -5,7 +5,7 @@ import type { UIMessage } from "ai";
 import { cloudMessages } from "@riic/agent-core/memory/cloud-messages";
 import { agentRequestMessages, createAgentChatTransport, prepareAgentRequest, agentChatFetch } from "./agent-chat-transport.ts";
 import { AGENT_TEXT_PAYLOAD_BYTES, agentTextPayloadBytes } from "./agent-image-limits.ts";
-import { prepareAgentHistory } from "./server/agent/message-history.ts";
+import { prepareAgentHistory, resolveAnswerContinuation } from "./server/agent/message-history.ts";
 import { AGENT_INSUFFICIENT_POINTS, AGENT_UNAVAILABLE_ERROR } from "./agent-chat-errors.ts";
 
 const question: UIMessage = { id: "follow-up", role: "user", parts: [{ type: "text", text: "按照我的排班，贸易站出售后还剩多少赤金？" }] };
@@ -123,6 +123,22 @@ test("SDK retries and normal sends both use projected messages and retain reques
     assert.match(JSON.stringify(body), /data:text\/plain/);
   }
   assert.ok(messages[0]!.parts.some(part => part.type === "file" && part.mediaType === "image/png"));
+});
+test("local continuation keeps the visible answer and honors image exclusion without replaying tool results", async () => {
+  const messages: UIMessage[] = [
+    { id: "photo", role: "user", parts: [{ type: "file", mediaType: "image/png", url: "data:image/png;base64,AQID" }, { type: "text", text: "" }] },
+    { id: "reply", role: "assistant", metadata: { answerStatus: "incomplete", canContinue: true }, parts: [
+      { type: "tool-resolve_operator", toolCallId: "read", input: {}, state: "output-available", output: { private: true } },
+      { type: "text", text: "第一段" },
+    ] },
+  ];
+  const { body } = await prepareAgentRequest({ id: "chat", messages, body: { continueAnswer: true, images: "exclude" },
+    trigger: "submit-message", messageId: "reply", api: "/", requestMetadata: undefined, headers: undefined, credentials: undefined });
+  const request = body as { messages: UIMessage[]; continueAnswer: unknown };
+  assert.deepEqual(request.messages, [{ id: "photo", role: "user", parts: [{ type: "text", text: "📎" }] }]);
+  assert.deepEqual(request.continueAnswer, { id: "reply", text: "第一段" });
+  assert.deepEqual(resolveAnswerContinuation(request.continueAnswer, request.messages[0])?.message.parts, [{ type: "text", text: "第一段" }]);
+  assert.throws(() => resolveAnswerContinuation({ id: "reply", text: "<think>隐藏</think>" }, request.messages[0]));
 });
 test("only a rejected new question is resubmitted on retry, never an admitted answer", async t => {
   const triggers: string[] = [];

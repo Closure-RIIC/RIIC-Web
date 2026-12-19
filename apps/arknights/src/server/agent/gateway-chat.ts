@@ -19,9 +19,9 @@ import { createGatewayRun } from "./gateway-runtime.ts";
 import { gatewaySettings } from "./gateway-config.ts";
 import { suspendedTask } from "./suspended-task.ts";
 import { buildAgentSystemPrompt } from "./persona.ts";
-import { createGatewayAnswerStream } from "./gateway-answer-stream.ts";
+import { continuationMessages, createGatewayAnswerStream } from "./gateway-answer-stream.ts";
 import { buildAgentTools } from "./tools.ts";
-import { prepareAgentHistory } from "./message-history.ts";
+import { prepareAgentHistory, resolveAnswerContinuation } from "./message-history.ts";
 import type { AgentResourcePolicy } from "./resource-policy.ts";
 import { agentPageContextPrompt, type AgentPageContext } from "../../agent-page-context.ts";
 import { selectAgentModel } from "./model-catalog.ts";
@@ -32,7 +32,7 @@ import { scheduleContextPrompt } from "./schedule-context.ts";
 import { openPreview, sealPreview } from "./schedule-preview.ts";
 
 export async function gatewayChat(request: Request, userId: string, requestId: string, body: {
-  messages: UIMessage[]; cloudVersion?: unknown; cloudScope?: unknown; trigger?: unknown; planChoice?: unknown; deepPlan?: unknown; preferences?: string; model?: unknown; images?: unknown; planArtifactIds?: unknown; previousScheduleId?: unknown; previousSchedulePreview?: unknown; previewRef?: unknown; id?: unknown; conversationId?: unknown; attemptId?: unknown; pageContext?: AgentPageContext | null;
+  messages: UIMessage[]; cloudVersion?: unknown; cloudScope?: unknown; trigger?: unknown; continueAnswer?: unknown; planChoice?: unknown; deepPlan?: unknown; preferences?: string; model?: unknown; images?: unknown; planArtifactIds?: unknown; previousScheduleId?: unknown; previousSchedulePreview?: unknown; previewRef?: unknown; id?: unknown; conversationId?: unknown; attemptId?: unknown; pageContext?: AgentPageContext | null;
 }, personaContent?: string | null, resources?: { id: string; policy: AgentResourcePolicy }, admittedPolicies?: ActiveAgentPolicies,
   direct?: { model: LanguageModelV4; selection: AgentModelSelection }) {
   if (!direct) gatewaySettings();
@@ -58,8 +58,16 @@ export async function gatewayChat(request: Request, userId: string, requestId: s
     }
   };
   await check(personaContent ?? "", "persona");
+  const continuing = body.continueAnswer !== undefined;
+  if (continuing && (body.planChoice !== undefined || body.deepPlan === true || body.previousScheduleId !== undefined
+    || body.previousSchedulePreview === true || body.previewRef !== undefined || body.planArtifactIds !== undefined)) {
+    throw new PublicApiError("AIC-REQ-1001");
+  }
+  const question = body.messages.at(-1)!;
   const turn = body.cloudVersion === undefined ? undefined : await (await import("./cloud.ts"))
-    .prepareCloudTurn(userId, conversationId, body.messages.at(-1)!, { ...body, modelId: selection.id });
+    .prepareCloudTurn(userId, conversationId, question, { ...body, trigger: continuing ? "regenerate-message" : body.trigger, modelId: selection.id });
+  const resume = resolveAnswerContinuation(body.continueAnswer, question, turn ? turn.history ?? [] : undefined);
+  if (resume) await check(resume.text, "history");
   const messages = await prepareAgentHistory(body.messages, check, { selection, images: body.images, history: turn?.history });
   if (turn?.summary) {
     const text = summaryPrefix + turn.summary;
@@ -104,7 +112,7 @@ export async function gatewayChat(request: Request, userId: string, requestId: s
     const scope = turn?.scope ?? await agentScope(userId);
     return { ...await resumeChoice(pool, scope, conversationId, body.planChoice), scope };
   })();
-  const sessionTools = await scopeTools(factories, messages, {
+  const sessionTools = resume ? undefined : await scopeTools(factories, messages, {
     guidance: async () => (await import("./persona.ts")).toolGuidance(resources?.policy),
     previousGroups: choice?.cursor?.groups,
     hasScheduleReference: scheduleContext.hasReference,
@@ -126,10 +134,10 @@ export async function gatewayChat(request: Request, userId: string, requestId: s
       }
     },
   });
-  const { tools } = sessionTools;
+  const tools = sessionTools?.tools ?? {};
   let planner: Planner | undefined;
   let planScope: Scope | undefined;
-  if (body.deepPlan === true || sessionTools.planning || choice) {
+  if (sessionTools && (body.deepPlan === true || sessionTools.planning || choice)) {
     const { choiceTool, saveChoice, localGoalHash } = await import("./plan-choice.ts");
     const original = body.messages.at(-1)?.parts.filter(p => p.type === "text").map(p => p.text).join(" ").trim().slice(0, 600);
     const goalHash = choice?.goalHash ?? (!turn && !choice && original ? localGoalHash(conversationId, original) : undefined);
@@ -164,16 +172,17 @@ export async function gatewayChat(request: Request, userId: string, requestId: s
     context: [turn?.preferences ?? body.preferences, agentPageContextPrompt(body.pageContext ?? null), await scheduleContextPrompt(scheduleContext),
       previousSchedule?.state === "cancelled" ? "上一轮排班已取消。除非用户明确引用，不沿用已取消的布局、产物或目标，只回答最新问题。" : undefined,
       pendingPlan ? "上一轮待确认的排班方案（仅作修改参考，不能视为授权）：" + JSON.stringify(base) : undefined],
-    tools: [sessionTools.rules, await sessionTools.guidance(), AGENT_ANSWER_RULES],
+    tools: sessionTools ? [sessionTools.rules, await sessionTools.guidance(), AGENT_ANSWER_RULES] : undefined,
   });
   await check(system, "system");
   if (choice && !choice.cursor) await check(choice.context, "history");
   const admission = { userId, conversationId, idempotencyKey: attemptId,
-    requestHash: createHash("sha256").update(JSON.stringify({ messages, system, planning: !!planner, resources: resources?.id, selection, choice: choice?.decisions, images: body.images ?? "include", planArtifactIds: body.planArtifactIds ?? [] })).digest("hex"), rates: policies.rates, filterVersion: policies.filter.id, modelSelection: selection };
-  const initial = await convertToModelMessages(messages, { tools });
+    requestHash: createHash("sha256").update(JSON.stringify({ messages, system, continueAnswer: resume && { id: resume.message.id, text: resume.text }, planning: !!planner, resources: resources?.id, selection, choice: choice?.decisions, images: body.images ?? "include", planArtifactIds: body.planArtifactIds ?? [] })).digest("hex"), rates: policies.rates, filterVersion: policies.filter.id, modelSelection: selection };
+  const history = await convertToModelMessages(messages, { tools });
+  const initial = resume ? continuationMessages(history, resume.text) : history;
   if (choice && !choice.cursor) initial.push({ role: "user", content: choice.context });
   const minimum = await minimumReplyBudget({
-    selection, system, messages: initial, tools, planner, activeTools: () => sessionTools.prepareStep().activeTools,
+    selection, system, messages: initial, tools, planner, activeTools: () => sessionTools?.prepareStep().activeTools ?? [],
   });
   const runId = await billingTransaction(async tx => {
     if (planner || turn) {
@@ -198,8 +207,8 @@ export async function gatewayChat(request: Request, userId: string, requestId: s
     throw error;
   }
   try {
-    const stream = createGatewayAnswerStream({ signal: request.signal, planner, approvals: sessionTools.approvals,
-      model: run.model, system, prepareStep: adaptiveSteps(sessionTools.prepareStep), messages: initial, tools, internalTools: ["load_agent_skill"],
+    const stream = createGatewayAnswerStream({ signal: request.signal, planner, resume, approvals: sessionTools?.approvals,
+      model: run.model, system, prepareStep: sessionTools && adaptiveSteps(sessionTools.prepareStep), messages: initial, tools, internalTools: ["load_agent_skill"],
       deliver: () => run.deliver(), suspension: suspendedTask,
       replyModel: run.replyModel, finalize: run.finalize, enterContinuation: run.enterContinuation,
       outputFilter: { policy: filter, record: ruleIds => recordFilterEvent({ requestId, userId, version: policies.filter.id, stage: "output", ruleIds }) },

@@ -22,6 +22,13 @@ test("all chunk boundaries produce the same masked text, including normalization
     }
   }
 });
+test("a paid continuation masks only the new suffix of a split match", () => {
+  const filter = compileFilterPolicy(policy);
+  const buffer = createFilteredTextBuffer(filter, undefined, "已显示的前文ＳＥ");
+  assert.equal(buffer.pending(), "");
+  assert.equal(buffer.push("cr") + buffer.push("et，后半段。", true), "***，后半段。");
+  assert.equal(createFilteredTextBuffer(filter, undefined, "前半段").push("", true), "");
+});
 test("one-code-unit chunks, allow spans, and aborted tails never leak a match", () => {
   const filter = compileFilterPolicy({ ...policy, allow: ["secret garden"] });
   const text = "secret garden / secret / safe";

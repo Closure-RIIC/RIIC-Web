@@ -1,4 +1,4 @@
-import { cloudMessages, taskReference } from "@riic/agent-core/memory/cloud-messages";
+import { answerStatusFields, cloudMessages, taskReference } from "@riic/agent-core/memory/cloud-messages";
 import type { UIMessage } from "ai";
 import type { AgentModelId } from "./agent-models.ts";
 import { createInlineThinkingFilter, isThinkingBoundaryPart } from "./agent-answer.ts";
@@ -247,10 +247,17 @@ export function restoreCloudHistory(local: AgentHistory, cloud: AgentHistory, fo
             if (!reply.parts.some(taskReference)) messages.push(reply);
             continue;
           }
-          const original = messages[index];
+          let original = messages[index];
           const text = (m: UIMessage) => m.parts.flatMap(p => p.type === "text" ? [p.text] : []).join("");
           const localText = text(original);
           const fullText = text(reply);
+          // The tab may have closed between the last delta and the status.
+          // Keep local card data but honor the server's completion state.
+          if (fullText.startsWith(localText) && (hasIncompleteAgentAnswer(original) || hasIncompleteAgentAnswer(reply))) {
+            const status = answerStatusFields(reply).metadata;
+            original = { ...original, metadata: { ...original.metadata as object,
+              answerStatus: status?.answerStatus ?? "complete", canContinue: status?.canContinue === true } };
+          }
           if (fullText.length > localText.length && fullText.startsWith(localText)) {
             messages[index] = { ...original, parts: reply.parts.map(part =>
               "toolCallId" in part ? original.parts.find(candidate => "toolCallId" in candidate &&

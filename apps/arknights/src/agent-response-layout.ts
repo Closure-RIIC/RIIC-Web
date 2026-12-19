@@ -1,9 +1,9 @@
 import type { UIMessage } from "ai";
-import { hasIncompleteAgentAnswer } from "@riic/agent-core/memory/cloud-messages";
+import { coalesceContinuation, continuationFor, hasIncompleteAgentAnswer } from "@riic/agent-core/memory/cloud-messages";
 import type { AgentPersona, BuiltinAgentPersona } from "./agent-personas.ts";
 import { parsePersonaAvatar } from "./agent-persona-avatar.ts";
 
-export { hasIncompleteAgentAnswer };
+export { continuationFor, hasIncompleteAgentAnswer };
 
 export type AgentReplyPersona = { mode?: "pure"; name?: string; avatarUrl?: string; mascot?: BuiltinAgentPersona["avatar"] };
 
@@ -64,7 +64,7 @@ export function buildAgentDisplayTurns(messages: UIMessage[], busy: boolean): Ag
         response = { kind: "response", key: `response:${message.id}`, messages: [], pending: false, persona: readAgentReplyPersona(message.metadata) };
         turns.push(response);
       }
-      response.messages.push(message);
+      response.messages.push(coalesceContinuation(message));
     }
   }
   if (busy && response) response.pending = true;

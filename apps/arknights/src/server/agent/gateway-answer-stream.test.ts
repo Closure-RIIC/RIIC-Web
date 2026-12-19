@@ -149,7 +149,8 @@ test("reservation rejection preserves the partial reply and tells the player why
     const { finalized, chunks, message } = await run([{ reason: "length", text: "A works. B: (" }, denial]);
     assert.deepEqual(finalized, ["failed"]);
     assert.equal(chunks.find(chunk => chunk.type === "error")?.errorText, notice);
-    assert.deepEqual(message.metadata, { answerStatus: "incomplete", replyModel: { id: "mock" } });
+    assert.deepEqual(message.metadata, { answerStatus: "incomplete", replyModel: { id: "mock" },
+      ...(code === "insufficient_points" ? { canContinue: true } : {}) });
   }
 });
 

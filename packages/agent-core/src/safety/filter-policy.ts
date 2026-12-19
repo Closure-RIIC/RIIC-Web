@@ -96,12 +96,15 @@ const FILTER_DELTA_LIMIT = 1_048_576;
 const FILTER_RESCAN_LIMIT = 1_048_576;
 
 /** Keep whole graphemes and every possible incomplete match; never flush an abnormal ending. */
-export function createFilteredTextBuffer(filter: CompiledFilter, onHit: (ids: string[]) => void = () => {}) {
-  let pending = "";
+export function createFilteredTextBuffer(filter: CompiledFilter, onHit: (ids: string[]) => void = () => {}, previous = "") {
+  // Inspect matches straddling a resumed reply without emitting or charging
+  // for the already visible prefix a second time.
+  let pending = normalizeFilterText(previous).slice(-(filter.maxLength + 2));
+  let visible = pending.length;
   let allowPrefix = "";
   let rescanWork = 0;
   const allowLookbehind = filter.policy.allow.length ? filter.maxLength - 1 : 0;
-  const discard = () => { pending = ""; allowPrefix = ""; rescanWork = 0; };
+  const discard = () => { pending = ""; visible = 0; allowPrefix = ""; rescanWork = 0; };
 
   function drain(final: boolean, retained: number, ruleIds: Set<string>) {
     const segments = segmenter.segment(pending);
@@ -121,9 +124,9 @@ export function createFilteredTextBuffer(filter: CompiledFilter, onHit: (ids: st
       const hit = hits[i];
       if (hit.start < boundary && hit.end > boundary) boundary = hit.start;
     }
-    let text = ""; let offset = 0;
+    let text = ""; let offset = visible;
     for (const hit of hits) {
-      if (hit.end > boundary) continue;
+      if (hit.end > boundary || hit.end <= visible) continue;
       ruleIds.add(hit.id);
       if (hit.end <= offset) continue;
       text += pending.slice(offset, Math.max(offset, hit.start)) + "***"; offset = hit.end;
@@ -140,6 +143,7 @@ export function createFilteredTextBuffer(filter: CompiledFilter, onHit: (ids: st
       }
       allowPrefix = (allowPrefix + suffix).slice(-allowLookbehind);
     }
+    visible = Math.max(0, visible - boundary);
     pending = pending.slice(boundary);
     if (pending.length > FILTER_PENDING_LIMIT) throw new Error("Filter buffer limit exceeded");
     // Bound repeated scans of unusually large unresolved tails fed in tiny deltas.
@@ -172,7 +176,7 @@ export function createFilteredTextBuffer(filter: CompiledFilter, onHit: (ids: st
         throw error;
       }
     },
-    pending: () => pending,
+    pending: () => pending.slice(visible),
     discard,
   };
 }

@@ -1,4 +1,4 @@
-import { hasIncompleteAgentAnswer, previewReference, taskReference } from "@riic/agent-core/memory/cloud-messages";
+import { continuationFor, hasIncompleteAgentAnswer, previewReference, taskReference } from "@riic/agent-core/memory/cloud-messages";
 import { compactHistory } from "@riic/agent-core/memory/history";
 import { DefaultChatTransport, type PrepareSendMessagesRequest, type UIMessage } from "ai";
 import { agentPlanReferences } from "./agent-plan-reference.ts";
@@ -69,6 +69,20 @@ function previousPreview(messages: readonly UIMessage[], history: readonly UIMes
 }
 
 export const prepareAgentRequest: PrepareSendMessagesRequest<UIMessage> = ({ id, messages, body, trigger, messageId }) => {
+  if (body?.continueAnswer === true) {
+    const answer = continuationFor(messages);
+    const source = messages.slice(0, -1);
+    const question = source.at(-1);
+    if (!answer || answer.id !== messageId || !question) throw new Error(AGENT_UNAVAILABLE_ERROR);
+    // An image-only question still needs its original ID if the user now
+    // chooses text only. Use the same attachment placeholder as cloud storage.
+    if (body.images === "exclude" && question.parts.some(part => part.type === "file") && question.parts.every(part =>
+      part.type === "text" ? !part.text.trim() : part.type === "file" && part.mediaType.startsWith("image/"))) {
+      source[source.length - 1] = { id: question.id, role: "user", parts: [{ type: "text", text: "📎" }] };
+    }
+    const history = agentRequestMessages(source, body.images === "exclude");
+    return { body: { ...body, id, trigger, messageId, messages: history, continueAnswer: answer } };
+  }
   const history = agentRequestMessages(messages, body?.images === "exclude");
   const preview = previousPreview(messages, history);
   return { body: { ...body, id, trigger, messageId, messages: history,

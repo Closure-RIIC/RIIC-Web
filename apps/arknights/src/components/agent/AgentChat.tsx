@@ -22,7 +22,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 import { Chat, useChat } from "@ai-sdk/react";
 import { type FileUIPart, type UIMessage } from "ai";
-import { ArrowDown, ArrowUpRight, Bot, ChevronDown, CloudUpload, Workflow, FileText, Paperclip, Plus, RotateCcw, Settings2, Trash2, Upload, X } from "lucide-react";
+import { ArrowDown, ArrowUpRight, Bot, ChevronDown, CloudUpload, Workflow, FileText, Paperclip, Play, Plus, RotateCcw, Settings2, Trash2, Upload, X } from "lucide-react";
 import { Link } from "@tanstack/react-router";
 import { useLocale, useTranslations } from "use-intl";
 
@@ -49,7 +49,7 @@ import { useAgentAppearance } from "./agent-appearance-store";
 import { parsePersonaAvatar } from "@/agent-persona-avatar";
 import { builtinAgentPersona, type AgentPersona, type BuiltinAgentPersona, type UploadedAgentPersona } from "@/agent-personas";
 import { MAX_PERSONA_LENGTH, removeLocalPersona, saveLocalPersona, setAgentPersonaSelection, updateLocalPersonaAvatar, useAgentPersona } from "./agent-persona-store";
-import { buildAgentDisplayTurns, hasActiveAgentContent, hasVisibleAgentPart, hasIncompleteAgentAnswer, readAgentReplyPersona, snapshotAgentReplyPersona } from "@/agent-response-layout";
+import { buildAgentDisplayTurns, continuationFor, hasActiveAgentContent, hasVisibleAgentPart, hasIncompleteAgentAnswer, readAgentReplyPersona, snapshotAgentReplyPersona } from "@/agent-response-layout";
 import { agentRequestMessages, createAgentChatTransport } from "@/agent-chat-transport";
 import { AGENT_INCOMPLETE_ANSWER, AGENT_INSUFFICIENT_POINTS, agentChatErrorMessage } from "@/agent-chat-errors";
 import { useAgentRuntime } from "./AgentRuntimeProvider";
@@ -61,7 +61,7 @@ import { useIsMobile } from "@/hooks/use-mobile";
 import { AGENT_BROADCAST_CHANNEL, agentArtifactFromOutput, requestAgentArtifactOpen } from "@/agent-artifact-bridge";
 import type { AgentPlanProjection } from "@/server/agent/plan-artifact";
 import type { AgentPageContext } from "@/agent-page-context";
-import type { AgentModelChoice, AgentModelId } from "@/agent-models";
+import { isAgentModelId, type AgentModelChoice, type AgentModelId } from "@/agent-models";
 import { AGENT_TEXT_ATTACHMENT_BYTES, AGENT_TEXT_ATTACHMENT_COUNT, AGENT_TEXT_PAYLOAD_BYTES, DEFAULT_AGENT_IMAGE_LIMITS, agentTextPayloadBytes, imageDataUrlLimit } from "@/agent-image-limits";
 
 type AgentStatus = "loading" | "ready" | "unconfigured" | "unauthenticated" | "payment_required" | "unavailable";
@@ -441,9 +441,13 @@ function ActiveAgentChat({ conversationId, initialMessages, openedCloudMessages,
   const { store: historyStore, scope: cloudScope, expectedScope, scopeChanged, error: historyError } = useAgentHistory();
   const [agentStatus, setAgentStatus] = useState<AgentStatus>("loading");
   const [creditRevision, setCreditRevision] = useState(0);
-  useEffect(() => subscribeBillingUpdates(() => {
-    if (agentStatus === "payment_required") setCreditRevision(value => value + 1);
-  }), [agentStatus]);
+  useEffect(() => {
+    if (agentStatus !== "payment_required") return;
+    const refresh = () => setCreditRevision(value => value + 1);
+    window.addEventListener("focus", refresh);
+    const unsubscribe = subscribeBillingUpdates(refresh);
+    return () => { window.removeEventListener("focus", refresh); unsubscribe(); };
+  }, [agentStatus]);
   const [modelChoices, setModelChoices] = useState<AgentModelChoice[]>([]);
   const [selectedModel, setSelectedModel] = useState<AgentModelId>();
   const [deepPlan, setDeepPlan] = useState(false);
@@ -559,8 +563,16 @@ function ActiveAgentChat({ conversationId, initialMessages, openedCloudMessages,
           if (!controller.signal.aborted && historyStore.isCurrent()) setAgentStatus("unauthenticated");
           return;
         }
+        if (controller.signal.aborted || !historyStore.isCurrent()) return;
+        const saved = historyStore.getSnapshot().history.conversations.find(entry => entry.id === conversationId);
+        const options = runtimeConversation.requestOptions?.body as { model?: unknown; images?: unknown } | undefined;
+        const previous = options?.model ?? saved?.selectedModel;
+        setImageMode((options?.images ?? saved?.imageMode) === "exclude" ? "exclude" : "include");
         if (response.status === 402) {
-          if (!controller.signal.aborted && historyStore.isCurrent()) setAgentStatus("payment_required");
+          // The catalog is gated at zero. A top-up may happen on another
+          // device, so keep this thread's selection until the catalog returns.
+          if (isAgentModelId(previous)) setSelectedModel(previous);
+          setAgentStatus("payment_required");
           return;
         }
         if (!response.ok) {
@@ -574,13 +586,9 @@ function ActiveAgentChat({ conversationId, initialMessages, openedCloudMessages,
         if (!controller.signal.aborted && historyStore.isCurrent()) {
           const choices = (payload.data?.models ?? []).map(choice => ({ ...choice, available: choice.available !== false, vision: choice.vision === true }));
           setModelChoices(choices);
-          const saved = historyStore.getSnapshot().history.conversations.find(entry => entry.id === conversationId);
-          const options = runtimeConversation.requestOptions?.body as { model?: unknown; images?: unknown } | undefined;
-          const previous = options?.model ?? saved?.selectedModel;
           const restored = choices.find(choice => choice.id === previous && choice.available);
           const fallback = choices.find(choice => choice.id === payload.data?.defaultModel && choice.available) ?? choices.find(choice => choice.available);
           setSelectedModel(restored?.id ?? fallback?.id ?? payload.data?.provider ?? undefined);
-          setImageMode((options?.images ?? saved?.imageMode) === "exclude" ? "exclude" : "include");
           setBuiltinPersonas((payload.data?.personas ?? []).flatMap(card => {
             const persona = builtinAgentPersona(card.id);
             return persona ? [persona] : [];
@@ -666,26 +674,33 @@ function ActiveAgentChat({ conversationId, initialMessages, openedCloudMessages,
     });
   };
 
+  const canContinue = !busy && !!continuationFor(messages);
+  const needsCredits = error?.message === AGENT_INSUFFICIENT_POINTS || (!busy && agentStatus === "payment_required" && messages.length > 0);
   const retryAnswer = async () => {
     if (!historyStore.isCurrent() || scopeChanged || !userId || !expectedScope) return;
     if (busy || runtimeConversation.running) return;
     const question = [...messages].reverse().find((message) => message.role === "user");
     if (!question) return;
     if (currentModel?.available === false) { setUploadError(modelAvailabilityText(currentModel, en)); return; }
-    if (historyNeedsDecision && selectedModel) { setPendingModel(selectedModel); return; }
+    if (agentStatus === "payment_required" && !selectedModel) { setCreditRevision(value => value + 1); return; }
+    if (historyNeedsDecision && selectedModel && currentModel) { setPendingModel(selectedModel); return; }
     historyStore.setPreferences(conversationId, { selectedModel, imageMode });
     clearError();
     followLatest();
     runtime.setRequestOptions(runtimeConversation, { body: {
       ...runtimeConversation.requestOptions?.body,
-      planChoice: asRecord(question.metadata)?.planChoice,
+      continueAnswer: canContinue || undefined,
+      ...(canContinue ? { deepPlan: false, planChoice: undefined } : { planChoice: asRecord(question.metadata)?.planChoice }),
       ...(readAgentReplyPersona(question.metadata).mode === "pure" ? { persona: { kind: "none" } } : {}),
       model: selectedModel, images: imageMode, expectedScope, cloudScope, cloudVersion: historyStore.cloudVersion(conversationId),
       conversationId,
       attemptId: crypto.randomUUID(),
       pageContext: compact && sharePageContext ? pageContext ?? null : null,
     } });
-    await runtime.run(runtimeConversation, () => regenerate({ messageId: question.id, ...runtimeConversation.requestOptions }));
+    await runtime.run(runtimeConversation, () => canContinue
+      ? sendMessage(undefined, runtimeConversation.requestOptions)
+      : regenerate({ messageId: question.id, ...runtimeConversation.requestOptions }));
+    if (agentStatus === "payment_required") setCreditRevision(value => value + 1);
   };
 
   const removeAttachment = (index: number) => {
@@ -884,7 +899,7 @@ function ActiveAgentChat({ conversationId, initialMessages, openedCloudMessages,
           {agentStatus === "unconfigured" ? <div className="my-auto grid justify-items-start gap-3 text-sm"><Bot className="size-6 text-muted-foreground" aria-hidden="true" /><h2 className="font-medium">{uiText.text(en, "assistantIsNotAvailableYet")}</h2><p className="text-muted-foreground">{uiText.text(en, "theModelConnectionNeedsToBeConfiguredPlease")}</p></div> : null}
           {agentStatus === "unavailable" ? <div role="alert" className="my-auto grid justify-items-start gap-3 text-sm"><h2 className="font-medium">{uiText.text(en, "couldNotConnectToTheAssistant")}</h2><p className="text-muted-foreground">{uiText.text(en, "pleaseRefreshThePageAndTryAgain")}</p></div> : null}
           {agentStatus === "unauthenticated" ? <div className="my-auto grid justify-items-start gap-3 text-sm"><Bot className="size-6 text-muted-foreground" aria-hidden="true" /><h2 className="font-medium">{uiText.text(en, "signInToMeetClosure")}</h2><p className="text-muted-foreground">{uiText.text(en, "useYourWebsiteAccountToAccessTheAssistant")}</p><Button onClick={event => requestAccountSignIn(event.currentTarget)} size="sm" className="h-9 rounded-full px-4">{uiText.text(en, "signIn")}</Button></div> : null}
-          {agentStatus === "payment_required" ? <div className="my-auto grid justify-items-start gap-3 text-sm"><h2 className="font-medium">{uiText.text(en, "addCreditsToGetStarted")}</h2><p className="text-muted-foreground">{agentChatErrorMessage(AGENT_INSUFFICIENT_POINTS, en)}</p>{billingAllowed ? <Button nativeButton={false} render={<Link to="/billing" />} size="sm" className={billingStyles.pill}>{uiText.text(en, "viewPaymentPlans")}</Button> : null}</div> : null}
+          {agentStatus === "payment_required" && !messages.length ? <div className="my-auto grid justify-items-start gap-3 text-sm"><h2 className="font-medium">{uiText.text(en, "addCreditsToGetStarted")}</h2><p className="text-muted-foreground">{agentChatErrorMessage(AGENT_INSUFFICIENT_POINTS, en)}</p>{billingAllowed ? <Button nativeButton={false} render={<Link to="/billing" />} size="sm" className={billingStyles.pill}>{uiText.text(en, "viewPaymentPlans")}</Button> : null}</div> : null}
 
           {messages.length === 0 && agentStatus === "ready" ? <div className={compact ? dialogueStyles.compactWelcome : "my-auto grid gap-5 py-4 sm:py-8"} data-agent-welcome>
             {compact ? <>
@@ -976,7 +991,7 @@ function ActiveAgentChat({ conversationId, initialMessages, openedCloudMessages,
                 }
                 return null;
                 });
-                if (hasIncompleteAgentAnswer(message) && !(error?.message === AGENT_INCOMPLETE_ANSWER && message.id === messages.at(-1)?.id)) {
+                if (hasIncompleteAgentAnswer(message) && !((busy || error?.message === AGENT_INCOMPLETE_ANSWER) && message.id === messages.at(-1)?.id)) {
                   parts.push(
                     <p key={`${message.id}:incomplete`} role="status" className="text-xs text-muted-foreground">{agentChatErrorMessage(AGENT_INCOMPLETE_ANSWER, en)}</p>,
                   );
@@ -986,7 +1001,21 @@ function ActiveAgentChat({ conversationId, initialMessages, openedCloudMessages,
               {waiting ? <div key="waiting" className={dialogueStyles.activity}><LoadingState label={uiText.text(en, "workingOnYourRequest")} /></div> : null}
             </div>;
           })}
-          {error ? <div role="alert" className="grid justify-items-start gap-2 rounded-xl border border-destructive/25 bg-destructive/5 p-3 text-sm"><p className="break-words text-destructive">{agentChatErrorMessage(error.message, en)}</p><Button variant="ghost" size="sm" disabled={busy} onClick={() => { void retryAnswer(); }}><RotateCcw className="size-3.5" aria-hidden="true" />{uiText.text(en, "tryAgain")}</Button></div> : null}
+          {error || needsCredits || canContinue ? <div role={error ? "alert" : undefined} className={error
+            ? "grid justify-items-start gap-2 rounded-xl border border-destructive/25 bg-destructive/5 p-3 text-sm" : "grid gap-2 text-sm"}>
+            {error || needsCredits ? <p className={error ? "break-words text-destructive" : "text-muted-foreground"}>
+              {agentChatErrorMessage(error?.message ?? AGENT_INSUFFICIENT_POINTS, en)}
+            </p> : null}
+            <div className="flex flex-wrap items-center gap-2">
+              {error || canContinue ? <Button variant="ghost" size="sm" disabled={busy || (agentStatus !== "ready" && agentStatus !== "payment_required")}
+                onClick={() => { void retryAnswer(); }} title={canContinue ? uiText.text(en, "continueBilling") : undefined}>
+                {canContinue ? <Play className="size-3.5" aria-hidden="true" /> : <RotateCcw className="size-3.5" aria-hidden="true" />}
+                {uiText.text(en, canContinue ? "continueGenerating" : "tryAgain")}
+              </Button> : null}
+              {needsCredits && billingAllowed ? <Button nativeButton={false} render={<Link to="/billing" />} variant="outline" size="sm"
+                className={billingStyles.pill}>{uiText.text(en, "viewPaymentPlans")}</Button> : null}
+            </div>
+          </div> : null}
         </AgentConversationScrollArea>
       </ChatPanel>
 

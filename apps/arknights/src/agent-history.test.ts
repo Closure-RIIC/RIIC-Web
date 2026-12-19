@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
 import type { UIMessage } from "ai";
+import { continuationFor } from "./agent-response-layout.ts";
 import { agentRequestMessages } from "./agent-chat-transport.ts";
 import { agentHistoryScopeId, agentHistoryScopeKey, emptyAgentHistory, mergeAgentHistories, parseAgentHistory, parseAgentThreadDetail, parseAgentThreadPage, projectLegacyAgentConversation, restoreAgentMessages, restoreCloudHistory, updateAgentConversation, updateAgentConversationPreferences } from "./agent-history.ts";
 
@@ -137,6 +138,12 @@ test("the server can complete the same version after closing the tab, without lo
     return result;
   };
   const remote = history([...question("读取附件"), reply("完整回答")]);
+  const partial = { ...reply("完整"), metadata: { answerStatus: "incomplete", canContinue: true } };
+  const paused = restoreCloudHistory(history([...messages, reply("完整")]), history([...messages, partial]), () => "unexpected-fork");
+  assert.deepEqual(continuationFor(paused.conversations[0].messages), { id: "a", text: "完整" });
+  const finished = restoreCloudHistory(paused, remote, () => "unexpected-fork");
+  assert.equal(continuationFor(finished.conversations[0].messages), undefined);
+  assert.deepEqual(finished.conversations[0].messages[1].parts, reply("完整回答").parts);
   for (const local of [messages, [...messages, reply("完整")]]) {
     const saved = restoreCloudHistory(history(local), remote, () => "unexpected-fork");
     assert.equal(saved.conversations.length, 1);

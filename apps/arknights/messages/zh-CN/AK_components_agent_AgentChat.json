@@ -63,6 +63,8 @@
   "thinking2": "正在思考…",
   "generatedSchedule": "已生成的排班",
   "workingOnYourRequest": "正在处理你的请求…",
+  "continueGenerating": "继续生成",
+  "continueBilling": "续写按本次输入（含上文）和新增输出计费。",
   "tryAgain": "重试回答",
   "sami": "萨米",
   "abyssal": "深海猎人",

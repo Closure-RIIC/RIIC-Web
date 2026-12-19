@@ -602,7 +602,7 @@ test("HTTP gateway, SDK tools, server-owned turns and the ledger stay aligned", 
     const response = await send(thread, 0, [text("请讲解订单类型")]);
     const stream = await response.text();
     assert.match(stream, /"answerStatus":"incomplete"/);
-    assert.doesNotMatch(stream, /"finishReason":"stop"/);
+    assert.doesNotMatch(stream, /"finishReason":"stop"|"canContinue":true/);
     const bill = await billing(response);
     assert.equal(bill.state, "failed");
     assert.equal(bill.settlement, "needs_review");
@@ -734,13 +734,46 @@ test("HTTP gateway, SDK tools, server-owned turns and the ledger stay aligned", 
       assert.equal(await load(deniedThread), undefined);
       assert.equal((await pool.query("SELECT 1 FROM app.agent_run WHERE user_id=$1 AND conversation_id=$2", [userId, deniedThread])).rowCount, 0);
       await balance(minimum);
-      script.push(reply("刚好够用"));
+      const prefix = "这两张图里，", tokens = call.details.budget.inputTokens;
+      script.push({ ...reply(prefix), reason: "length", usage: {
+        input_tokens: tokens, output_tokens: 512, total_tokens: tokens + 512,
+      } });
       const accepted = await send(deniedThread, 0, [question], options);
-      assert.equal(await answerText(accepted), "刚好够用");
+      const partial = await accepted.text();
+      assert.match(partial, /AGENT_INSUFFICIENT_POINTS/);
+      assert.match(partial, /"canContinue":true/);
       assert.equal(requests.length, count + 1);
       assert.ok(requests.at(-1).max_output_tokens >= 512);
       assert.equal(Number((await wallet()).held_paid_points), 0);
       assert.equal((await billing(accepted)).debits, 1);
+
+      // A top-up buys a new text-only output, preserving the same question
+      // and assistant ID. Only one device may claim this version.
+      const answer = (await load(deniedThread)).messages.at(-1);
+      assert.deepEqual(answer.metadata, { answerStatus: "incomplete", canContinue: true });
+      const resume = (text = prefix) => send(deniedThread, 1, [question], {
+        model: "gpt", continueAnswer: { id: answer.id, text },
+      });
+      await assert.rejects(resume(), { code: "insufficient_points" });
+      await balance(saved.paid_points);
+      await assert.rejects(resume("被替换的原文"), { code: "AIC-DATA-8005" });
+      assert.equal(requests.length, count + 1);
+      script.push(reply("第二张更清楚。"));
+      const [one, two] = await Promise.allSettled([resume(), resume()]);
+      const success = one.status === "fulfilled" ? one : two, conflict = one === success ? two : one;
+      assert.equal(success.status, "fulfilled");
+      assert.equal(conflict.status, "rejected");
+      assert.ok(["conversation_busy", "AIC-DATA-8005"].includes(conflict.reason.code));
+      assert.equal(await answerText(success.value), "第二张更清楚。");
+      assert.equal(requests.length, count + 2);
+      assert.ok(!requests.at(-1).tools?.length);
+      assert.ok(JSON.stringify(requests.at(-1).input.at(-2)).includes(prefix));
+      assert.equal((await billing(success.value)).debits, 1);
+      const result = await load(deniedThread);
+      assert.equal(result.cloudVersion, 2);
+      assert.equal(result.messages.length, 2);
+      assert.deepEqual(result.messages[1], { id: answer.id, role: "assistant",
+        parts: [{ type: "text", text: prefix + "第二张更清楚。" }] });
     } finally { await balance(saved.paid_points); }
 
     // Same request and model, just one more input token than estimated.

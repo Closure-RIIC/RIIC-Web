@@ -13,7 +13,7 @@ const choices = [
   { id: "glm", label: "GLM-5.3 Flash", vision: false, available: true },
   { id: "gpt", label: "GPT-6.1 Sol", vision: true, available: true, rates: { inputPointsPerMillion: "100", cachedInputPointsPerMillion: "10", outputPointsPerMillion: "400" } },
 ];
-type RequestBody = { conversationId: string; cloudVersion?: number; model: string; images: string; messages: Array<{ parts: Array<{ type: string; mediaType?: string; url?: string }> }> };
+type RequestBody = { conversationId: string; cloudVersion?: number; continueAnswer?: { id: string; text: string }; model: string; images: string; messages: Array<{ parts: Array<{ type: string; mediaType?: string; url?: string }> }> };
 async function setup(page: Page, unavailableGpt = false, imageLimits = { maxImages: 4, maxImageBytes: 8 * 1024 * 1024, maxImagePixels: 16_000_000 }, plush = false) {
   await mockAgentHost(page, { userId: "model-user", cloud: false });
   await page.route("**/api/agent/cloud", route => route.fulfill({json:{data:{enabled:false,localScope:scope}}}));
@@ -27,7 +27,12 @@ async function setup(page: Page, unavailableGpt = false, imageLimits = { maxImag
     requests.push(body);
     const index = requests.length;
     const model = choices.find(choice => choice.id === body.model)!;
-    const chunks = [
+    const chunks = body.continueAnswer ? [
+      { type: "start", messageId: body.continueAnswer.id, messageMetadata: { continued: true } },
+      { type: "text-start", id: "more" }, { type: "text-delta", id: "more", delta: "，还可以继续。" },
+      { type: "text-end", id: "more" },
+      { type: "finish", finishReason: "stop", messageMetadata: { answerStatus: "complete", canContinue: false } },
+    ] : [
       { type: "start", messageId: `answer-${index}`, messageMetadata: { replyModel: { id: model.id, label: model.label } } },
       { type: "start-step" }, { type: "text-start", id: "text" },
       { type: "text-delta", id: "text", delta: `回答 ${index}` }, { type: "text-end", id: "text" },
@@ -830,19 +835,22 @@ test("operator tag, plush avatar, schedule card and calculator handoff survive c
   await expect.poll(savedOperator).toBe("阿米娅");
 });
 
-test("a new device warns about a partial cloud answer without replaying a paid request", async ({ page }) => {
+test("a new device resumes only the latest balance-limited answer on an explicit click", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   const requests = await setup(page);
+  let empty = true;
+  await page.route("**/api/agent/chat", route => empty && route.request().method() === "GET"
+    ? route.fulfill({ status: 402, json: { error: { code: "AIC-BILLING-4101" } } }) : route.fallback());
   await page.route("**/api/agent/cloud", route => route.fulfill({ json: { data: {
     enabled: true, serverTurns: true, scope, preferences: [],
     conversations: [{
-      id: "partial-cloud", title: "未完成的云端问答", updatedAt: Date.now(), cloudVersion: 2,
+      id: "partial-cloud", title: "未完成的云端问答", updatedAt: Date.now(), cloudVersion: 2, selectedModel: "gpt",
       messages: [
         { id: "q0", role: "user", parts: [{ type: "text", text: "如何接单？" }] },
         { id: "a0", role: "assistant", parts: [], metadata: { answerStatus: "incomplete" } },
         { id: "q1", role: "user", parts: [{ type: "text", text: "如何交付订单？" }] },
         { id: "a1", role: "assistant", parts: [{ type: "text", text: "订单收取到一半" }],
-          metadata: { answerStatus: "incomplete" } },
+          metadata: { answerStatus: "incomplete", canContinue: true } },
       ],
     }],
   } } }));
@@ -853,7 +861,19 @@ test("a new device warns about a partial cloud answer without replaying a paid r
   await expect(notices).toHaveCount(2);
   await expect(notices.first()).toBeVisible();
   await expect(notices.last()).toBeVisible();
+  const resume = page.getByRole("button", { name: "继续生成" });
+  await expect(resume).toBeVisible();
+  await expect(page.getByText("请充值后重试。", { exact: true })).toBeVisible();
   expect(requests).toHaveLength(0);
+  // Payment on another device need not trigger a local storage event.
+  empty = false;
+  await resume.click();
+  await expect(page.getByText("订单收取到一半，还可以继续。", { exact: true })).toBeVisible();
+  await expect(resume).toHaveCount(0);
+  await expect(notices).toHaveCount(1);
+  expect(requests).toHaveLength(1);
+  expect(requests[0]).toMatchObject({ model: "gpt", cloudVersion: 2, continueAnswer: { id: "a1", text: "订单收取到一半" } });
+  expect(requests[0].messages.at(-1)).toMatchObject({ id: "q1", role: "user" });
 });
 
 test("server admission advances the version and a reload recovers the full reply", async ({ page }) => {

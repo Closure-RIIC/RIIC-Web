@@ -1,4 +1,5 @@
 import type { UIMessage } from "ai";
+import { createInlineThinkingFilter, INTERNAL_ANSWER_MARKERS } from "../safety/agent-answer.ts";
 
 const safeCardTypes = new Set([
   "tool-resolve_operator", "tool-calculate_mastery", "tool-calculate_training", "tool-calculate_recruitment",
@@ -30,17 +31,43 @@ export function hasIncompleteAgentAnswer(message: UIMessage): boolean {
   return message.role === "assistant" && (message.metadata as { answerStatus?: unknown } | null)?.answerStatus === "incomplete";
 }
 
-// Preserve only the fixed completion status. Other SDK metadata can contain
+// The SDK appends a fresh text part to the same assistant message. Join only
+// its final body so Markdown spans requests without moving any earlier cards.
+export function coalesceContinuation(message: UIMessage): UIMessage {
+  if (message.role !== "assistant" || !(message.metadata as { continued?: boolean } | null)?.continued) return message;
+  const { parts } = message;
+  let start = parts.length;
+  while (start > 0 && parts[start - 1].type === "text") start--;
+  const last = parts.at(-1);
+  if (last?.type !== "text" || parts.length - start < 2) return message;
+  const text = parts.slice(start).map(part => part.type === "text" ? part.text : "").join("");
+  return { ...message, parts: [...parts.slice(0, start), { ...last, text }] };
+}
+
+// Preserve only fixed completion flags. Other SDK metadata can contain
 // local personas, pending choices and private provider details.
 export function answerStatusFields(message: UIMessage) {
-  return hasIncompleteAgentAnswer(message) ? { metadata: { answerStatus: "incomplete" as const } } : {};
+  const canContinue = (message.metadata as { canContinue?: unknown } | null)?.canContinue === true;
+  return hasIncompleteAgentAnswer(message)
+    ? { metadata: { answerStatus: "incomplete" as const, ...(canContinue ? { canContinue: true } : {}) } } : {};
+}
+
+export function continuationFor(messages: readonly UIMessage[]) {
+  const answer = messages.at(-1);
+  if (!answer || messages.at(-2)?.role !== "user" || !answerStatusFields(answer).metadata?.canContinue
+    || answer.parts.some(taskReference)) return;
+  const last = coalesceContinuation(answer).parts.at(-1);
+  if (last?.type !== "text") return;
+  const { text } = last;
+  if (!text.trim() || INTERNAL_ANSWER_MARKERS.test(text) || createInlineThinkingFilter()(text) !== text) return;
+  return { id: answer.id, text };
 }
 
 /** Project identically on both sides. A task ID is a placeholder only. The
  * authenticated server re-resolves the actual card against the current scope. */
 export function cloudMessages(messages: UIMessage[]): UIMessage[] {
   return messages.flatMap(message => {
-    const { id, role, parts } = message;
+    const { id, role, parts } = coalesceContinuation(message);
     if (role !== "user" && role !== "assistant") return [];
     const content = parts.flatMap<UIMessage["parts"][number]>(p => {
       if (p.type === "text" && typeof p.text === "string" && p.text.trim()) return [{ type: "text", text: p.text }];

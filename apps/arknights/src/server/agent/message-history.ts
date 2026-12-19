@@ -1,12 +1,33 @@
-import { answerStatusFields } from "@riic/agent-core/memory/cloud-messages";
+import { answerStatusFields, continuationFor } from "@riic/agent-core/memory/cloud-messages";
 import { compactHistory } from "@riic/agent-core/runtime/steps";
 import type { UIMessage } from "ai";
+import { PublicApiError } from "@riic/platform-server/api-contract";
 import { createInlineThinkingFilter, INTERNAL_ANSWER_MARKERS, isThinkingBoundaryPart } from "../../agent-answer.ts";
 import { hasAgentImageBudget, type AgentModelSelection } from "./model-policy.ts";
 import { AgentAttachmentError, MAX_TOTAL_ATTACHMENT_TEXT_CHARS, processInboundAttachment } from "./attachments.ts";
 import { AGENT_TEXT_ATTACHMENT_COUNT, AGENT_TEXT_PAYLOAD_BYTES, agentTextPayloadBytes } from "../../agent-image-limits.ts";
 
 export class AgentHistoryError extends Error {}
+
+// Cloud replies are authoritative. A local-only chat can supply visible text,
+// never a tool result, plan, task reference or provider metadata.
+export function resolveAnswerContinuation(value: unknown, question: UIMessage, history?: UIMessage[]) {
+  if (value === undefined) return;
+  if (!value || typeof value !== "object" || !("id" in value) || !("text" in value)
+      || typeof value.id !== "string" || !value.id || value.id.length > 200 || value.id === question?.id
+      || typeof value.text !== "string" || value.text.length > 512_000 || question?.role !== "user") {
+    throw new AgentHistoryError("续写内容无效，请刷新后重试。");
+  }
+  const messages = history ?? [question, {
+    id: value.id, role: "assistant", parts: [{ type: "text", text: value.text }],
+    metadata: { answerStatus: "incomplete", canContinue: true },
+  } satisfies UIMessage];
+  const current = continuationFor(messages);
+  if (messages.at(-2)?.id !== question.id || !current || current.id !== value.id || current.text !== value.text) {
+    throw new PublicApiError("AIC-DATA-8005", { message: "对话已更新，请刷新后继续。" });
+  }
+  return { message: messages.at(-1)!, text: current.text };
+}
 
 // Cloud text and order are authoritative. Files exist only on the sending
 // device, including files retained from before the rolling history window.

@@ -63,6 +63,8 @@
   "thinking2": "Thinking…",
   "generatedSchedule": "Generated schedule",
   "workingOnYourRequest": "Working on your request…",
+  "continueGenerating": "Continue generating",
+  "continueBilling": "You’re charged for this request’s input, including the previous text, and the new output.",
   "tryAgain": "Try again",
   "sami": "Sami",
   "abyssal": "Abyssal Hunters",
