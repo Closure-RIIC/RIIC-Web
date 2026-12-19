@@ -1,10 +1,11 @@
-import { apiProblem } from "@riic/contracts/api";
+import { apiProblem, type SklandBindingConflictDetails } from "@riic/contracts/api";
 
 export class PlatformRequestError extends Error {
   status = 0;
   retryable = false;
   retryAfterSeconds?: number;
   code?: string;
+  details?: SklandBindingConflictDetails;
 }
 
 /** Same-origin transport; create a separate instance for each SSR request. */
@@ -24,6 +25,7 @@ export function createPlatformClient(transport: typeof fetch = (...args) => fetc
         error.status = response.status;
         error.code = problem.code;
         error.retryable = problem.retryable || response.status === 429 || response.status >= 500;
+        if (problem.details) error.details = problem.details;
         const retry = Number(response.headers.get("retry-after"));
         if (Number.isFinite(retry) && retry > 0) error.retryAfterSeconds = retry;
         throw error;

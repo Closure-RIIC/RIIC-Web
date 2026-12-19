@@ -30,7 +30,7 @@ DeepSeek 和 GLM 通过 `/v1/chat/completions` 发送 `stream_options.include_us
 
 Windows 原生本地运行 Magpie 时，给 worker 设置 `AGENT_GATEWAY_POLICY_DIR` 为独立配置中 `plugins.json` 所在的绝对目录，并设置 `AGENT_GATEWAY_PLUGIN_PATH` 为 Magpie 可读取的插件绝对路径，例如 `C:/example/magpie/package/word-guard.middleware.js`。worker 每轮维护仍从已发布过滤策略生成插件规则，并保留此路径；相对路径会使维护失败。`AGENT_GATEWAY_PLUGIN_PATH` 未设置或为空时沿用 Linux 容器路径 `/riic-policy/word-guard.middleware.js`，因此现有部署无须添加该变量。设置路径不代表插件已成功执行，本地启动后仍须验证过滤探针。
 
-模型启停、默认模型、显示名、图片限制与调用费率统一在「计费管理 → 模型费率」中维护；Agent 管理负责人格、知识库、过滤与网关记录。三个公开模型和官网兜底各有费率卡片，共用一套草稿、发布与回滚。公开模型的“允许用户选择”开关仅控制选择器，默认组候选线路由部署就绪配置控制。高峰价格和非高峰日期是所有线路的可选能力，目前两条 DeepSeek 线路使用高峰价；`peak:null` 按无高峰规则解析，不回写历史。应用 `0034_agent_runtime` 后，首次访问会记录原有生效组合为可回滚基线。一次事务同时切换模型与费率快照，并比较两个版本防止并发覆盖。旧独立策略 API 仍兼容且同步联合历史。新请求在同一锁内读取配套模型与费率，在途请求保留开始时的快照。
+模型启停、默认模型、显示名、图片限制与调用费率统一在「计费管理 → 模型费率」中维护；Agent 管理负责人格、知识库、过滤与网关记录。三个公开模型和官网兜底各有费率卡片，共用一套草稿、发布与回滚。公开模型的“允许用户选择”开关仅控制选择器，默认组候选线路由部署就绪配置控制。高峰价格和非高峰日期是所有线路的可选能力，目前两条 DeepSeek 线路使用高峰价；`peak:null` 按无高峰规则解析，不回写历史。应用 `0035_agent_runtime` 后，首次访问会记录原有生效组合为可回滚基线。一次事务同时切换模型与费率快照，并比较两个版本防止并发覆盖。旧独立策略 API 仍兼容且同步联合历史。新请求在同一锁内读取配套模型与费率，在途请求保留开始时的快照。
 
 GPT 初始禁用，费率草稿提供中转 DeepSeek、GLM 和官网 DeepSeek 模板，倍率留空且不自动发布。管理员在 GPT 卡片内添加单价、配置每图 token 预留量与图片限制并启用，然后统一保存草稿和发布。每次模型调用的输入预留为“文字估算量 + 图片张数 × `imageTokensPerImage`”，同时预留本次允许的最大输出。文字估算保留序列化文本和工具定义的 UTF-8 字节数加 8192 的余量，图片传输内容先替换为占位符，不按 base64 长度当作 token。工具续轮和历史图片再次发送时重新计算。
 
@@ -125,7 +125,7 @@ Magpie 插件异常会 fail-open，因此应用层过滤是必要防线。网关
 - DeepSeek 和 GLM 直连复用网关的逐步预留、过滤、模型身份核对、续写及结算流程。直连仅按配置的单条线路预留，响应模型不匹配时停止交付。关闭网关前确保直连线路有已发布的费率和过滤版本。
 - 单独计价缓存写入时，逐步核对 `cache_creation_input_tokens`（Anthropic）、`prompt_tokens_details.cache_write_tokens`（Chat）或 `input_tokens_details.cache_write_tokens`（Responses）。显式零有效，缺项、非法或与 SDK 计数不符时转复核。未启用独立写价的费率沿用原公式。
 - 已交付但总费用未核实时，`app.agent_usage.status` 标记 `completed_unsettled`。新记录中的 `metadata.settlement.duePoints` 和 `unsettledPoints` 为 `null`，`verifiedPoints` 保存已核实金额，`settledPoints` 保存实际扣款。巡检需同时检查 `app.agent_run.settlement = 'needs_review'`，仅按待结积分大于零筛选会遗漏缺回执的调用。
-- 当前只支持默认缓存时长（GPT 为 30 分钟）。若回执包含其他时长的非零写入量，进入复核。`0034_agent_runtime` 新增的两列缓存写入量允许为空，历史数据无需回填。部署顺序见[助理运行说明](AGENT_RUNTIME.md)。
+- 当前只支持默认缓存时长（GPT 为 30 分钟）。若回执包含其他时长的非零写入量，进入复核。`0035_agent_runtime` 新增的两列缓存写入量允许为空，历史数据无需回填。部署顺序见[助理运行说明](AGENT_RUNTIME.md)。
 - `/v1/magpie/usage/requests` 的记录须与会话摘要、提供商、模型、响应编号和调用时间吻合。关联本身不会触发扣费。
 
 ### 差额与迟到回执

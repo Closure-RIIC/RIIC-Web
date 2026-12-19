@@ -11,7 +11,7 @@ import {
   successResponse,
 } from "../api-contract";
 import { requireWebsiteSession } from "../auth/authorization";
-import { getSklandBindingSummary, removeSklandBindings } from "./bindings";
+import { getOwnedSklandBindings, getSklandBindingSummary, removeSklandBindings } from "./bindings";
 import {
   activeSklandAccount,
   assertSklandAvailable,
@@ -48,10 +48,10 @@ export async function handleGetSklandAccounts(request: Request, route: string) {
   } catch (error) {
     return sklandErrorResponse(error, requestId, route, startedAt, request);
   }
-  const bindingSummaryPromise = getSklandBindingSummary(websiteUserId);
+  const ownedPromise = getOwnedSklandBindings(websiteUserId);
   if (!isSklandConfigured() || !isSecureSklandRequest(request)) {
     try {
-      bindingSummary = await bindingSummaryPromise;
+      bindingSummary = (await ownedPromise).bindingSummary;
     } catch (error) {
       return sklandErrorResponse(error, requestId, route, startedAt, request);
     }
@@ -67,11 +67,9 @@ export async function handleGetSklandAccounts(request: Request, route: string) {
     }, requestId);
   }
   try {
-    const [previous, resolvedBindingSummary] = await Promise.all([
-      readSklandAccountStore(websiteUserId),
-      bindingSummaryPromise,
-    ]);
-    bindingSummary = resolvedBindingSummary;
+    const owned = await ownedPromise;
+    bindingSummary = owned.bindingSummary;
+    const previous = await readSklandAccountStore(websiteUserId, undefined, { ownedBindingKeys: owned.ownedBindingKeys });
     const resolved = await resolveSklandSessionView({
       mode,
       store: previous,
@@ -81,7 +79,9 @@ export async function handleGetSklandAccounts(request: Request, route: string) {
       loadFull: loadActiveSklandAccount,
     });
     const response = successResponse(resolved.data, requestId);
-    if (resolved.refreshed) setSklandAccountStoreCookies(response, request, resolved.store, previous);
+    if (resolved.refreshed || resolved.store.staleCookieNames.length > 0) {
+      setSklandAccountStoreCookies(response, request, resolved.store, previous);
+    }
     return response;
   } catch (error) {
     return sklandErrorResponse(error, requestId, route, startedAt, request);

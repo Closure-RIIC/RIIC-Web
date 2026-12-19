@@ -2,9 +2,18 @@ import { endfieldRolesFromBinding, normalizeEndfieldSnapshot, EndfieldDataError,
 import { consumeScan, pollSklandIdentity, scanCompletionSignal, startScan, withSklandSession, withSklandCredential, SklandServiceError } from "./adapter";
 import type { SklandPolicyConsentRequest } from "@riic/platform/legal-policy";
 import { mergeSklandCredential, type SklandPolicyConsent, type SklandSessionCredential, type SklandSessionPayload } from "./session";
+import { rolesFromBinding } from "./normalize";
 import { readEndfieldCalculatorData, type EndfieldInventoryClient } from "./endfield-inventory.ts";
 import { createSnapshotCache, SnapshotCapacityError } from "../snapshot-cache";
 import { createHash } from "node:crypto";
+
+function arknightsRoleUidsFromBinding(binding: Parameters<typeof rolesFromBinding>[0]): string[] {
+  try {
+    return rolesFromBinding(binding).map(role => role.uid);
+  } catch {
+    return [];
+  }
+}
 
 const COMPLETE_SNAPSHOT_TTL_MS = 30_000;
 const INCOMPLETE_SNAPSHOT_TTL_MS = 4_000;
@@ -28,18 +37,35 @@ export async function pollEndfieldScan(scanId: string, owner: string, signal: Ab
   const result = await pollSklandIdentity(scanId, scanOwner(owner), signal);
   if (!result.session) return { status: result.status, processing: result.processing };
   const completionSignal = endfieldScanCompletionSignal(scanId, owner, signal);
-  const loaded = await endfieldRoles(result.session);
+  const loaded = await withSklandSession(result.session, async client => {
+    const binding = await client.collections.player.getBinding();
+    return {
+      roles: endfieldRolesFromBinding(binding),
+      arknightsRoleUids: arknightsRoleUidsFromBinding(binding),
+    };
+  });
   completionSignal.throwIfAborted();
-  if (!loaded.result.length) throw new EndfieldDataError("该森空岛账号没有可用的终末地角色。");
-  return { status: "authenticated" as const, ...loaded };
+  if (!loaded.result.roles.length) throw new EndfieldDataError("该森空岛账号没有可用的终末地角色。");
+  return {
+    status: "authenticated" as const,
+    session: loaded.session,
+    result: loaded.result.roles,
+    arknightsRoleUids: loaded.result.arknightsRoleUids,
+  };
 }
 
 export async function endfieldCredential(credential: { cred: string; token: string }, consent: SklandPolicyConsent) {
-  return withSklandCredential(credential, consent, async client => {
-    const roles = endfieldRolesFromBinding(await client.collections.player.getBinding());
+  const loaded = await withSklandCredential(credential, consent, async client => {
+    const binding = await client.collections.player.getBinding();
+    const roles = endfieldRolesFromBinding(binding);
     if (!roles.length) throw new EndfieldDataError("该森空岛账号没有可用的终末地角色。");
-    return roles;
+    return { roles, arknightsRoleUids: arknightsRoleUidsFromBinding(binding) };
   });
+  return {
+    session: loaded.session,
+    result: loaded.result.roles,
+    arknightsRoleUids: loaded.result.arknightsRoleUids,
+  };
 }
 
 export async function endfieldRoles(session: SklandSessionPayload) {

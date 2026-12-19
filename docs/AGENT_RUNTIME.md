@@ -36,7 +36,9 @@
 
 ## 数据库与同步
 
-从 `develop` 的 `0033_gacha_compact_storage` 升级时，先备份数据库，用迁移角色执行一次 `npm run db:migrate`，再部署 Web 与助理 worker。`0034_agent_runtime` 一次创建会话、记忆、任务、共享知识索引及规划表，并扩展计费字段。迁移末尾包含 `@langchain/langgraph-checkpoint-postgres@1.2.0` 的原生断点表和版本记录，升级 saver 时需核对。运行角色只需读写数据，服务启动时不建表。
+升级前先备份数据库，用迁移角色执行一次 `npm run db:migrate`，再部署 Web 与助理 worker。沿用 `develop` 的 `0034_skland_force_rebind`，已应用的换绑迁移不会重复执行。`0035_agent_runtime` 一次创建会话、记忆、任务、共享知识索引及规划表，并扩展计费字段。迁移末尾包含 `@langchain/langgraph-checkpoint-postgres@1.2.0` 的原生断点表和版本记录，升级 saver 时需核对。运行角色只需读写数据，服务启动时不建表。
+
+如果试验库已用编号 `0034` 应用助理迁移，账本预检会阻止直接升级。保留原库和备份，在副本上核对迁移差异。不要修改已应用迁移的时间或哈希。
 
 排班输入和工作台制品共用 `WORKSPACE_ACTIVE_KEY_VERSION` 与 `WORKSPACE_MASTER_KEYS`，即使未开放云端同步也需要配置。所有 Web 与 worker 实例应使用同一密钥环并保留旧解密密钥。新版兼容读取旧明文和旧确认快照。回滚前先排空或取消运行中的求解，核对预留和待对账记录。旧程序无法安全续跑新格式的加密任务，须成套回退应用和 worker，保留数据库与密钥。
 
