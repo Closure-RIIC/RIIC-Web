@@ -23,5 +23,16 @@
   "processing": "已確認，正在綁定帳號…",
   "requestTimeout": "請求逾時，請檢查網路後重新整理 QR Code 再試。",
   "stopped": "登入未完成，請重新整理 QR Code 後再試。",
-  "refreshCooldown": "{seconds} 秒後可重新整理 QR Code"
+  "refreshCooldown": "{seconds} 秒後可重新整理 QR Code",
+  "forceRebindTitle": "該森空島帳號已綁定其他網站帳號",
+  "forceRebindDescription": "是否強制解綁舊帳號，舊帳號的歷史檔案和積分等資訊無法繼承",
+  "forceRebindRateLimited": "操作過於頻繁，請稍後重試。",
+  "forceRebindBound": "這個森空島帳號已綁定其他網站帳號。",
+  "forceRebindCooldown": "這個森空島帳號近期已多次換綁，請稍後再試。",
+  "forceRebindRestricted": "暫不支援自助換綁，請使用原網站帳號登入或聯絡網站管理員。",
+  "forceRebindChanged": "此森空島帳號已換綁至其他網站帳號，請稍後重試。",
+  "forceRebindCancel": "取消",
+  "forceRebindConfirm": "確認強制解綁",
+  "forceRebindConfirming": "正在換綁…",
+  "forceRebindExpired": "換綁確認已逾時，請重新掃碼或提交憑證。"
 }

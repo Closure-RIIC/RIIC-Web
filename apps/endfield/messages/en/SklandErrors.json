@@ -13,5 +13,9 @@
   "tooLarge": "The submitted data is too large. Reduce its size and try again.",
   "invalidData": "The Skland account or character data is invalid. Sign in again and sync.",
   "rateLimited": "Too many requests. Try again later.",
-  "roleMismatch": "Skland returned a different character. Sync again."
+  "roleMismatch": "Skland returned a different character. Sync again.",
+  "rebindCooldown": "This Skland account has been rebound too recently. Try again later.",
+  "rebindRestricted": "Self-service rebinding is currently unavailable for this Skland account. Sign in with the original website account or contact a site administrator.",
+  "rebindChanged": "This Skland account has been linked to another website account. Please try again later.",
+  "rebindExpired": "Rebind confirmation expired. Scan the QR code or submit your credential again."
 }

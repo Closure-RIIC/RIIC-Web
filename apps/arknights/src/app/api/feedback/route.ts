@@ -23,8 +23,8 @@ export async function POST(request: Request) {
     const body = await readJsonBody(request, 2 * 1024 * 1024);
     validateFeedbackRequest(body);
     const websiteSession = await readWebsiteSession(request).catch(() => null);
-    const sklandAccount = body.reproduction.sourceType === "skland"
-      ? activeSklandAccount(await readSklandAccountStore())
+    const sklandAccount = body.reproduction.sourceType === "skland" && websiteSession?.user.id
+      ? activeSklandAccount(await readSklandAccountStore(websiteSession.user.id))
       : null;
     return successResponse(await saveFeedback(body, {
       userId: websiteSession?.user.id ?? null,

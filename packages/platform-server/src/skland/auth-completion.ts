@@ -3,7 +3,7 @@ import "@tanstack/react-start/server-only";
 import type { SklandSessionData } from "@riic/arknights-domain/types";
 import { PublicApiError } from "../api-contract";
 import type { CompletedSklandAuthentication } from "./adapter";
-import { bindSklandAccount } from "./bindings";
+import { bindSklandAccount, type BindSklandAccountOptions } from "./bindings";
 import {
   readSklandAccountStore,
   sklandAccountSummaries,
@@ -21,6 +21,7 @@ export async function finalizeSklandAuthentication(
   websiteUserId: string,
   result: CompletedSklandAuthentication,
   signal?: AbortSignal,
+  options: Omit<BindSklandAccountOptions, "arknightsRoleUids"> = {},
 ): Promise<FinalizedSklandAuthentication> {
   signal?.throwIfAborted();
   const previous = await readSklandAccountStore(websiteUserId);
@@ -34,7 +35,10 @@ export async function finalizeSklandAuthentication(
   }
 
   signal?.throwIfAborted();
-  const bindingSummary = await bindSklandAccount(websiteUserId, result.session.userId, result.session.policyConsent);
+  const bound = await bindSklandAccount(websiteUserId, result.session.userId, result.session.policyConsent, {
+    ...options,
+    arknightsRoleUids: result.snapshot.roles.map((role) => role.uid),
+  });
   signal?.throwIfAborted();
   const next: SklandAccountStore = {
     ...previous,
@@ -51,10 +55,11 @@ export async function finalizeSklandAuthentication(
       authMethods: { qr: true, credential: true },
       accounts: sklandAccountSummaries(next),
       activeAccountId: next.activeAccountId,
-      bindingCount: bindingSummary.totalCount,
-      bindingSummary,
+      bindingCount: bound.bindingSummary.totalCount,
+      bindingSummary: bound.bindingSummary,
       scheduleSnapshot: result.snapshot,
       statusSnapshot: result.statusSnapshot,
+      ...(bound.reassigned ? { reassigned: true } : {}),
     },
   };
 }

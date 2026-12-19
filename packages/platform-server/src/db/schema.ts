@@ -358,6 +358,24 @@ export const referralIdentity = appSchema.table("referral_identity", {
   firstSeenAt: timestamp("first_seen_at", { withTimezone: true }).defaultNow().notNull(),
 });
 
+// De-identified audit trail & 24h cooldown ledger for forced Skland rebinds.
+export const sklandBindingTransfer = appSchema.table("skland_binding_transfer", {
+  id: text("id").primaryKey(),
+  bindingKey: text("binding_key").notNull(),
+  fromUserId: text("from_user_id").notNull(),
+  toUserId: text("to_user_id").notNull(),
+  authMethod: text("auth_method").notNull(),
+  appSurface: text("app_surface").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+}, (table) => [
+  index("skland_binding_transfer_binding_created_idx").on(table.bindingKey, table.createdAt),
+  index("skland_binding_transfer_to_user_created_idx").on(table.toUserId, table.createdAt),
+  index("skland_binding_transfer_from_user_created_idx").on(table.fromUserId, table.createdAt),
+  check("skland_binding_transfer_not_self", sql`${table.fromUserId} <> ${table.toUserId}`),
+  check("skland_binding_transfer_auth_method_check", sql`${table.authMethod} in ('qr','credential')`),
+  check("skland_binding_transfer_app_surface_check", sql`${table.appSurface} in ('arknights','endfield')`),
+]);
+
 export const referralRegistration = appSchema.table("referral_registration", {
   id: text("id").primaryKey(),
   inviterUserId: text("inviter_user_id").notNull(),

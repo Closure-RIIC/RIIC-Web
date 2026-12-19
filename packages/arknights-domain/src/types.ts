@@ -1,3 +1,4 @@
+import type { SklandBindingConflictDetails } from "@riic/contracts/api";
 import type {
   BoxProfile,
   ContractRotationMode,
@@ -1112,6 +1113,7 @@ export type ApiFailure = {
     retryable: boolean;
     retryAfterSeconds?: number;
     fieldErrors?: ApiFieldError[];
+    details?: SklandBindingConflictDetails;
   };
 };
 
@@ -1525,6 +1527,7 @@ export interface SklandSessionData {
   bindingSummary?: SklandBindingSummary;
   scheduleSnapshot?: SklandScheduleSnapshot;
   statusSnapshot?: SklandStatusSnapshot;
+  reassigned?: boolean;
 }
 
 export interface SklandStatusData {
@@ -1560,6 +1563,7 @@ export interface SklandQrStatusData {
   bindingSummary?: SklandBindingSummary;
   scheduleSnapshot?: SklandScheduleSnapshot;
   statusSnapshot?: SklandStatusSnapshot;
+  reassigned?: boolean;
 }
 
 export interface DisplayError {
@@ -1569,4 +1573,5 @@ export interface DisplayError {
   retryable: boolean;
   retryAfterSeconds?: number;
   fieldErrors?: ApiFieldError[];
+  details?: SklandBindingConflictDetails;
 }
