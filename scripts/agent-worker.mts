@@ -9,6 +9,7 @@ async function main() {
   const { recoverScheduleTasks } = await import("../apps/arknights/src/server/agent/schedule-runner.ts");
   const { pruneKnowledgeIndexes } = await import("../apps/arknights/src/server/agent/hybrid-search.ts");
   const { recoverAgentRuns } = await import("../apps/arknights/src/server/billing/agent-accounting.ts");
+  const { reconcileAgentCharges } = await import("../apps/arknights/src/server/billing/agent-reconciliation.ts");
   const { reconcileAfdianPayments } = await import("../apps/arknights/src/server/billing/reconciliation.ts");
   let stopped = false;
   process.once("SIGTERM", () => { stopped = true; }); process.once("SIGINT", () => { stopped = true; });
@@ -69,6 +70,9 @@ async function main() {
       if (recovered) console.log(JSON.stringify({ event: "agent_maintenance", recovered }));
     } catch { console.error(JSON.stringify({ event: "agent_settlement_recovery_failed" })); }
     if (!stopped) {
+      // Balance retries also run without a gateway, including on direct-only installations.
+      try { await reconcileAgentCharges("balance"); }
+      catch { console.error(JSON.stringify({ event: "agent_balance_reconciliation_failed" })); }
       try { const result = await reconcileAfdianPayments(); if (result.checked) console.log(JSON.stringify({ event: "afdian_reconciliation", ...result })); }
       catch { console.error(JSON.stringify({ event: "afdian_reconciliation_failed" })); }
     }

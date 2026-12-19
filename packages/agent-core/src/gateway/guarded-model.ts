@@ -9,7 +9,7 @@ import { withAgentModelTimeout } from "../safety/stream-policy.ts";
 export type GuardedModelSelection = Parameters<typeof modelCallBudget>[0] & { id: string; label: string; protocol?: "chat" | "responses" };
 export interface GuardedAgentModelPorts {
   beginModelCall(runId: string, step: number, budget: ModelCallBudget, options: { continuation: boolean }): Promise<{ id: string; policy: RatePolicy; outputTokenOverride?: number }>;
-  finishModelCall(input: { id: string; provider?: string; model?: string; gatewayRequestId?: string; usage?: MeasuredUsage; error?: string }): Promise<unknown>;
+  finishModelCall(input: { id: string; provider?: string; model?: string; gatewayRequestId?: string; usage?: MeasuredUsage; error?: string; lengthLimited?: boolean }): Promise<unknown>;
   markRunDelivered(runId: string): Promise<unknown>;
   settleAgentRun(runId: string, state: "completed" | "failed" | "cancelled" | "blocked", reply?: UIMessage): Promise<unknown>;
   recordFilterEvent(input: { requestId: string; userId: string; version: string; stage: string; ruleIds: string[] }): Promise<unknown>;
@@ -139,7 +139,8 @@ export function createGuardedAgentModel(input: {
                   direct: input.identity === "direct", vision: selection.vision, generated,
                   responses: selection.protocol === "responses",
                 });
-                await finishModelCall({ id: call!.id, provider: providerId, model: actualModel, gatewayRequestId, ...measurement });
+                await finishModelCall({ id: call!.id, provider: providerId, model: actualModel, gatewayRequestId, ...measurement,
+                  ...(generated && value.finishReason.unified === "length" ? { lengthLimited: true } : {}) });
                 finished = true;
               }
               if (value.type === "error") throw new Error("Upstream stream failed");

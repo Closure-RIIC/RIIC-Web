@@ -8,9 +8,8 @@ import { defaultModelPolicy, parseModelPolicy, type AgentModelPolicy } from "../
 import { budgetPoints, findModelRate, fitModelCallBudget, modelBudgetRoutes, parseRatePolicy, priceModelCall, tokenPoints, validateMeasuredUsage, type MeasuredUsage, type ModelCallBudget, type RatePolicy } from "./rate-policy.ts";
 import { sumPoints, validPoints } from "./points.ts";
 import { AGENT_MAX_MODEL_STEPS, AGENT_MAX_OUTPUT_TOKENS } from "../agent/execution-limits.ts";
+import { applyAgentSettlement, freeMonthlyPoints, type Run, type Wallet } from "./agent-settlement.ts";
 
-type Run = { id: string; user_id: string; planning_session_id: string | null; state: string; settlement: string; policy: RatePolicy; held_paid: number; held_monthly: number; tool_points: number; rate_version: string; delivered: boolean; monthly_expires_at: Date | null; monthly_expired?: boolean };
-type Wallet = { user_id: string; paid_points: number; monthly_points: number; held_paid_points: number; held_monthly_points: number; monthly_expires_at: Date | null; monthly_expired?: boolean };
 export class AgentAccountingError extends Error {
   readonly code: string;
   constructor(code: string, message: string) { super(message); this.name = "AgentAccountingError"; this.code = code; }
@@ -64,16 +63,12 @@ async function lockWallet(client: PoolClient, userId: string) {
     held_paid_points: Number(wallet.held_paid_points), held_monthly_points: Number(wallet.held_monthly_points),
     monthly_expired: Boolean(wallet.monthly_expired) };
 }
-async function lockRun(client: PoolClient, id: string) {
+export async function lockRun(client: PoolClient, id: string) {
   const { rows: [owner] } = await client.query<{ user_id: string | null }>("SELECT user_id FROM app.agent_run WHERE id=$1", [id]);
   if (!owner?.user_id) throw new Error("Unknown agent run owner");
   const wallet = await lockWallet(client, owner.user_id);
   const { rows: [run] } = await client.query<Run>("SELECT *,(monthly_expires_at IS NOT NULL AND monthly_expires_at<=clock_timestamp()) AS monthly_expired FROM app.agent_run WHERE id=$1 FOR UPDATE", [id]);
-  return { run: { ...run, held_paid: Number(run.held_paid), held_monthly: Number(run.held_monthly), monthly_expired: Boolean(run.monthly_expired) }, wallet };
-}
-function freeMonthlyPoints(wallet: Wallet) {
-  const active = wallet.monthly_expires_at && !(wallet.monthly_expired ?? (wallet.monthly_expires_at <= new Date()));
-  return active ? Math.max(0, sumPoints(wallet.monthly_points, -wallet.held_monthly_points)) : 0;
+  return { run: { ...run, held_paid: Number(run.held_paid), held_monthly: Number(run.held_monthly), charged_points: Number(run.charged_points), monthly_expired: Boolean(run.monthly_expired) }, wallet };
 }
 function insufficientPoints() {
   return new AgentAccountingError("insufficient_points", "可用积分不足以继续本次请求，请充值或缩短对话后重试。");
@@ -168,12 +163,13 @@ export async function beginModelCall(runId: string, step: number, request: numbe
     const details = typeof request === "number" ? {} : {
       budget: { ...request, maxOutputTokens: outputTokenOverride ?? request.maxOutputTokens },
       ...(firstContinuation ? { continuationLimitPoints: target } : {}),
+      ...(planLimit !== undefined ? { planLimitPoints: planLimit } : {}),
     };
     await client.query("INSERT INTO app.agent_model_call (id,run_id,step,budget_points,rate_version,details) VALUES ($1,$2,$3,$4,$5,$6)", [id, runId, step, budget, run.rate_version, JSON.stringify(details)]);
     return { id, policy: run.policy, outputTokenOverride };
   });
 }
-export async function finishModelCall(input: { id: string; provider?: string; model?: string; gatewayRequestId?: string; usage?: MeasuredUsage; error?: string }) {
+export async function finishModelCall(input: { id: string; provider?: string; model?: string; gatewayRequestId?: string; usage?: MeasuredUsage; error?: string; lengthLimited?: boolean; source?: "gateway" | "direct" }) {
   return billingTransaction(async client => {
     const { rows: [call] } = await client.query("SELECT c.*,r.policy FROM app.agent_model_call c JOIN app.agent_run r ON r.id=c.run_id WHERE c.id=$1 FOR UPDATE OF c", [input.id]);
     if (!call || call.status !== "started") return;
@@ -184,38 +180,41 @@ export async function finishModelCall(input: { id: string; provider?: string; mo
     let budgetExceeded = false;
     let missingCacheWriteUsage = false;
     let overrunReason: string | undefined;
+    let exceedsReservation = false;
     if (input.usage) {
       try { validateMeasuredUsage(input.usage); usage = input.usage; }
       catch { invalidUsage = true; status = "unknown_model_or_usage"; }
     }
-    if (usage && input.provider && input.model) {
+    if (usage && input.provider && input.model && !input.error) {
       try {
         const selected = call.details?.budget;
         if (selected && !modelBudgetRoutes(selected).some(route => route.provider === input.provider && route.model === input.model)) throw new Error("Actual model differs from reserved model");
         budgetExceeded = Boolean(selected && (usage.inputTokens > selected.inputTokens || usage.outputTokens > selected.maxOutputTokens));
         missingCacheWriteUsage = findModelRate(call.policy, input.provider, input.model).cacheWrite !== undefined && usage.cacheWriteTokens === undefined;
         const actual = priceModelCall(call.policy, input.provider, input.model, usage, new Date(call.created_at));
-        if (budgetExceeded) {
-          // A per-image token estimate is not a price. Require a traceable,
-          // internally consistent receipt and compare the unrounded price
-          // against this step's own hold, never another step's spare balance.
-          if (!input.gatewayRequestId?.trim() || usage.reportedTotalTokens === undefined || !usage.inputTokens) {
-            overrunReason = "unverified_overrun";
-          } else if (new Decimal(actual.chargedRmb).gt(new Decimal(call.budget_points).mul(call.policy.pointValueRmb))) {
-            overrunReason = "amount_exceeds_reservation";
-          }
+        // An estimate is not proof of usage. Demand an independent total
+        // before accepting an overrun, including the part above the hold.
+        if (budgetExceeded && (!input.gatewayRequestId?.trim() || usage.reportedTotalTokens === undefined || !usage.inputTokens)) {
+          overrunReason = "unverified_overrun";
         }
+        if (!validPoints(tokenPoints(call.policy, [actual.chargedRmb])) || new Decimal(actual.upstreamRmb).gte("1e12")) throw new Error("Unrepresentable charge");
+        exceedsReservation = new Decimal(actual.chargedRmb).gt(new Decimal(call.budget_points).mul(call.policy.pointValueRmb));
         if (overrunReason) status = "unknown_model_or_usage";
         else { pricing = actual; status = "measured"; }
       }
       catch { status = "unknown_model_or_usage"; }
     }
     const reason = input.error ?? overrunReason ?? (missingCacheWriteUsage ? "cache_write_usage_missing" : null);
+    const awaitReceipt = input.source === "gateway" && !!call.details?.budget && !!input.gatewayRequestId?.trim()
+      && !!input.provider && !!input.model && !invalidUsage && !pricing && !(input.error && input.usage)
+      && ["missing_usage", "missing_finish", "unverified_overrun", "cache_write_usage_missing"].includes(reason ?? "");
     await client.query(`UPDATE app.agent_model_call SET provider=$2,model=$3,gateway_request_id=$4,status=$5,input_tokens=$6,output_tokens=$7,cached_input_tokens=$8,
       upstream_rmb=$9,charged_rmb=$10,details=coalesce(details,'{}'::jsonb) || $11::jsonb,cache_write_tokens=$12,finished_at=now() WHERE id=$1`,
     [input.id, input.provider ?? null, input.model ?? null, input.gatewayRequestId ?? null, status,
       usage?.inputTokens ?? null, usage?.outputTokens ?? null, usage?.cachedInputTokens ?? null,
       pricing?.upstreamRmb ?? null, pricing?.chargedRmb ?? null, JSON.stringify({ reason, reportedTotalTokens: usage?.reportedTotalTokens,
+        ...(input.lengthLimited ? { lengthLimited: true } : {}),
+        ...(awaitReceipt ? { awaitReceipt: true } : {}), ...(exceedsReservation ? { exceedsReservation: true } : {}),
         ...(invalidUsage ? { invalidUsage: true } : {}), ...(budgetExceeded ? { budgetExceeded: true } : {}), ...(missingCacheWriteUsage ? { missingCacheWriteUsage: true } : {}),
         reasoningTokens: usage?.reasoningTokens, imageTokens: usage?.imageTokens }), usage?.cacheWriteTokens ?? null]);
     if (!["measured", "waived"].includes(status)) await client.query("INSERT INTO app.billing_review (id,run_id,kind,evidence) VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING", [`call:${input.id}`, call.run_id, status, JSON.stringify({ callId: input.id, reason })]);
@@ -261,50 +260,7 @@ export async function settleAgentRun(id: string, state: "completed" | "failed" |
     // wallet and run locks. A late callback after worker recovery does nothing.
     if (commitDelivery && await commitDelivery()) run.delivered = true;
     await client.query("UPDATE app.agent_tool_charge SET status='failed' WHERE run_id=$1 AND status='reserved'", [id]);
-    const { rows: calls } = await client.query("SELECT * FROM app.agent_model_call WHERE run_id=$1 ORDER BY step", [id]);
-    const incomplete = calls.some(call => !["measured", "waived"].includes(call.status));
-    const tokenFields = ["input_tokens", "output_tokens", "cached_input_tokens"] as const;
-    const tokenTotals = Object.fromEntries(tokenFields.map(field => [field, calls.reduce((total, call) => total + Number(call[field] ?? 0), 0)]));
-    const overflowFields = tokenFields.filter(field => !Number.isSafeInteger(tokenTotals[field]) || tokenTotals[field] < 0 || tokenTotals[field] > 2_147_483_647);
-    const unknownUsage = overflowFields.length > 0 || calls.some(call => tokenFields.some(field => call[field] === null));
-    const cacheWriteTotal = calls.reduce((total, call) => total + Number(call.cache_write_tokens ?? 0), 0);
-    // Missing write details are independent of the historical input/read/output measurements.
-    const cacheWriteTokens = calls.some(call => call.cache_write_tokens == null) || !Number.isSafeInteger(cacheWriteTotal) || cacheWriteTotal > 2_147_483_647 ? null : cacheWriteTotal;
-    const unknownCost = calls.some(call => call.upstream_rmb === null);
-    // Upstream usage is retained even when no answer or successful tool was delivered.
-    const amounts = run.delivered ? calls.filter(call => call.status === "measured").map(call => String(call.charged_rmb)) : [];
-    const due = sumPoints(tokenPoints(run.policy, amounts), run.tool_points);
-    const held = sumPoints(run.held_paid, run.held_monthly);
-    const charged = Math.min(due, held);
-    const monthly = Math.min(charged, run.held_monthly); const paid = sumPoints(charged, -monthly);
-    const runExpired = run.monthly_expired ?? Boolean(run.monthly_expires_at && run.monthly_expires_at <= new Date());
-    const expiredRelease = run.monthly_expires_at && runExpired ? sumPoints(run.held_monthly, -monthly) : 0;
-    const nextPaid = sumPoints(wallet.paid_points, -paid); const nextMonthly = sumPoints(wallet.monthly_points, -monthly, -expiredRelease);
-    if (nextPaid < 0 || nextMonthly < 0 || wallet.held_paid_points < run.held_paid || wallet.held_monthly_points < run.held_monthly) throw new Error("Wallet reservation invariant failed");
-    await client.query(`UPDATE app.billing_wallet SET paid_points=$2,monthly_points=$3,
-      monthly_expires_at=CASE WHEN $3::numeric=0 AND monthly_expires_at IS NOT NULL AND monthly_expires_at<=now() THEN NULL ELSE monthly_expires_at END,
-      held_paid_points=held_paid_points-$4,
-      held_monthly_points=held_monthly_points-$5,updated_at=now() WHERE user_id=$1`, [run.user_id, nextPaid, nextMonthly, run.held_paid, run.held_monthly]);
-    const needsReview = incomplete || due > held || overflowFields.length > 0;
-    const unknownDue = run.delivered && incomplete;
-    const metadata = { billingVersion: 5, rateVersion: run.rate_version, paidPoints: paid, monthlyPoints: monthly,
-      monthlyExpiresAt: run.monthly_expires_at, tokenPoints: Math.max(0, sumPoints(charged, -run.tool_points)), toolPoints: run.tool_points,
-      duePoints: unknownDue ? null : due, unsettledPoints: unknownDue ? null : Math.max(0, sumPoints(due, -charged)), state,
-      ...(unknownDue ? { verifiedPoints: due } : {}),
-      ...(overflowFields.length ? { usageOverflowFields: overflowFields } : {}) };
-    if (charged) await client.query(`INSERT INTO app.billing_ledger (id,user_id,kind,points_delta,paid_points_after,monthly_points_after,reference_type,reference_id,idempotency_key,metadata)
-      VALUES ($1,$2,'agent_settlement',$3,$4,$5,'agent_run',$6,$7,$8)`, [randomUUID(), run.user_id, -charged, nextPaid, sumPoints(nextMonthly, expiredRelease), id, `agent_run:settle:${id}`, JSON.stringify(metadata)]);
-    if (expiredRelease) await client.query(`INSERT INTO app.billing_ledger (id,user_id,kind,points_delta,paid_points_after,monthly_points_after,reference_type,reference_id,idempotency_key)
-      VALUES ($1,$2,'monthly_expiry',$3,$4,$5,'agent_run',$6,$7)`, [randomUUID(), run.user_id, -expiredRelease, nextPaid, nextMonthly, id, `agent_run:expiry:${id}`]);
-    const upstream = calls.reduce((total, call) => total.add(call.upstream_rmb ?? "0"), new Decimal(0));
-    const chargedRmb = new Decimal(charged).mul(run.policy.pointValueRmb);
-    await client.query(`INSERT INTO app.agent_usage (id,user_id,run_id,tool_name,status,points,input_tokens,output_tokens,cached_input_tokens,upstream_cost_rmb_fen,charged_cost_rmb_fen,idempotency_key,metadata,cache_write_tokens,finalized_at)
-      VALUES ($1,$2,$1,'agent_chat',$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,now())`, [id, run.user_id, needsReview ? "completed_unsettled" : "completed", charged,
-      unknownUsage ? null : tokenTotals.input_tokens, unknownUsage ? null : tokenTotals.output_tokens, unknownUsage ? null : tokenTotals.cached_input_tokens,
-      unknownCost ? null : upstream.mul(100).toDecimalPlaces(10).toNumber(), chargedRmb.mul(100).toNumber(), `agent_run:${id}`,
-      JSON.stringify({ ...metadata, settlement: { ...metadata, settledPoints: charged, settledTokenPoints: metadata.tokenPoints } }), cacheWriteTokens]);
-    await client.query("UPDATE app.agent_run SET state=$2,settlement=$3,charged_points=$4,delivered=$5,held_paid=0,held_monthly=0,finished_at=now(),heartbeat_at=now() WHERE id=$1", [id, state, needsReview ? "needs_review" : "settled", charged, run.delivered]);
-    if (needsReview) await client.query("INSERT INTO app.billing_review (id,run_id,kind,evidence) VALUES ($1,$2,'settlement',$3) ON CONFLICT DO NOTHING", [`run:${id}`, id, JSON.stringify({ due: metadata.duePoints, verifiedPoints: due, charged, incomplete, resolution: "Verified portion settled; unused reservation released; unknown portion requires review." })]);
+    await applyAgentSettlement(client, run, wallet, state);
   });
 }
 export async function recoverAgentRuns() {

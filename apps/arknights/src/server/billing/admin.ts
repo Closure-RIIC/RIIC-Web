@@ -41,7 +41,7 @@ export async function billingOverview(from: Date, to?: Date) {
   const [usage, orders, wallet, exceptions, series, modelStats] = await Promise.all([
     pool.query(`SELECT count(*)::int AS runs,coalesce(sum(points),0)::text AS points,
       count(*) FILTER (WHERE upstream_cost_rmb_fen IS NULL)::int AS unknown_cost_runs,
-      (coalesce(sum(upstream_cost_rmb_fen) FILTER (WHERE coalesce(metadata->>'billingVersion','') NOT IN ('4','5')),0)
+      (coalesce(sum(upstream_cost_rmb_fen) FILTER (WHERE coalesce(metadata->>'billingVersion','') NOT IN ('4','5','6')),0)
         +coalesce((SELECT sum(upstream_rmb)*100 FROM app.agent_model_call WHERE created_at >= $1 AND (($3 AND created_at < $2) OR (NOT $3 AND created_at <= clock_timestamp()))),0))::text AS known_cost_fen
       FROM app.agent_usage WHERE created_at >= $1 AND (($3 AND created_at < $2) OR (NOT $3 AND created_at <= clock_timestamp()))`, [from, effectiveTo, hasExplicitTo]),
     pool.query(`SELECT count(*)::int AS paid_orders,coalesce(sum(amount_fen),0)::text AS paid_fen FROM app.billing_order WHERE status='paid' AND paid_at >= $1 AND (($3 AND paid_at < $2) OR (NOT $3 AND paid_at <= clock_timestamp()))`, [from, effectiveTo, hasExplicitTo]),
@@ -192,6 +192,11 @@ export async function adjustBilling(actor: string, input: unknown) {
       if (original.kind === "tool_charge" && (await client.query("SELECT id FROM app.billing_ledger WHERE kind='tool_refund' AND reference_type='agent_usage' AND reference_id=$1", [original.reference_id])).rowCount) throw new BillingAdminError("失败工具的积分已自动退还，不能重复退款。");
       const refunds = (await client.query("SELECT coalesce(sum((metadata->>'requestedPoints')::numeric),0) AS points,coalesce(sum((metadata->>'paidPoints')::numeric),0) AS paid FROM app.billing_ledger WHERE kind='admin_refund' AND reference_id=$1", [referenceId])).rows[0];
       if (sumPoints(points, refunds.points) > -original.points_delta) throw new BillingAdminError("累计退还积分不能超过原扣费积分。");
+      // The wallet lock serializes this decision with worker debits.
+      if (original.reference_type === "agent_run") {
+        await client.query(`UPDATE app.billing_review SET evidence=(evidence-'retry') || '{"refunded":true}'::jsonb
+          WHERE id=$1 AND status='open' AND evidence->>'retry' IN ('receipt','balance')`, ["run:" + original.reference_id]);
+      }
       const meta = original.metadata ?? {};
       if (!validPoints(meta.paidPoints) || !validPoints(meta.monthlyPoints)) throw new BillingAdminError("旧流水缺少分桶依据，需先通过对账确认，不能自动退还。");
       paid = Math.min(points, Math.max(0, sumPoints(meta.paidPoints, -Number(refunds.paid)))); monthly = sumPoints(points, -paid);

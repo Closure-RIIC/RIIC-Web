@@ -31,7 +31,8 @@ export function createGatewayRun(input: { runId: string; sessionId: string; requ
     return createOpenAICompatible({ ...options, name: "riic-magpie", includeUsage: true }).chatModel(settings.model);
   })();
   return createGuardedAgentModel({ ...input, model, identity: input.directModel ? "direct" : "gateway" }, {
-    beginModelCall, finishModelCall, recordFilterEvent, recordGatewayRoute,
+    beginModelCall, recordFilterEvent, recordGatewayRoute,
+    finishModelCall: receipt => finishModelCall({ ...receipt, source: input.directModel ? "direct" : "gateway" }),
     markRunDelivered: billing?.markRunDelivered ?? markRunDelivered,
     settleAgentRun: billing?.settleAgentRun ?? ((id, state) => settleAgentRun(id, state)),
   });

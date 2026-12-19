@@ -21,7 +21,7 @@ const admin = await import("./admin.ts");
 const { defaultRatePolicy } = await import("./rate-policy.ts");
 const { getWallet, listUsage, listLedger } = await import("./service.ts");
 
-test("durable reservations, settlement, refunds and policy concurrency", async () => {
+test("durable reservations, settlement, refunds and policy concurrency", async t => {
   const originalEnv = { ...process.env };
   process.env.AGENT_GATEWAY_MODELS = "deepseek,glm";
   process.env.AGENT_LLM_DEEPSEEK_MODEL = "deepseek-v4.1-flash";
@@ -686,25 +686,87 @@ test("durable reservations, settlement, refunds and policy concurrency", async (
     const oldSummary=(await pool.query("SELECT input_tokens,cached_input_tokens,cache_write_tokens,output_tokens,status FROM app.agent_usage WHERE id=$1",[oldRun])).rows[0];
     assert.deepEqual(oldSummary,{input_tokens:27000,cached_input_tokens:12000,cache_write_tokens:null,output_tokens:0,status:"completed"});
     assert.equal((await getWallet(userId)).reservedPoints,0);
-    // A verified receipt can cross one token estimate within its monetary
-    // hold. It still stops new model steps and cannot spend any other hold.
-    for (const [inputTokens, outputTokens, covered] of [[1001, 50, true], [100, 101, true], [1000000, 101, false]]) {
+    // Verified overruns stop generation even when the available balance covers the excess.
+    for (const [inputTokens, outputTokens, cost] of [[1001, 50, 0.0144], [100, 101, 0.006], [100000, 100, 1.2048]]) {
       const run = await begin();
       const route = { provider: "riic-deepseek", model: "deepseek-v4.1-flash" };
       const reservation = await accounting.beginModelCall(run, 0, { ...route, inputTokens: 1000, maxOutputTokens: 100 });
       const receipt = { id: reservation.id, ...route, gatewayRequestId: randomUUID(),
         usage: { inputTokens, cachedInputTokens: 0, outputTokens, reportedTotalTokens: inputTokens + outputTokens } };
       await Promise.all([accounting.finishModelCall(receipt), accounting.finishModelCall(receipt)]);
-      await assert.rejects(accounting.beginModelCall(run, 1, 1000, 100), { code: covered ? "usage_overrun" : "usage_pending" });
+      await assert.rejects(accounting.beginModelCall(run, 1, 1000, 100), { code: "usage_overrun" });
       await accounting.markRunDelivered(run);
       await Promise.all([accounting.settleAgentRun(run, "completed"), accounting.settleAgentRun(run, "completed")]);
       const detail = await admin.billingRunDetail(run);
       assert.equal(detail.calls[0].details.budgetExceeded, true);
-      assert.equal(detail.run.settlement, covered ? "settled" : "needs_review");
-      assert.equal(detail.run.charged_points > 0, covered);
-      assert.equal((await pool.query("SELECT count(*)::int AS n FROM app.billing_ledger WHERE reference_id=$1 AND kind='agent_settlement'", [run])).rows[0].n, covered ? 1 : 0);
+      assert.equal(detail.run.settlement, "settled");
+      assert.equal(detail.run.charged_points, cost);
+      assert.deepEqual((await pool.query("SELECT points_delta::float8 AS delta FROM app.billing_ledger WHERE reference_id=$1", [run])).rows, [{ delta: -cost }]);
       assert.equal((await getWallet(userId)).reservedPoints, 0);
     }
+
+    await t.test("a verified shortfall respects other holds and collects only the unpaid delta after a top-up", async () => {
+      const { reconcileAgentCharges } = await import("./agent-reconciliation.ts");
+      const route = { provider: "riic-deepseek", model: "deepseek-v4.1-flash" };
+      const small = { ...route, inputTokens: 1000, maxOutputTokens: 100 };
+      const overdraw = async (continuation = false) => {
+        const id = await begin();
+        const call = await accounting.beginModelCall(id, 0, small, { continuation });
+        await accounting.finishModelCall({ ...route, id: call.id, gatewayRequestId: randomUUID(),
+          usage: { inputTokens: 1600, outputTokens: 100, cachedInputTokens: 0, reportedTotalTokens: 1700 } });
+        await settleDelivered(id);
+        return id;
+      };
+      const fund = async points => admin.adjustBilling(actor, { userId, action: "credit", points, reason: "top up", idempotencyKey: randomUUID() });
+      const bill = async id => (await pool.query("SELECT status,points::float8,metadata->'settlement' AS info FROM app.agent_usage WHERE run_id=$1", [id])).rows[0];
+      const entries = async id => (await pool.query("SELECT id,points_delta::float8 AS delta FROM app.billing_ledger WHERE reference_id=$1 ORDER BY created_at", [id])).rows;
+      await pool.query("UPDATE app.billing_wallet SET paid_points=0.0336,monthly_points=0.5,monthly_expires_at=now()-interval '1 hour' WHERE user_id=$1", [userId]);
+      const concurrent = await begin();
+      await accounting.beginModelCall(concurrent, 0, small);
+      const since = new Date(0);
+      const previousCost = Number((await admin.billingOverview(since)).known_cost_fen);
+      const id = await overdraw();
+      const first = await bill(id);
+      assert.deepEqual([first.status, first.points, first.info.duePoints, first.info.unsettledPoints, first.info.retry],
+        ["completed_unsettled", 0.0168, 0.024, 0.0072, "balance"]);
+      const pending = (await listUsage(userId)).find(entry => entry.id === id);
+      assert.deepEqual([pending.pendingAction, pending.unsettledPoints], ["balance", 0.0072]);
+      assert.equal(await reconcileAgentCharges("balance"), 0);
+      assert.equal((await getWallet(userId)).reservedPoints, 0.0168);
+      await pool.query("UPDATE app.billing_wallet SET monthly_points=0.5,monthly_expires_at=now()+interval '1 day' WHERE user_id=$1", [userId]);
+      assert.equal(await reconcileAgentCharges("balance"), 0, "a new pass cannot pay an old shortfall");
+      assert.equal((await getWallet(userId)).monthlyPoints, 0.5);
+      await fund(0.0072);
+      const counts = await Promise.all([reconcileAgentCharges("balance"), reconcileAgentCharges("balance")]);
+      assert.equal(counts[0] + counts[1], 1);
+      assert.equal(await reconcileAgentCharges("balance"), 0);
+      const final = await bill(id);
+      assert.deepEqual([final.status, final.points, final.info.unsettledPoints, final.info.paidPoints], ["completed", 0.024, 0, 0.024]);
+      assert.deepEqual((await entries(id)).map(item => item.delta), [-0.0168, -0.0072]);
+      assert.equal((await getWallet(userId)).totalPoints, 0.5);
+      assert.equal((await getWallet(userId)).monthlyPoints, 0.5);
+      assert.equal((await getWallet(userId)).reservedPoints, 0.0168);
+      await pool.query("UPDATE app.billing_wallet SET monthly_points=0 WHERE user_id=$1", [userId]);
+      await accounting.settleAgentRun(concurrent, "cancelled");
+
+      const currentCost = Number((await admin.billingOverview(since)).known_cost_fen);
+      assert.equal(Number((currentCost - previousCost).toFixed(4)), 0.2, "one upstream model cost, independent of the two wallet debits");
+
+      const handled = await overdraw();
+      await admin.resolveBillingReview(actor, { id: "run:" + handled, resolution: "platform_absorbed", reason: "manual decision" });
+      await fund(0.0168);
+      const refunded = await overdraw();
+      await admin.adjustBilling(actor, { ...refund, referenceId: (await entries(refunded))[0].id, points: 0.0168, idempotencyKey: randomUUID() });
+      await fund(1);
+      const capped = await overdraw(true);
+      assert.equal(await reconcileAgentCharges("balance"), 0);
+      const displayed = await listUsage(userId);
+      assert.deepEqual([handled, refunded, capped].map(key => displayed.find(row => row.id === key).pendingAction), ["closed", null, null]);
+      for (const protectedId of [handled, refunded, capped]) {
+        assert.equal((await bill(protectedId)).points, 0.0168);
+        assert.equal((await entries(protectedId)).length, 1);
+      }
+    });
 
     // The new per-image reservation admits a small wallet and releases unused holds.
     const imageSelection = { ...defaultModelPolicy().models[2], id: "gpt", enabled: true,

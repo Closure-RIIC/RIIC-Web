@@ -105,7 +105,7 @@ test("gateway reconciliation paginates, verifies the full identity and records d
   assert.deepEqual(reviews.rows, [{ run_id: target.run, evidence: { gatewayUsageId: ids[0], callId: target.id } }]);
   assert.deepEqual(await balance(), before);
 
-  // A late gateway record can support review, never a new wallet debit.
+  // Historical calls without a pinned route remain review-only.
   const late = { ...row, route_id: 4, response_id: randomUUID() };
   const missing = await start(thread, late.response_id, true);
   ids.push(gatewayUsageIdentity(late));
@@ -115,6 +115,71 @@ test("gateway reconciliation paginates, verifies the full identity and records d
   assert.equal((await select(ids.at(-1))).call_id, missing.id);
   assert.equal((await pool.query("SELECT settlement FROM app.agent_run WHERE id=$1", [missing.run])).rows[0].settlement, "needs_review");
   assert.deepEqual(await balance(), before);
+
+  // Only a unique successful gateway receipt may complete a new, delivered bill.
+  const makeMissing = async (responseId, error = "missing_usage", state = "completed", multi = false) => {
+    const run = await beginAgentRun({ userId, conversationId: thread, idempotencyKey: randomUUID(), requestHash: "late", rates, filterVersion: filter.id });
+    const route = { provider: row.provider, model: row.model };
+    const budget = { ...route, inputTokens: 1000, maxOutputTokens: 100 };
+    if (multi) {
+      const first = await beginModelCall(run, 0, budget);
+      await finishModelCall({ id: first.id, ...route, gatewayRequestId: randomUUID(),
+        usage: { inputTokens: 100, cachedInputTokens: 0, outputTokens: 10 } });
+    }
+    const call = await beginModelCall(run, multi ? 1 : 0, budget);
+    await finishModelCall({ id: call.id, ...route, error, gatewayRequestId: responseId, source: "gateway" });
+    if (state !== "cancelled") await markRunDelivered(run);
+    await settleAgentRun(run, state);
+    return run;
+  };
+  const receipt = (overrides = {}) => ({ ...row, t: new Date().toISOString(), response_id: randomUUID(), in: 900, out: 100, ...overrides });
+  const good = receipt(), double = receipt(), bad = receipt({ status: 502 }), cancelled = receipt(), conflict = receipt();
+  const inconsistent = receipt(), crossPage = receipt();
+  const recovered = await makeMissing(good.response_id);
+  const untouched = [await makeMissing(double.response_id), await makeMissing(bad.response_id),
+    await makeMissing(cancelled.response_id, "missing_usage", "cancelled"), await makeMissing(conflict.response_id, "inconsistent_token_usage"),
+    await makeMissing(inconsistent.response_id), await makeMissing(crossPage.response_id)];
+  const batch = [good, double, { ...double, route_id: 222, in: 901 }, bad, cancelled, conflict,
+    inconsistent, { ...inconsistent, out: 101 }, crossPage];
+  ids.push(...batch.map(gatewayUsageIdentity));
+  pages = [{ rows: batch, total: batch.length + 1 }];
+  pages[batch.length] = { rows: [{ ...crossPage, in: 902 }], total: batch.length + 1 };
+  await Promise.all([maintainAgentGateway(), maintainAgentGateway()]);
+  await maintainAgentGateway();
+  const { rows: [fixed] } = await pool.query(`SELECT r.settlement, r.charged_points::float8 AS paid, u.status, u.input_tokens, u.output_tokens,
+    (SELECT count(*)::int FROM app.billing_review WHERE run_id=r.id AND status='open') AS reviews
+    FROM app.agent_run r JOIN app.agent_usage u ON u.run_id=r.id WHERE r.id=$1`, [recovered]);
+  assert.equal(fixed.settlement, "settled");
+  assert.ok(fixed.paid > 0);
+  assert.deepEqual([fixed.status, fixed.input_tokens, fixed.output_tokens, fixed.reviews], ["completed", 905, 100, 0]);
+  const entries = await pool.query("SELECT reference_id,points_delta::float8 AS delta FROM app.billing_ledger WHERE reference_id=ANY($1::text[])", [[recovered, ...untouched]]);
+  assert.deepEqual(entries.rows, [{ reference_id: recovered, delta: -fixed.paid }]);
+  assert.equal(Number((await balance()).paid_points), Number((Number(before.paid_points) - fixed.paid).toFixed(4)));
+
+  // The first step has already been paid. A late receipt fills only the
+  // missing step. A subsequent correction must stop an automatic debit.
+  const { reconcileAgentCharges } = await import("../billing/agent-reconciliation.ts");
+  const delayed = receipt({ in: 1600 }), revised = receipt({ in: 1700 });
+  const partial = await makeMissing(delayed.response_id, "missing_usage", "completed", true);
+  const disputed = await makeMissing(revised.response_id);
+  const prior = Number((await pool.query("SELECT charged_points FROM app.agent_run WHERE id=$1", [partial])).rows[0].charged_points);
+  assert.ok(prior > 0);
+  await pool.query("UPDATE app.billing_wallet SET paid_points=0 WHERE user_id=$1", [userId]);
+  ids.push(gatewayUsageIdentity(delayed), gatewayUsageIdentity(revised));
+  pages = [{ rows: [delayed, revised] }];
+  await maintainAgentGateway();
+  const pending = (await pool.query("SELECT metadata->'settlement' AS info FROM app.agent_usage WHERE id=$1", [partial])).rows[0].info;
+  assert.deepEqual([pending.retry, pending.settledPoints], ["balance", prior]);
+  assert.ok(pending.unsettledPoints > 0);
+  pages = [{ rows: [{ ...revised, in: 1800 }] }];
+  await maintainAgentGateway();
+  await pool.query("UPDATE app.billing_wallet SET paid_points=1 WHERE user_id=$1", [userId]);
+  assert.equal(await reconcileAgentCharges("balance"), 1);
+  assert.equal(await reconcileAgentCharges("balance"), 0);
+  const deltas = (await pool.query("SELECT points_delta::float8 AS delta FROM app.billing_ledger WHERE reference_id=ANY($1::text[]) ORDER BY created_at",
+    [[partial, disputed]])).rows.map(row => row.delta);
+  assert.deepEqual(deltas, [-prior, -pending.unsettledPoints]);
+  assert.equal((await pool.query("SELECT status FROM app.agent_usage WHERE id=$1", [partial])).rows[0].status, "completed");
 
   // A failed maintenance pass must not erase the cursor saved by the last good pass.
   await pool.query("UPDATE app.agent_gateway_status SET details='{\"nextOffset\":600}' WHERE id='gateway'");

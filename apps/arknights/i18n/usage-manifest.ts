@@ -4736,6 +4736,11 @@ export const references = [
     "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:387"
   },
   {
+    "key": "AK_components_billing_BillingPrototype.agentSupplement",
+    "prefix": false,
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:387"
+  },
+  {
     "key": "AK_components_billing_BillingPrototype.analyze_daily_production",
     "prefix": false,
     "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:371"
@@ -4896,6 +4901,16 @@ export const references = [
     "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:377"
   },
   {
+    "key": "AK_components_billing_BillingPrototype.pendingBalance",
+    "prefix": false,
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:399"
+  },
+  {
+    "key": "AK_components_billing_BillingPrototype.pendingReceipt",
+    "prefix": false,
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:401"
+  },
+  {
     "key": "AK_components_billing_BillingPrototype.permanentSponsorDescription",
     "prefix": false,
     "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:278"
@@ -4954,6 +4969,11 @@ export const references = [
     "key": "AK_components_billing_BillingPrototype.resumePayment",
     "prefix": false,
     "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:357"
+  },
+  {
+    "key": "AK_components_billing_BillingPrototype.reviewed",
+    "prefix": false,
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:377"
   },
   {
     "key": "AK_components_billing_BillingPrototype.signIn",
@@ -8593,7 +8613,7 @@ export const references = [
   {
     "key": "AK_Raw_components_billing_BillingPrototype.someChargesArePendingSettlement",
     "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:371"
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:403"
   },
   {
     "key": "AK_Raw_components_billing_BillingPrototype.tokenCharges",

@@ -5,7 +5,7 @@ import { and, desc, eq, gt, isNull, ne, or, sql } from "drizzle-orm";
 import { PENDING_ORDER_VISIBLE_MS } from "@/billing-order-visibility";
 
 import { getDatabase } from "@riic/platform-server/db";
-import { agentUsage, billingCdk, billingLedger, billingOrder, billingPayment, billingWallet } from "@riic/platform-server/db/schema";
+import { agentUsage, billingCdk, billingLedger, billingOrder, billingPayment, billingReview, billingWallet } from "@riic/platform-server/db/schema";
 import { afdianCheckoutUrl, billingProduct, billingTestProductEnabled, type BillingProduct } from "./config";
 import { cdkAvailability, hashCdk, randomCdk, validCdk } from "./cdk";
 import { sumPoints } from "./points.ts";
@@ -287,12 +287,17 @@ export async function listUsage(userId: string, limit = 40) {
     inputTokens: agentUsage.inputTokens, outputTokens: agentUsage.outputTokens, cachedInputTokens: agentUsage.cachedInputTokens, cacheWriteTokens: agentUsage.cacheWriteTokens,
     upstreamCostRmbFen: agentUsage.upstreamCostRmbFen, chargedCostRmbFen: agentUsage.chargedCostRmbFen,
     metadata: agentUsage.metadata, createdAt: agentUsage.createdAt,
-  }).from(agentUsage).where(eq(agentUsage.userId, userId)).orderBy(desc(agentUsage.createdAt)).limit(Math.max(1, Math.min(limit, 100)));
+    pendingAction: sql<string | null>`CASE WHEN ${billingReview.status}='open' THEN ${billingReview.evidence}->>'retry'
+      WHEN ${billingReview.status}='resolved' AND ${agentUsage.status}='completed_unsettled' THEN 'closed' END`,
+  }).from(agentUsage)
+    .leftJoin(billingReview, eq(billingReview.id, sql`'run:' || ${agentUsage.id}`))
+    .where(eq(agentUsage.userId, userId)).orderBy(desc(agentUsage.createdAt)).limit(Math.max(1, Math.min(limit, 100)));
   return rows.map((row) => {
     const metadata = row.metadata && typeof row.metadata === "object" ? row.metadata as Record<string, unknown> : {};
     const settlement = metadata.settlement && typeof metadata.settlement === "object" ? metadata.settlement as Record<string, unknown> : {};
     return {
       ...row,
+      unsettledPoints: typeof settlement.unsettledPoints === "number" ? settlement.unsettledPoints : null,
       toolFeePoints: Number.isFinite(Number(settlement.toolPoints)) ? Number(settlement.toolPoints) : (row.toolName === "solve_schedule" ? 1 : 0),
       tokenPoints: settlement.tokenPoints != null && Number.isFinite(Number(settlement.tokenPoints)) ? Number(settlement.tokenPoints) : null,
       createdAt: row.createdAt.toISOString(),

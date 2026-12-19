@@ -3,6 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { getDatabasePool } from "@riic/platform-server/db";
+import { reconcileAgentCharges } from "../billing/agent-reconciliation.ts";
 import { activeAgentPolicies } from "../billing/agent-accounting.ts";
 import { gatewayFilterOptions } from "./filter-policy.ts";
 import { gatewaySettings } from "./gateway-config.ts";
@@ -28,6 +29,7 @@ function measurement(row: Usage) {
     created_at: new Date(row.t),
     // Whitelist scalar metadata. Gateway payloads may also contain private messages.
     details: {
+      writeReported: row.cache_write !== undefined,
       responseId: typeof row.response_id === "string" && row.response_id ? row.response_id : null,
       routeId: optionalCount(row.route_id), status: optionalCount(row.status),
       inputTokens: counts?.inputTokens ?? null, outputTokens: counts?.outputTokens ?? null,
@@ -38,27 +40,39 @@ function measurement(row: Usage) {
   };
 }
 
+// Repeated pages must agree on the counters used for payment. A conflict
+// permanently excludes this receipt from automatic reconciliation.
+const receiptFields = ["status", "inputTokens", "outputTokens", "cachedInputTokens", "cacheWriteTokens"] as const;
+const receiptTuple = (alias: "stored" | "excluded") => receiptFields.map(key => `${alias}.details->'${key}'`).join(",");
+
 async function importPage(rows: Usage[]) {
-  const records = new Map<string, NonNullable<ReturnType<typeof measurement>>>();
+  type Measurement = NonNullable<ReturnType<typeof measurement>>;
+  const records = new Map<string, Measurement & { details: { conflicting?: boolean } }>();
   for (const row of rows) {
     const item = measurement(row);
-    if (item) records.set(item.id, item);
+    if (!item) continue;
+    const prior = records.get(item.id);
+    if (!prior) records.set(item.id, item);
+    else if (receiptFields.some(key => prior.details[key] !== item.details[key])) prior.details.conflicting = true;
   }
   if (!records.size) return 0;
-  const result = await getDatabasePool().query(`INSERT INTO app.agent_gateway_usage
+  const result = await getDatabasePool().query(`INSERT INTO app.agent_gateway_usage AS stored
     (id,session_id,provider,model,details,created_at)
     SELECT id,session_id,provider,model,details,created_at FROM jsonb_to_recordset($1::jsonb)
       AS batch(id text,session_id text,provider text,model text,details jsonb,created_at timestamptz)
     ORDER BY id
-    ON CONFLICT (id) DO UPDATE SET details=app.agent_gateway_usage.details || EXCLUDED.details
-    WHERE NOT (app.agent_gateway_usage.details ? 'cacheWriteTokens')`, [JSON.stringify([...records.values()])]);
+    ON CONFLICT (id) DO UPDATE SET details=CASE
+      WHEN NOT (stored.details ? 'cacheWriteTokens') THEN stored.details || excluded.details
+      ELSE stored.details || '{"conflicting":true}'::jsonb END
+    WHERE NOT (stored.details ? 'conflicting') AND (NOT (stored.details ? 'cacheWriteTokens')
+      OR excluded.details ? 'conflicting' OR (${receiptTuple("stored")}) IS DISTINCT FROM (${receiptTuple("excluded")}))`, [JSON.stringify([...records.values()])]);
   return result.rowCount ?? 0;
 }
 
 // Match the same SHA-256(user + NUL + conversation) as agentSessionId. A
 // provider may reuse response IDs across sessions, or even within one session.
-// Test uniqueness before the limit. Late receipts are evidence for review only.
-// The reconciliation worker never reopens a settled run or debits a released hold.
+// Link evidence before checking the bill. A linked record alone does not
+// authorize a debit. A conflicting or ambiguous receipt stays under review.
 async function reconcileMeasurements() {
   await getDatabasePool().query(`WITH candidates AS (
     SELECT g.id,g.created_at,c.id AS call_id,c.run_id,
@@ -129,6 +143,8 @@ export async function maintainAgentGateway() {
     }
   }
   await reconcileMeasurements();
+  // Finish the import before charging so a conflicting row on another page wins.
+  if (!offset) await reconcileAgentCharges("receipt");
   const details = { imported, nextOffset: offset, policyWritten: true, pluginRuntimeVerified: false };
   await pool.query(`INSERT INTO app.agent_gateway_status (id,filter_version,status,details,updated_at)
     VALUES ('gateway',$1,$2,$3,now()) ON CONFLICT (id) DO UPDATE SET

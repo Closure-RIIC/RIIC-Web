@@ -734,6 +734,17 @@ test("HTTP gateway, SDK tools, server-owned turns and the ledger stay aligned", 
     assert.deepEqual(await billing(over), { state: "completed", settlement: "settled", tool_points: 0, calls: 1, debits: 1 });
     assert.ok(Number(actual.charged_points) > 0);
 
+    // If a complete, priced response exhausts its estimate, refusing the
+    // next continuation must not waive the part above the original hold.
+    script.push({ ...reply("已交付的部分。"), reason: "length", usage: { input_tokens: 150000, total_tokens: 150100 } });
+    const stopped = await send(randomUUID(), 0, [question], { model: "gpt" });
+    assert.match(await stopped.text(), /AGENT_USAGE_OVERRUN/);
+    const { rows: [priced] } = await pool.query(`SELECT c.budget_points::float8 AS held,r.charged_points::float8 AS paid,r.delivered
+      FROM app.agent_model_call c JOIN app.agent_run r ON r.id=c.run_id WHERE c.run_id=$1`, [stopped.headers.get("X-Agent-Run-Id")]);
+    assert.ok(priced.delivered && priced.held < 9.018);
+    assert.equal(priced.paid, 9.018);
+    assert.deepEqual(await billing(stopped), { state: "failed", settlement: "settled", tool_points: 0, calls: 1, debits: 1 });
+
     script.push(reply("仅文本续聊"));
     const next = await send(thread, 1, [question, text("改用文字继续")], { model: "glm", images: "exclude" });
     assert.equal(await answerText(next), "仅文本续聊");
