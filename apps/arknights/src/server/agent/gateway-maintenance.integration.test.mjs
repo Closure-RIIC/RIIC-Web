@@ -171,6 +171,13 @@ test("gateway reconciliation paginates, verifies the full identity and records d
   const pending = (await pool.query("SELECT metadata->'settlement' AS info FROM app.agent_usage WHERE id=$1", [partial])).rows[0].info;
   assert.deepEqual([pending.retry, pending.settledPoints], ["balance", prior]);
   assert.ok(pending.unsettledPoints > 0);
+  // The gateway stores failed routing attempts next to the actual receipt.
+  // They provide diagnostics only, so they must not block a valid top-up.
+  const trace = "route:" + randomUUID() + ":0";
+  ids.push(trace);
+  await pool.query(`INSERT INTO app.agent_gateway_usage (id,call_id,details)
+    SELECT $1,id,'{"kind":"route_attempt","status":502}'::jsonb FROM app.agent_model_call
+    WHERE run_id=$2 AND gateway_request_id=$3`, [trace, partial, delayed.response_id]);
   pages = [{ rows: [{ ...revised, in: 1800 }] }];
   await maintainAgentGateway();
   await pool.query("UPDATE app.billing_wallet SET paid_points=1 WHERE user_id=$1", [userId]);
@@ -180,6 +187,28 @@ test("gateway reconciliation paginates, verifies the full identity and records d
     [[partial, disputed]])).rows.map(row => row.delta);
   assert.deepEqual(deltas, [-prior, -pending.unsettledPoints]);
   assert.equal((await pool.query("SELECT status FROM app.agent_usage WHERE id=$1", [partial])).rows[0].status, "completed");
+
+  // A post-import correction must also stop a pending stream-priced overrun.
+  const streamed = receipt({ in: 3600, cache_read: 0, cache_write: 0 });
+  ids.push(gatewayUsageIdentity(streamed));
+  const run = await beginAgentRun({ userId, conversationId: thread, idempotencyKey: randomUUID(), requestHash: "stream", rates, filterVersion: filter.id });
+  const route = { provider: streamed.provider, model: streamed.model };
+  const call = await beginModelCall(run, 0, { ...route, inputTokens: 1000, maxOutputTokens: 100 });
+  await pool.query("UPDATE app.billing_wallet SET paid_points=held_paid_points WHERE user_id=$1", [userId]);
+  await finishModelCall({ id: call.id, ...route, gatewayRequestId: streamed.response_id, source: "gateway",
+    usage: { inputTokens: 3600, outputTokens: 100, cachedInputTokens: 0, reportedTotalTokens: 3700 } });
+  await markRunDelivered(run);
+  await settleAgentRun(run, "completed");
+  pages = [{ rows: [streamed] }];
+  await maintainAgentGateway();
+  const review = async () => (await pool.query("SELECT evidence FROM app.billing_review WHERE id=$1", ["run:" + run])).rows[0].evidence;
+  assert.equal((await review()).retry, "balance");
+  pages = [{ rows: [{ ...streamed, in: 3700 }] }];
+  await maintainAgentGateway();
+  await pool.query("UPDATE app.billing_wallet SET paid_points=1 WHERE user_id=$1", [userId]);
+  assert.equal(await reconcileAgentCharges("balance"), 0, "a corrected stream receipt requires manual review");
+  assert.equal((await review()).automaticSettlementBlocked, true);
+  assert.equal(Number((await balance()).paid_points), 1);
 
   // A failed maintenance pass must not erase the cursor saved by the last good pass.
   await pool.query("UPDATE app.agent_gateway_status SET details='{\"nextOffset\":600}' WHERE id='gateway'");

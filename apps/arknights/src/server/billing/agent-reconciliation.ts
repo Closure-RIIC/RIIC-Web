@@ -12,6 +12,13 @@ type Retry = "receipt" | "balance";
 // A request ID alone is not unique. Recheck both directions after import,
 // including other receipts that may not have been linked in this batch.
 async function verifyReceipt(client: PoolClient, run: Run, mode: Retry) {
+  // A previously linked record can be corrected long after its first import.
+  // Lock these rows through the debit even when the stream supplied the price.
+  const { rows: linked } = await client.query(`SELECT g.call_id, g.details->'status' AS status, g.details ? 'conflicting' AS conflict
+    FROM app.agent_model_call c JOIN app.agent_gateway_usage g ON g.call_id=c.id
+    WHERE c.run_id=$1 AND c.status='measured' AND g.details->>'responseId'=c.gateway_request_id
+    ORDER BY g.id FOR UPDATE OF g`, [run.id]);
+  if (linked.some(row => row.conflict || row.status !== 200) || new Set(linked.map(row => row.call_id)).size !== linked.length) return false;
   const { rows: calls } = await client.query(`SELECT * FROM app.agent_model_call
     WHERE run_id=$1 AND (details ? 'awaitReceipt' OR details ? 'receiptId') FOR UPDATE`, [run.id]);
   // A bill priced directly from the stream has no late receipt to restore.
