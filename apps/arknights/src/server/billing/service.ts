@@ -1,15 +1,14 @@
 import "@tanstack/react-start/server-only";
 
 import { randomUUID } from "node:crypto";
-import { Decimal } from "decimal.js";
 import { and, desc, eq, gt, isNull, ne, or, sql } from "drizzle-orm";
 import { PENDING_ORDER_VISIBLE_MS } from "@/billing-order-visibility";
 
 import { getDatabase } from "@riic/platform-server/db";
-import { agentUsage, billingCdk, billingLedger, billingOrder, billingPayment, billingWallet } from "@riic/platform-server/db/schema";
-import { afdianCheckoutUrl, billingProduct, billingTestProductEnabled, POINT_VALUE_RMB, type BillingProduct } from "./config";
+import { agentUsage, billingCdk, billingLedger, billingOrder, billingPayment, billingReview, billingWallet } from "@riic/platform-server/db/schema";
+import { afdianCheckoutUrl, billingProduct, billingTestProductEnabled, type BillingProduct } from "./config";
 import { cdkAvailability, hashCdk, randomCdk, validCdk } from "./cdk";
-import { roundPoints, sumPoints } from "./points.ts";
+import { sumPoints } from "./points.ts";
 
 export type BillingWalletView = {
   paidPoints: number;
@@ -282,197 +281,29 @@ export async function fulfillBillingOrder(input: { orderId?: string; customOrder
   });
 }
 
-export async function chargeAgentTool(input: { userId: string; toolName: string; points: number; idempotencyKey: string; runId?: string }) {
-  const { userId, toolName, points, idempotencyKey, runId } = input;
-  if (points <= 0) return { charged: 0, wallet: await getWallet(userId), usageId: null };
-  const db = getDatabase();
-  return db.transaction(async (tx) => {
-    const [existing] = await tx.select().from(billingLedger).where(eq(billingLedger.idempotencyKey, idempotencyKey)).limit(1);
-    if (existing) {
-      await ensureWallet(tx, userId);
-      const current = await lockWallet(tx, userId);
-      return { charged: Math.abs(existing.pointsDelta), wallet: viewWallet(await expireWalletIfNeeded(tx, userId, current)), usageId: existing.referenceId };
-    }
-    await ensureWallet(tx, userId);
-    let wallet = await lockWallet(tx, userId);
-    wallet = await expireWalletIfNeeded(tx, userId, wallet);
-    const [committed] = await tx.select().from(billingLedger).where(eq(billingLedger.idempotencyKey, idempotencyKey)).limit(1);
-    if (committed) return { charged: Math.abs(committed.pointsDelta), wallet: viewWallet(wallet), usageId: committed.referenceId };
-    if (viewWallet(wallet).totalPoints < points) throw new BillingError("insufficient_points", `积分不足，本次${toolName}需要 ${points} 积分。`);
-    const monthlyUsed = Math.min(Math.max(0, sumPoints(viewWallet(wallet).monthlyPoints, -(wallet.heldMonthlyPoints ?? 0))), points);
-    const next = { ...wallet, monthlyPoints: sumPoints(wallet.monthlyPoints, -monthlyUsed), paidPoints: sumPoints(wallet.paidPoints, -points, monthlyUsed) };
-    await tx.update(billingWallet).set({ paidPoints: next.paidPoints, monthlyPoints: next.monthlyPoints, updatedAt: new Date() }).where(eq(billingWallet.userId, userId));
-    const usageId = randomUUID();
-    await tx.insert(billingLedger).values({
-      id: randomUUID(), userId, kind: "tool_charge", pointsDelta: -points,
-      paidPointsAfter: next.paidPoints, monthlyPointsAfter: next.monthlyPoints,
-      referenceType: "agent_usage", referenceId: usageId, idempotencyKey,
-      metadata: { toolName, runId: runId ?? null, paidPoints: sumPoints(points, -monthlyUsed), monthlyPoints: monthlyUsed, monthlyExpiresAt: wallet.monthlyExpiresAt },
-    });
-    await tx.insert(agentUsage).values({
-      id: usageId, userId, runId: runId ?? null, toolName, status: "reserved", points,
-      idempotencyKey,
-      chargedCostRmbFen: Math.ceil(points * 10),
-      metadata: {
-        billingVersion: 2,
-        reservation: { monthlyPoints: monthlyUsed, paidPoints: sumPoints(points, -monthlyUsed), monthlyExpiresAt: wallet.monthlyExpiresAt },
-      },
-    });
-    return { charged: points, wallet: viewWallet(next), usageId };
-  });
-}
-
-/** Legacy direct-provider tools reserve by debiting; restore their original buckets on failure. */
-export async function refundFailedAgentTool(usageId: string) {
-  return getDatabase().transaction(async tx => {
-    const [usage] = await tx.select().from(agentUsage).where(eq(agentUsage.id, usageId)).for("update").limit(1);
-    if (!usage || usage.status !== "reserved") return;
-    const metadata = usage.metadata as { reservation?: { paidPoints?: number; monthlyPoints?: number; monthlyExpiresAt?: string | null } } | null;
-    const reservation = metadata?.reservation;
-    if (!reservation || reservation.paidPoints == null || reservation.monthlyPoints == null) throw new Error("工具扣费缺少原分桶依据。");
-    const wallet = await expireWalletIfNeeded(tx, usage.userId, await lockWallet(tx, usage.userId));
-    const expiry = reservation.monthlyExpiresAt ? new Date(reservation.monthlyExpiresAt) : null;
-    const monthly = expiry && +expiry > +(wallet.dbNow ?? Date.now()) ? reservation.monthlyPoints : 0;
-    if (monthly && wallet.monthlyPoints > 0 && wallet.monthlyExpiresAt?.getTime() !== expiry!.getTime()) throw new Error("月卡有效期已变化，工具退款需要对账。");
-    const paidPoints = sumPoints(wallet.paidPoints, reservation.paidPoints);
-    const monthlyPoints = sumPoints(wallet.monthlyPoints, monthly);
-    await tx.update(billingWallet).set({ paidPoints, monthlyPoints, monthlyExpiresAt: monthly ? expiry : wallet.monthlyExpiresAt, updatedAt: new Date() }).where(eq(billingWallet.userId, usage.userId));
-    await tx.insert(billingLedger).values({
-      id: randomUUID(), userId: usage.userId, kind: "tool_refund", pointsDelta: sumPoints(reservation.paidPoints, monthly),
-      paidPointsAfter: paidPoints, monthlyPointsAfter: monthlyPoints, referenceType: "agent_usage", referenceId: usage.id,
-      idempotencyKey: `agent_tool:failed:${usage.id}`, metadata: { paidPoints: reservation.paidPoints, monthlyPoints: monthly, expiredPoints: sumPoints(reservation.monthlyPoints, -monthly) },
-    });
-    await tx.update(agentUsage).set({ status: "failed", points: 0, chargedCostRmbFen: 0, finalizedAt: new Date(),
-      metadata: { ...metadata, settlement: { toolPoints: 0, tokenPoints: 0, settledTokenPoints: 0 } } }).where(eq(agentUsage.id, usage.id));
-  });
-}
-
-/** Creates a usage record for a pure conversation. It has no fixed tool fee;
- * the finalizer adds only the measured token charge after the model returns. */
-export async function createAgentUsage(input: { userId: string; toolName: string; idempotencyKey: string; runId?: string }) {
-  const db = getDatabase();
-  return db.transaction(async (tx) => {
-    const [existing] = await tx.select({ id: agentUsage.id })
-      .from(agentUsage)
-      .where(eq(agentUsage.idempotencyKey, input.idempotencyKey))
-      .limit(1);
-    if (existing) return existing.id;
-    const id = randomUUID();
-    await tx.insert(agentUsage).values({
-      id,
-      userId: input.userId,
-      runId: input.runId ?? null,
-      toolName: input.toolName,
-      status: "reserved",
-      points: 0,
-      idempotencyKey: input.idempotencyKey,
-      chargedCostRmbFen: 0,
-      metadata: { billingVersion: 3, reservation: { toolPoints: 0 } },
-    });
-    return id;
-  });
-}
-
 export async function listUsage(userId: string, limit = 40) {
   const rows = await getDatabase().select({
     id: agentUsage.id, toolName: agentUsage.toolName, status: agentUsage.status, points: agentUsage.points,
-    inputTokens: agentUsage.inputTokens, outputTokens: agentUsage.outputTokens, cachedInputTokens: agentUsage.cachedInputTokens,
+    inputTokens: agentUsage.inputTokens, outputTokens: agentUsage.outputTokens, cachedInputTokens: agentUsage.cachedInputTokens, cacheWriteTokens: agentUsage.cacheWriteTokens,
     upstreamCostRmbFen: agentUsage.upstreamCostRmbFen, chargedCostRmbFen: agentUsage.chargedCostRmbFen,
     metadata: agentUsage.metadata, createdAt: agentUsage.createdAt,
-  }).from(agentUsage).where(eq(agentUsage.userId, userId)).orderBy(desc(agentUsage.createdAt)).limit(Math.max(1, Math.min(limit, 100)));
+    pendingAction: sql<string | null>`CASE WHEN ${billingReview.status}='open' THEN ${billingReview.evidence}->>'retry'
+      WHEN ${billingReview.status}='resolved' AND ${agentUsage.status}='completed_unsettled' THEN 'closed' END`,
+  }).from(agentUsage)
+    .leftJoin(billingReview, eq(billingReview.id, sql`'run:' || ${agentUsage.id}`))
+    .where(eq(agentUsage.userId, userId)).orderBy(desc(agentUsage.createdAt)).limit(Math.max(1, Math.min(limit, 100)));
   return rows.map((row) => {
     const metadata = row.metadata && typeof row.metadata === "object" ? row.metadata as Record<string, unknown> : {};
     const settlement = metadata.settlement && typeof metadata.settlement === "object" ? metadata.settlement as Record<string, unknown> : {};
     return {
       ...row,
+      unsettledPoints: typeof settlement.unsettledPoints === "number" ? settlement.unsettledPoints : null,
       toolFeePoints: Number.isFinite(Number(settlement.toolPoints)) ? Number(settlement.toolPoints) : (row.toolName === "solve_schedule" ? 1 : 0),
-      tokenPoints: Number.isFinite(Number(settlement.tokenPoints)) ? Number(settlement.tokenPoints) : null,
+      tokenPoints: settlement.tokenPoints != null && Number.isFinite(Number(settlement.tokenPoints)) ? Number(settlement.tokenPoints) : null,
       createdAt: row.createdAt.toISOString(),
       upstreamCostRmb: row.upstreamCostRmbFen == null ? null : row.upstreamCostRmbFen / 100,
       chargedCostRmb: row.chargedCostRmbFen == null ? null : row.chargedCostRmbFen / 100,
     };
-  });
-}
-
-export async function finalizeAgentUsage(input: {
-  usageId: string;
-  inputTokens?: number;
-  outputTokens?: number;
-  cachedInputTokens?: number;
-  upstreamCostRmbFen?: number | null;
-  chargedCostRmbFen?: number | null;
-  chargedPoints?: number;
-  metadata?: Record<string, unknown>;
-}) {
-  const db = getDatabase();
-  return db.transaction(async (tx) => {
-    const [usage] = await tx.select().from(agentUsage)
-      .where(eq(agentUsage.id, input.usageId))
-      .for("update")
-      .limit(1);
-    if (!usage) return null;
-    if (usage.status === "completed" || usage.status === "completed_unsettled" || usage.status === "failed") return usage.id;
-
-    await ensureWallet(tx, usage.userId);
-    let wallet = await lockWallet(tx, usage.userId);
-    wallet = await expireWalletIfNeeded(tx, usage.userId, wallet);
-
-    // Tool usage already contains its fixed fee (solve_schedule: 1 point).
-    // Token points are additional and are never used to refund that tool fee.
-    const toolPoints = Math.max(0, usage.points);
-    const tokenPoints = Math.max(0, roundPoints(input.chargedPoints ?? 0));
-    const available = viewWallet(wallet).totalPoints;
-    const settledTokenPoints = Math.min(tokenPoints, available);
-    const unsettledPoints = sumPoints(tokenPoints, -settledTokenPoints);
-    let next = { ...wallet };
-
-    const monthlyUsed = Math.min(Math.max(0, sumPoints(viewWallet(next).monthlyPoints, -(next.heldMonthlyPoints ?? 0))), settledTokenPoints);
-    next = { ...next, monthlyPoints: sumPoints(next.monthlyPoints, -monthlyUsed), paidPoints: sumPoints(next.paidPoints, -settledTokenPoints, monthlyUsed) };
-
-    if (settledTokenPoints > 0) {
-      await tx.update(billingWallet).set({
-        paidPoints: next.paidPoints,
-        monthlyPoints: next.monthlyPoints,
-        updatedAt: new Date(),
-      }).where(eq(billingWallet.userId, usage.userId));
-      await tx.insert(billingLedger).values({
-        id: randomUUID(),
-        userId: usage.userId,
-        kind: "token_settlement",
-        pointsDelta: -settledTokenPoints,
-        paidPointsAfter: next.paidPoints,
-        monthlyPointsAfter: next.monthlyPoints,
-        referenceType: "agent_usage",
-        referenceId: usage.id,
-        idempotencyKey: `agent_usage:settlement:${usage.id}`,
-        metadata: { toolPoints, tokenPoints, settledTokenPoints, unsettledPoints,
-          paidPoints: sumPoints(settledTokenPoints, -monthlyUsed), monthlyPoints: monthlyUsed, monthlyExpiresAt: wallet.monthlyExpiresAt },
-      }).onConflictDoNothing({ target: billingLedger.idempotencyKey });
-    }
-
-    const metadata: Record<string, unknown> = {
-      ...input.metadata,
-      settlement: {
-        toolPoints,
-        tokenPoints,
-        settledTokenPoints,
-        settledPoints: sumPoints(toolPoints, settledTokenPoints),
-        unsettledPoints,
-        chargedCostRmbFen: input.chargedCostRmbFen ?? null,
-      },
-    };
-    const [row] = await tx.update(agentUsage).set({
-      status: unsettledPoints > 0 ? "completed_unsettled" : "completed",
-      points: sumPoints(toolPoints, settledTokenPoints),
-      inputTokens: input.inputTokens ?? null,
-      outputTokens: input.outputTokens ?? null,
-      cachedInputTokens: input.cachedInputTokens ?? null,
-      upstreamCostRmbFen: input.upstreamCostRmbFen ?? null,
-      chargedCostRmbFen: new Decimal(sumPoints(toolPoints, settledTokenPoints)).mul(POINT_VALUE_RMB).mul(100).toNumber(),
-      metadata,
-      finalizedAt: new Date(),
-    }).where(eq(agentUsage.id, usage.id)).returning({ id: agentUsage.id });
-    return row?.id ?? null;
   });
 }
 

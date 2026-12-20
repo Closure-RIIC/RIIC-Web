@@ -26,6 +26,7 @@ import {
 } from "./business-config";
 import { requireAccountDataConsent } from "./data-consent";
 import { getDatabase } from "./db";
+import { AGENT_CANCELLATION_NOTIFY_CHANNEL } from "./db/task-notifications.ts";
 import {
   operboxSnapshot,
   planCache,
@@ -865,6 +866,25 @@ export async function revokeAccountDataConsentAndPurgeCloudData(userId: string):
     await tx.delete(userWorkspace).where(eq(userWorkspace.userId, userId));
     await tx.delete(savedPlan).where(eq(savedPlan.userId, userId));
     await tx.delete(operboxSnapshot).where(eq(operboxSnapshot.userId, userId));
+    await tx.execute(sql`DELETE FROM app.agent_message WHERE user_id=${userId}`);
+    await tx.execute(sql`DELETE FROM app.agent_thread WHERE user_id=${userId}`);
+    await tx.execute(sql`DELETE FROM app.agent_user_memory WHERE user_id=${userId}`);
+    await tx.execute(sql`DELETE FROM app.agent_planning_session WHERE user_id=${userId}`);
+    await tx.execute(sql`DELETE FROM app.agent_plan_artifact WHERE user_id=${userId}`);
+    await tx.execute(sql`DELETE FROM app.agent_task_run WHERE user_id=${userId}
+      AND NOT (kind='schedule' AND (
+        (state='running' AND (execution->>'runId' IS NOT NULL OR execution->>'jobId' IS NOT NULL))
+        OR (state IN ('cancelled','failed') AND execution->>'jobId' IS NOT NULL)
+      ))`);
+    // Drop private input and invalidate the solver lease immediately. The
+    // worker only needs the billing run or a known solver job ID.
+    const cleanup = await tx.execute(sql`UPDATE app.agent_task_run
+      SET checkpoint='{}'::jsonb, result=NULL, lease_owner=NULL,lease_expires_at=now(),
+          execution=jsonb_strip_nulls(jsonb_build_object(
+            'runId',execution->>'runId','jobId',execution->>'jobId','revoked',true
+          )),updated_at=now()
+      WHERE user_id=${userId} AND kind='schedule' AND state IN ('running','cancelled','failed')`);
+    if (cleanup.rowCount) await tx.execute(sql`SELECT pg_notify(${AGENT_CANCELLATION_NOTIFY_CHANNEL}, '')`);
     await tx.update(planRun).set({
       calculationContext: null,
       publicResultSha256: null,

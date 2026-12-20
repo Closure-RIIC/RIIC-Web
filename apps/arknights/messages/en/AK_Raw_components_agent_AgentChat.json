@@ -35,7 +35,6 @@
   "persona": "Persona",
   "saving": "Saving…",
   "uploadAvatar": "Upload avatar",
-  "resetAvatar": "Reset avatar",
   "removeLocalPersonaCard": "Delete persona card",
   "personaRemovalNotSaved": "Could not save the deletion. Check browser storage and try again.",
   "localPersonaStorage": "Upload multiple persona cards. Each card and its avatar are saved in this browser and do not sync across devices.",
@@ -65,8 +64,7 @@
   "personaReadFailed": "Could not read the persona card. Please retry.",
   "avatarNotSaved": "Could not save the avatar. Check browser storage and retry.",
   "avatarReadFailed": "Could not read the avatar. Try another image.",
-  "attachmentLimit": "Send up to {count, plural, one {# attachment} other {# attachments}} at a time.",
-  "attachmentUnsupported": "{name} is unsupported or exceeds 8 MB. Supported files are PNG, JPEG, WebP, TXT, Markdown, JSON and CSV.",
+  "attachmentUnsupported": "{name} is unsupported or exceeds {limit} MiB. Upload PNG, JPEG, WebP, TXT, Markdown, JSON or CSV files.",
   "remainingMaterials": " ({count} items total)",
   "toolRunning": "Running {label}…",
   "toolStopped": "{label} stopped",
@@ -80,6 +78,8 @@
   "tool_analyze_stock_and_training": "Inventory and training analysis",
   "tool_analyze_daily_production": "Daily production analysis",
   "tool_diagnose_account_health": "Account health check",
+  "tool_get_gacha_summary": "Headhunting summary",
+  "tool_query_gacha_records": "Headhunting history",
   "tool_preview_solve_defaults": "Schedule settings preview",
   "tool_diagnose_account": "Account diagnostics",
   "tool_solve_schedule": "Schedule calculation",
@@ -87,5 +87,7 @@
   "tool_query_skills": "Base skill lookup",
   "tool_kb_route": "Knowledge search",
   "tool_kb_read": "Knowledge retrieval",
-  "tool_load_agent_skill": "Task instructions"
+  "tool_load_agent_skill": "Task instructions",
+  "imageAttachmentLimit": "Upload up to {count} images at a time.",
+  "textAttachmentLimit": "This turn allows up to {count} text attachments, including history."
 }

@@ -268,9 +268,6 @@ const MoodShiftStats = memo(function MoodShiftStats({stats}: {
   </details>;
 });
 
-const KNOWN_EVENT_KINDS=new Set(["entry","idle","skipped","shift_change","mood_zero","mood_full"]);
-const KNOWN_EVENT_REASONS=new Set(["entry_target_missing","dorm_unavailable","no_candidate","target_not_higher"]);
-
 const MoodEventsList = memo(function MoodEventsList({events,name,roomName,clock}: {
   events:AdaptedMoodEvent[];
   name:(operator:string) => string;
@@ -278,7 +275,27 @@ const MoodEventsList = memo(function MoodEventsList({events,name,roomName,clock}
   clock:(hours:number) => string;
 }) {
   const t=useTranslations("MoodSimulation");
-  return <details><summary className="cursor-pointer text-sm text-muted-foreground">{t("events")}</summary><ScrollArea className="mt-2 max-h-48"><ul className="space-y-1 text-sm">{events.map((e,i) => <li key={i}><span className="font-number">{clock(e.time)}</span> · {KNOWN_EVENT_KINDS.has(e.kind)?t(e.kind as "entry"):e.kind} · {name(e.operator)}{e.target?` → ${name(e.target)}`:""}{e.room?` · ${roomName(e.room)}`:""}{e.reason?` · ${KNOWN_EVENT_REASONS.has(e.reason)?t(e.reason as "no_candidate"):e.reason}`:""}</li>)}</ul></ScrollArea></details>;
+  function eventKind(value: string) {
+    switch (value) {
+      case "entry": return t("entry");
+      case "idle": return t("idle");
+      case "skipped": return t("skipped");
+      case "shift_change": return t("shift_change");
+      case "mood_zero": return t("mood_zero");
+      case "mood_full": return t("mood_full");
+      default: return value;
+    }
+  }
+  function eventReason(value: string) {
+    switch (value) {
+      case "entry_target_missing": return t("entry_target_missing");
+      case "dorm_unavailable": return t("dorm_unavailable");
+      case "no_candidate": return t("no_candidate");
+      case "target_not_higher": return t("target_not_higher");
+      default: return value;
+    }
+  }
+  return <details><summary className="cursor-pointer text-sm text-muted-foreground">{t("events")}</summary><ScrollArea className="mt-2 max-h-48"><ul className="space-y-1 text-sm">{events.map((e,i) => <li key={i}><span className="font-number">{clock(e.time)}</span> · {eventKind(e.kind)} · {name(e.operator)}{e.target?` → ${name(e.target)}`:""}{e.room?` · ${roomName(e.room)}`:""}{e.reason?` · ${eventReason(e.reason)}`:""}</li>)}</ul></ScrollArea></details>;
 });
 
 const MoodChart = memo(function MoodChart({chart,total,clock,red,segments,events,moodLabel}: {

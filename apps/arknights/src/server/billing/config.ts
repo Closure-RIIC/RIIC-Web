@@ -54,8 +54,7 @@ export const BILLING_PRODUCTS: readonly BillingProduct[] = [
   },
 ] as const;
 
-export const SOLVE_TOOL_POINTS = 1;
-export const POINT_VALUE_RMB = 0.1;
+export { SOLVE_TOOL_POINTS, POINT_VALUE_RMB } from "@riic/agent-core/billing-guard/defaults";
 
 export function billingProduct(productId: string): BillingProduct | null {
   return BILLING_PRODUCTS.find((product) => product.id === productId) ?? null;

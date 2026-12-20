@@ -55,7 +55,7 @@ function AccountHealthContent({ identityKey }: { identityKey: string }) {
   const [report, setReport] = useState<GameReportRecord | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const hasSklandRole = Boolean(skland?.websiteAuthenticated && skland.skland.activeAccountId
+  const hasSklandRole = process.env.APP_CLIENT_SKLAND_ENABLED === "1" && Boolean(skland?.websiteAuthenticated && skland.skland.activeAccountId
     && skland.skland.accounts.some((account) => account.accountId === skland.skland.activeAccountId && account.selectedUid));
 
   const loadInventory = useCallback(async () => {
@@ -138,16 +138,16 @@ function AccountHealthContent({ identityKey }: { identityKey: string }) {
             <h2 id="health-stock-heading" className="flex items-center gap-2 text-sm font-semibold"><PackageOpen className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />{uiText.text(en, "resourceSnapshot")}</h2>
             {stock ? <p className="mt-2 text-xs leading-5 text-muted-foreground">{uiText.text(en, "skland")} · {stock.fetchedAt ? new Date(stock.fetchedAt).toLocaleString(en === "en" ? "en-US" : "zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "—"}{stock.manuallyOverriddenIds.length ? (uiText.text(en, "manualEntries")) : ""}</p> : null}
           </div>
-          <div className="shrink-0">
+          {process.env.APP_CLIENT_SKLAND_ENABLED === "1" && <div className="shrink-0">
             <Button size="icon" variant="ghost" aria-label={uiText.text(en, "refreshInventory")} title={uiText.text(en, "refreshInventory")} disabled={!hasSklandRole || loading} onClick={() => void loadInventory()}><RefreshCw className={loading ? "animate-spin" : ""} /></Button>
-          </div>
+          </div>}
         </div>
         {stock ? <dl className="mt-4 grid grid-cols-2 gap-x-4 gap-y-5 border-t border-border pt-4 text-sm sm:grid-cols-3 lg:grid-cols-2 xl:grid-cols-3">
           <Metric label={uiText.text(en, "lmd")} value={fmt(stock.lmd)} note={approx(stock.lmd)} />
           <Metric label={uiText.text(en, "exp")} value={fmt(stock.experience)} note={approx(stock.experience)} />
           <Metric label={uiText.text(en, "goldBars")} value={fmt(stock.goldUnits)} note={approx(stock.goldUnits * GOLD_BAR_VALUE)} />
           <Metric label={uiText.text(en, "availablePulls")} value={fmt(stock.directPulls)}
-            note={stock.directPulls === 0
+            note={hasSklandRole && stock.directPulls === 0
               ? <Link to="/skland/$tab" params={{ tab: "inventory" }} className="underline decoration-dotted underline-offset-2 hover:text-foreground">{uiText.text(en, "fillInViaSklandStatusBackpack")}</Link>
               : stock.yellowCertificatePulls > 0 ? (uiText.text(en, "includesFromYellowCertificates", { value1: fmt(stock.yellowCertificatePulls) })) : undefined} />
           <Metric label={uiText.text(en, "lmdExpInStock")} value={ratio(stock.lmdToExperience)} emphasis={stock.lmdToExperience != null} />

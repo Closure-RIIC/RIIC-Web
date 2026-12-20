@@ -27,6 +27,7 @@ export function getAgentModel(settings: AgentLlmSettings = agentLlmSettings()) {
     name: `riic-agent-${settings.provider}`,
     baseURL: settings.baseURL,
     apiKey: settings.apiKey,
+    includeUsage: true,
   });
   return withAgentModelTimeout(provider.chatModel(settings.model));
 }

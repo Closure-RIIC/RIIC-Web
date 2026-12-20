@@ -35,7 +35,6 @@
   "persona": "人格卡",
   "saving": "正在保存…",
   "uploadAvatar": "上传头像",
-  "resetAvatar": "重置头像",
   "removeLocalPersonaCard": "删除人格卡",
   "personaRemovalNotSaved": "无法保存删除操作，请检查浏览器存储后重试。",
   "localPersonaStorage": "支持上传多张人格卡。人格卡及各自的头像保存在当前浏览器，不会跨设备同步。",
@@ -65,8 +64,7 @@
   "personaReadFailed": "读取人格卡失败，请重试。",
   "avatarNotSaved": "头像未能保存，请检查浏览器存储空间后重试。",
   "avatarReadFailed": "读取头像失败，请换一张图片重试。",
-  "attachmentLimit": "一次最多发送 {count} 个附件。",
-  "attachmentUnsupported": "{name} 格式不支持或超过 8 MB。可上传 PNG、JPEG、WebP 图片和 TXT、Markdown、JSON、CSV 文本文件。",
+  "attachmentUnsupported": "{name} 格式不支持或超过 {limit} MiB。可上传 PNG、JPEG、WebP 图片和 TXT、Markdown、JSON、CSV 文本文件。",
   "remainingMaterials": " 等 {count} 项",
   "toolRunning": "正在调用 {label}…",
   "toolStopped": "{label} 已停止",
@@ -80,6 +78,8 @@
   "tool_analyze_stock_and_training": "库存与培养分析",
   "tool_analyze_daily_production": "日产出分析",
   "tool_diagnose_account_health": "账号体检诊断",
+  "tool_get_gacha_summary": "抽卡统计",
+  "tool_query_gacha_records": "寻访记录查询",
   "tool_preview_solve_defaults": "排班配置预览",
   "tool_diagnose_account": "账号数据诊断",
   "tool_solve_schedule": "排班求解",
@@ -87,5 +87,7 @@
   "tool_query_skills": "基建技能查询",
   "tool_kb_route": "知识库导诊",
   "tool_kb_read": "知识库阅读",
-  "tool_load_agent_skill": "任务指引加载"
+  "tool_load_agent_skill": "任务指引加载",
+  "imageAttachmentLimit": "一次最多上传 {count} 张图片。",
+  "textAttachmentLimit": "本轮最多携带 {count} 个文本附件（含历史附件）。"
 }

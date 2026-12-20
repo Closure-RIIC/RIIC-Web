@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "node ../../scripts/run-vite.mjs arknights dev --host 0.0.0.0 --port 5174",
+    "dev": "node ../../scripts/run-vite.mjs arknights dev",
     "build": "node ../../scripts/build-app.mjs arknights",
     "check:types": "node ../../scripts/generate-route-types.mjs arknights && tsc --noEmit",
     "start": "node ../../scripts/start-standalone.mjs"
@@ -25,10 +25,12 @@
   },
   "dependencies": {
     "@ai-sdk/anthropic": "^4.0.86",
+    "@ai-sdk/openai": "4.0.100",
     "@ai-sdk/openai-compatible": "^3.0.76",
     "@ai-sdk/react": "^4.0.153",
     "@base-ui/react": "^1.9.0",
     "@better-auth/drizzle-adapter": "^1.7.12",
+    "@langchain/langgraph-checkpoint-postgres": "1.2.0",
     "@swc/helpers": "0.5.23",
     "@ungap/structured-clone": "1.4.0",
     "ai": "^7.0.149",
@@ -66,12 +68,14 @@
     "@riic/ui-primitives": "*",
     "@riic/platform": "*",
     "@riic/endfield-skland": "*",
+    "@riic/agent-core": "*",
+    "@riic/agent-tools-arknights": "*",
     "@riic/arknights-domain": "*",
     "@riic/platform-server": "*",
     "@riic/contracts": "*"
   },
   "devDependencies": {
-    "vite": "^8.3.5",
+    "vite": "^8.3.8",
     "typescript": "^6.0.3",
     "@vitejs/plugin-react-swc": "4.3.3",
     "@tailwindcss/vite": "4.3.3",

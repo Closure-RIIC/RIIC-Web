@@ -30,6 +30,7 @@
     "./data-consent": "./src/data-consent.ts",
     "./db": "./src/db/index.ts",
     "./db/schema": "./src/db/schema.ts",
+    "./db/task-notifications": "./src/db/task-notifications.ts",
     "./diagnostic-text": "./src/diagnostic-text.ts",
     "./drone-production": "./src/drone-production.ts",
     "./feedback-record": "./src/feedback-record.ts",

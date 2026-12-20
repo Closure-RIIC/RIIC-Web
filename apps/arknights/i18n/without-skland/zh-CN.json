@@ -1,0 +1,76 @@
+{
+  "AK_Raw_components_agent_AgentChat": {
+    "sklandSnapshot": "账号快照 <part1></part1>",
+    "sklandDisconnected": "未连接账号 <part1></part1>"
+  },
+  "AK_account_health_advice": {
+    "connectSklandOrFillInventoryManuallyToAssess": "手动填写库存后可评估库存缺口。"
+  },
+  "AK_components_docs_DocsContent": {
+    "chooseSklandOrMaaWeLlWalkYou": "跟着图文指引导入 MAA 文件。"
+  },
+  "AK_components_referral_ReferralPage": {
+    "description": "邀请奖励需完成游戏账号认证，当前站点未开放认证。",
+    "joinTitle": "注册并完成账号认证",
+    "joinDescription": "首次注册时使用邀请链接或填写邀请码。验证邮箱并完成游戏账号认证后，新人可获 {welcome} 永久积分，邀请人每次可获 {points} 积分，直至达到人数上限。当前站点未开放认证。",
+    "eligibilityBody": "邀请关系在好友首次注册时确定。须验证邮箱并完成游戏账号认证，同一网站账号和同一游戏账号身份只能领取一次新人奖励。当前站点未开放认证。",
+    "qrDescription": "好友可扫码注册，领取奖励还需验证邮箱和游戏账号。当前站点未开放游戏账号认证。",
+    "rewardTitle": "好友注册并完成认证",
+    "status_pending": "已注册 · 待认证"
+  },
+  "AK_components_workbench_AccountHealthRoute": {
+    "skland": "上次同步",
+    "connectASklandRoleToReadInventory": "库存同步未开放。可在养成计算中手动填写库存。",
+    "importAnOperatorBoxOrSyncSklandTo": "导入干员 Box 后可查看培养画像。"
+  },
+  "Admin_billing_console": {
+    "referralRules": "新用户须首次注册、验证邮箱并完成游戏账号认证才能获得永久积分。当前站点未开放认证，人数上限仅限制邀请人。按发放时的配置结算，已发放的金额不变。"
+  },
+  "App": {
+    "couldNotRestoreTheSklandSessionRefreshAndTry": "无法恢复同步会话，请刷新重试。",
+    "couldNotSignOutOfSklandTryAgainLater": "退出同步失败，请稍后重试。",
+    "theBrowserCouldNotRetainImportedDataSeparatelyThe": "无法单独保留导入数据，已清除本地会话以移除同步数据。",
+    "couldNotDeleteSklandDataTryAgainLater": "删除同步数据失败，请稍后重试。"
+  },
+  "Docs": {
+    "importWithSklandOrMaa": "MAA 导入",
+    "schedulingUsesTheBoxInYourCurrentConfigurationAfter": "排班使用当前配置的 Box。导入 MAA 文件后，请先确认已应用干员数据，再生成排班。",
+    "assistantAccessDependsOnYourAccountPermissionsAndFeature": "助理入口取决于账号权限和功能开放状态。积分不足时可查看付费计划。请勿在消息中粘贴密码或登录凭据。"
+  },
+  "ImportGuide": {
+    "part6": "<element1><element2>回到第 1 步「干员数据」。已有 Box 时，点当前数据卡片右侧「更换」。</element2><value3></value3><element4>页面显示 MAA 导入入口。</element4></element1>",
+    "part8": "选择 MAA 文件导入。",
+    "part9": "<element1><element2>选择 MAA 导入自己的 Box。工具栏里的「全角色导入」会载入全精二示例。</element2><value3></value3><element4>页面显示 MAA 文件上传入口。</element4></element1>",
+    "part11": "按以下步骤导入 MAA 文件。",
+    "detail14": "在设置中选择 MAA。",
+    "detail15": "干员数据页面中的 MAA 来源标签",
+    "detail16": "选择 MAA"
+  },
+  "Onboarding": {
+    "boxDescription": "导入 MAA 文件，再确认基建布局。"
+  },
+  "RecyclingRoom": {
+    "noUpstreamData": "暂无数据"
+  },
+  "TrainingPlanner": {
+    "costSourceNote": "技能和模组默认按未升级计算，可手动调整目标。",
+    "loadingInventory": "正在读取本地库存…",
+    "inventoryUnavailable": "使用本地库存，可手动调整数量。"
+  },
+  "app_admin_users_solver_metrics_client": {
+    "skland": "同步数据",
+    "theErrorRateCoversRecordedSolverRunsOnlyIt": "错误率仅统计实际求解记录，不含限流或准入拒绝。队列仅统计异步任务，缓存命中按实际执行来源统计。同步数据求解绕过缓存。"
+  },
+  "components_pages_TrainingAdvice": {
+    "autoSync": "根据当前干员数据生成建议。",
+    "syncing": "正在更新建议…",
+    "syncFailed": "更新失败，已保留上次建议。"
+  },
+  "help_knowledge": {
+    "boxAnswer": "检查是否仍在使用全角色示例。回到「配置 Box 与布局」的干员数据步骤，导入 MAA 导出的 Arknights_OperBox_Export.json，保存后重新生成。"
+  },
+  "records": {
+    "importSteps": "MAA 导入步骤",
+    "importBox": "点击上传入口，拖入或选择 MAA 导出的 Arknights_OperBox_Export.json。"
+  }
+}

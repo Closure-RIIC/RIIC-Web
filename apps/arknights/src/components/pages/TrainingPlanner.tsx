@@ -28,6 +28,7 @@ import { cn } from "@/lib/utils";
 import { workbenchPageAccent } from "@/workbench-accent";
 
 const plannerData = plannerDataJson as TrainingPlannerData;
+const CLIENT_SKLAND_ENABLED = process.env.APP_CLIENT_SKLAND_ENABLED === "1";
 const OPERATOR_BY_ID = new Map(OPERATOR_CATALOG.map((operator) => [operator.id, operator]));
 const BOOK_IDS = ["2001", "2002", "2003", "2004"];
 const MONEY_IDS = ["4001", "3003"];
@@ -245,7 +246,7 @@ export function TrainingPlanner() {
     inventoryOverridesRef.current = overrides;
     setInventoryOverrides(overrides);
     setInventoryState(overrides);
-    void refreshInventory();
+    if (CLIENT_SKLAND_ENABLED) void refreshInventory();
   }, [identityKey, refreshInventory]);
 
   useEffect(() => {
@@ -279,7 +280,7 @@ export function TrainingPlanner() {
       onPageContextChange("training-planner", null);
       return;
     }
-    const inventoryStatus = inventoryLoading
+    const inventoryStatus = !CLIENT_SKLAND_ENABLED ? "使用已保存或手动库存" : inventoryLoading
       ? "正在刷新森空岛库存"
       : inventoryError
         ? "森空岛库存不可用，使用已保存或手动库存"
@@ -354,9 +355,9 @@ export function TrainingPlanner() {
           <SetupActionButton type="button" variant="outline" className="!min-w-0 max-w-full max-md:px-3" onClick={() => { setPickerTab(currentRoster.length ? "box" : "all"); setPickerOpen(true); }}>
             <Plus />{t("addOperator")}
           </SetupActionButton>
-          <SetupActionButton type="button" variant="outline" className="!min-w-0 max-w-full max-md:px-3" onClick={() => void refreshInventory()} disabled={inventoryLoading}>
+          {CLIENT_SKLAND_ENABLED && <SetupActionButton type="button" variant="outline" className="!min-w-0 max-w-full max-md:px-3" onClick={() => void refreshInventory()} disabled={inventoryLoading}>
             <RefreshCw className={cn(inventoryLoading && "animate-spin")} />{t("refreshInventory")}
-          </SetupActionButton>
+          </SetupActionButton>}
         </div>
       </header>
 

@@ -66,7 +66,7 @@ export default function OwnedOperatorsHelpPage() {
         <section aria-labelledby="import-method-title" className="hidden">
           <h2 id="import-method-title" className="text-3xl font-semibold sm:text-4xl">{rawText.text(rawLocale, "twoWaysToImport")}</h2>
           <div className="mt-5 grid gap-4 md:grid-cols-2">
-            <section className="rounded-xl border border-border bg-card p-5" aria-labelledby="skland-method-title">
+            {process.env.APP_CLIENT_SKLAND_ENABLED === "1" && <section className="rounded-xl border border-border bg-card p-5" aria-labelledby="skland-method-title">
               <h3 id="skland-method-title" className="text-2xl font-semibold">{rawText.text(rawLocale, "sklandSync")}</h3>
               <ol className="mt-4 grid gap-3 text-lg leading-8 text-muted-foreground">
                 <li>{rawText.rich(rawLocale, "selectGoToSklandSync", { part1: richValue((<strong className="text-foreground">1.</strong>)) })}</li>
@@ -75,7 +75,7 @@ export default function OwnedOperatorsHelpPage() {
                 <li>{rawText.rich(rawLocale, "yourRosterIsAppliedAutomaticallyAfterAuthorizationThenChoose", { part1: richValue((<strong className="text-foreground">4.</strong>)) })}</li>
               </ol>
               <p className="mt-5 rounded-lg bg-muted/60 p-4 text-base leading-7 text-muted-foreground">{rawText.text(rawLocale, "refreshAnExpiredQrCodeIfSyncingIsUnavailable")}</p>
-            </section>
+            </section>}
 
             <section className="rounded-xl border border-border bg-card p-5" aria-labelledby="maa-method-title">
               <h3 id="maa-method-title" className="text-2xl font-semibold">{rawText.text(rawLocale, "importFromMaa")}</h3>
@@ -97,7 +97,7 @@ export default function OwnedOperatorsHelpPage() {
               <thead className="bg-muted/70 text-muted-foreground"><tr><th className="px-4 py-3 font-medium">{rawText.text(rawLocale, "currentDataSource")}</th><th className="px-4 py-3 font-medium">{rawText.text(rawLocale, "whatItMeans")}</th></tr></thead>
               <tbody className="divide-y divide-border">
                 <tr><td className="px-4 py-3 font-medium">{rawText.text(rawLocale, "243FullE2Sample")}</td><td className="px-4 py-3 text-muted-foreground">{rawText.text(rawLocale, "youAreStillUsingSampleDataNotYourOwn")}</td></tr>
-                <tr><td className="px-4 py-3 font-medium">{rawText.text(rawLocale, "sklandLastSyncedSklandData")}</td><td className="px-4 py-3 text-muted-foreground">{rawText.text(rawLocale, "yourSklandCharacterDataIsInUse")}</td></tr>
+                {process.env.APP_CLIENT_SKLAND_ENABLED === "1" && <tr><td className="px-4 py-3 font-medium">{rawText.text(rawLocale, "sklandLastSyncedSklandData")}</td><td className="px-4 py-3 text-muted-foreground">{rawText.text(rawLocale, "yourSklandCharacterDataIsInUse")}</td></tr>}
                 <tr><td className="px-4 py-3 font-medium">{rawText.text(rawLocale, "jsonFilenameMaaImport")}</td><td className="px-4 py-3 text-muted-foreground">{rawText.text(rawLocale, "yourMaaOperatorDataIsInUse")}</td></tr>
               </tbody>
             </table>

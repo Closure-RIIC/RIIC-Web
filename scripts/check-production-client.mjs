@@ -8,6 +8,8 @@ const clientRoot = path.join(buildRoot, "public", "assets");
 
 const forbiddenMarkers = [
   { label: "森空岛用户文案", value: "森空岛" },
+  { label: "森空岛繁体文案", value: "森空島" },
+  { label: "森空岛英文同步入口", value: "Skland Sync" },
   { label: "森空岛公开 API", value: "/api/skland" },
   { label: "森空岛 App 拉起地址", value: "skland://" },
 ];

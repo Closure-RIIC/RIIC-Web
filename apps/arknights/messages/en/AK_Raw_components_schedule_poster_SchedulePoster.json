@@ -36,12 +36,10 @@
   "goldSources": "Factories +{natural} · Drones +{drones}",
   "externalGold": "External/implicit +{count}",
   "level": "Level {level}",
-  "specialOrder": "{label}: order multiplier = special orders {special}/regular orders {regular} = {multiplier}; special orders {daily}/day{goldNote}",
   "totalEfficiency": "Total efficiency = base {base}% + skill {skill}% + cross-facility {global}% = {total}%",
   "finalEfficiency": "Final efficiency = total efficiency × order multiplier {multiplier} = {final}%",
   "tradeEquivalent": "Equivalent efficiency = final efficiency − base − cross-facility efficiency = {value}%",
   "goldEquivalent": "Pure Gold equivalent = {efficiency}% ({daily}/day)",
-  "goldAnchor": ", gold baseline {daily}/day",
   "nextDay": "Next day ",
   "dayNumber": "Day {day} ",
   "specialOrderDaily": "Special orders ({daily}/day)"
