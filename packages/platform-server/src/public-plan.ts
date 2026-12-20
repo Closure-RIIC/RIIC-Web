@@ -1330,6 +1330,31 @@ function projectContractMaaPlan(plan: unknown): ContractMaaPlan | null {
   };
 }
 
+function isExportableMaaOperator(entry: ContractMaaOperatorEntry | null): boolean {
+  return entry !== null && (typeof entry === "string" ? entry : entry.name).trim() !== "null";
+}
+
+function projectExportMaaPlan(value: unknown): ContractMaaPlan | null {
+  const plan = projectContractMaaPlan(value);
+  if (!plan) return null;
+  // Empty slots are positional in import history and drafts. Only compact the projected download.
+  for (const group of plan.groups ?? []) {
+    group.operators = group.operators.filter(isExportableMaaOperator);
+  }
+  for (const rooms of Object.values(plan.rooms)) {
+    for (const room of rooms) {
+      if ("operators" in room) {
+        room.operators = room.operators.filter(isExportableMaaOperator);
+        if (room.candidates) room.candidates = room.candidates.filter(isExportableMaaOperator);
+      } else {
+        if (room.operatorsA) room.operatorsA = room.operatorsA.filter(isExportableMaaOperator);
+        if (room.operatorsB) room.operatorsB = room.operatorsB.filter(isExportableMaaOperator);
+      }
+    }
+  }
+  return plan;
+}
+
 function projectContractMaaSchedule(maa: ContractMaaSchedule): ContractMaaSchedule {
   const source: Record<string, unknown> = isObjectRecord(maa) ? (maa as unknown as Record<string, unknown>) : {};
   const author = asString(source.author);
@@ -1339,7 +1364,7 @@ function projectContractMaaSchedule(maa: ContractMaaSchedule): ContractMaaSchedu
   const planTimes = asString(source.planTimes) ?? (asFiniteNumber(source.planTimes) !== undefined ? String(source.planTimes) : undefined);
   const title = asString(source.title);
   const plans = Array.isArray(source.plans)
-    ? source.plans.map(projectContractMaaPlan).filter((item): item is ContractMaaPlan => item !== null)
+    ? source.plans.map(projectExportMaaPlan).filter((item): item is ContractMaaPlan => item !== null)
     : [];
   return {
     ...(author !== undefined ? { author } : source.author === null ? { author: null } : {}),
