@@ -126,6 +126,7 @@ export async function prepareAgentHistory(messages: UIMessage[], check: (text: s
       // Ignore browser tool results, reasoning and executable states.
     }
     if (parts.length) prepared.push({ id: message.id, role: message.role, parts, ...answerStatusFields(message) });
+    else if (message === messages.at(-1)) throw new AgentHistoryError("请发送新的问题后重试。");
   }
   if (!prepared.length || prepared.at(-1)?.role !== "user") throw new AgentHistoryError("请发送新的问题后重试。");
   return compactHistory(prepared);

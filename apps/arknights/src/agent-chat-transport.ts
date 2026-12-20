@@ -3,7 +3,7 @@ import { compactHistory } from "@riic/agent-core/memory/history";
 import { DefaultChatTransport, type PrepareSendMessagesRequest, type UIMessage } from "ai";
 import { agentPlanReferences } from "./agent-plan-reference.ts";
 import { createInlineThinkingFilter, INTERNAL_ANSWER_MARKERS, isThinkingBoundaryPart } from "./agent-answer.ts";
-import { isAllowedAttachmentMediaType, resolveAttachmentMediaType } from "./agent-attachments.ts";
+import { isAllowedAttachmentMediaType, isImagePart, resolveAttachmentMediaType } from "./agent-attachments.ts";
 import { AGENT_INSUFFICIENT_POINTS, AGENT_UNAVAILABLE_ERROR } from "./agent-chat-errors.ts";
 
 /** Mirror the server's history allowlist before serialization; never mutate the local chat. */
@@ -74,14 +74,15 @@ export const prepareAgentRequest: PrepareSendMessagesRequest<UIMessage> = ({ id,
     const source = messages.slice(0, -1);
     const question = source.at(-1);
     if (!answer || answer.id !== messageId || !question) throw new Error(AGENT_UNAVAILABLE_ERROR);
-    // An image-only question still needs its original ID if the user now
-    // chooses text only. Use the same attachment placeholder as cloud storage.
-    if (body.images === "exclude" && question.parts.some(part => part.type === "file") && question.parts.every(part =>
-      part.type === "text" ? !part.text.trim() : part.type === "file" && part.mediaType.startsWith("image/"))) {
+    const images = body.images === "include" ? "include" : "exclude";
+    // Keep the question ID even when every attachment was omitted. This is
+    // the same placeholder the cloud stores for an image-only question.
+    if (images === "exclude" && question.parts.some(isImagePart) && question.parts.every(part =>
+      part.type === "text" ? !part.text.trim() : isImagePart(part))) {
       source[source.length - 1] = { id: question.id, role: "user", parts: [{ type: "text", text: "📎" }] };
     }
-    const history = agentRequestMessages(source, body.images === "exclude");
-    return { body: { ...body, id, trigger, messageId, messages: history, continueAnswer: answer } };
+    const history = agentRequestMessages(source, images === "exclude");
+    return { body: { ...body, id, trigger, messageId, images, messages: history, continueAnswer: answer } };
   }
   const history = agentRequestMessages(messages, body?.images === "exclude");
   const preview = previousPreview(messages, history);

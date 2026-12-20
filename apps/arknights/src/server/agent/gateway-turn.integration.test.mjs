@@ -768,6 +768,10 @@ test("HTTP gateway, SDK tools, server-owned turns and the ledger stay aligned", 
       assert.equal(requests.length, count + 2);
       assert.ok(!requests.at(-1).tools?.length);
       assert.ok(JSON.stringify(requests.at(-1).input.at(-2)).includes(prefix));
+      assert.doesNotMatch(JSON.stringify(requests.at(-1).input), /input_image|base64/);
+      const { rows: [resumedCall] } = await pool.query("SELECT details FROM app.agent_model_call WHERE run_id=$1",
+        [success.value.headers.get("X-Agent-Run-Id")]);
+      assert.equal(resumedCall.details.budget.imageCount ?? 0, 0);
       assert.equal((await billing(success.value)).debits, 1);
       const result = await load(deniedThread);
       assert.equal(result.cloudVersion, 2);

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { UIMessage } from "ai";
-import { prepareAgentHistory } from "./message-history.ts";
+import { AgentHistoryError, prepareAgentHistory } from "./message-history.ts";
 import { defaultModelPolicy, type AgentModelSelection } from "./model-policy.ts";
 
 test("cloud follow-ups restore filtered text once, retain local files and exclude old memory edits", async () => {
@@ -73,6 +73,10 @@ test("image history validates real encoding, dimensions and model capability bef
   await assert.rejects(prepareAgentHistory(fileMessage("image/png", png), async () => {}, { selection: { ...selection, maxImagePixels: 1000 } }), /无法读取/);
   const excluded = await prepareAgentHistory(fileMessage("image/png", png), async () => {}, { images: "exclude" });
   assert.equal(excluded[0].parts.length, 1);
+  const [photo] = fileMessage("image/png", png);
+  // A stripped last input must never let a previous user message take its place.
+  await assert.rejects(prepareAgentHistory([...excluded, { ...photo, id: "q2", parts: photo.parts.slice(1) }],
+    async () => {}, { images: "exclude" }), AgentHistoryError);
   await assert.rejects(prepareAgentHistory(fileMessage("image/png", png), async () => {}, { images: "forged" }));
 });
 

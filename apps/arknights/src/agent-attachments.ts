@@ -1,4 +1,4 @@
-import type { FileUIPart } from "ai";
+import type { FileUIPart, UIMessage } from "ai";
 
 import { AGENT_TEXT_ATTACHMENT_BYTES, DEFAULT_AGENT_IMAGE_LIMITS, imageDataUrlLimit } from "./agent-image-limits.ts";
 
@@ -68,6 +68,12 @@ export function resolveAttachmentMediaType(filename?: string, mediaType?: string
     return isMimeCompatibleWithExpected(rawMime, mapped) ? mapped : null;
   }
   return isAllowedAttachmentMediaType(rawMime) ? rawMime : null;
+}
+
+// Older local conversations may only identify an image by its filename.
+export function isImagePart(part: UIMessage["parts"][number]): part is FileUIPart {
+  return part.type === "file" && (part.mediaType.startsWith("image/") ||
+    resolveAttachmentMediaType(part.filename, part.mediaType)?.startsWith("image/") === true);
 }
 
 export class AgentAttachmentClientError extends Error {

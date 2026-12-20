@@ -64,6 +64,8 @@
   "generatedSchedule": "已生成的排班",
   "workingOnYourRequest": "正在处理你的请求…",
   "continueGenerating": "继续生成",
+  "continueWithImages": "带图继续",
+  "continueImageBilling": "默认不重发图片。选择「带图继续」后，{count} 张历史图片将再次计入输入费用。",
   "continueBilling": "续写按本次输入（含上文）和新增输出计费。",
   "tryAgain": "重试回答",
   "sami": "萨米",

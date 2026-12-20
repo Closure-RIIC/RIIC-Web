@@ -64,6 +64,8 @@
   "generatedSchedule": "Generated schedule",
   "workingOnYourRequest": "Working on your request…",
   "continueGenerating": "Continue generating",
+  "continueWithImages": "Continue with images",
+  "continueImageBilling": "Images are excluded by default. “Continue with images” charges for {count, plural, one {# previous image} other {# previous images}} again as input.",
   "continueBilling": "You’re charged for this request’s input, including the previous text, and the new output.",
   "tryAgain": "Try again",
   "sami": "Sami",

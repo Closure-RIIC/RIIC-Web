@@ -64,6 +64,8 @@
   "generatedSchedule": "已生成的排班",
   "workingOnYourRequest": "正在處理你的請求…",
   "continueGenerating": "繼續產生",
+  "continueWithImages": "帶圖繼續",
+  "continueImageBilling": "預設不重傳圖片。選擇「帶圖繼續」後，先前的 {count} 張圖片將再次計入輸入費用。",
   "continueBilling": "續寫按本次輸入（含上文）和新增輸出計費。",
   "tryAgain": "重試回答",
   "sami": "薩米",

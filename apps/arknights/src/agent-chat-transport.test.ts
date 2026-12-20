@@ -132,13 +132,24 @@ test("local continuation keeps the visible answer and honors image exclusion wit
       { type: "text", text: "第一段" },
     ] },
   ];
-  const { body } = await prepareAgentRequest({ id: "chat", messages, body: { continueAnswer: true, images: "exclude" },
-    trigger: "submit-message", messageId: "reply", api: "/", requestMetadata: undefined, headers: undefined, credentials: undefined });
-  const request = body as { messages: UIMessage[]; continueAnswer: unknown };
+  const resume = async (images?: "include" | "exclude") => (await prepareAgentRequest({
+    id: "chat", messages, body: { continueAnswer: true, images },
+    trigger: "submit-message", messageId: "reply", api: "/", requestMetadata: undefined, headers: undefined, credentials: undefined,
+  })).body as { messages: UIMessage[]; continueAnswer: unknown; images: string };
+  const request = await resume();
+  assert.equal(request.images, "exclude");
+  assert.deepEqual(await resume("exclude"), request);
   assert.deepEqual(request.messages, [{ id: "photo", role: "user", parts: [{ type: "text", text: "📎" }] }]);
   assert.deepEqual(request.continueAnswer, { id: "reply", text: "第一段" });
   assert.deepEqual(resolveAnswerContinuation(request.continueAnswer, request.messages[0])?.message.parts, [{ type: "text", text: "第一段" }]);
   assert.throws(() => resolveAnswerContinuation({ id: "reply", text: "<think>隐藏</think>" }, request.messages[0]));
+  assert.deepEqual((await resume("include")).messages, [messages[0]]);
+  // Older uploads may only have a usable file extension. Dropping the image
+  // must not turn the previous question into the target of the continuation.
+  messages.unshift({ id: "older", role: "user", parts: [{ type: "text", text: "旧问题" }] });
+  messages[1].parts = [{ type: "file", mediaType: "application/octet-stream", filename: "old.png", url: "data:application/octet-stream;base64,AQID" }];
+  assert.deepEqual((await resume()).messages, [messages[0], ...request.messages]);
+  assert.equal((await resume("include")).messages.at(-1)?.parts[0].type, "file");
 });
 test("only a rejected new question is resubmitted on retry, never an admitted answer", async t => {
   const triggers: string[] = [];

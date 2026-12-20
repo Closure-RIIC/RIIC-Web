@@ -835,6 +835,50 @@ test("operator tag, plush avatar, schedule card and calculator handoff survive c
   await expect.poll(savedOperator).toBe("阿米娅");
 });
 
+test("manual continuation leaves images out unless requested and preserves the next question's image setting", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const continuations = await setup(page);
+  const questions: RequestBody[] = [];
+  await page.route("**/api/agent/chat", route => {
+    if (route.request().method() === "GET") return route.fallback();
+    const body = route.request().postDataJSON() as RequestBody;
+    if (body.continueAnswer) return route.fallback();
+    questions.push(body);
+    const chunks = [
+      { type: "start", messageId: `partial-${questions.length}` },
+      { type: "text-start", id: "body" }, { type: "text-delta", id: "body", delta: `第 ${questions.length} 段` },
+      { type: "text-end", id: "body" },
+      { type: "message-metadata", messageMetadata: { answerStatus: "incomplete", canContinue: true } },
+      { type: "error", errorText: "AGENT_INSUFFICIENT_POINTS" },
+    ];
+    return route.fulfill({ contentType: "text/event-stream", headers: { "x-vercel-ai-ui-message-stream": "v1" },
+      body: chunks.map(chunk => `data: ${JSON.stringify(chunk)}\n\n`).join("") + "data: [DONE]\n\n" });
+  });
+  await openAgent(page);
+  await expect(page.getByRole("combobox", { name: "助理模型" })).toContainText("DeepSeek Flash");
+  const attach = (name: string) => page.getByLabel("上传附件", { exact: true }).setInputFiles({ name, mimeType: "image/png",
+    buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9ZQmcAAAAASUVORK5CYII=", "base64") });
+  await attach("first.png");
+  await page.getByRole("button", { name: "切换到识图模型" }).click();
+  const input = page.locator("[data-agent-composer] textarea");
+  const photos = (request: RequestBody) => request.messages.flatMap(m => m.parts).filter(p => p.mediaType === "image/png");
+  for (const [i, action] of ["继续生成", "带图继续"].entries()) {
+    if (i) await attach("second.png");
+    await input.fill(i ? "再看原图" : "看图排班");
+    await expect(page.locator("[data-agent-image-billing]")).toBeVisible();
+    await page.getByRole("button", { name: "发送", exact: true }).click();
+    await expect(page.getByText(/默认不重发图片/)).toContainText(`${i + 1} 张历史图片`);
+    await expect(page.locator("[data-agent-image-billing]")).toHaveCount(0);
+    expect(photos(questions[i])).toHaveLength(i + 1);
+    expect(continuations).toHaveLength(i);
+    await page.getByRole("button", { name: action, exact: true }).click();
+    await expect(page.getByText(`第 ${i + 1} 段，还可以继续。`, { exact: true })).toBeVisible();
+    expect(continuations).toHaveLength(i + 1);
+    expect(continuations[i]).toMatchObject({ images: i ? "include" : "exclude", continueAnswer: { id: `partial-${i + 1}` } });
+    expect(photos(continuations[i])).toEqual(i ? photos(questions[i]) : []);
+  }
+});
+
 test("a new device resumes only the latest balance-limited answer on an explicit click", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   const requests = await setup(page);
@@ -863,6 +907,7 @@ test("a new device resumes only the latest balance-limited answer on an explicit
   await expect(notices.last()).toBeVisible();
   const resume = page.getByRole("button", { name: "继续生成" });
   await expect(resume).toBeVisible();
+  await expect(page.getByRole("button", { name: "带图继续" })).toHaveCount(0);
   await expect(page.getByText("请充值后重试。", { exact: true })).toBeVisible();
   expect(requests).toHaveLength(0);
   // Payment on another device need not trigger a local storage event.

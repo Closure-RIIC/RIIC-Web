@@ -13,7 +13,7 @@ import type UiMessages from "../../../messages/zh-CN/AK_components_agent_AgentCh
 const uiText = createUiLocalizer<typeof UiMessages>("AK_components_agent_AgentChat");
 
 import { INTERNAL_ANSWER_MARKERS, sanitizeAssistantTextParts } from "@/agent-answer";
-import { AGENT_ATTACHMENT_ACCEPT, AgentAttachmentClientError, prepareAttachmentFiles, resolveAttachmentMediaType } from "@/agent-attachments";
+import { AGENT_ATTACHMENT_ACCEPT, AgentAttachmentClientError, isImagePart, prepareAttachmentFiles, resolveAttachmentMediaType } from "@/agent-attachments";
 import { ScheduleApproval } from "./ScheduleApproval";
 import { WorkbenchPageHeading } from "@/components/workbench/WorkbenchPageHeading";
 import { WorkbenchCard } from "@/components/workbench/WorkbenchCard";
@@ -61,7 +61,7 @@ import { useIsMobile } from "@/hooks/use-mobile";
 import { AGENT_BROADCAST_CHANNEL, agentArtifactFromOutput, requestAgentArtifactOpen } from "@/agent-artifact-bridge";
 import type { AgentPlanProjection } from "@/server/agent/plan-artifact";
 import type { AgentPageContext } from "@/agent-page-context";
-import { isAgentModelId, type AgentModelChoice, type AgentModelId } from "@/agent-models";
+import { AGENT_MODELS, isAgentModelId, type AgentModelChoice, type AgentModelId } from "@/agent-models";
 import { AGENT_TEXT_ATTACHMENT_BYTES, AGENT_TEXT_ATTACHMENT_COUNT, AGENT_TEXT_PAYLOAD_BYTES, DEFAULT_AGENT_IMAGE_LIMITS, agentTextPayloadBytes, imageDataUrlLimit } from "@/agent-image-limits";
 
 type AgentStatus = "loading" | "ready" | "unconfigured" | "unauthenticated" | "payment_required" | "unavailable";
@@ -69,10 +69,6 @@ type AgentStatus = "loading" | "ready" | "unconfigured" | "unauthenticated" | "p
 type PersonaCard = UploadedAgentPersona;
 
 const BUILTIN_PERSONA_THEMES = { blue: billingStyles.monthly, red: personaStyles.closure, yellow: personaStyles.sunny } satisfies Record<BuiltinAgentPersona["theme"], string>;
-function isImagePart(part: UIMessage["parts"][number]): part is FileUIPart {
-  return part.type === "file" && part.mediaType.startsWith("image/");
-}
-
 function modelAvailabilityText(choice: AgentModelChoice, locale: AppLocale) {
   const reason = choice.reason;
   return uiText.text(locale, reason === "disabled" ? "modelDisabled" : reason === "route_unconfigured" ? "modelRouteUnconfigured"
@@ -499,7 +495,9 @@ function ActiveAgentChat({ conversationId, initialMessages, openedCloudMessages,
   const personaUnavailable = activePersona?.kind === "builtin" && !builtinPersonas.some(persona => persona.id === activePersona.id);
   const displayTurns = useMemo(() => buildAgentDisplayTurns(messages, busy), [messages, busy]);
   const currentModel = modelChoices.find((choice) => choice.id === selectedModel);
-  const historyHasImages = messages.some(message => message.parts.some(isImagePart));
+  const historyImageCount = useMemo(() => messages.reduce((count, message) =>
+    message.role === "user" ? count + message.parts.filter(isImagePart).length : count, 0), [messages]);
+  const historyHasImages = historyImageCount > 0;
   const newImagesNeedVision = attachments.some(isImagePart) && !currentModel?.vision;
   const historyNeedsDecision = historyHasImages && imageMode === "include" && !currentModel?.vision;
   const visionModel = modelChoices.find(choice => choice.vision && choice.available);
@@ -675,31 +673,38 @@ function ActiveAgentChat({ conversationId, initialMessages, openedCloudMessages,
   };
 
   const canContinue = !busy && !!continuationFor(messages);
+  // A zero balance gates the catalog on reload. The saved model still
+  // identifies the option to show when payment happens on another device.
+  const canResendImages = canContinue && historyHasImages && imageMode === "include" &&
+    (currentModel?.vision ?? (agentStatus === "payment_required" && selectedModel && AGENT_MODELS[selectedModel].vision));
+  const retryDisabled = busy || (agentStatus !== "ready" && agentStatus !== "payment_required");
   const needsCredits = error?.message === AGENT_INSUFFICIENT_POINTS || (!busy && agentStatus === "payment_required" && messages.length > 0);
-  const retryAnswer = async () => {
+  const retryAnswer = async (resendImages = false) => {
     if (!historyStore.isCurrent() || scopeChanged || !userId || !expectedScope) return;
-    if (busy || runtimeConversation.running) return;
+    if (retryDisabled || runtimeConversation.running || (resendImages && !canResendImages)) return;
     const question = [...messages].reverse().find((message) => message.role === "user");
     if (!question) return;
     if (currentModel?.available === false) { setUploadError(modelAvailabilityText(currentModel, en)); return; }
     if (agentStatus === "payment_required" && !selectedModel) { setCreditRevision(value => value + 1); return; }
-    if (historyNeedsDecision && selectedModel && currentModel) { setPendingModel(selectedModel); return; }
+    if (!canContinue && historyNeedsDecision && selectedModel && currentModel) { setPendingModel(selectedModel); return; }
     historyStore.setPreferences(conversationId, { selectedModel, imageMode });
     clearError();
     followLatest();
-    runtime.setRequestOptions(runtimeConversation, { body: {
+    const options = { body: {
       ...runtimeConversation.requestOptions?.body,
-      continueAnswer: canContinue || undefined,
       ...(canContinue ? { deepPlan: false, planChoice: undefined } : { planChoice: asRecord(question.metadata)?.planChoice }),
       ...(readAgentReplyPersona(question.metadata).mode === "pure" ? { persona: { kind: "none" } } : {}),
       model: selectedModel, images: imageMode, expectedScope, cloudScope, cloudVersion: historyStore.cloudVersion(conversationId),
       conversationId,
       attemptId: crypto.randomUUID(),
       pageContext: compact && sharePageContext ? pageContext ?? null : null,
-    } });
+    } };
+    // Continuing is a one-off choice. Keep the model's normal image setting
+    // for the next question and for any remount after a top-up.
+    runtime.setRequestOptions(runtimeConversation, options);
     await runtime.run(runtimeConversation, () => canContinue
-      ? sendMessage(undefined, runtimeConversation.requestOptions)
-      : regenerate({ messageId: question.id, ...runtimeConversation.requestOptions }));
+      ? sendMessage(undefined, { body: { ...options.body, continueAnswer: true, images: resendImages ? "include" : "exclude" } })
+      : regenerate({ messageId: question.id, ...options }));
     if (agentStatus === "payment_required") setCreditRevision(value => value + 1);
   };
 
@@ -881,7 +886,8 @@ function ActiveAgentChat({ conversationId, initialMessages, openedCloudMessages,
           {deepPlan && <p className="mt-1 text-xs text-muted-foreground" role="status">{uiText.text(en, "deepPlanHint")}</p>}
           {newImagesNeedVision ? <div role="status" className="mt-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground"><span>{uiText.text(en, "newImagesNeedVision")}</span>{visionModel ? <Button size="sm" variant="outline" disabled={busy} onClick={() => applyModel(visionModel.id, "include")}>{uiText.text(en, "switchToVision")}</Button> : <span>{uiText.text(en, "visionUnavailable")}</span>}</div> : null}
           {historyHasImages && imageMode === "exclude" ? <p role="status" className="mt-2 text-xs text-muted-foreground">{uiText.text(en, "imagesExcluded")}</p> : null}
-          {currentModel?.vision && imageMode === "include" && (historyHasImages || attachments.some(isImagePart)) ? <p className="mt-2 text-xs text-muted-foreground" data-agent-image-billing>{uiText.text(en, "imageRepeatBilling")}</p> : null}
+          {currentModel?.vision && imageMode === "include" && (historyHasImages || attachments.some(isImagePart)) &&
+            (!canResendImages || draft.trim() || attachments.length > 0) ? <p className="mt-2 text-xs text-muted-foreground" data-agent-image-billing>{uiText.text(en, "imageRepeatBilling")}</p> : null}
           {uploadError ? <p role="alert" className="mt-2 px-1 text-xs text-destructive">{uploadError}</p> : !compact ? <p className="mt-2 hidden flex-wrap justify-between gap-1 px-1 text-[10px] text-muted-foreground md:flex"><span>{uiText.text(en, "upTo4Attachments8MbEach")}</span><span>{uiText.text(en, "enterToSendShiftEnterForANew")}</span></p> : null}
         </> : agentStatus === "unconfigured" || agentStatus === "payment_required" ? <div className="flex justify-start">
           <Button type="button" variant="outline" className="min-h-11 rounded-full px-4" onClick={() => setPersonaOpen(true)}><Settings2 className="size-4" aria-hidden="true" />{rawText.text(rawLocale, "persona")}：{personaName}</Button>
@@ -1007,14 +1013,19 @@ function ActiveAgentChat({ conversationId, initialMessages, openedCloudMessages,
               {agentChatErrorMessage(error?.message ?? AGENT_INSUFFICIENT_POINTS, en)}
             </p> : null}
             <div className="flex flex-wrap items-center gap-2">
-              {error || canContinue ? <Button variant="ghost" size="sm" disabled={busy || (agentStatus !== "ready" && agentStatus !== "payment_required")}
+              {error || canContinue ? <Button variant="ghost" size="sm" disabled={retryDisabled}
                 onClick={() => { void retryAnswer(); }} title={canContinue ? uiText.text(en, "continueBilling") : undefined}>
                 {canContinue ? <Play className="size-3.5" aria-hidden="true" /> : <RotateCcw className="size-3.5" aria-hidden="true" />}
                 {uiText.text(en, canContinue ? "continueGenerating" : "tryAgain")}
               </Button> : null}
+              {canResendImages ? <Button variant="outline" size="sm" disabled={retryDisabled} onClick={() => { void retryAnswer(true); }}>
+                <Paperclip className="size-3.5" aria-hidden="true" />
+                {uiText.text(en, "continueWithImages")}
+              </Button> : null}
               {needsCredits && billingAllowed ? <Button nativeButton={false} render={<Link to="/billing" />} variant="outline" size="sm"
                 className={billingStyles.pill}>{uiText.text(en, "viewPaymentPlans")}</Button> : null}
             </div>
+            {canResendImages ? <p className="text-xs leading-5 text-muted-foreground">{uiText.text(en, "continueImageBilling", { count: historyImageCount })}</p> : null}
           </div> : null}
         </AgentConversationScrollArea>
       </ChatPanel>

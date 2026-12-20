@@ -59,6 +59,9 @@ export async function gatewayChat(request: Request, userId: string, requestId: s
   };
   await check(personaContent ?? "", "persona");
   const continuing = body.continueAnswer !== undefined;
+  // A manual continuation is a new paid request. Receiving old attachments
+  // from a client is not by itself a request to resend them to the model.
+  const images = body.images === undefined ? (continuing ? "exclude" : "include") : body.images;
   if (continuing && (body.planChoice !== undefined || body.deepPlan === true || body.previousScheduleId !== undefined
     || body.previousSchedulePreview === true || body.previewRef !== undefined || body.planArtifactIds !== undefined)) {
     throw new PublicApiError("AIC-REQ-1001");
@@ -68,7 +71,7 @@ export async function gatewayChat(request: Request, userId: string, requestId: s
     .prepareCloudTurn(userId, conversationId, question, { ...body, trigger: continuing ? "regenerate-message" : body.trigger, modelId: selection.id });
   const resume = resolveAnswerContinuation(body.continueAnswer, question, turn ? turn.history ?? [] : undefined);
   if (resume) await check(resume.text, "history");
-  const messages = await prepareAgentHistory(body.messages, check, { selection, images: body.images, history: turn?.history });
+  const messages = await prepareAgentHistory(body.messages, check, { selection, images, history: turn?.history });
   if (turn?.summary) {
     const text = summaryPrefix + turn.summary;
     await check(text, "history");
@@ -177,7 +180,7 @@ export async function gatewayChat(request: Request, userId: string, requestId: s
   await check(system, "system");
   if (choice && !choice.cursor) await check(choice.context, "history");
   const admission = { userId, conversationId, idempotencyKey: attemptId,
-    requestHash: createHash("sha256").update(JSON.stringify({ messages, system, continueAnswer: resume && { id: resume.message.id, text: resume.text }, planning: !!planner, resources: resources?.id, selection, choice: choice?.decisions, images: body.images ?? "include", planArtifactIds: body.planArtifactIds ?? [] })).digest("hex"), rates: policies.rates, filterVersion: policies.filter.id, modelSelection: selection };
+    requestHash: createHash("sha256").update(JSON.stringify({ messages, system, continueAnswer: resume && { id: resume.message.id, text: resume.text }, planning: !!planner, resources: resources?.id, selection, choice: choice?.decisions, images, planArtifactIds: body.planArtifactIds ?? [] })).digest("hex"), rates: policies.rates, filterVersion: policies.filter.id, modelSelection: selection };
   const history = await convertToModelMessages(messages, { tools });
   const initial = resume ? continuationMessages(history, resume.text) : history;
   if (choice && !choice.cursor) initial.push({ role: "user", content: choice.context });
