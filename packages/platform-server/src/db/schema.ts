@@ -618,6 +618,7 @@ export const agentRun = appSchema.table("agent_run", {
   rateVersion: text("rate_version").notNull(),
   filterVersion: text("filter_version").notNull(),
   modelSelection: jsonb("model_selection"),
+  planningSessionId: text("planning_session_id"),
   heldPaid: numeric("held_paid", { precision: 15, scale: 4, mode: "number" }).notNull().default(0),
   heldMonthly: numeric("held_monthly", { precision: 15, scale: 4, mode: "number" }).notNull().default(0),
   monthlyExpiresAt: timestamp("monthly_expires_at", { withTimezone: true }),
@@ -628,6 +629,7 @@ export const agentRun = appSchema.table("agent_run", {
   heartbeatAt: timestamp("heartbeat_at", { withTimezone: true }).notNull().defaultNow(),
   finishedAt: timestamp("finished_at", { withTimezone: true }),
 }, table => [uniqueIndex("agent_run_owner_idempotency").on(table.userId, table.idempotencyKey),
+  index("agent_run_planning_session").on(table.planningSessionId).where(sql`${table.planningSessionId} is not null`),
   index("agent_run_owner_created").on(table.userId, table.createdAt), index("agent_run_settlement_heartbeat").on(table.settlement, table.heartbeatAt),
   check("agent_run_nonnegative", sql`${table.heldPaid} >= 0 and ${table.heldMonthly} >= 0 and ${table.chargedPoints} >= 0 and ${table.toolPoints} >= 0`)]);
 
@@ -821,6 +823,19 @@ export const agentThread = appSchema.table("agent_thread", {
   index("agent_thread_recent").on(t.userId, t.gameId, t.serverId, t.roleId, t.updatedAt),
 ]);
 
+// One native LangGraph thread per planning session. Its ledger entries outlive
+// the checkpoint, so deleting the latter must not delete accounting evidence.
+export const agentPlanningSession = appSchema.table("agent_planning_session", {
+  id: text("id").primaryKey(),
+  ...agentScopeColumns(),
+  threadId: text("thread_id").notNull(),
+  budgetPoints: numeric("budget_points", { precision: 15, scale: 4, mode: "number" }).notNull(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+}, t => [
+  index("agent_planning_expiry").on(t.expiresAt),
+  index("agent_planning_owner").on(t.userId),
+]);
+
 export const agentMessage = appSchema.table("agent_message", {
   ...agentScopeColumns(),
   threadId: text("thread_id").notNull(),
@@ -828,6 +843,26 @@ export const agentMessage = appSchema.table("agent_message", {
   payload: jsonb("payload").notNull(),
 }, t => [
   uniqueIndex("agent_message_position").on(t.userId, t.gameId, t.serverId, t.roleId, t.threadId, t.position),
+]);
+
+export const agentTaskRun = appSchema.table("agent_task_run", {
+  ...agentScopeColumns(),
+  taskId: text("task_id").notNull(),
+  threadId: text("thread_id").notNull(),
+  state: text("state").notNull(),
+  kind: text("kind").notNull().default("schedule"),
+  checkpoint: jsonb("checkpoint").notNull(),
+  execution: jsonb("execution"),
+  leaseOwner: text("lease_owner"),
+  leaseExpiresAt: timestamp("lease_expires_at", { withTimezone: true }),
+  startedAt: timestamp("started_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  result: jsonb("result"),
+}, t => [
+  uniqueIndex("agent_task_identity").on(t.userId, t.gameId, t.serverId, t.roleId, t.taskId),
+  index("agent_task_recovery").on(t.kind, t.state, t.leaseExpiresAt),
+  index("agent_task_thread").on(t.userId, t.gameId, t.serverId, t.roleId, t.threadId, t.createdAt),
+  check("agent_task_state", sql`${t.state} in ('pending','running','completed','cancelled','failed')`),
 ]);
 
 export const agentUserMemory = appSchema.table("agent_user_memory", {

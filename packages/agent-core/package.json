@@ -8,6 +8,8 @@
   },
   "dependencies": {
     "@ai-sdk/provider": "^4.0.32",
+    "@langchain/core": "^1.5.4",
+    "@langchain/langgraph": "^1.8.0",
     "ai": "^7.0.149",
     "decimal.js": "^10.6.0"
   }

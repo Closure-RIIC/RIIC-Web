@@ -6,7 +6,10 @@ import { AGENT_STREAM_TIMEOUT, createAgentStreamPolicy } from "../safety/stream-
 import { createFilteredTextBuffer, type CompiledFilter } from "../safety/filter-policy.ts";
 import { createContinuableAgentAnswerBoundary } from "../safety/answer-boundary.ts";
 
-import { waitingForApproval } from "../runtime/steps.ts";
+import type { Planner } from "../runtime/planner.ts";
+import { approvalForStep, approvalPolicy, type ApprovalHandlers } from "../runtime/approval.ts";
+
+import { finalPlanSystem, planningMessages, waitingForApproval } from "../runtime/steps.ts";
 
 type Outcome = "completed" | "failed" | "cancelled";
 type EndChunk = Extract<UIMessageChunk, { type: "text-end" }>;
@@ -30,16 +33,19 @@ export function createGatewayAnswerStream(input: {
   system: string;
   messages: ModelMessage[];
   tools: ToolSet;
+  approvals?: ApprovalHandlers;
   internalTools?: readonly string[];
   prepareStep?: PrepareStepFunction<ToolSet>;
+  planner?: Planner;
   enterContinuation?: () => void;
   deliver?: (toolCallId?: string) => Promise<void>;
   replyModel: () => unknown;
   finalize: (state: Outcome, reply: UIMessage) => Promise<void>;
+  suspension?: (output: unknown) => Record<string, unknown> | undefined;
   outputFilter?: { policy: CompiledFilter; record: (ids: string[]) => Promise<void> };
 }) {
   const policy = createAgentStreamPolicy(input.signal);
-  const deadline = performance.now() + AGENT_STREAM_TIMEOUT.totalMs;
+  const deadline = performance.now() + Math.min(AGENT_STREAM_TIMEOUT.totalMs, input.planner?.remainingMs ?? Infinity);
   const boundary = createContinuableAgentAnswerBoundary(input.model);
   let outcome: Outcome = "failed";
   const stream = createUIMessageStream({
@@ -51,9 +57,10 @@ export function createGatewayAnswerStream(input: {
     execute: async ({ writer }) => {
       let pendingEnd: EndChunk | undefined;
       let terminalError: Extract<UIMessageChunk, { type: "error" | "abort" }> | undefined;
-      const initial = input.messages;
+      let progress: { status: string; completed: string[] } | undefined;
+      let initial = input.messages;
       let stepsUsed = 0;
-      const metadata = () => ({ replyModel: input.replyModel(), ...(input.resume ? { continued: true } : {}) });
+      const metadata = () => ({ replyModel: input.replyModel(), ...(input.resume ? { continued: true } : {}), ...(progress ? { planning: progress } : {}) });
       const buffers = new Map<string, ReturnType<typeof createFilteredTextBuffer>>();
       const hits = new Set<string>();
       const internalCalls = new Set<string>();
@@ -74,6 +81,10 @@ export function createGatewayAnswerStream(input: {
         // Mark only content released by the last filter, not buffered or hidden text.
         writer.write(chunk);
         if (chunk.type === "text-delta") emittedText += chunk.delta;
+        if (chunk.type === "tool-output-available" && !chunk.preliminary && input.suspension) {
+          const data = input.suspension(chunk.output);
+          if (data) writer.write({ type: "data-task-suspended", data, transient: true });
+        }
         if (toolResult || (visibleText && !delivered)) {
           await input.deliver?.(toolResult ? chunk.toolCallId : undefined);
           delivered = true;
@@ -113,25 +124,34 @@ export function createGatewayAnswerStream(input: {
         return emittedText + (tail && input.outputFilter ? input.outputFilter.policy.mask(tail).text : tail);
       };
 
-      async function generate(continuation: boolean, messages: ModelMessage[]) {
+      async function generate(continuation: boolean, messages: ModelMessage[], readOnly = false) {
         input.signal.throwIfAborted();
         const remaining = Math.floor(deadline - performance.now());
         if (remaining <= 0) throw new DOMException("Agent response timed out", "TimeoutError");
         const result = streamText({ ...policy.options, timeout: { totalMs: remaining }, maxRetries: 0,
           maxOutputTokens: AGENT_MAX_OUTPUT_TOKENS, model: boundary.model, messages,
-          system: input.system,
-          ...(continuation ? {} : {
-            tools: input.tools, prepareStep: input.prepareStep,
+          system: input.planner
+            ? finalPlanSystem(input.system, progress?.status === "errors" || progress?.status === "limit")
+            : input.system,
+          ...(continuation || input.planner || readOnly ? {} : {
+            tools: input.tools, prepareStep: input.prepareStep, toolApproval: approvalPolicy(input.approvals),
           }),
-          stopWhen: [stepCountIs(continuation ? 1 : AGENT_MAX_MODEL_STEPS),
+          stopWhen: [stepCountIs(continuation || input.planner ? 1 : AGENT_MAX_MODEL_STEPS),
             ({ steps }) => waitingForApproval(steps.at(-1))],
         });
         let target = continuation ? pendingEnd?.id : undefined;
-        for await (const chunk of result.toUIMessageStream({ sendStart: !continuation, sendFinish: false, sendReasoning: false,
+        const pendingInputs = new Set<string>();
+        for await (const chunk of result.toUIMessageStream({ sendStart: !continuation && !input.planner && !readOnly, sendFinish: false, sendReasoning: false,
           messageMetadata: ({ part }) => part.type === "start" || part.type === "start-step" ? metadata() : undefined,
           onError: policy.errorText,
         })) {
           if (chunk.type === "error" || chunk.type === "abort") { terminalError ??= chunk; continue; }
+          // Do not display a half-written action or a duplicate approval.
+          // Emit the single validated proposal after all parallel reads finish.
+          if ((chunk.type === "tool-input-start" || chunk.type === "tool-input-available") &&
+              input.approvals?.has(chunk.toolName)) pendingInputs.add(chunk.toolCallId);
+          if (chunk.type === "tool-approval-request" || ("toolCallId" in chunk && pendingInputs.has(chunk.toolCallId)
+              && chunk.type !== "tool-input-error")) continue;
           if (continuation) {
             // Keep the existing text part open across the length boundary, so
             // split sentences, lists and Markdown all render as one body.
@@ -152,46 +172,89 @@ export function createGatewayAnswerStream(input: {
       }
 
       try {
-        // Resume the SDK message in place. Only new deltas can mark this
-        // paid request delivered. Never re-enter a tool loop or approval.
-        if (input.resume) writer.write({ type: "start", messageId: input.resume.message.id, messageMetadata: metadata() });
-        let result = await generate(!!input.resume, initial);
-        let history: ModelMessage[] | undefined;
-        let previousTail = "";
-        while (!terminalError && !input.signal.aborted) {
-          const steps = await result.steps;
-          const last = steps.at(-1);
-          if (!last || last.toolCalls.length) {
-            if (last?.toolCalls.length && stepsUsed + steps.length >= AGENT_MAX_MODEL_STEPS) {
-              terminalError = { type: "error", errorText: AGENT_STEP_LIMIT };
+        if (input.planner) {
+          const { runIsolatedPlan } = await import("../runtime/planner.ts");
+          progress = { status: "planning", completed: [] };
+          writer.write({ type: "start", messageMetadata: metadata() });
+          const plan = await runIsolatedPlan({
+            model: input.model, messages: input.messages, tools: input.tools, system: input.system,
+            signal: input.signal, deadline, planner: input.planner, approvals: input.approvals,
+            async emit({ toolName, toolCallId, input, output }) {
+              if (!progress) return;
+              progress = { status: "planning", completed: [...progress.completed, toolName] };
+              await send({ type: "start-step" });
+              await send({ type: "tool-input-available", toolName, toolCallId, input });
+              await send({ type: "tool-output-available", toolCallId, output });
+              await send({ type: "finish-step" });
+            },
+          });
+          progress = { status: plan.status, completed: plan.completed };
+          stepsUsed = plan.steps;
+          initial = plan.messages;
+        }
+        if (progress?.status === "waiting") {
+          outcome = "completed";
+        } else {
+          // Resume the SDK message in place. Only new deltas can mark this
+          // paid request delivered. Never re-enter a tool loop or approval.
+          if (input.resume) writer.write({ type: "start", messageId: input.resume.message.id, messageMetadata: metadata() });
+          let result = await generate(!!input.resume, initial);
+          let history: ModelMessage[] | undefined;
+          let previousTail = "";
+          while (!terminalError && !input.signal.aborted) {
+            const steps = await result.steps;
+            const last = steps.at(-1);
+            if (last && waitingForApproval(last)) {
+              const { action, deferred, responses } = await approvalForStep(last, input.approvals, initial, input.signal);
+              if (deferred) {
+                stepsUsed += steps.length;
+                if (stepsUsed >= AGENT_MAX_MODEL_STEPS) {
+                  terminalError = { type: "error", errorText: AGENT_STEP_LIMIT };
+                  break;
+                }
+                initial = planningMessages(initial, [...steps.slice(0, -1).flatMap(step => step.response.messages), ...responses]);
+                result = await generate(false, initial, true);
+                continue;
+              }
+              if (action) {
+                await send({ type: "tool-input-available", toolName: action.toolName, toolCallId: action.toolCallId, input: action.input });
+                await send({ type: "tool-output-available", toolCallId: action.toolCallId, output: action.output });
+              }
+              outcome = "completed";
+              break;
             }
-            break;
+            if (!last || last.toolCalls.length) {
+              if (last?.toolCalls.length && stepsUsed + steps.length >= AGENT_MAX_MODEL_STEPS) {
+                terminalError = { type: "error", errorText: AGENT_STEP_LIMIT };
+              }
+              break;
+            }
+            stepsUsed += steps.length;
+            const reason = last.finishReason;
+            // A prefix held from the previous call belongs in the transcript only
+            // when released; it does not count as progress made by this call.
+            const newText = last.text.startsWith(previousTail) ? last.text.slice(previousTail.length) : last.text;
+            if (reason === "stop") {
+              await closeText();
+              // An explicit empty stop may terminate a previous complete segment.
+              // A reasoning-only response still leaves the visible answer incomplete.
+              if (stepHasText && (newText.trim() || (history && !last.text && !last.reasoningText && !previousTail))) outcome = "completed";
+              break;
+            }
+            if (reason !== "length" || !newText.trim()) break;
+            if (stepsUsed >= AGENT_MAX_MODEL_STEPS) {
+              terminalError = { type: "error", errorText: AGENT_STEP_LIMIT };
+              break;
+            }
+            if (!history) {
+              input.enterContinuation?.();
+              history = [...initial, ...steps.slice(0, -1).flatMap(step => step.response.messages)];
+            }
+            // Preview the held prefix for the next call without storing it twice.
+            previousTail = boundary.continueFromTail();
+            afterLength = true;
+            result = await generate(true, continuationMessages(history, continuationAnswer() + previousTail));
           }
-          stepsUsed += steps.length;
-          const reason = last.finishReason;
-          // A prefix held from the previous call belongs in the transcript only
-          // when released; it does not count as progress made by this call.
-          const newText = last.text.startsWith(previousTail) ? last.text.slice(previousTail.length) : last.text;
-          if (reason === "stop") {
-            await closeText();
-            // An explicit empty stop may terminate a previous complete segment.
-            // A reasoning-only response still leaves the visible answer incomplete.
-            if (stepHasText && (newText.trim() || (history && !last.text && !last.reasoningText && !previousTail))) outcome = "completed";
-            break;
-          }
-          if (reason !== "length" || !newText.trim()) break;
-          if (stepsUsed >= AGENT_MAX_MODEL_STEPS) {
-            terminalError = { type: "error", errorText: AGENT_STEP_LIMIT };
-            break;
-          }
-          if (!history) {
-            input.enterContinuation?.();
-            history = [...initial, ...steps.slice(0, -1).flatMap(step => step.response.messages)];
-          }
-          // Preview the held prefix for the next call without storing it twice.
-          previousTail = boundary.continueFromTail();
-          afterLength = true;
-          result = await generate(true, continuationMessages(history, continuationAnswer() + previousTail));
         }
       } catch (error) {
         if (!input.signal.aborted) terminalError ??= { type: "error", errorText: policy.errorText(error) };

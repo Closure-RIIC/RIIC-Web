@@ -17,9 +17,37 @@ export function ChatPanel({ children, composer }: { children: ReactNode; compose
   </div>;
 }
 
-export function ChatBubble({ children, name, speaker, label, avatar }: { children: ReactNode; name: string; speaker: "user" | "assistant"; label?: string; avatar?: ReactNode }) {
+// Long transcripts keep their text and layout in the DOM. Only visible avatars and the latest reply
+// need a renderer, otherwise each historical user bubble allocates a WebGL context.
+const avatarVisibility = new WeakMap<Element, (visible: boolean) => void>();
+let avatarObserver: IntersectionObserver | undefined;
+
+function ChatAvatar({ children, eager }: { children: ReactNode; eager: boolean }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [visible, setVisible] = useState(false);
+  useEffect(() => {
+    const target = ref.current;
+    if (!target || eager) return;
+    if (typeof IntersectionObserver === "undefined") {
+      setVisible(true);
+      return;
+    }
+    const observer = avatarObserver ??= new IntersectionObserver(entries => {
+      for (const entry of entries) avatarVisibility.get(entry.target)?.(entry.isIntersecting);
+    });
+    avatarVisibility.set(target, setVisible);
+    observer.observe(target);
+    return () => {
+      observer.unobserve(target);
+      avatarVisibility.delete(target);
+    };
+  }, [eager]);
+  return <div ref={ref} className={dialogue.avatar} aria-hidden="true" data-agent-avatar>{eager || visible ? children : null}</div>;
+}
+
+export function ChatBubble({ children, name, speaker, label, avatar, eagerAvatar = false }: { children: ReactNode; name: string; speaker: "user" | "assistant"; label?: string; avatar?: ReactNode; eagerAvatar?: boolean }) {
   return <article className={dialogue.row} data-speaker={speaker} aria-label={label}>
-    <div className={dialogue.avatar} aria-hidden="true" data-agent-avatar>{avatar}</div>
+    <ChatAvatar eager={eagerAvatar}>{avatar}</ChatAvatar>
     <div className={dialogue.bubble} data-agent-bubble>
       <div className={dialogue.decoration} aria-hidden="true" data-agent-glass />
       <p className={dialogue.name} data-agent-speaker-name>{name}</p>
