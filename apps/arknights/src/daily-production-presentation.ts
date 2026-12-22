@@ -6,7 +6,7 @@ type SolverDailyProduction = ContractDailyTotals["production"];
 type SolverDroneProduction = ContractDailyTotals["drone_production"];
 const EMPTY_DRONE_PRODUCTION = { lmd: 0, pure_gold: 0, battle_records: 0 };
 const DAILY_GOLD_VALUE = 5_000;
-const DAILY_GOLD_UNITS = DAILY_GOLD_VALUE / 500;
+export const DAILY_GOLD_UNITS = DAILY_GOLD_VALUE / 500;
 
 /** Shared value-domain accounting; equivalent gold is not physical factory output. */
 export function dailyProductionValueBreakdown(

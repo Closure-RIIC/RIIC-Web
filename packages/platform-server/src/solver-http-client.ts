@@ -133,6 +133,21 @@ export type ExpectedJobIdentity = {
   attempt?: number;
 };
 
+type JobWaitOptions = {
+  clientJobKey: string;
+  expectedTaskId?: string;
+  expectedAttempt?: number;
+  timeoutMs?: number;
+  pollIntervalMs?: number;
+  signal?: AbortSignal;
+  beforeSubmit?: () => Promise<void>;
+  onSubmitted?: (job: JobSubmitResponse) => void | Promise<void>;
+  onIdentityMismatch?: (jobId: string) => void;
+  withCancellation?: (cancel: () => Promise<void>, jobId: string) => Promise<void>;
+};
+
+type JobSource = { request: SolveRequest; resumeJobId?: never } | { resumeJobId: string; request?: never };
+
 export type SolverResponseIdentity = {
   solverExecutableSha256: string | null;
   dataFingerprint: string | null;
@@ -590,7 +605,7 @@ export class SolverHttpClient {
 
   async cancelJob(
     jobId: string,
-    options?: { timeoutMs?: number; signal?: AbortSignal; expectedIdentity?: ExpectedJobIdentity },
+    options?: { timeoutMs?: number; signal?: AbortSignal; expectedIdentity?: ExpectedJobIdentity; confirm?: boolean },
   ): Promise<JobStatusResponse | null> {
     const expectedIdentity = options?.expectedIdentity;
     const expectedClientJobKey = expectedIdentity?.clientJobKey?.trim();
@@ -659,68 +674,37 @@ export class SolverHttpClient {
         retryable: false,
       });
     }
-    if (!matchesExpectedJobIdentity(deleted, { jobId, ...expectedIdentity, clientJobKey: expectedClientJobKey })) {
-      throw new SolverHttpError({
-        message: `Solver backend DELETE /v1/jobs identity mismatch for ${expectedClientJobKey}.`,
-        status: 409,
-        code: "JOB_IDENTITY_MISMATCH",
-        retryable: false,
-      });
+    const expected = { jobId, ...expectedIdentity, clientJobKey: expectedClientJobKey };
+    // The solver acknowledges a cancellation before its running computation
+    // stops. Confirm with bounded reads only, never repeat DELETE in this call.
+    const delays = options?.confirm ? [50, 150, 400] : [];
+    for (let i = 0; ; i++) {
+      if (!matchesExpectedJobIdentity(deleted, expected)) {
+        throw new SolverHttpError({
+          message: "Solver cancellation receipt identity mismatch.",
+          status: 409, code: "JOB_IDENTITY_MISMATCH", retryable: false,
+        });
+      }
+      if (i >= delays.length || (deleted.status !== "queued" && deleted.status !== "running")) return deleted;
+      await sleepWithAbort(delays[i], options?.signal);
+      deleted = await this.getJob(jobId, { timeoutMs: Math.min(options?.timeoutMs ?? 1_000, 1_000), signal: options?.signal });
     }
-    return deleted;
   }
 
-  async runJobAndWait(input: {
-    clientJobKey: string;
-    expectedTaskId?: string;
-    expectedAttempt?: number;
-    request: SolveRequest;
-    timeoutMs?: number;
-    pollIntervalMs?: number;
-    signal?: AbortSignal;
-    onSubmitted?: (job: JobSubmitResponse) => void | Promise<void>;
-    onIdentityMismatch?: (jobId: string) => void;
-  }): Promise<{ job: JobStatusResponse; response: SolveResponse; elapsedMs: number; identity: SolverResponseIdentity }> {
-    const totalTimeoutMs = Math.max(1, input.timeoutMs ?? 180_000);
-    const pollIntervalMs = Math.max(10, input.pollIntervalMs ?? this.jobPollIntervalMs);
-    const deadline = performance.now() + totalTimeoutMs;
-    const parsedKey = parseClientJobKey(input.clientJobKey);
-    const expectedTaskId = input.expectedTaskId ?? parsedKey?.taskId;
-    const expectedAttempt = input.expectedAttempt ?? parsedKey?.attempt;
-
-    const reconcileAndCancelByKey = async () => {
-      try {
-        const reconciled = await this.submitJob(
-          { client_job_key: input.clientJobKey, request: input.request },
-          { timeoutMs: 2_000 },
-        );
-        if (!matchesExpectedJobIdentity(reconciled, {
-          clientJobKey: input.clientJobKey,
-          taskId: expectedTaskId,
-          attempt: expectedAttempt,
-        })) {
-          return;
-        }
-        if (reconciled.status === "queued" || reconciled.status === "running") {
-          await this.cancelJob(reconciled.job_id, {
-            timeoutMs: 2_000,
-            expectedIdentity: {
-              clientJobKey: input.clientJobKey,
-              taskId: reconciled.task_id,
-              attempt: reconciled.attempt,
-            },
-          }).catch(() => undefined);
-        }
-      } catch {
-        // Best-effort reconciliation when submit timed out/aborted mid-flight.
-      }
-    };
-
+  private async submitForWait(
+    input: JobWaitOptions & { request: SolveRequest },
+    deadline: number,
+    totalTimeoutMs: number,
+    expectedTaskId?: string,
+    expectedAttempt?: number,
+  ): Promise<JobSubmitResponse> {
     let submitted: JobSubmitResponse | null = null;
     for (let submitAttempt = 0; submitAttempt < 2; submitAttempt += 1) {
+      // Check immediately before each transmission. A retry can beat the next
+      // lease heartbeat if the previous HTTP response was lost.
+      if (!input.signal?.aborted) await input.beforeSubmit?.();
       const remainingBeforeSubmit = Math.floor(deadline - performance.now());
       if (input.signal?.aborted) {
-        if (submitAttempt > 0) await reconcileAndCancelByKey();
         throw new SolverHttpError({
           message: "Solver job aborted.",
           status: 499,
@@ -729,7 +713,6 @@ export class SolverHttpClient {
         });
       }
       if (remainingBeforeSubmit <= 0) {
-        if (submitAttempt > 0) await reconcileAndCancelByKey();
         throw new SolverHttpError({
           message: `Solver job timed out after ${totalTimeoutMs}ms.`,
           status: 504,
@@ -740,24 +723,19 @@ export class SolverHttpClient {
       try {
         submitted = await this.submitJob(
           { client_job_key: input.clientJobKey, request: input.request },
-          { timeoutMs: Math.min(this.defaultTimeoutMs, 15_000, remainingBeforeSubmit), signal: input.signal },
+          // A leased task may be revoked just after the remote service accepts
+          // the POST. Keep its bounded receipt so cancellation needs no replay
+          // of private input. The ownership callback runs before any polling.
+          { timeoutMs: Math.min(this.defaultTimeoutMs, 15_000, remainingBeforeSubmit),
+            signal: input.withCancellation ? undefined : input.signal },
         );
         break;
       } catch (error) {
         const isTimeoutOrTransient = error instanceof SolverHttpError
           && (error.code === "TIMEOUT" || error.code === "BACKEND_UNAVAILABLE");
-        const isAborted = input.signal?.aborted || (error instanceof SolverHttpError && error.code === "ABORTED");
-        if (isAborted) {
-          await reconcileAndCancelByKey();
+        if (!isTimeoutOrTransient || input.signal?.aborted || submitAttempt > 0 || performance.now() >= deadline) {
           throw error;
         }
-        if (isTimeoutOrTransient && submitAttempt === 0 && Math.floor(deadline - performance.now()) > 0) {
-          continue;
-        }
-        if (error instanceof SolverHttpError && (error.code === "TIMEOUT" || error.code === "BACKEND_UNAVAILABLE")) {
-          await reconcileAndCancelByKey();
-        }
-        throw error;
       }
     }
 
@@ -783,32 +761,62 @@ export class SolverHttpClient {
       });
     }
 
-    const lockedIdentity = {
-      jobId: submitted.job_id,
-      clientJobKey: input.clientJobKey,
-      taskId: submitted.task_id,
-      attempt: submitted.attempt,
-    };
-    let identityMismatch = false;
-    await input.onSubmitted?.(submitted);
+    return submitted;
+  }
 
+  async runJobAndWait(input: JobWaitOptions & JobSource): Promise<{ job: JobStatusResponse; response: SolveResponse; elapsedMs: number; identity: SolverResponseIdentity }> {
+    const totalTimeoutMs = Math.max(1, input.timeoutMs ?? 180_000);
+    const pollIntervalMs = Math.max(10, input.pollIntervalMs ?? this.jobPollIntervalMs);
+    const deadline = performance.now() + totalTimeoutMs;
+    const parsedKey = parseClientJobKey(input.clientJobKey);
+    const expectedTaskId = input.expectedTaskId ?? parsedKey?.taskId;
+    const expectedAttempt = input.expectedAttempt ?? parsedKey?.attempt;
+
+    // A saved receipt is authoritative. Replaying the request after the solver
+    // evicts its deduplication key could start a second job with private input.
+    let submitted: JobSubmitResponse | undefined;
+    let lockedIdentity: Required<ExpectedJobIdentity> & { jobId: string };
+    if (input.resumeJobId !== undefined) {
+      if (typeof input.resumeJobId !== "string" || !isCrossProcessUniqueJobId(input.resumeJobId)
+        || !parsedKey || parsedKey.taskId !== expectedTaskId || parsedKey.attempt !== expectedAttempt) {
+        throw new SolverHttpError({
+          message: "Invalid saved solver job identity.",
+          status: 409,
+          code: "JOB_IDENTITY_MISMATCH",
+          retryable: false,
+        });
+      }
+      lockedIdentity = { jobId: input.resumeJobId, clientJobKey: input.clientJobKey, ...parsedKey };
+    } else {
+      submitted = await this.submitForWait(input, deadline, totalTimeoutMs, expectedTaskId, expectedAttempt);
+      lockedIdentity = {
+        jobId: submitted.job_id,
+        clientJobKey: input.clientJobKey,
+        taskId: submitted.task_id,
+        attempt: submitted.attempt,
+      };
+    }
+    let identityMismatch = false;
     const cancelOnExit = async () => {
       if (identityMismatch) return;
       try {
-        await this.cancelJob(submitted.job_id, {
-          expectedIdentity: {
-            clientJobKey: lockedIdentity.clientJobKey,
-            taskId: lockedIdentity.taskId,
-            attempt: lockedIdentity.attempt,
-          },
-        });
+        const cancel = async () => { await this.cancelJob(lockedIdentity.jobId, { expectedIdentity: lockedIdentity }); };
+        if (input.withCancellation) await input.withCancellation(cancel, lockedIdentity.jobId);
+        else await cancel();
       } catch (error) {
         if (error instanceof SolverHttpError && (error.status === 409 || error.code === "JOB_IDENTITY_MISMATCH")) {
           identityMismatch = true;
-          input.onIdentityMismatch?.(submitted.job_id);
+          input.onIdentityMismatch?.(lockedIdentity.jobId);
         }
       }
     };
+
+    try {
+      if (submitted) await input.onSubmitted?.(submitted);
+    } catch (error) {
+      await cancelOnExit();
+      throw error;
+    }
 
     let consecutivePollErrors = 0;
     for (;;) {
@@ -835,7 +843,7 @@ export class SolverHttpClient {
       let status: JobStatusResponse;
       let statusIdentity: SolverResponseIdentity;
       try {
-        const fetched = await this.getJobWithIdentity(submitted.job_id, {
+        const fetched = await this.getJobWithIdentity(lockedIdentity.jobId, {
           timeoutMs: Math.min(10_000, remainingMs),
           signal: input.signal,
         });
@@ -845,7 +853,7 @@ export class SolverHttpClient {
       } catch (error) {
         if (error instanceof SolverHttpError && (error.status === 409 || error.code === "JOB_IDENTITY_MISMATCH")) {
           identityMismatch = true;
-          input.onIdentityMismatch?.(submitted.job_id);
+          input.onIdentityMismatch?.(lockedIdentity.jobId);
           throw error;
         }
         if (error instanceof SolverHttpError && (error.status === 404 || error.code === "JOB_NOT_FOUND")) {
@@ -882,7 +890,7 @@ export class SolverHttpClient {
 
       if (!matchesExpectedJobIdentity(status, lockedIdentity)) {
         identityMismatch = true;
-        input.onIdentityMismatch?.(submitted.job_id);
+        input.onIdentityMismatch?.(lockedIdentity.jobId);
         throw new SolverHttpError({
           message: `Solver job poll identity mismatch for ${lockedIdentity.clientJobKey}.`,
           status: 502,

@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { register } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import process from "node:process";
 import { setTimeout as delay } from "node:timers/promises";
-import { pathToFileURL } from "node:url";
+import { pathToFileURL, URL } from "node:url";
 
 let tsLoaderRegistered = false;
 
@@ -187,6 +187,39 @@ export async function runConsumerSmoke(baseUrl, { layout, operbox }, cases = [])
       options: { rotation: "single_24", fiammetta_enable: false },
     });
     assert.equal(response?.schedule?.shifts?.length, 1);
+  });
+
+  await runCase(cases, "consumer:job-receipt-recovery", async () => {
+    const taskId = randomUUID();
+    const clientJobKey = `task:${taskId}:attempt:1`;
+    const request = { contract_version: 2, layout, operbox, options: { rotation: "single_24", fiammetta_enable: false } };
+    const job = await client.submitJob({ client_job_key: clientJobKey, request });
+    assert.equal(job.task_id, taskId);
+    assert.equal(job.attempt, 1);
+    const replay = await client.submitJob({ client_job_key: clientJobKey, request });
+    assert.equal(replay.job_id, job.job_id);
+    await assert.rejects(client.submitJob({ client_job_key: "invalid", request }),
+      error => error instanceof SolverHttpError && error.status >= 400 && error.status < 500
+        && error.code === "INVALID_CLIENT_JOB_KEY");
+
+    // A replacement worker receives only the receipt. Check the actual HTTP
+    // requests and the original job's result after the rejected submission.
+    const calls = [];
+    const recovered = new SolverHttpClient({
+      baseUrl,
+      fetchImpl: (url, init) => {
+        calls.push([init?.method, new URL(url).pathname]);
+        return globalThis.fetch(url, init);
+      },
+    });
+    const { job: completed, response } = await recovered.runJobAndWait({
+      resumeJobId: job.job_id, clientJobKey, timeoutMs: 30_000,
+    });
+    assert.ok(calls.length > 0);
+    for (const call of calls) assert.deepEqual(call, ["GET", "/v1/jobs/" + job.job_id]);
+    assert.equal(completed.status, "succeeded");
+    assert.equal(completed.job_id, job.job_id);
+    assert.equal(response.schedule?.shifts?.length, 1);
   });
 
   await runCase(cases, "consumer:solve-invalid-rejected", async () => {

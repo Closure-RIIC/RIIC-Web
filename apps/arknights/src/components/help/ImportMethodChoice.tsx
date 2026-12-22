@@ -25,7 +25,12 @@ function parseMethod(value: string | null): ImportMethod | null {
   return value === "skland" || value === "maa" ? value : null;
 }
 
-export function ImportMethodChoice({ sklandContent, maaContent }: ImportMethodChoiceProps) {
+export function ImportMethodChoice(props: ImportMethodChoiceProps) {
+  if (process.env.APP_CLIENT_SKLAND_ENABLED !== "1") return props.maaContent;
+  return <MethodPicker {...props} />;
+}
+
+function MethodPicker({ sklandContent, maaContent }: ImportMethodChoiceProps) {
   const intl = useTranslations();
   const locale = useLocale();
   const en = locale;

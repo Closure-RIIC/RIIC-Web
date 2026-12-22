@@ -9,6 +9,7 @@ import {
   gachaLuck,
   gachaPoolKind,
   gachaStatistics,
+  gachaUpResult,
   type GachaPoolKind,
 } from "../gacha-analytics.ts";
 
@@ -44,7 +45,7 @@ function roundOrNull(value: number | null, digits = 2): number | null {
   return Math.round(value * factor) / factor;
 }
 
-function extractSixStarPulls(records: readonly GachaRecord[]) {
+function extractSixStarPulls(records: readonly GachaRecord[], since = -Infinity) {
   const events: Array<{
     charId: string;
     charName: string;
@@ -58,9 +59,10 @@ function extractSixStarPulls(records: readonly GachaRecord[]) {
     multiSixStarCount: number;
   }> = [];
   for (const pool of groupGachaPools([...records])) {
+    if (pool.latest < since) continue;
     for (const interval of groupGachaSixStarIntervals(pool.records)) {
       const six = interval.sixStar;
-      if (!six) continue;
+      if (!six || six.timestamp < since) continue;
       events.push({
         charId: six.charId,
         charName: six.charName,
@@ -85,11 +87,10 @@ export function computeAgentGachaSummaryFromHistory(
   const now = options.now ?? Date.now();
   const timeRange = options.timeRange ?? "all";
   const availableArchives = options.availableArchives ?? [{ uid: history.uid, nickname: history.nickname }];
-  const records = timeRange === "all"
-    ? history.records
-    : history.records.filter((r) => r.timestamp >= now - TIME_RANGE_DAYS[timeRange] * 86_400_000);
+  const since = timeRange === "all" ? -Infinity : now - TIME_RANGE_DAYS[timeRange] * 86_400_000;
+  const records = timeRange === "all" ? history.records : history.records.filter((r) => r.timestamp >= since);
 
-  const analysis = analyzeGachaHistory(records, now);
+  const analysis = analyzeGachaHistory(records, now, history.records);
   const careerLuck = gachaLuck(analysis.career.sixAverage);
   const currentLuck = gachaLuck(analysis.current.sixAverage);
   const starCounts = { six: 0, five: 0, four: 0, three: 0 };
@@ -147,7 +148,7 @@ export function computeAgentGachaSummaryFromHistory(
       longestUpStreak: analysis.achievements.longestUpStreak,
       fullSparks: analysis.achievements.fullSparks,
     },
-    recentSixStars: extractSixStarPulls(records).slice(0, 10).map(({ charName, poolName, poolKind, timestamp, drawCount, offBanner, isNew }) => ({
+    recentSixStars: extractSixStarPulls(history.records, since).slice(0, 10).map(({ charName, poolName, poolKind, timestamp, drawCount, offBanner, isNew }) => ({
       charName, poolName, poolKind, date: formatDateShanghai(timestamp), drawCount, offBanner, isNew,
     })),
     warnings: history.warnings,
@@ -187,9 +188,17 @@ export function queryAgentGachaRecordsFromHistory(history: GachaHistory, input: 
     return true;
   };
 
+  const matchesSix = (six: Pick<GachaRecord, "charName" | "charId">, offBanner: boolean) =>
+    (!opNeedle || six.charName.toLowerCase().includes(opNeedle) || six.charId.toLowerCase().includes(opNeedle))
+    && (!input.onlyOffBanner || offBanner);
+
   if (input.groupBy === "pool") {
     const filtered = history.records.filter((r) => matchesScope(r.poolId, r.poolName, r.timestamp));
-    const pools = groupGachaPools(filtered).map((pool) => {
+    // Match one event, then summarize the entire in-scope pool, including lower rarities.
+    const pools = groupGachaPools(filtered).filter((pool) =>
+      (!opNeedle && !input.onlyOffBanner)
+      || pool.records.some((r) => r.stars === 6 && matchesSix(r, gachaUpResult(r) === "off")),
+    ).map((pool) => {
       const stats = gachaStatistics(pool.records);
       const poolId = pool.records[0]?.poolId ?? "";
       return {
@@ -205,16 +214,14 @@ export function queryAgentGachaRecordsFromHistory(history: GachaHistory, input: 
         upAverage: roundOrNull(stats.upAverage),
         sixStarNames: pool.records.filter((r) => r.stars === 6).map((r) => r.charName),
       };
-    }).filter((item) => (!opNeedle || item.sixStarNames.some((n) => n.toLowerCase().includes(opNeedle)))
-      && (!input.onlyOffBanner || item.offCount > 0));
+    });
     return paginate(history, "pool", pools, offset, limit);
   }
 
   // Compute intervals per pool FIRST so drawCount reflects true pool-level pull distance.
   const matched = extractSixStarPulls(history.records).filter((e) =>
     matchesScope(e.poolId, e.poolName, e.timestamp)
-    && (!opNeedle || e.charName.toLowerCase().includes(opNeedle) || e.charId.toLowerCase().includes(opNeedle))
-    && (!input.onlyOffBanner || e.offBanner),
+    && matchesSix(e, e.offBanner),
   );
   const page = paginate(history, "six_star_pulls", matched, offset, limit);
   return {
