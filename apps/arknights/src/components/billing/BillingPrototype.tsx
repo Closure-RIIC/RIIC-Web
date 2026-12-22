@@ -17,7 +17,7 @@ import { WorkbenchCard } from "@/components/workbench/WorkbenchCard";
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { useLocale } from "use-intl";
 import { Link } from "@tanstack/react-router";
-import { ArrowUpRight, ChevronDown } from "lucide-react";
+import { ArrowUpRight, ChevronDown, Copy, Minus, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { requestAccountSignIn } from "@riic/shell/account-sign-in";
@@ -27,13 +27,15 @@ import styles from "./BillingPrototype.module.css";
 import { notifyBillingUpdated, subscribeBillingUpdates } from "@/lib/billing-events";
 import { isBillingOrderVisible } from "@/billing-order-visibility";
 
-type Product = { id: string; name: string; amountFen: number; points: number; badge?: string; description: string; kind: string; checkoutConfigured: boolean };
+type PaymentChannel = "afdian" | "alipay";
+type Product = { channels: PaymentChannel[]; unavailableChannels: PaymentChannel[]; id: string; name: string; amountFen: number; points: number; badge?: string; description: string; kind: string; checkoutConfigured: boolean };
 type BillingData = {
   canSimulatePayment?: boolean;
   products: Product[];
+  passes: { count: number; until: string | null };
   wallet: { paidPoints: number; monthlyPoints: number; monthlyExpiresAt: string | null; totalPoints: number; reservedPoints?: number };
   ledger: Array<{ id: string; kind: string; pointsDelta: number; createdAt: string; metadata?: Record<string, unknown> | null }>;
-  orders: Array<{ id: string; productId: string; status: string; amountFen: number; points: number; paymentUrl: string | null; createdAt: string; paidAt: string | null }>;
+  orders: Array<{ id: string; provider: PaymentChannel; quantity: number; customOrderId: string; expiresAt: string | null; productId: string; status: string; amountFen: number; points: number; paymentUrl: string | null; createdAt: string; paidAt: string | null }>;
   usage: Array<{ id: string; toolName: string; status: string; points: number; toolFeePoints?: number; tokenPoints?: number | null; inputTokens: number | null; outputTokens: number | null; cachedInputTokens: number | null; upstreamCostRmb: number | null; chargedCostRmb: number | null; createdAt: string }>;
 };
 
@@ -44,6 +46,8 @@ function formatMinute(value: string, locale: AppLocale): string {
 }
 
 function orderStatus(status: string, locale: AppLocale): { label: string; className: string } {
+  if (status === "review") return { label: uiText.text(locale, "orderReview"), className: "text-amber-600" };
+  if (status === "expired") return { label: uiText.text(locale, "expired"), className: "text-muted-foreground" };
   if (status === "paid") return { label: uiText.text(locale, "paid"), className: "text-emerald-600" };
   if (status === "cancelled" || status === "canceled") return { label: uiText.text(locale, "cancelled"), className: "text-muted-foreground" };
   if (status === "refunded") return { label: uiText.text(locale, "refunded"), className: "text-amber-600" };
@@ -64,7 +68,7 @@ const toolLabels: Record<string, keyof typeof UiMessages> = {
   diagnose_account_health: "diagnose_account_health", query_skills: "query_skills",
 };
 const ledgerLabels: Record<string, keyof typeof UiMessages> = {
-  topup: "topup", monthly_grant: "monthly_grant", cdk_issue: "cdk_issue",
+  topup: "topup", monthly_grant: "monthly_grant", monthly_expiry: "monthly_expiry", cdk_issue: "cdk_issue",
   cdk_redeem: "cdk_redeem", referral_reward: "referral_reward", referral_welcome: "referral_welcome", tool_charge: "tool_charge", tool_refund: "tool_refund", token_settlement: "token_settlement", agent_settlement: "agent_settlement",
 };
 const usageStatusLabels: Record<string, keyof typeof UiMessages> = {
@@ -96,7 +100,14 @@ export function BillingPrototype() {
   const locale = useLocale();
   const containerClass = `${styles.page} grid min-w-0 w-full content-start gap-4 pt-2 pb-8 md:gap-6 md:pt-5`;
   const heading = <WorkbenchPageHeading page="billing" accentColor="var(--billing-highlight)">{uiText.text(locale, "paymentPlans")}</WorkbenchPageHeading>;
-  const [paymentNoticeOpen, setPaymentNoticeOpen] = useState(true);
+  const [paymentNoticeOpen, setPaymentNoticeOpen] = useState(false);
+  const [checkout, setCheckout] = useState<{ product: Product; channel: PaymentChannel; quantity: number } | null>(null);
+  const [returnId, setReturnId] = useState<string | null>(null);
+  const [returnReceipt, setReturnReceipt] = useState<BillingData["orders"][number] | null>(null);
+  const [returnFailed, setReturnFailed] = useState(false);
+  const lastOrders = useRef(new Map<string, string>());
+  const [checkoutError, setCheckoutError] = useState("");
+  const providerLabel = (provider: PaymentChannel) => provider === "alipay" ? uiText.text(locale, "alipay") : uiText.text(locale, "afdian");
   const paymentNoticeDismiss = useRef<HTMLButtonElement>(null);
   const [data, setData] = useState<BillingData | null>(null);
   const [orderClock, setOrderClock] = useState(() => Date.now());
@@ -122,7 +133,15 @@ export function BillingPrototype() {
     const request = (async () => {
       try {
         setError(null);
-        setData(await readBilling());
+        const next = await readBilling();
+        const confirmed = next.orders.some(order => order.status === "paid"
+          && ["pending", "review"].includes(lastOrders.current.get(order.id) ?? ""));
+        lastOrders.current = new Map(next.orders.map(order => [order.id, order.status]));
+        setData(next);
+        if (confirmed) {
+          setNotice({ key: "paymentRefreshed" });
+          notifyBillingUpdated();
+        }
       } catch (cause) {
         setError(cause instanceof Error ? cause.message : "@billing:unavailable");
       }
@@ -135,7 +154,29 @@ export function BillingPrototype() {
     }
   }, []);
 
-  useEffect(() => { void reload(); }, [reload]);
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const id = params.get("order");
+    if (params.get("returned") === "alipay" && id && /^[0-9a-f-]{36}$/.test(id)) {
+      // The return URL and its query string are untrusted. Only the owner's API can confirm status.
+      // Strip signed gateway parameters immediately, keeping local fragment links intact.
+      window.history.replaceState(window.history.state, "", window.location.pathname + window.location.hash);
+      setReturnId(id);
+      void fetch(`/api/billing/orders/${encodeURIComponent(id)}?refresh=1`, { credentials: "same-origin", cache: "no-store" })
+        .then(async response => {
+          if (!response.ok) throw new Error();
+          const result = await response.json();
+          if (result?.data?.order?.id !== id || result.data.order.provider !== "alipay") throw new Error();
+          setReturnReceipt(result.data.order);
+          if (result.data.order.status === "paid") notifyBillingUpdated();
+        })
+        .catch(() => setReturnFailed(true))
+        .finally(() => void reload(true));
+    } else void reload();
+    const onShow = (event: PageTransitionEvent) => { if (event.persisted) void reload(true); };
+    window.addEventListener("pageshow", onShow);
+    return () => window.removeEventListener("pageshow", onShow);
+  }, [reload]);
   useEffect(() => subscribeBillingUpdates(() => void reload()), [reload]);
   useEffect(() => {
     const readLink = () => {
@@ -154,7 +195,10 @@ export function BillingPrototype() {
 
   // The API is ordered newest first. The latest pending order drives the test
   // payment action; each pending order has its own recovery link below.
-  const activeOrder = visibleOrders[0] ?? null;
+  const activeOrder = visibleOrders.find(order => order.provider === "afdian" && order.status === "pending");
+  const returnedOrder = visibleOrders.find(order => order.id === returnId && order.provider === "alipay") ?? returnReceipt;
+  const returnedPass = returnedOrder?.status === "paid" && data?.products.some(p => p.id === returnedOrder.productId && p.kind === "monthly");
+  const needsReview = visibleOrders.some(order => order.status === "review");
 
   const clearPendingOrders = async () => {
     setConfirmClearOrders(false);
@@ -172,37 +216,75 @@ export function BillingPrototype() {
   };
 
   useEffect(() => {
-    if (!hasPendingOrders) return;
+    if (!hasPendingOrders && !needsReview && returnedOrder?.status !== "pending") return;
+    let attempts = 0;
     let cancelled = false;
     let timer: number | undefined;
     const refresh = async () => {
-      await reload();
-      if (!cancelled) timer = window.setTimeout(refresh, 5_000);
+      if (!document.hidden) {
+        await reload();
+        attempts++;
+      }
+      if (!cancelled) timer = window.setTimeout(refresh, attempts < 12 && hasPendingOrders ? 5_000 : 30_000);
     };
-    timer = window.setTimeout(refresh, 5_000);
-    return () => { cancelled = true; if (timer !== undefined) window.clearTimeout(timer); };
-  }, [hasPendingOrders, reload]);
+    timer = window.setTimeout(refresh, hasPendingOrders ? 5_000 : 30_000);
+    const onVisible = () => { if (!document.hidden) void reload(); };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      cancelled = true;
+      document.removeEventListener("visibilitychange", onVisible);
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, [hasPendingOrders, needsReview, returnedOrder?.status, reload]);
 
-  const createOrder = async (productId: string) => {
-    setBusy(productId);
+  // Also refresh an open tab at a monthly boundary when there is no pending order.
+  useEffect(() => {
+    const expiry = data?.wallet.monthlyExpiresAt;
+    if (!expiry) return;
+    const onVisible = () => { if (!document.hidden && Date.parse(expiry) <= Date.now()) void reload(); };
+    document.addEventListener("visibilitychange", onVisible);
+    let timer: number | undefined;
+    const schedule = () => {
+      const remaining = Date.parse(expiry) - Date.now();
+      if (remaining > 0) timer = window.setTimeout(schedule, Math.min(remaining + 500, 86_400_000));
+      else onVisible();
+    };
+    schedule();
+    return () => {
+      document.removeEventListener("visibilitychange", onVisible);
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, [data?.wallet.monthlyExpiresAt, reload]);
+
+  const createOrder = async () => {
+    if (!checkout || busy !== null) return;
+    const { product, channel, quantity } = checkout;
+    setBusy(product.id);
     setNotice(null);
+    setCheckoutError("");
     try {
       const response = await fetch("/api/billing", {
-        method: "POST",
-        credentials: "same-origin",
+        method: "POST", credentials: "same-origin",
         headers: { "content-type": "application/json", "idempotency-key": crypto.randomUUID() },
-        body: JSON.stringify({ productId, provider: "afdian" }),
+        body: JSON.stringify({ productId: product.id, provider: channel, quantity,
+          mobile: /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) }),
       });
-      const payload = await response.json() as { data?: { paymentUrl?: string; customOrderId?: string }; error?: { message?: string } };
-      if (!response.ok || !payload.data) throw new Error(payload.error?.message ?? "@billing:orderFailed");
-      if (payload.data.paymentUrl) window.open(payload.data.paymentUrl, "_blank", "noopener,noreferrer");
-      setNotice({ key: "orderCreated" });
-      await reload(true);
+      const payload = await response.json() as { data?: { paymentUrl?: string }; error?: { message?: string } };
+      if (!response.ok || !payload.data?.paymentUrl) throw new Error(payload.error?.message ?? "@billing:orderFailed");
+      setCheckout(null);
+      window.location.assign(payload.data.paymentUrl);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "@billing:orderFailed");
+      setCheckoutError(cause instanceof Error ? cause.message : "@billing:orderFailed");
     } finally {
       setBusy(null);
     }
+  };
+
+  const copyReference = async (reference: string) => {
+    try {
+      await navigator.clipboard.writeText(reference);
+      setNotice({ key: "orderCopied" });
+    } catch { setError(uiText.text(locale, "copyFailed")); }
   };
 
   const simulatePaid = async (orderId: string) => {
@@ -258,7 +340,7 @@ export function BillingPrototype() {
       </DialogHeader>
       <DialogBody className="text-sm leading-6">
         <p className="font-medium">{uiText.rich(locale, "checkoutReminder", paymentNoticeHighlights)}</p>
-        <p>{uiText.rich(locale, "paymentEmailReminder", paymentNoticeHighlights)}</p>
+        <p>{uiText.rich(locale, "afdianReminder", paymentNoticeHighlights)}</p>
         <p className="text-muted-foreground">{uiText.rich(locale, "paymentSupportHint", paymentNoticeHighlights)}</p>
       </DialogBody>
       <DialogFooter>
@@ -280,11 +362,66 @@ export function BillingPrototype() {
   return (
     <section className={containerClass} data-billing-prototype>
       {paymentNotice}
+      <Dialog open={!!checkout} onOpenChange={open => { if (!open && !busy) setCheckout(null); }}>
+        <DialogContent data-billing-checkout className={styles.paymentNotice}>
+          {checkout && <>
+            <DialogHeader>
+              <DialogTitle>{uiText.text(locale, "confirmOrder")}</DialogTitle>
+              <DialogDescription>{checkout.product.name} · {money(checkout.product.amountFen, locale)}</DialogDescription>
+            </DialogHeader>
+            <DialogBody className="space-y-5">
+              <fieldset>
+                <legend className="mb-2 text-sm font-medium">{uiText.text(locale, "payVia")}</legend>
+                <div className="flex gap-2">
+                  {checkout.product.channels.map(channel => <label key={channel} className={styles.channel}>
+                    <input type="radio" name="payment-channel" checked={checkout.channel === channel} disabled={!!busy}
+                      onChange={() => { setCheckoutError(""); setCheckout({ ...checkout, channel, quantity: 1 }); }} />
+                    {providerLabel(channel)}
+                  </label>)}
+                </div>
+              </fieldset>
+              {checkout.channel === "alipay" ? <>
+                <div className="flex items-center justify-between gap-3 text-sm">
+                  <label htmlFor="billing-quantity">{uiText.text(locale, "quantity")}</label>
+                  <div className={styles.stepper}>
+                    <Button size="icon" variant="ghost" aria-label="−1" disabled={!!busy || checkout.quantity <= 1}
+                      onClick={() => setCheckout({ ...checkout, quantity: checkout.quantity - 1 })}><Minus /></Button>
+                    <select id="billing-quantity" disabled={!!busy} value={checkout.quantity}
+                      onChange={event => setCheckout({ ...checkout, quantity: Number(event.target.value) })}>
+                      {Array.from({ length: 24 }, (_, i) => <option key={i} value={i+1}>{i+1}</option>)}
+                    </select>
+                    <Button size="icon" variant="ghost" aria-label="+1" disabled={!!busy || checkout.quantity >= 24}
+                      onClick={() => setCheckout({ ...checkout, quantity: checkout.quantity + 1 })}><Plus /></Button>
+                  </div>
+                </div>
+                <p className="text-sm text-muted-foreground">{checkout.product.kind === "monthly"
+                  ? uiText.text(locale, "passTerms", { points: checkout.product.points, count: checkout.quantity })
+                  : uiText.text(locale, "permanentTotal", { points: checkout.product.points * checkout.quantity })}</p>
+              </> : <p className="text-sm leading-6">{uiText.rich(locale, "afdianReminder", paymentNoticeHighlights)}</p>}
+              <div className="flex items-center justify-between gap-3 border-t pt-4 text-sm">
+                {uiText.text(locale, checkout.channel === "afdian" ? "unitPrice" : "totalDue")}
+                <strong className="font-number text-2xl tabular-nums">{money(checkout.product.amountFen * checkout.quantity, locale)}</strong>
+              </div>
+              {checkoutError && <p role="alert" className="text-sm text-destructive">{errorMessage(checkoutError, locale)}</p>}
+            </DialogBody>
+            <DialogFooter>
+              <Button size="dialog" disabled={!!busy} onClick={() => void createOrder()}>
+                {busy ? rawText.text(rawLocale, "creating") : uiText.text(locale, "payButton", { provider: providerLabel(checkout.channel) })}<ArrowUpRight />
+              </Button>
+            </DialogFooter>
+          </>}
+        </DialogContent>
+      </Dialog>
       <header className="flex flex-wrap items-end justify-between gap-3">
         <div>{heading}<p className="mt-2 text-sm text-muted-foreground">{rawText.text(rawLocale, "paidPlansApplyOnlyToAssistantConversationsSolvingSchedules")}</p></div>
         <SetupActionButton nativeButton={false} variant="outline" className="!min-w-0 max-w-full max-md:!h-auto max-md:min-h-11 max-md:whitespace-normal max-md:!px-3 max-md:py-2" render={<Link to="/agent" />}>{rawText.rich(rawLocale, "backToAssistant", { part1: richValue((<ArrowUpRight className="size-3.5" />)) })}</SetupActionButton>
       </header>
 
+      {returnId && <div role="status" className="rounded-xl border bg-muted/50 px-4 py-3 text-sm">
+        {returnedOrder && returnedOrder.status !== "pending"
+          ? returnedPass ? uiText.text(locale, "paidPass") : orderStatus(returnedOrder.status, locale).label
+          : uiText.text(locale, returnFailed ? "checkFailed" : "checking")}
+      </div>}
       {notice ? <div role="status" className="rounded-xl bg-emerald-500/10 px-4 py-3 text-sm text-emerald-700 dark:text-emerald-300">{uiText.text(locale, notice.key, notice.values)}</div> : null}
       {error ? <div role="alert" className="rounded-xl bg-destructive/5 px-4 py-3 text-sm text-destructive">{errorMessage(error, locale)}</div> : null}
 
@@ -305,6 +442,9 @@ export function BillingPrototype() {
             <dt className={styles.caption}>{rawText.text(rawLocale, "monthlyPassCredits")}</dt>
             <dd className={`${styles.balance} font-number`}>{formatPoints(data.wallet.monthlyPoints, locale)}</dd>
             <dd className={`${styles.caption} mt-2`}>{data.wallet.monthlyExpiresAt ? uiText.text(locale, "expires", { date: new Date(data.wallet.monthlyExpiresAt).toLocaleDateString(locale) }) : rawText.text(rawLocale, "noActiveMonthlyPass")}</dd>
+            {data.passes?.until && <dd className={styles.caption}>{uiText.text(locale, "queuedPasses", {
+              count: data.passes.count, date: new Date(data.passes.until).toLocaleDateString(locale),
+            })}</dd>}
           </div>
         </dl>
       </BillingCard>
@@ -322,8 +462,16 @@ export function BillingPrototype() {
               <p className={`${styles.price} font-number`}>{money(product.amountFen, locale)}</p>
               <p className="mt-2 text-sm">{product.points.toLocaleString(locale)} <span className="text-xs text-muted-foreground">{rawText.text(rawLocale, "points")}</span></p>
             </div>
-            <p className="text-xs leading-6 text-muted-foreground">{product.description}</p>
-            <Button type="button" variant="outline" className={`${styles.pill} w-full`} disabled={busy !== null || !product.checkoutConfigured} onClick={() => void createOrder(product.id)}>{busy === product.id ? rawText.text(rawLocale, "creating") : product.checkoutConfigured ? rawText.text(rawLocale, "buyOnAfdian") : rawText.text(rawLocale, "paymentLinkNotConfigured")}</Button>
+            <div className="text-xs leading-6 text-muted-foreground">
+              <p>{product.description}</p>
+              {product.unavailableChannels.map(channel => <p key={channel} className="text-amber-700 dark:text-amber-400">
+                {uiText.text(locale, "channelUnavailable", { provider: providerLabel(channel) })}
+              </p>)}
+            </div>
+            <Button type="button" variant="outline" className={`${styles.pill} w-full`} disabled={busy !== null || !product.checkoutConfigured} onClick={() => {
+              setCheckoutError("");
+              setCheckout({ product, channel: product.channels[0], quantity: 1 });
+            }}>{product.checkoutConfigured ? uiText.text(locale, "selectPayment") : rawText.text(rawLocale, "paymentLinkNotConfigured")}</Button>
           </BillingCard>
         ))}
       </div>
@@ -350,14 +498,21 @@ export function BillingPrototype() {
         </div>
         {visibleOrders.length === 0 ? <p className={styles.empty}>{rawText.text(rawLocale, "noOrdersToShowCreditPackagePurchasesWillAppear")}</p> : <ul className={styles.records}>
           {visibleOrders.slice(0, 6).map((order) => {
-            const status = orderStatus(order.status, locale);
+            const status = orderStatus(order.status === "pending" && order.expiresAt && +new Date(order.expiresAt) <= orderClock
+              ? "expired" : order.status, locale);
+            const pass = products.find(product => product.id === order.productId)?.kind === "monthly";
+            const payable = order.status === "pending" && (order.id !== returnId || !returnFailed) && (!order.expiresAt || +new Date(order.expiresAt) > orderClock);
             return <li key={order.id} className={styles.row} data-billing-order-id={order.id}>
-              <div><h3 className={styles.recordTitle}>{products.find((product) => product.id === order.productId)?.name ?? order.productId}</h3><p className={styles.meta}>{rawText.rich(rawLocale, "credits", { part1: richValue((order.points.toLocaleString(locale))), part2: richValue((<span aria-hidden="true"> · </span>)), part3: richValue((<time dateTime={order.createdAt}>{formatMinute(order.createdAt, locale)}</time>)) })}</p></div>
-              <div className="text-right"><p className={`${styles.amount} font-number`}>{money(order.amountFen, locale)}</p><span className={`${styles.status} ${status.className}`}>{status.label}</span>{order.status === "pending" && order.paymentUrl ? <Button nativeButton={false} variant="outline" className={`${styles.pill} mt-2`} render={<a data-billing-payment-recovery href={order.paymentUrl} target="_blank" rel="noopener noreferrer" />}>{uiText.text(locale, "resumePayment")}</Button> : null}</div>
+              <div><h3 className={styles.recordTitle}>{products.find((product) => product.id === order.productId)?.name ?? order.productId} × {order.quantity} · {providerLabel(order.provider)}</h3>
+              <button type="button" className={styles.reference} title={uiText.text(locale, "copyOrder")} onClick={() => void copyReference(order.customOrderId)}>
+                <span>{order.customOrderId}</span><Copy className="size-3 shrink-0" />
+              </button>
+              <p className={styles.meta}>{rawText.rich(rawLocale, "credits", { part1: richValue((order.points.toLocaleString(locale))), part2: richValue((<span aria-hidden="true"> · </span>)), part3: richValue((<time dateTime={order.createdAt}>{formatMinute(order.createdAt, locale)}</time>)) })}</p></div>
+              <div className="text-right"><p className={`${styles.amount} font-number`}>{money(order.amountFen, locale)}</p><span className={`${styles.status} ${status.className}`}>{order.status === "paid" && pass ? uiText.text(locale, "paidPass") : status.label}</span>{payable && order.paymentUrl ? <Button nativeButton={false} variant="outline" className={`${styles.pill} mt-2`} render={<a data-billing-payment-recovery href={order.paymentUrl} rel="noreferrer" />}>{uiText.text(locale, "resumePayment")}</Button> : null}</div>
             </li>;
           })}
         </ul>}
-        {activeOrder?.status === "pending" && data?.canSimulatePayment === true ? <div className={styles.recordFoot}><p className={styles.caption}>{rawText.text(rawLocale, "yourLatestOrderIsAwaitingPayment")}</p><Button type="button" variant="outline" className={styles.pill} disabled={busy !== null} onClick={() => void simulatePaid(activeOrder.id)}>{busy === activeOrder.id ? rawText.text(rawLocale, "saving") : rawText.text(rawLocale, "simulateAfdianPaymentCallback")}</Button></div> : null}
+        {activeOrder && data?.canSimulatePayment === true ? <div className={styles.recordFoot}><p className={styles.caption}>{rawText.text(rawLocale, "yourLatestOrderIsAwaitingPayment")}</p><Button type="button" variant="outline" className={styles.pill} disabled={busy !== null} onClick={() => void simulatePaid(activeOrder.id)}>{busy === activeOrder.id ? rawText.text(rawLocale, "saving") : rawText.text(rawLocale, "simulateAfdianPaymentCallback")}</Button></div> : null}
       </BillingCard>
 
       <div className={styles.activity}>

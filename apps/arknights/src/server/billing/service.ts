@@ -2,12 +2,16 @@ import "@tanstack/react-start/server-only";
 
 import { randomUUID } from "node:crypto";
 import { Decimal } from "decimal.js";
-import { and, desc, eq, gt, isNull, ne, or, sql } from "drizzle-orm";
-import { PENDING_ORDER_VISIBLE_MS } from "@/billing-order-visibility";
+import { and, desc, eq, sql } from "drizzle-orm";
+import { lockCurrentWallet as lockWallet, type LockedWallet } from "./monthly.ts";
 
 import { getDatabase } from "@riic/platform-server/db";
-import { agentUsage, billingCdk, billingLedger, billingOrder, billingPayment, billingWallet } from "@riic/platform-server/db/schema";
-import { afdianCheckoutUrl, billingProduct, billingTestProductEnabled, POINT_VALUE_RMB, type BillingProduct } from "./config";
+import { agentUsage, billingCdk, billingLedger, billingWallet } from "@riic/platform-server/db/schema";
+import { POINT_VALUE_RMB } from "./config";
+import { BillingError } from "./billing-error.ts";
+export { BillingError } from "./billing-error.ts";
+export { createBillingOrder, getOrder, listOrders, listBillingProducts, hidePendingOrder, hideAllPendingOrders } from "./orders.ts";
+export { fulfillBillingOrder } from "./payments.ts";
 import { cdkAvailability, hashCdk, randomCdk, validCdk } from "./cdk";
 import { roundPoints, sumPoints } from "./points.ts";
 
@@ -19,28 +23,11 @@ export type BillingWalletView = {
   reservedPoints: number;
 };
 
-export class BillingError extends Error {
-  constructor(public readonly code: "invalid_product" | "insufficient_points" | "order_not_payable" | "invalid_cdk" | "checkout_unavailable", message: string) {
-    super(message);
-    this.name = "BillingError";
-  }
-}
-
-type LockedWallet = {
-  paidPoints: number;
-  monthlyPoints: number;
-  monthlyExpiresAt: Date | null;
-  monthlyExpired?: boolean;
-  dbNow: Date;
-  heldPaidPoints?: number;
-  heldMonthlyPoints?: number;
-};
-
 type BillingTransaction = Parameters<Parameters<ReturnType<typeof getDatabase>["transaction"]>[0]>[0];
 
-function viewWallet(wallet: LockedWallet): BillingWalletView {
-  const monthlyActive = Boolean(wallet.monthlyExpiresAt)
-    && !(wallet.monthlyExpired ?? (wallet.monthlyExpiresAt!.getTime() <= Date.now()));
+function viewWallet(wallet: Omit<LockedWallet, "dbNow">): BillingWalletView {
+  // Both readers have already applied the database clock and removed expired periods.
+  const monthlyActive = Boolean(wallet.monthlyExpiresAt);
   const monthlyPoints = monthlyActive ? wallet.monthlyPoints : 0;
   return {
     paidPoints: wallet.paidPoints,
@@ -55,53 +42,19 @@ async function ensureWallet(tx: BillingTransaction, userId: string): Promise<voi
   await tx.insert(billingWallet).values({ userId }).onConflictDoNothing({ target: billingWallet.userId });
 }
 
-async function lockWallet(tx: BillingTransaction, userId: string): Promise<LockedWallet> {
-  const result = await tx.execute(sql`
-    SELECT "paid_points" AS "paidPoints", "monthly_points" AS "monthlyPoints", "monthly_expires_at" AS "monthlyExpiresAt",
-      ("monthly_expires_at" IS NOT NULL AND "monthly_expires_at" <= clock_timestamp()) AS "monthlyExpired",
-      clock_timestamp() AS "dbNow",
-      "held_paid_points" AS "heldPaidPoints", "held_monthly_points" AS "heldMonthlyPoints"
-    FROM "app"."billing_wallet"
-    WHERE "user_id" = ${userId}
-    FOR UPDATE
-  `);
-  const row = (result as { rows: Array<Record<string, unknown>> }).rows[0];
-  if (!row) throw new Error("计费钱包不存在。");
-  return {
-    paidPoints: Number(row.paidPoints ?? 0),
-    monthlyPoints: Number(row.monthlyPoints ?? 0),
-    monthlyExpiresAt: row.monthlyExpiresAt ? new Date(String(row.monthlyExpiresAt)) : null,
-    monthlyExpired: Boolean(row.monthlyExpired),
-    dbNow: row.dbNow ? new Date(String(row.dbNow)) : new Date(),
-    heldPaidPoints: Number(row.heldPaidPoints ?? 0), heldMonthlyPoints: Number(row.heldMonthlyPoints ?? 0),
-  };
-}
-
-async function expireWalletIfNeeded(tx: BillingTransaction, userId: string, wallet: LockedWallet): Promise<LockedWallet> {
-  const expired = wallet.monthlyExpired ?? Boolean(wallet.monthlyExpiresAt && wallet.monthlyExpiresAt.getTime() <= Date.now());
-  if (!wallet.monthlyExpiresAt || !expired || wallet.monthlyPoints <= (wallet.heldMonthlyPoints ?? 0)) return wallet;
-  const remaining = wallet.heldMonthlyPoints ?? 0;
-  const next = { ...wallet, monthlyPoints: remaining, monthlyExpiresAt: remaining ? wallet.monthlyExpiresAt : null, monthlyExpired: true };
-  await tx.update(billingWallet).set({ monthlyPoints: remaining, monthlyExpiresAt: next.monthlyExpiresAt, updatedAt: new Date() }).where(eq(billingWallet.userId, userId));
-  await tx.insert(billingLedger).values({ id: randomUUID(), userId, kind: "monthly_expiry", pointsDelta: sumPoints(remaining, -wallet.monthlyPoints),
-    paidPointsAfter: wallet.paidPoints, monthlyPointsAfter: remaining, idempotencyKey: `monthly_expiry:${userId}:${wallet.monthlyExpiresAt.toISOString()}` });
-  return next;
-}
-
 export async function getWallet(userId: string): Promise<BillingWalletView> {
   const db = getDatabase();
+  // A normal read needs neither an INSERT nor a row lock. Recheck under lock at a boundary.
+  const [current] = await db.select().from(billingWallet).where(and(eq(billingWallet.userId, userId),
+    sql`(monthly_expires_at IS NULL OR monthly_expires_at > statement_timestamp())
+      AND NOT EXISTS (SELECT 1 FROM app.billing_monthly_grant WHERE user_id=${userId}
+        AND activated_at IS NULL AND starts_at <= statement_timestamp())`));
+  if (current) return viewWallet(current);
   return db.transaction(async (tx) => {
     await ensureWallet(tx, userId);
     const wallet = await lockWallet(tx, userId);
-    return viewWallet(await expireWalletIfNeeded(tx, userId, wallet));
+    return viewWallet(wallet);
   });
-}
-
-export function listBillingProducts(): readonly (BillingProduct & { checkoutConfigured: boolean })[] {
-  return [...(billingTestProductEnabled() ? ["points_1_test"] : []), "points_5", "points_10", "monthly_19_9"]
-    .map((id) => billingProduct(id))
-    .filter((product): product is BillingProduct => Boolean(product))
-    .map((product) => ({ ...product, checkoutConfigured: Boolean(afdianCheckoutUrl(product.id)) }));
 }
 
 export async function listLedger(userId: string, limit = 40) {
@@ -122,166 +75,6 @@ export async function listLedger(userId: string, limit = 40) {
   return rows.map((row) => ({ ...row, createdAt: row.createdAt.toISOString() }));
 }
 
-export async function listOrders(userId: string, limit = 20) {
-  const rows = await getDatabase()
-    .select({
-      id: billingOrder.id,
-      productId: billingOrder.productId,
-      provider: billingOrder.provider,
-      status: billingOrder.status,
-      amountFen: billingOrder.amountFen,
-      points: billingOrder.points,
-      customOrderId: billingOrder.customOrderId,
-      paymentUrl: billingOrder.paymentUrl,
-      createdAt: billingOrder.createdAt,
-      paidAt: billingOrder.paidAt,
-    })
-    .from(billingOrder)
-    .where(and(eq(billingOrder.userId, userId), or(
-      ne(billingOrder.status, "pending"),
-      and(isNull(billingOrder.hiddenAt), gt(billingOrder.createdAt, new Date(Date.now() - PENDING_ORDER_VISIBLE_MS))),
-    )))
-    .orderBy(desc(billingOrder.createdAt))
-    .limit(Math.max(1, Math.min(limit, 50)));
-  return rows.map((row) => ({
-    ...row,
-    createdAt: row.createdAt.toISOString(),
-    paidAt: row.paidAt?.toISOString() ?? null,
-  }));
-}
-
-/** Hide only the owner's pending record; settlement remains independent. */
-export async function hidePendingOrder(userId: string, orderId: string): Promise<boolean> {
-  const rows = await getDatabase().update(billingOrder).set({ hiddenAt: new Date(), updatedAt: new Date() })
-    .where(and(eq(billingOrder.userId, userId), eq(billingOrder.id, orderId), eq(billingOrder.status, "pending")))
-    .returning({ id: billingOrder.id });
-  return rows.length > 0;
-}
-
-export async function hideAllPendingOrders(userId: string): Promise<number> {
-  const now = new Date();
-  const rows = await getDatabase().update(billingOrder).set({ hiddenAt: now, updatedAt: now })
-    .where(and(eq(billingOrder.userId, userId), eq(billingOrder.status, "pending"), isNull(billingOrder.hiddenAt)))
-    .returning({ id: billingOrder.id });
-  return rows.length;
-}
-
-export async function getOrder(userId: string, orderId: string) {
-  const [row] = await getDatabase().select({
-    id: billingOrder.id, productId: billingOrder.productId, provider: billingOrder.provider, status: billingOrder.status,
-    amountFen: billingOrder.amountFen, points: billingOrder.points, customOrderId: billingOrder.customOrderId,
-    paymentUrl: billingOrder.paymentUrl, createdAt: billingOrder.createdAt, paidAt: billingOrder.paidAt,
-  }).from(billingOrder).where(and(eq(billingOrder.id, orderId), eq(billingOrder.userId, userId))).limit(1);
-  if (!row) return null;
-  return { ...row, createdAt: row.createdAt.toISOString(), paidAt: row.paidAt?.toISOString() ?? null };
-}
-
-export async function createBillingOrder(userId: string, productId: string, provider = "afdian", idempotencyKey: string = randomUUID()) {
-  const product = billingProduct(productId);
-  if (!product || (product.id === "points_1_test" && !billingTestProductEnabled())) throw new BillingError("invalid_product", "积分产品不存在。");
-  if (provider !== "afdian") throw new Error("当前原型仅支持爱发电测试支付。");
-
-  const [existing] = await getDatabase().select().from(billingOrder).where(and(eq(billingOrder.userId, userId), eq(billingOrder.idempotencyKey, idempotencyKey))).limit(1);
-  if (existing) {
-    if (existing.productId !== productId || existing.provider !== provider) throw new BillingError("order_not_payable", "同一请求编号不能用于不同商品。");
-    return { orderId: existing.id, customOrderId: existing.customOrderId, paymentUrl: existing.paymentUrl, product };
-  }
-
-  const base = afdianCheckoutUrl(product.id);
-  if (!base) throw new BillingError("checkout_unavailable", "该档位尚未配置独立的爱发电支付链接，请稍后再试。");
-
-  const id = randomUUID();
-  const customOrderId = `riic-${id.replaceAll("-", "").slice(0, 24)}`;
-  const checkout = new URL(base);
-  checkout.searchParams.set("custom_order_id", customOrderId);
-  checkout.searchParams.set("product_id", product.id);
-  const paymentUrl = checkout.toString();
-  const [order] = await getDatabase().insert(billingOrder).values({
-    id,
-    userId,
-    productId: product.id,
-    provider,
-    amountFen: product.amountFen,
-    points: product.points,
-    customOrderId,
-    idempotencyKey,
-    paymentUrl,
-  }).returning();
-  return { orderId: order.id, customOrderId, paymentUrl, product };
-}
-
-/** 订单成功回调与本地模拟支付共用；重复回调只返回当前钱包，不重复发放。 */
-export async function fulfillBillingOrder(input: { orderId?: string; customOrderId?: string; providerOrderId?: string; userId?: string; amountFen?: number; paymentId?: string }) {
-  const db = getDatabase();
-  return db.transaction(async (tx) => {
-    if (input.paymentId) {
-      const [payment] = await tx.select().from(billingPayment).where(eq(billingPayment.id, input.paymentId)).for("update").limit(1);
-      if (!payment || ["closed", "fulfilled"].includes(payment.status) || payment.providerOrderId !== input.providerOrderId
-        || payment.providerStatus !== 2 || payment.amountFen !== input.amountFen
-        || payment.customOrderId !== input.customOrderId) {
-        throw new BillingError("order_not_payable", "付款已关闭或付款依据不一致。");
-      }
-    }
-    const orderCondition = input.orderId
-      ? eq(billingOrder.id, input.orderId)
-      : input.customOrderId
-        ? eq(billingOrder.customOrderId, input.customOrderId)
-        : null;
-    if (!orderCondition) throw new Error("缺少订单号。");
-    const [order] = await tx.select().from(billingOrder)
-      .where(input.userId ? and(orderCondition, eq(billingOrder.userId, input.userId)) : orderCondition)
-      .for("update")
-      .limit(1);
-    if (!order) throw new BillingError("order_not_payable", "订单不存在。");
-    if (input.providerOrderId) {
-      if (order.provider !== "afdian") throw new BillingError("order_not_payable", "付款渠道与订单不一致。");
-      const [prior] = await tx.select().from(billingOrder).where(and(eq(billingOrder.provider, "afdian"), eq(billingOrder.providerOrderId, input.providerOrderId))).limit(1);
-      if ((prior && prior.id !== order.id) || (order.status === "paid" && order.providerOrderId !== input.providerOrderId)) {
-        throw new BillingError("order_not_payable", "付款交易已绑定其他订单，或订单已由另一笔交易支付。");
-      }
-    }
-    const finishPayment = async () => {
-      if (input.paymentId) {
-        await tx.update(billingPayment).set({ status: "fulfilled", orderId: order.id, updatedAt: new Date() }).where(eq(billingPayment.id, input.paymentId));
-        await tx.execute(sql`UPDATE app.billing_review SET status='resolved',resolution='automatically_fulfilled',resolved_at=now() WHERE id=${"payment:" + input.paymentId} AND status='open'`);
-      }
-    };
-    await ensureWallet(tx, order.userId);
-    let wallet = await lockWallet(tx, order.userId);
-    wallet = await expireWalletIfNeeded(tx, order.userId, wallet);
-    if (order.status === "paid") { await finishPayment(); return { order, wallet: viewWallet(wallet), idempotent: true }; }
-    if (order.status !== "pending") throw new BillingError("order_not_payable", "订单当前状态不可发放积分。");
-
-    const product = billingProduct(order.productId);
-    if (!product) throw new BillingError("invalid_product", "订单绑定的积分产品不存在。");
-    if (input.amountFen === undefined) {
-      throw new BillingError("order_not_payable", "支付回调缺少实付金额，暂不入账。");
-    }
-    if (input.amountFen !== order.amountFen) {
-      throw new BillingError("order_not_payable", "支付金额与订单商品不一致，暂不入账。");
-    }
-    const next = product.kind === "monthly"
-      ? { ...wallet, monthlyPoints: sumPoints(wallet.monthlyPoints, order.points), monthlyExpiresAt: new Date(wallet.dbNow.getTime() + (product.durationDays ?? 30) * 86_400_000), monthlyExpired: false }
-      : { ...wallet, paidPoints: sumPoints(wallet.paidPoints, order.points) };
-    await tx.update(billingWallet).set({
-      paidPoints: next.paidPoints,
-      monthlyPoints: next.monthlyPoints,
-      monthlyExpiresAt: next.monthlyExpiresAt,
-      updatedAt: new Date(),
-    }).where(eq(billingWallet.userId, order.userId));
-    await tx.insert(billingLedger).values({
-      id: randomUUID(), userId: order.userId, kind: product.kind === "monthly" ? "monthly_grant" : "topup",
-      pointsDelta: order.points, paidPointsAfter: next.paidPoints, monthlyPointsAfter: next.monthlyPoints,
-      referenceType: "billing_order", referenceId: order.id, idempotencyKey: `order:${order.id}`,
-      metadata: { productId: product.id, providerOrderId: input.providerOrderId ?? null },
-    }).onConflictDoNothing({ target: billingLedger.idempotencyKey });
-    const now = new Date();
-    const [updated] = await tx.update(billingOrder).set({ status: "paid", providerOrderId: input.providerOrderId ?? order.providerOrderId, paidAt: now, updatedAt: now }).where(eq(billingOrder.id, order.id)).returning();
-    await finishPayment();
-    return { order: updated, wallet: viewWallet(next), idempotent: false };
-  });
-}
-
 export async function chargeAgentTool(input: { userId: string; toolName: string; points: number; idempotencyKey: string; runId?: string }) {
   const { userId, toolName, points, idempotencyKey, runId } = input;
   if (points <= 0) return { charged: 0, wallet: await getWallet(userId), usageId: null };
@@ -291,11 +84,10 @@ export async function chargeAgentTool(input: { userId: string; toolName: string;
     if (existing) {
       await ensureWallet(tx, userId);
       const current = await lockWallet(tx, userId);
-      return { charged: Math.abs(existing.pointsDelta), wallet: viewWallet(await expireWalletIfNeeded(tx, userId, current)), usageId: existing.referenceId };
+      return { charged: Math.abs(existing.pointsDelta), wallet: viewWallet(current), usageId: existing.referenceId };
     }
     await ensureWallet(tx, userId);
-    let wallet = await lockWallet(tx, userId);
-    wallet = await expireWalletIfNeeded(tx, userId, wallet);
+    const wallet = await lockWallet(tx, userId);
     const [committed] = await tx.select().from(billingLedger).where(eq(billingLedger.idempotencyKey, idempotencyKey)).limit(1);
     if (committed) return { charged: Math.abs(committed.pointsDelta), wallet: viewWallet(wallet), usageId: committed.referenceId };
     if (viewWallet(wallet).totalPoints < points) throw new BillingError("insufficient_points", `积分不足，本次${toolName}需要 ${points} 积分。`);
@@ -330,7 +122,7 @@ export async function refundFailedAgentTool(usageId: string) {
     const metadata = usage.metadata as { reservation?: { paidPoints?: number; monthlyPoints?: number; monthlyExpiresAt?: string | null } } | null;
     const reservation = metadata?.reservation;
     if (!reservation || reservation.paidPoints == null || reservation.monthlyPoints == null) throw new Error("工具扣费缺少原分桶依据。");
-    const wallet = await expireWalletIfNeeded(tx, usage.userId, await lockWallet(tx, usage.userId));
+    const wallet = await lockWallet(tx, usage.userId);
     const expiry = reservation.monthlyExpiresAt ? new Date(reservation.monthlyExpiresAt) : null;
     const monthly = expiry && +expiry > +(wallet.dbNow ?? Date.now()) ? reservation.monthlyPoints : 0;
     if (monthly && wallet.monthlyPoints > 0 && wallet.monthlyExpiresAt?.getTime() !== expiry!.getTime()) throw new Error("月卡有效期已变化，工具退款需要对账。");
@@ -414,8 +206,7 @@ export async function finalizeAgentUsage(input: {
     if (usage.status === "completed" || usage.status === "completed_unsettled" || usage.status === "failed") return usage.id;
 
     await ensureWallet(tx, usage.userId);
-    let wallet = await lockWallet(tx, usage.userId);
-    wallet = await expireWalletIfNeeded(tx, usage.userId, wallet);
+    const wallet = await lockWallet(tx, usage.userId);
 
     // Tool usage already contains its fixed fee (solve_schedule: 1 point).
     // Token points are additional and are never used to refund that tool fee.
@@ -483,7 +274,7 @@ export async function issueGiftCdk(userId: string, points: number) {
   const db = getDatabase();
   const wallet = await db.transaction(async (tx) => {
     await ensureWallet(tx, userId);
-    const current = await expireWalletIfNeeded(tx, userId, await lockWallet(tx, userId));
+    const current = await lockWallet(tx, userId);
     if (sumPoints(current.paidPoints, -(current.heldPaidPoints ?? 0)) < points) throw new BillingError("insufficient_points", "赠送码只能使用可用永久积分生成，当前永久积分不足。");
     const paidPoints = sumPoints(current.paidPoints, -points);
     await tx.update(billingWallet).set({ paidPoints, updatedAt: new Date() }).where(eq(billingWallet.userId, userId));
@@ -515,7 +306,7 @@ export async function redeemGiftCdk(userId: string, code: string) {
     if (availability === "scheduled") throw new BillingError("invalid_cdk", "兑换码尚未到启用时间，请稍后再试。");
     if (availability !== "issued") throw new BillingError("invalid_cdk", "兑换码当前不可用。");
     await ensureWallet(tx, userId);
-    const current = await expireWalletIfNeeded(tx, userId, await lockWallet(tx, userId));
+    const current = await lockWallet(tx, userId);
     const paidPoints = sumPoints(current.paidPoints, cdk.points);
     await tx.update(billingWallet).set({ paidPoints, updatedAt: new Date() }).where(eq(billingWallet.userId, userId));
     await tx.update(billingCdk).set({ status: "redeemed", redeemerUserId: userId, redeemedAt: new Date() }).where(eq(billingCdk.id, cdk.id));

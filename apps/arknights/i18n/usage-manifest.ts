@@ -543,202 +543,342 @@ export const references = [
   {
     "key": "Admin_billing_console.action",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:131"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:182"
   },
   {
     "key": "Admin_billing_console.actions",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:122"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:136"
   },
   {
     "key": "Admin_billing_console.adjust",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:123"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:137"
   },
   {
     "key": "Admin_billing_console.adjusted",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:77"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:81"
+  },
+  {
+    "key": "Admin_billing_console.adjustmentHint",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:182"
   },
   {
     "key": "Admin_billing_console.adjustmentLedgerId",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:132"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:183"
   },
   {
-    "key": "Admin_billing_console.afdianTradeOptional",
+    "key": "Admin_billing_console.afdian",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:131"
+    "source": "apps/arknights/src/app/admin/billing/billing-payments.tsx:56"
+  },
+  {
+    "key": "Admin_billing_console.alipay",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/billing/billing-payments.tsx:56"
+  },
+  {
+    "key": "Admin_billing_console.amountMismatch",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/billing/billing-payments.tsx:68"
   },
   {
     "key": "Admin_billing_console.amountsRetainTheirOriginalPrecisionNullMeansUnknown",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:130"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:145"
   },
   {
     "key": "Admin_billing_console.automaticallyFulfilled",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:77"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:81"
+  },
+  {
+    "key": "Admin_billing_console.awaitingWebhook",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/billing/billing-payments.tsx:68"
   },
   {
     "key": "Admin_billing_console.billingManagement",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:107"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:112"
+  },
+  {
+    "key": "Admin_billing_console.cancelled",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/billing/billing-payments.tsx:50"
+  },
+  {
+    "key": "Admin_billing_console.channelMismatch",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/billing/billing-payments.tsx:68"
+  },
+  {
+    "key": "Admin_billing_console.closePayment",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:62"
+  },
+  {
+    "key": "Admin_billing_console.closeWarning",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:151"
   },
   {
     "key": "Admin_billing_console.confirmAdjustment",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:131"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:182"
   },
   {
     "key": "Admin_billing_console.creditPermanentPoints",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:131"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:182"
   },
   {
     "key": "Admin_billing_console.date",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:121"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:132"
   },
   {
     "key": "Admin_billing_console.debitPermanentPoints",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:131"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:182"
   },
   {
     "key": "Admin_billing_console.deepseekFirstGlmOnFailureApplicationFilteringRemains",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:129"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:144"
   },
   {
     "key": "Admin_billing_console.details",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:122"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:136"
+  },
+  {
+    "key": "Admin_billing_console.discountOrRedemption",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/billing/billing-payments.tsx:68"
+  },
+  {
+    "key": "Admin_billing_console.duplicatePayment",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/billing/billing-payments.tsx:68"
   },
   {
     "key": "Admin_billing_console.evidenceReason",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:132"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:167"
+  },
+  {
+    "key": "Admin_billing_console.expired",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/billing/billing-payments.tsx:50"
   },
   {
     "key": "Admin_billing_console.fromBeijing",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:115"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:121"
   },
   {
     "key": "Admin_billing_console.gatewaySyncStatus",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:129"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:144"
+  },
+  {
+    "key": "Admin_billing_console.historicalPayment",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/billing/billing-payments.tsx:68"
+  },
+  {
+    "key": "Admin_billing_console.invalidAmount",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/billing/billing-payments.tsx:68"
+  },
+  {
+    "key": "Admin_billing_console.invalidQuantity",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/billing/billing-payments.tsx:68"
   },
   {
     "key": "Admin_billing_console.knownCost",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:121"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:132"
   },
   {
     "key": "Admin_billing_console.knownModelCost",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:120"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:131"
   },
   {
     "key": "Admin_billing_console.last30DaysByDefaultUnknownCostsRequire",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:121"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:132"
   },
   {
     "key": "Admin_billing_console.loading",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:118"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:129"
+  },
+  {
+    "key": "Admin_billing_console.missingReference",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/billing/billing-payments.tsx:68"
+  },
+  {
+    "key": "Admin_billing_console.monthlySponsor",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/billing/billing-payments.tsx:70"
   },
   {
     "key": "Admin_billing_console.next",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:126"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:141"
   },
   {
     "key": "Admin_billing_console.noMatchingRecords",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:126"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:141"
   },
   {
     "key": "Admin_billing_console.openReviews",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:120"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:131"
   },
   {
     "key": "Admin_billing_console.operationRecorded",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:101"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:105"
+  },
+  {
+    "key": "Admin_billing_console.orderConflict",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/billing/billing-payments.tsx:68"
+  },
+  {
+    "key": "Admin_billing_console.orderNotFound",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/billing/billing-payments.tsx:68"
+  },
+  {
+    "key": "Admin_billing_console.orderUnavailable",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/billing/billing-payments.tsx:68"
   },
   {
     "key": "Admin_billing_console.originalMonthlyPointsExpired",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:101"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:105"
+  },
+  {
+    "key": "Admin_billing_console.paid",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/billing/billing-payments.tsx:50"
+  },
+  {
+    "key": "Admin_billing_console.paymentAlert",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:126"
+  },
+  {
+    "key": "Admin_billing_console.paymentConflict",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/billing/billing-payments.tsx:68"
+  },
+  {
+    "key": "Admin_billing_console.paymentEvidence",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:150"
   },
   {
     "key": "Admin_billing_console.payments",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:131"
+  },
+  {
+    "key": "Admin_billing_console.paymentSearch",
     "prefix": false,
     "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:120"
   },
   {
     "key": "Admin_billing_console.permanentPoints",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:120"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:131"
+  },
+  {
+    "key": "Admin_billing_console.planMismatch",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/billing/billing-payments.tsx:68"
   },
   {
     "key": "Admin_billing_console.platformAbsorbs",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:77"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:81"
   },
   {
     "key": "Admin_billing_console.pointAdjustment",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:131"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:182"
   },
   {
     "key": "Admin_billing_console.points",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:121"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:132"
   },
   {
     "key": "Admin_billing_console.points2",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:131"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:182"
   },
   {
     "key": "Admin_billing_console.pointsCharged",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:120"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:131"
   },
   {
     "key": "Admin_billing_console.pointsOnlyNoCashRefundsRefundsRequireAn",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:131"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:182"
   },
   {
     "key": "Admin_billing_console.previous",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:126"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:141"
   },
   {
     "key": "Admin_billing_console.previouslyFulfilled",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:77"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:81"
   },
   {
     "key": "Admin_billing_console.reason",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:131"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:182"
   },
   {
     "key": "Admin_billing_console.recordDetails",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:130"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:145"
   },
   {
     "key": "Admin_billing_console.records",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:126"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:141"
+  },
+  {
+    "key": "Admin_billing_console.recovered",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:105"
+  },
+  {
+    "key": "Admin_billing_console.recoverPayment",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:62"
+  },
+  {
+    "key": "Admin_billing_console.referenceConflict",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/billing/billing-payments.tsx:68"
   },
   {
     "key": "Admin_billing_console.referralDisabled",
@@ -828,142 +968,197 @@ export const references = [
   {
     "key": "Admin_billing_console.refund",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:124"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:138"
+  },
+  {
+    "key": "Admin_billing_console.refunded",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/billing/billing-payments.tsx:50"
+  },
+  {
+    "key": "Admin_billing_console.refundSaved",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:105"
+  },
+  {
+    "key": "Admin_billing_console.registerOnly",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:151"
+  },
+  {
+    "key": "Admin_billing_console.registerRefund",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:61"
   },
   {
     "key": "Admin_billing_console.reservedPoints",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:120"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:131"
   },
   {
     "key": "Admin_billing_console.resolution",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:132"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:183"
   },
   {
     "key": "Admin_billing_console.resolve",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:125"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:139"
   },
   {
     "key": "Admin_billing_console.resolve2",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:132"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:183"
   },
   {
     "key": "Admin_billing_console.resolveReview",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:132"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:183"
   },
   {
     "key": "Admin_billing_console.reviewMissing",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:77"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:81"
   },
   {
     "key": "Admin_billing_console.reviewOpen",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:77"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:81"
   },
   {
     "key": "Admin_billing_console.reviewPayment",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:77"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:81"
   },
   {
     "key": "Admin_billing_console.reviewResolved",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:77"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:81"
   },
   {
     "key": "Admin_billing_console.reviewSettlement",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:77"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:81"
   },
   {
     "key": "Admin_billing_console.reviewUnknownUsage",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:77"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:81"
   },
   {
     "key": "Admin_billing_console.runs",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:120"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:131"
   },
   {
     "key": "Admin_billing_console.runs2",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:121"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:132"
   },
   {
     "key": "Admin_billing_console.searchRefresh",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:115"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:121"
   },
   {
     "key": "Admin_billing_console.settlementLegacy",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:77"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:81"
   },
   {
     "key": "Admin_billing_console.settlementNeedsReview",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:77"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:81"
   },
   {
     "key": "Admin_billing_console.settlementReserved",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:77"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:81"
   },
   {
     "key": "Admin_billing_console.settlementSettled",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:77"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:81"
+  },
+  {
+    "key": "Admin_billing_console.siteSponsor",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/billing/billing-payments.tsx:70"
+  },
+  {
+    "key": "Admin_billing_console.smallSponsor",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/billing/billing-payments.tsx:70"
   },
   {
     "key": "Admin_billing_console.statusKindBlankForAll",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:114"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:120"
+  },
+  {
+    "key": "Admin_billing_console.targetReference",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:162"
+  },
+  {
+    "key": "Admin_billing_console.targetUserId",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:164"
+  },
+  {
+    "key": "Admin_billing_console.testSponsor",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/billing/billing-payments.tsx:70"
   },
   {
     "key": "Admin_billing_console.thisRecordsTheResolutionCompletePointAdjustmentsFirst",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:132"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:183"
   },
   {
     "key": "Admin_billing_console.toBeijing",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:115"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:121"
   },
   {
     "key": "Admin_billing_console.unknown",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:121"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:132"
   },
   {
     "key": "Admin_billing_console.unknownCostRuns",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:120"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:131"
   },
   {
     "key": "Admin_billing_console.unknownNone",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:80"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:84"
+  },
+  {
+    "key": "Admin_billing_console.unknownProduct",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/billing/billing-payments.tsx:68"
+  },
+  {
+    "key": "Admin_billing_console.unpaid",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/billing/billing-payments.tsx:50"
   },
   {
     "key": "Admin_billing_console.userReferenceIdEmail",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:114"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:120"
   },
   {
     "key": "Admin_billing_console.verifiedNoDiscrepancy",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:77"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:81"
   },
   {
     "key": "Admin_billing_console.waitingForGatewayWorker",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:129"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:144"
   },
   {
     "key": "Admin_policy_editor.addRule",
@@ -1348,237 +1543,272 @@ export const references = [
   {
     "key": "AdminBillingLabels.action",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:122"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:136"
   },
   {
     "key": "AdminBillingLabels.actor_email",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:122"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:136"
   },
   {
     "key": "AdminBillingLabels.amount_fen",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:122"
+    "source": "apps/arknights/src/app/admin/billing/billing-payments.tsx:63"
   },
   {
     "key": "AdminBillingLabels.attempts",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:107"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:113"
   },
   {
     "key": "AdminBillingLabels.audit",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:107"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:113"
   },
   {
     "key": "AdminBillingLabels.call_id",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:122"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:136"
   },
   {
     "key": "AdminBillingLabels.codes",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:107"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:113"
   },
   {
     "key": "AdminBillingLabels.created_at",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:122"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:136"
+  },
+  {
+    "key": "AdminBillingLabels.custom_order_id",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/billing/billing-payments.tsx:77"
   },
   {
     "key": "AdminBillingLabels.email",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:122"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:136"
   },
   {
     "key": "AdminBillingLabels.filters",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:107"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:113"
   },
   {
     "key": "AdminBillingLabels.held_monthly_points",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:122"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:136"
   },
   {
     "key": "AdminBillingLabels.held_paid_points",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:122"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:136"
+  },
+  {
+    "key": "AdminBillingLabels.history_user_hint",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:160"
   },
   {
     "key": "AdminBillingLabels.input_tokens",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:122"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:136"
   },
   {
     "key": "AdminBillingLabels.kind",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:122"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:136"
   },
   {
     "key": "AdminBillingLabels.ledger",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:107"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:113"
   },
   {
     "key": "AdminBillingLabels.model",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:122"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:136"
   },
   {
     "key": "AdminBillingLabels.monthly_expires_at",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:122"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:136"
   },
   {
     "key": "AdminBillingLabels.monthly_points",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:122"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:136"
   },
   {
     "key": "AdminBillingLabels.monthly_points_after",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:122"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:136"
   },
   {
     "key": "AdminBillingLabels.name",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:122"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:136"
   },
   {
     "key": "AdminBillingLabels.orders",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:107"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:113"
   },
   {
     "key": "AdminBillingLabels.output_tokens",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:122"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:136"
   },
   {
     "key": "AdminBillingLabels.paid_points",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:122"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:136"
   },
   {
     "key": "AdminBillingLabels.paid_points_after",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:122"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:136"
+  },
+  {
+    "key": "AdminBillingLabels.payments",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:113"
   },
   {
     "key": "AdminBillingLabels.points",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:122"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:136"
   },
   {
     "key": "AdminBillingLabels.points_delta",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:122"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:136"
   },
   {
     "key": "AdminBillingLabels.policies",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:107"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:113"
   },
   {
     "key": "AdminBillingLabels.product_id",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:122"
+    "source": "apps/arknights/src/app/admin/billing/billing-payments.tsx:70"
   },
   {
     "key": "AdminBillingLabels.provider",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:122"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:136"
   },
   {
     "key": "AdminBillingLabels.provider_order_id",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:122"
+    "source": "apps/arknights/src/app/admin/billing/billing-payments.tsx:75"
+  },
+  {
+    "key": "AdminBillingLabels.quantity",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/billing/billing-payments.tsx:71"
   },
   {
     "key": "AdminBillingLabels.rates",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:107"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:113"
   },
   {
     "key": "AdminBillingLabels.reason",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:122"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:136"
+  },
+  {
+    "key": "AdminBillingLabels.reference_email_hint",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/billing/billing-payments.tsx:79"
   },
   {
     "key": "AdminBillingLabels.reference_id",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:122"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:136"
+  },
+  {
+    "key": "AdminBillingLabels.reference_user_id",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:157"
   },
   {
     "key": "AdminBillingLabels.referral",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:107"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:113"
+  },
+  {
+    "key": "AdminBillingLabels.refund_registered_at",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/billing/billing-payments.tsx:90"
   },
   {
     "key": "AdminBillingLabels.resolution",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:122"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:136"
   },
   {
     "key": "AdminBillingLabels.reviews",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:107"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:113"
   },
   {
     "key": "AdminBillingLabels.rule_ids",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:122"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:136"
   },
   {
     "key": "AdminBillingLabels.run_id",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:122"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:136"
   },
   {
     "key": "AdminBillingLabels.settlement",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:122"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:136"
   },
   {
     "key": "AdminBillingLabels.stage",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:122"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:136"
   },
   {
     "key": "AdminBillingLabels.status",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:122"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:136"
   },
   {
     "key": "AdminBillingLabels.summary",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:107"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:113"
   },
   {
     "key": "AdminBillingLabels.target",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:122"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:136"
   },
   {
     "key": "AdminBillingLabels.upstream_cost_rmb_fen",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:122"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:136"
   },
   {
     "key": "AdminBillingLabels.usage",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:107"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:113"
   },
   {
     "key": "AdminBillingLabels.version",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:122"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:136"
   },
   {
     "key": "AdminBillingLabels.wallets",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:107"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:113"
   },
   {
     "key": "AdminChangelog.actionError",
@@ -3716,299 +3946,409 @@ export const references = [
     "source": "apps/arknights/src/components/auth/WebsiteSessionSettings.tsx:76"
   },
   {
+    "key": "AK_components_billing_BillingPrototype.afdian",
+    "prefix": false,
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:110"
+  },
+  {
+    "key": "AK_components_billing_BillingPrototype.afdianReminder",
+    "prefix": false,
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:343"
+  },
+  {
     "key": "AK_components_billing_BillingPrototype.agent_chat",
     "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:370"
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:525"
   },
   {
     "key": "AK_components_billing_BillingPrototype.agent_settlement",
     "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:386"
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:541"
+  },
+  {
+    "key": "AK_components_billing_BillingPrototype.alipay",
+    "prefix": false,
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:110"
   },
   {
     "key": "AK_components_billing_BillingPrototype.analyze_daily_production",
     "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:370"
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:525"
   },
   {
     "key": "AK_components_billing_BillingPrototype.analyze_stock_and_training",
     "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:370"
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:525"
   },
   {
     "key": "AK_components_billing_BillingPrototype.bonusCredits",
     "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:277"
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:359"
   },
   {
     "key": "AK_components_billing_BillingPrototype.cancelled",
     "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:48"
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:52"
   },
   {
     "key": "AK_components_billing_BillingPrototype.cdk_issue",
     "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:386"
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:541"
   },
   {
     "key": "AK_components_billing_BillingPrototype.cdk_redeem",
     "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:386"
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:541"
+  },
+  {
+    "key": "AK_components_billing_BillingPrototype.channelUnavailable",
+    "prefix": false,
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:468"
+  },
+  {
+    "key": "AK_components_billing_BillingPrototype.checkFailed",
+    "prefix": false,
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:423"
+  },
+  {
+    "key": "AK_components_billing_BillingPrototype.checking",
+    "prefix": false,
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:423"
   },
   {
     "key": "AK_components_billing_BillingPrototype.checkoutReminder",
     "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:260"
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:342"
   },
   {
     "key": "AK_components_billing_BillingPrototype.clearFailed",
     "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:91"
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:95"
   },
   {
     "key": "AK_components_billing_BillingPrototype.completed",
     "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:376"
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:531"
   },
   {
     "key": "AK_components_billing_BillingPrototype.completed_unsettled",
     "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:376"
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:531"
+  },
+  {
+    "key": "AK_components_billing_BillingPrototype.confirmOrder",
+    "prefix": false,
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:369"
+  },
+  {
+    "key": "AK_components_billing_BillingPrototype.copyFailed",
+    "prefix": false,
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:287"
+  },
+  {
+    "key": "AK_components_billing_BillingPrototype.copyOrder",
+    "prefix": false,
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:507"
   },
   {
     "key": "AK_components_billing_BillingPrototype.creditCode",
     "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:334"
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:482"
   },
   {
     "key": "AK_components_billing_BillingPrototype.diagnose_account",
     "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:370"
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:525"
   },
   {
     "key": "AK_components_billing_BillingPrototype.diagnose_account_health",
     "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:370"
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:525"
   },
   {
     "key": "AK_components_billing_BillingPrototype.eachCodeCanBeRedeemedOnceWithinIts",
     "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:332"
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:480"
+  },
+  {
+    "key": "AK_components_billing_BillingPrototype.expired",
+    "prefix": false,
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:50"
   },
   {
     "key": "AK_components_billing_BillingPrototype.expires",
     "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:307"
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:444"
   },
   {
     "key": "AK_components_billing_BillingPrototype.failed",
     "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:376"
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:531"
+  },
+  {
+    "key": "AK_components_billing_BillingPrototype.monthly_expiry",
+    "prefix": false,
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:541"
   },
   {
     "key": "AK_components_billing_BillingPrototype.monthly_grant",
     "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:386"
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:541"
   },
   {
     "key": "AK_components_billing_BillingPrototype.monthlySponsor",
     "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:277"
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:359"
   },
   {
     "key": "AK_components_billing_BillingPrototype.monthlySponsorBadge",
     "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:277"
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:359"
   },
   {
     "key": "AK_components_billing_BillingPrototype.monthlySponsorDescription",
     "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:277"
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:359"
   },
   {
-    "key": "AK_components_billing_BillingPrototype.orderCreated",
+    "key": "AK_components_billing_BillingPrototype.orderCopied",
     "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:288"
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:425"
   },
   {
     "key": "AK_components_billing_BillingPrototype.orderFailed",
     "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:91"
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:95"
   },
   {
-    "key": "AK_components_billing_BillingPrototype.ordersCleared",
-    "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:288"
-  },
-  {
-    "key": "AK_components_billing_BillingPrototype.paid",
-    "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:47"
-  },
-  {
-    "key": "AK_components_billing_BillingPrototype.paymentEmailReminder",
-    "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:261"
-  },
-  {
-    "key": "AK_components_billing_BillingPrototype.paymentNoticeApology",
-    "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:257"
-  },
-  {
-    "key": "AK_components_billing_BillingPrototype.paymentNoticeDismiss",
-    "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:265"
-  },
-  {
-    "key": "AK_components_billing_BillingPrototype.paymentNoticeTitle",
-    "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:256"
-  },
-  {
-    "key": "AK_components_billing_BillingPrototype.paymentPlans",
-    "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:98"
-  },
-  {
-    "key": "AK_components_billing_BillingPrototype.paymentSupportHint",
-    "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:262"
-  },
-  {
-    "key": "AK_components_billing_BillingPrototype.pending",
-    "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:376"
-  },
-  {
-    "key": "AK_components_billing_BillingPrototype.permanentSponsorDescription",
-    "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:277"
-  },
-  {
-    "key": "AK_components_billing_BillingPrototype.pointsReservedForActiveRequests",
-    "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:295"
-  },
-  {
-    "key": "AK_components_billing_BillingPrototype.query_skills",
-    "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:370"
-  },
-  {
-    "key": "AK_components_billing_BillingPrototype.redeemACode",
-    "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:332"
-  },
-  {
-    "key": "AK_components_billing_BillingPrototype.redeemedPermanentCredits",
-    "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:288"
-  },
-  {
-    "key": "AK_components_billing_BillingPrototype.redeemFailed",
-    "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:91"
-  },
-  {
-    "key": "AK_components_billing_BillingPrototype.referral_reward",
-    "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:386"
-  },
-  {
-    "key": "AK_components_billing_BillingPrototype.referral_welcome",
-    "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:386"
-  },
-  {
-    "key": "AK_components_billing_BillingPrototype.refunded",
+    "key": "AK_components_billing_BillingPrototype.orderReview",
     "prefix": false,
     "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:49"
   },
   {
+    "key": "AK_components_billing_BillingPrototype.ordersCleared",
+    "prefix": false,
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:425"
+  },
+  {
+    "key": "AK_components_billing_BillingPrototype.paid",
+    "prefix": false,
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:51"
+  },
+  {
+    "key": "AK_components_billing_BillingPrototype.paidPass",
+    "prefix": false,
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:422"
+  },
+  {
+    "key": "AK_components_billing_BillingPrototype.passTerms",
+    "prefix": false,
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:398"
+  },
+  {
+    "key": "AK_components_billing_BillingPrototype.payButton",
+    "prefix": false,
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:409"
+  },
+  {
+    "key": "AK_components_billing_BillingPrototype.paymentNoticeApology",
+    "prefix": false,
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:339"
+  },
+  {
+    "key": "AK_components_billing_BillingPrototype.paymentNoticeDismiss",
+    "prefix": false,
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:347"
+  },
+  {
+    "key": "AK_components_billing_BillingPrototype.paymentNoticeTitle",
+    "prefix": false,
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:338"
+  },
+  {
+    "key": "AK_components_billing_BillingPrototype.paymentPlans",
+    "prefix": false,
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:102"
+  },
+  {
+    "key": "AK_components_billing_BillingPrototype.paymentRefreshed",
+    "prefix": false,
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:425"
+  },
+  {
+    "key": "AK_components_billing_BillingPrototype.paymentSupportHint",
+    "prefix": false,
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:344"
+  },
+  {
+    "key": "AK_components_billing_BillingPrototype.payVia",
+    "prefix": false,
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:374"
+  },
+  {
+    "key": "AK_components_billing_BillingPrototype.pending",
+    "prefix": false,
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:531"
+  },
+  {
+    "key": "AK_components_billing_BillingPrototype.permanentSponsorDescription",
+    "prefix": false,
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:359"
+  },
+  {
+    "key": "AK_components_billing_BillingPrototype.permanentTotal",
+    "prefix": false,
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:399"
+  },
+  {
+    "key": "AK_components_billing_BillingPrototype.pointsReservedForActiveRequests",
+    "prefix": false,
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:432"
+  },
+  {
+    "key": "AK_components_billing_BillingPrototype.quantity",
+    "prefix": false,
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:385"
+  },
+  {
+    "key": "AK_components_billing_BillingPrototype.query_skills",
+    "prefix": false,
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:525"
+  },
+  {
+    "key": "AK_components_billing_BillingPrototype.queuedPasses",
+    "prefix": false,
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:445"
+  },
+  {
+    "key": "AK_components_billing_BillingPrototype.redeemACode",
+    "prefix": false,
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:480"
+  },
+  {
+    "key": "AK_components_billing_BillingPrototype.redeemedPermanentCredits",
+    "prefix": false,
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:425"
+  },
+  {
+    "key": "AK_components_billing_BillingPrototype.redeemFailed",
+    "prefix": false,
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:95"
+  },
+  {
+    "key": "AK_components_billing_BillingPrototype.referral_reward",
+    "prefix": false,
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:541"
+  },
+  {
+    "key": "AK_components_billing_BillingPrototype.referral_welcome",
+    "prefix": false,
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:541"
+  },
+  {
+    "key": "AK_components_billing_BillingPrototype.refunded",
+    "prefix": false,
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:53"
+  },
+  {
     "key": "AK_components_billing_BillingPrototype.reserved",
     "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:376"
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:531"
   },
   {
     "key": "AK_components_billing_BillingPrototype.resumePayment",
     "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:356"
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:511"
+  },
+  {
+    "key": "AK_components_billing_BillingPrototype.selectPayment",
+    "prefix": false,
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:474"
   },
   {
     "key": "AK_components_billing_BillingPrototype.signIn",
     "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:271"
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:353"
   },
   {
     "key": "AK_components_billing_BillingPrototype.simulated",
     "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:288"
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:425"
   },
   {
     "key": "AK_components_billing_BillingPrototype.simulateFailed",
     "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:91"
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:95"
   },
   {
     "key": "AK_components_billing_BillingPrototype.siteSponsor",
     "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:277"
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:359"
   },
   {
     "key": "AK_components_billing_BillingPrototype.smallSponsor",
     "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:277"
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:359"
   },
   {
     "key": "AK_components_billing_BillingPrototype.solve_schedule",
     "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:370"
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:525"
   },
   {
     "key": "AK_components_billing_BillingPrototype.testSponsor",
     "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:277"
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:359"
   },
   {
     "key": "AK_components_billing_BillingPrototype.testSponsorBadge",
     "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:277"
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:359"
   },
   {
     "key": "AK_components_billing_BillingPrototype.testSponsorDescription",
     "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:277"
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:359"
   },
   {
     "key": "AK_components_billing_BillingPrototype.token_settlement",
     "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:386"
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:541"
   },
   {
     "key": "AK_components_billing_BillingPrototype.tool_charge",
     "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:386"
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:541"
   },
   {
     "key": "AK_components_billing_BillingPrototype.tool_refund",
     "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:386"
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:541"
   },
   {
     "key": "AK_components_billing_BillingPrototype.topup",
     "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:386"
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:541"
+  },
+  {
+    "key": "AK_components_billing_BillingPrototype.totalDue",
+    "prefix": false,
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:402"
   },
   {
     "key": "AK_components_billing_BillingPrototype.unavailable",
     "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:91"
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:95"
+  },
+  {
+    "key": "AK_components_billing_BillingPrototype.unitPrice",
+    "prefix": false,
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:402"
   },
   {
     "key": "AK_components_billing_BillingPrototype.unpaid",
     "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:50"
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:54"
   },
   {
     "key": "AK_components_docs_DocsContent.articleNotFound",
@@ -7363,202 +7703,197 @@ export const references = [
   {
     "key": "AK_Raw_components_billing_BillingPrototype.availableCredits",
     "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:293"
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:430"
   },
   {
     "key": "AK_Raw_components_billing_BillingPrototype.backToAssistant",
     "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:285"
-  },
-  {
-    "key": "AK_Raw_components_billing_BillingPrototype.buyOnAfdian",
-    "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:326"
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:417"
   },
   {
     "key": "AK_Raw_components_billing_BillingPrototype.clearAllUnpaidOrders",
     "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:347"
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:495"
   },
   {
     "key": "AK_Raw_components_billing_BillingPrototype.clearing",
     "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:347"
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:495"
   },
   {
     "key": "AK_Raw_components_billing_BillingPrototype.confirmClearingAllUnpaidOrders",
     "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:347"
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:495"
   },
   {
     "key": "AK_Raw_components_billing_BillingPrototype.creating",
     "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:326"
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:409"
   },
   {
     "key": "AK_Raw_components_billing_BillingPrototype.creditBalance",
     "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:291"
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:428"
   },
   {
     "key": "AK_Raw_components_billing_BillingPrototype.creditChange",
     "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:386"
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:541"
   },
   {
     "key": "AK_Raw_components_billing_BillingPrototype.creditChangesWillAppearAfterYouTopUpOr",
     "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:384"
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:539"
   },
   {
     "key": "AK_Raw_components_billing_BillingPrototype.creditLedger",
     "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:383"
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:538"
   },
   {
     "key": "AK_Raw_components_billing_BillingPrototype.creditPackages",
     "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:317"
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:457"
   },
   {
     "key": "AK_Raw_components_billing_BillingPrototype.credits",
     "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:355"
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:510"
   },
   {
     "key": "AK_Raw_components_billing_BillingPrototype.credits2",
     "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:374"
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:529"
   },
   {
     "key": "AK_Raw_components_billing_BillingPrototype.forAssistantConversationsOnlyBaseSchedulingIsFree",
     "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:296"
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:433"
   },
   {
     "key": "AK_Raw_components_billing_BillingPrototype.latest6UnpaidOrdersAreHiddenAfter3Days",
     "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:349"
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:497"
   },
   {
     "key": "AK_Raw_components_billing_BillingPrototype.latest8CreditsReceivedAndSpent",
     "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:383"
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:538"
   },
   {
     "key": "AK_Raw_components_billing_BillingPrototype.latest8SelectToViewDetails",
     "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:365"
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:520"
   },
   {
     "key": "AK_Raw_components_billing_BillingPrototype.loadingCreditAccount",
     "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:273"
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:355"
   },
   {
     "key": "AK_Raw_components_billing_BillingPrototype.monthlyPassCredits",
     "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:305"
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:442"
   },
   {
     "key": "AK_Raw_components_billing_BillingPrototype.noActiveMonthlyPass",
     "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:307"
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:444"
   },
   {
     "key": "AK_Raw_components_billing_BillingPrototype.noChargesYetTheyWillAppearAfterYouUse",
     "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:366"
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:521"
   },
   {
     "key": "AK_Raw_components_billing_BillingPrototype.noExpiry",
     "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:302"
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:439"
   },
   {
     "key": "AK_Raw_components_billing_BillingPrototype.noOrdersToShowCreditPackagePurchasesWillAppear",
     "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:351"
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:499"
   },
   {
     "key": "AK_Raw_components_billing_BillingPrototype.paidPlansApplyOnlyToAssistantConversationsSolvingSchedules",
     "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:284"
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:416"
   },
   {
     "key": "AK_Raw_components_billing_BillingPrototype.paymentLinkNotConfigured",
     "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:326"
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:474"
   },
   {
     "key": "AK_Raw_components_billing_BillingPrototype.permanentCredits",
     "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:300"
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:437"
   },
   {
     "key": "AK_Raw_components_billing_BillingPrototype.points",
     "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:294"
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:431"
   },
   {
     "key": "AK_Raw_components_billing_BillingPrototype.recentCharges",
     "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:365"
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:520"
   },
   {
     "key": "AK_Raw_components_billing_BillingPrototype.recentOrders",
     "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:342"
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:490"
   },
   {
     "key": "AK_Raw_components_billing_BillingPrototype.redeemAndAddCredits",
     "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:335"
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:483"
   },
   {
     "key": "AK_Raw_components_billing_BillingPrototype.redeeming",
     "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:335"
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:483"
   },
   {
     "key": "AK_Raw_components_billing_BillingPrototype.saving",
     "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:360"
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:515"
   },
   {
     "key": "AK_Raw_components_billing_BillingPrototype.settlementStatus",
     "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:376"
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:531"
   },
   {
     "key": "AK_Raw_components_billing_BillingPrototype.simulateAfdianPaymentCallback",
     "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:360"
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:515"
   },
   {
     "key": "AK_Raw_components_billing_BillingPrototype.someChargesArePendingSettlement",
     "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:370"
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:525"
   },
   {
     "key": "AK_Raw_components_billing_BillingPrototype.tokenCharges",
     "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:375"
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:530"
   },
   {
     "key": "AK_Raw_components_billing_BillingPrototype.toolCharges",
     "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:374"
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:529"
   },
   {
     "key": "AK_Raw_components_billing_BillingPrototype.unknownStatus",
     "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:376"
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:531"
   },
   {
     "key": "AK_Raw_components_billing_BillingPrototype.yourLatestOrderIsAwaitingPayment",
     "prefix": false,
-    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:360"
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx:515"
   },
   {
     "key": "AK_Raw_components_DroneTargetPicker.cancel",

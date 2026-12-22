@@ -589,7 +589,8 @@ export const billingWallet = appSchema.table("billing_wallet", {
   monthlyExpiresAt: timestamp("monthly_expires_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
-}, table => [check("billing_wallet_reservations_valid", sql`${table.heldPaidPoints} >= 0 and ${table.heldMonthlyPoints} >= 0 and ${table.paidPoints} >= ${table.heldPaidPoints} and ${table.monthlyPoints} >= ${table.heldMonthlyPoints}`)]);
+}, table => [index("billing_wallet_monthly_expiry_idx").on(table.monthlyExpiresAt).where(sql`monthly_expires_at IS NOT NULL`),
+  check("billing_wallet_reservations_valid", sql`${table.heldPaidPoints} >= 0 and ${table.heldMonthlyPoints} >= 0 and ${table.paidPoints} >= ${table.heldPaidPoints} and ${table.monthlyPoints} >= ${table.heldMonthlyPoints}`)]);
 
 /** Versioned application policy; gateway settings are a derived, private copy. */
 export const agentPolicyVersion = appSchema.table("agent_policy_version", {
@@ -700,6 +701,15 @@ export const billingOrder = appSchema.table("billing_order", {
   idempotencyKey: text("idempotency_key").notNull(),
   providerOrderId: text("provider_order_id"),
   paymentUrl: text("payment_url"),
+  productKind: text("product_kind"),
+  durationDays: integer("duration_days"),
+  unitAmountFen: integer("unit_amount_fen"),
+  unitPoints: integer("unit_points"),
+  quantity: integer("quantity").notNull().default(1),
+  providerProductId: text("provider_product_id"),
+  checkoutMode: text("checkout_mode"),
+  expiresAt: timestamp("expires_at", { withTimezone: true }),
+  lastQueryAt: timestamp("last_query_at", { withTimezone: true }),
   hiddenAt: timestamp("hidden_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   paidAt: timestamp("paid_at", { withTimezone: true }),
@@ -710,7 +720,42 @@ export const billingOrder = appSchema.table("billing_order", {
   uniqueIndex("billing_order_provider_trade_uidx").on(table.provider, table.providerOrderId),
   index("billing_order_user_created_idx").on(table.userId, table.createdAt),
   index("billing_order_status_created_idx").on(table.status, table.createdAt),
+  index("billing_order_pending_query_idx").on(table.provider, table.lastQueryAt).where(sql`status='pending'`),
+  check("billing_order_quantity_range", sql`quantity BETWEEN 1 AND 24`),
 ]);
+
+// A reused checkout must still bind every client request key to the same order.
+export const billingCheckoutRequest = appSchema.table("billing_checkout_request", {
+  userId: text("user_id").notNull().references(() => user.id, { onDelete: "cascade" }),
+  key: text("key").notNull(),
+  orderId: text("order_id").notNull().references(() => billingOrder.id, { onDelete: "cascade" }),
+}, table => [uniqueIndex("billing_checkout_request_uidx").on(table.userId, table.key)]);
+
+// An entitlement is scheduled on payment. Only the current period credits the wallet.
+export const billingMonthlyGrant = appSchema.table("billing_monthly_grant", {
+  id: text("id").primaryKey(),
+  userId: text("user_id").notNull().references(() => user.id, { onDelete: "cascade" }),
+  orderId: text("order_id").notNull().references(() => billingOrder.id, { onDelete: "cascade" }),
+  position: integer("position").notNull(),
+  points: integer("points").notNull(),
+  startsAt: timestamp("starts_at", { withTimezone: true }).notNull(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  activatedAt: timestamp("activated_at", { withTimezone: true }),
+}, table => [
+  uniqueIndex("billing_monthly_grant_order_position").on(table.orderId, table.position),
+  uniqueIndex("billing_monthly_grant_schedule").on(table.userId, table.startsAt),
+  index("billing_monthly_grant_due").on(table.startsAt).where(sql`activated_at IS NULL`),
+  check("billing_monthly_grant_valid", sql`points > 0 AND position > 0 AND expires_at > starts_at`),
+]);
+
+// Offline bookkeeping only. This is neither a money transfer nor a wallet adjustment.
+export const billingRefundRegistration = appSchema.table("billing_refund_registration", {
+  orderId: text("order_id").primaryKey().references(() => billingOrder.id, { onDelete: "cascade" }),
+  actorId: text("actor_id").references(() => user.id, { onDelete: "set null" }),
+  reason: text("reason").notNull(),
+  amountFen: integer("amount_fen").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
 
 // Verified provider payments survive missing local references and callback retries.
 export const billingPayment = appSchema.table("billing_payment", {
@@ -720,13 +765,17 @@ export const billingPayment = appSchema.table("billing_payment", {
   customOrderId: text("custom_order_id"),
   amountFen: integer("amount_fen"),
   providerStatus: integer("provider_status"),
+  providerState: text("provider_state"),
+  firstSource: text("first_source"),
+  quantity: integer("quantity"),
   status: text("status").notNull().default("pending"),
   orderId: text("order_id").references(() => billingOrder.id, { onDelete: "set null" }),
   evidence: jsonb("evidence").notNull(),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 }, table => [uniqueIndex("billing_payment_provider_trade_uidx").on(table.provider, table.providerOrderId),
-  index("billing_payment_status_created_idx").on(table.status, table.createdAt)]);
+  index("billing_payment_status_created_idx").on(table.status, table.createdAt),
+  index("billing_payment_custom_order_idx").on(table.provider, table.customOrderId)]);
 
 export const billingReconciliation = appSchema.table("billing_reconciliation", {
   provider: text("provider").primaryKey(),
@@ -750,6 +799,8 @@ export const billingLedger = appSchema.table("billing_ledger", {
 }, (table) => [
   uniqueIndex("billing_ledger_idempotency_uidx").on(table.idempotencyKey),
   index("billing_ledger_user_created_idx").on(table.userId, table.createdAt),
+  index("billing_ledger_provider_trade_idx").on(sql`(metadata->>'providerOrderId')`).where(sql`points_delta > 0`),
+  index("billing_ledger_afdian_reference_idx").on(table.referenceId).where(sql`points_delta > 0 AND reference_type='afdian_order'`),
 ]);
 
 export const agentUsage = appSchema.table("agent_usage", {
