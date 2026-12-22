@@ -1,5 +1,6 @@
 {
   "errorCode": "錯誤碼",
+  "diagnosticId": "診斷編號",
   "requestId": "請求編號",
   "suggestedWait": "建議等待",
   "seconds": "秒",

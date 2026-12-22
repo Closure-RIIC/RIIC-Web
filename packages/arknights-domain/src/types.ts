@@ -1570,6 +1570,7 @@ export interface DisplayError {
   code: AppErrorCode;
   message: string;
   requestId?: string;
+  diagnosticId?: string;
   retryable: boolean;
   retryAfterSeconds?: number;
   fieldErrors?: ApiFieldError[];

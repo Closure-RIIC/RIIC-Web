@@ -5,9 +5,17 @@ import { and, count, desc, eq, gt, gte, inArray, isNull, lt, lte, or, sql } from
 import type { Notification, PoolClient } from "pg";
 
 import { PRIVACY_VERSION, TERMS_VERSION } from "@riic/arknights-domain/legal-policy";
-import type { BaseBlueprint, OperBoxEntry, PublicPlanData, ResultStatus, SavedPlanCalculationContext } from "@riic/arknights-domain/types";
+import type {
+  AppErrorCode,
+  BaseBlueprint,
+  OperBoxEntry,
+  PublicPlanData,
+  ResultStatus,
+  SavedPlanCalculationContext,
+} from "@riic/arknights-domain/types";
 
 import {
+  isAppErrorCode,
   MAX_CONCURRENT_AUTHENTICATED_PLAN_ADMISSIONS,
   MAX_CONCURRENT_NEW_ACCOUNT_PLAN_ADMISSIONS,
   MAX_CONCURRENT_PLAN_ACCOUNTS_PER_IP,
@@ -68,6 +76,8 @@ export type PlanTaskRow = {
   result: PublicPlanData | null;
   resultStatus: ResultStatus;
   error: string | null;
+  errorCode: AppErrorCode | null;
+  diagnosticId: string | null;
   attempts: number;
   createdAt: Date;
   startedAt: Date | null;
@@ -124,30 +134,86 @@ const publicPlanTaskColumns = {
   expiresAt: planTask.expiresAt,
 };
 
-type PublicPlanTaskRecord = {
+export const PLAN_TASK_FAILURE_META_VERSION = 1 as const;
+const SAFE_DIAGNOSTIC_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
+
+export type StoredPlanTaskFailureMeta = {
+  __taskFailureMeta: typeof PLAN_TASK_FAILURE_META_VERSION;
+  errorCode: AppErrorCode;
+  diagnosticId?: string;
+};
+
+export function encodePlanTaskFailureMeta(input: {
+  errorCode?: unknown;
+  diagnosticId?: unknown;
+}): StoredPlanTaskFailureMeta | null {
+  if (!isAppErrorCode(input.errorCode)) return null;
+  const diagnosticId = typeof input.diagnosticId === "string" && SAFE_DIAGNOSTIC_ID_RE.test(input.diagnosticId)
+    ? input.diagnosticId
+    : undefined;
+  return {
+    __taskFailureMeta: PLAN_TASK_FAILURE_META_VERSION,
+    errorCode: input.errorCode,
+    ...(diagnosticId !== undefined ? { diagnosticId } : {}),
+  };
+}
+
+export function decodePlanTaskFailureMeta(value: unknown): {
+  errorCode: AppErrorCode;
+  diagnosticId?: string;
+} | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const record = value as Record<string, unknown>;
+  if (record.__taskFailureMeta !== PLAN_TASK_FAILURE_META_VERSION) return undefined;
+  if (!isAppErrorCode(record.errorCode)) return undefined;
+  if (record.diagnosticId !== undefined) {
+    if (typeof record.diagnosticId !== "string" || !SAFE_DIAGNOSTIC_ID_RE.test(record.diagnosticId)) {
+      return undefined;
+    }
+    return { errorCode: record.errorCode, diagnosticId: record.diagnosticId };
+  }
+  return { errorCode: record.errorCode };
+}
+
+export type PublicPlanTaskRecord = {
   [Key in keyof typeof publicPlanTaskColumns]: typeof planTask.$inferSelect[Key];
 };
 
-function mapPlanTaskRow(row: PublicPlanTaskRecord): PlanTaskRow {
+export function mapPlanTaskRow(row: PublicPlanTaskRecord): PlanTaskRow {
+  const status = row.status as PlanTaskStatus;
   let result: PublicPlanData | null = null;
   let resultStatus: ResultStatus = "none";
-  if (row.result != null) {
-    const classified = classifyStoredSavedPlanResult(row.result);
-    if (classified.kind === "valid") {
-      result = classified.result;
-      resultStatus = "ready";
-    } else if (classified.kind === "legacy_retired") {
-      result = null;
-      resultStatus = "legacy_recalculation_required";
+  let errorCode: AppErrorCode | null = null;
+  let diagnosticId: string | null = null;
+
+  if (status === "done") {
+    if (row.result != null) {
+      const classified = classifyStoredSavedPlanResult(row.result);
+      if (classified.kind === "valid") {
+        result = classified.result;
+        resultStatus = "ready";
+      } else if (classified.kind === "legacy_retired") {
+        result = null;
+        resultStatus = "legacy_recalculation_required";
+      }
+    }
+  } else if (status === "failed") {
+    const failureMeta = decodePlanTaskFailureMeta(row.result);
+    if (failureMeta) {
+      errorCode = failureMeta.errorCode;
+      diagnosticId = failureMeta.diagnosticId ?? null;
     }
   }
+
   return {
     id: row.id,
     userId: row.userId,
-    status: row.status as PlanTaskStatus,
+    status,
     result,
     resultStatus,
     error: row.error,
+    errorCode,
+    diagnosticId,
     attempts: row.attempts,
     createdAt: row.createdAt,
     startedAt: row.startedAt,
@@ -370,6 +436,7 @@ export async function createPlanTask(input: {
     // 仅释放该账号已过期且未持有效租约的旧保留行；租约仍有效的 running 行严禁被覆盖或强杀。
     await tx.update(planTask).set({
       status: "failed",
+      result: encodePlanTaskFailureMeta({ errorCode: "AIC-PLAN-3003" }),
       error: "任务已过期，请重新提交。",
       finishedAt: dbNow(),
       leaseOwner: null,
@@ -610,6 +677,7 @@ export async function claimNextPlanTask(
     await completePlanTask(row.id, {
       status: "failed",
       error: "任务数据无法读取，请重新提交。",
+      errorCode: "AIC-PLAN-3004",
       leaseOwner: row.leaseOwner ?? workerId,
       attempts: row.attempts,
     });
@@ -872,7 +940,7 @@ export async function finalizePlanTaskAttempt(input: {
   attempts: number;
   outcome:
     | { status: "done"; result: PublicPlanData }
-    | { status: "failed"; error?: string | null };
+    | { status: "failed"; error?: string | null; errorCode?: AppErrorCode | null; diagnosticId?: string | null };
   runRecord?: PlanRunSummaryInput | null;
   cacheAction?: PlanTaskCacheCommitAction | null;
 }): Promise<{ committed: boolean; runStored: boolean; referenceStored: boolean; cacheInvalidated?: boolean }> {
@@ -882,6 +950,12 @@ export async function finalizePlanTaskAttempt(input: {
   if (input.outcome.status === "done" && !sanitizedOutcomeResult) {
     throw new Error("Plan task result failed public whitelist sanitization.");
   }
+  const failureMeta = input.outcome.status === "failed"
+    ? encodePlanTaskFailureMeta({
+        errorCode: input.outcome.errorCode,
+        diagnosticId: input.outcome.diagnosticId,
+      })
+    : null;
   try {
     return await getDatabase().transaction(async (tx) => {
       const valid = await lockAndVerifyRunningLeaseInTx(tx, input.taskId, {
@@ -929,7 +1003,7 @@ export async function finalizePlanTaskAttempt(input: {
         .update(planTask)
         .set({
           status: input.outcome.status,
-          result: input.outcome.status === "done" ? sanitizedOutcomeResult : null,
+          result: input.outcome.status === "done" ? sanitizedOutcomeResult : failureMeta,
           error: input.outcome.status === "failed" ? input.outcome.error?.slice(0, 500) ?? null : null,
           finishedAt: dbClockNow(),
           leaseOwner: null,
@@ -1002,7 +1076,7 @@ export async function completePlanTask(
   id: string,
   input:
     | { status: "done"; result: PublicPlanData; leaseOwner: string; attempts: number }
-    | { status: "failed"; error?: string | null; leaseOwner: string; attempts: number },
+    | { status: "failed"; error?: string | null; errorCode?: AppErrorCode | null; diagnosticId?: string | null; leaseOwner: string; attempts: number },
 ): Promise<boolean> {
   if (!input.leaseOwner || !Number.isInteger(input.attempts)) {
     throw new Error("completePlanTask requires a valid lease fence.");
@@ -1011,6 +1085,12 @@ export async function completePlanTask(
   if (input.status === "done" && !sanitizedResult) {
     throw new Error("Plan task result failed public whitelist sanitization.");
   }
+  const failureMeta = input.status === "failed"
+    ? encodePlanTaskFailureMeta({
+        errorCode: input.errorCode,
+        diagnosticId: input.diagnosticId,
+      })
+    : null;
   return getDatabase().transaction(async (tx) => {
     const valid = await lockAndVerifyRunningLeaseInTx(tx, id, {
       leaseOwner: input.leaseOwner,
@@ -1021,7 +1101,7 @@ export async function completePlanTask(
       .update(planTask)
       .set({
         status: input.status,
-        result: input.status === "done" ? sanitizedResult : null,
+        result: input.status === "done" ? sanitizedResult : failureMeta,
         error: input.status === "failed" ? input.error?.slice(0, 500) ?? null : null,
         finishedAt: dbClockNow(),
         leaseOwner: null,
@@ -1043,6 +1123,7 @@ export async function cancelPlanTask(id: string): Promise<"cancelled" | "running
       .update(planTask)
       .set({
         status: "cancelled",
+        result: null,
         finishedAt: dbClockNow(),
         leaseOwner: null,
         leaseExpiresAt: null,
@@ -1103,8 +1184,11 @@ export async function cleanupExpiredPlanTasks(ignoredNow?: Date): Promise<number
   }
   return getDatabase().transaction(async (tx) => {
     // 严禁在 lease_expires_at > now() 期间因任务 TTL 到期而修改或删除 status = 'running' 行。
+    // 注：过期行按既有清理周期会在本事务随后的 DELETE 中立即清除；此处仍原子写入受控失败元数据，
+    // 但不声称任务 API 在清理后可继续观测已过期行（历史审计保留在服务端私有日志中）。
     await tx.update(planTask).set({
       status: "failed",
+      result: encodePlanTaskFailureMeta({ errorCode: "AIC-PLAN-3003" }),
       error: "任务已过期，请重新提交。",
       finishedAt: dbNow(),
       leaseOwner: null,
@@ -1139,6 +1223,7 @@ export async function recoverStaleRunningTasks(ignoredNow?: Date): Promise<{ rec
     // 仅回收无租约（兼容迁移期 NULL）或租约已过期的 running 行，绝不抢占存活 Worker 的任务。
     const failed = await tx.update(planTask).set({
       status: "failed",
+      result: encodePlanTaskFailureMeta({ errorCode: "AIC-PLAN-3001" }),
       error: "任务执行中断，请重新提交。",
       finishedAt: dbClockNow(),
       leaseOwner: null,
@@ -1152,6 +1237,7 @@ export async function recoverStaleRunningTasks(ignoredNow?: Date): Promise<{ rec
     )).returning({ id: planTask.id });
     const recovered = await tx.update(planTask).set({
       status: "pending",
+      result: null,
       startedAt: null,
       solverStartedAt: null,
       solverFinishedAt: null,

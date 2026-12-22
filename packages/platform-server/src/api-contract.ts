@@ -67,6 +67,10 @@ export const ERROR_DEFINITIONS: Record<AppErrorCode, ErrorDefinition> = {
   "AIC-BILLING-4106": { status: 503, message: "该档位暂未配置支付链接，请稍后再试。", retryable: true },
 };
 
+export function isAppErrorCode(value: unknown): value is AppErrorCode {
+  return typeof value === "string" && Object.prototype.hasOwnProperty.call(ERROR_DEFINITIONS, value);
+}
+
 export class PublicApiError extends Error {
   readonly code: AppErrorCode;
   readonly status: number;
