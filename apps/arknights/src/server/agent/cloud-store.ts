@@ -1,12 +1,13 @@
 import { createHash } from "node:crypto";
 import { rollingSummary } from "@riic/agent-core/memory/history";
-import { cloudMessages, taskReference } from "@riic/agent-core/memory/cloud-messages";
+import { cloudMessages, hasIncompleteAgentAnswer, taskReference } from "@riic/agent-core/memory/cloud-messages";
 import type { Pool, PoolClient } from "pg";
 import type { AgentConversation } from "../../agent-history.ts";
 import type { UIMessage } from "ai";
 import { accountDataConsentInTransaction } from "@riic/platform-server/data-consent";
 import { allowedPreference, isUserPreference, preferenceCategory, preferenceKeys, type Preference, type PreferenceChange } from "@riic/agent-core/memory/preferences";
 import { PublicApiError } from "@riic/platform-server/api-contract";
+import { taskExpiry, taskUnexpired } from "./task-expiry.ts";
 
 export type Scope = readonly [userId: string, gameId: string, serverId: string, roleId: string];
 export function scopeId(scope: Scope) {
@@ -130,15 +131,72 @@ export async function importConversation(pool: Pool, scope: Scope, entry: AgentC
   });
 }
 
+type StoredTask = {
+  thread_id: string; task_id: string; kind: string; state: string;
+  expires_at: Date | null;
+  proposal: Record<string, unknown>; artifact_id: string | null; selected: number | null; retryable: boolean; replaced: boolean | null;
+};
+
+const retryableChoice = `r.kind='choice' AND r.state='completed' AND EXISTS (
+  SELECT 1 FROM app.agent_run a WHERE a.id=r.result->>'runId' AND a.user_id=r.user_id
+  AND NOT a.delivered AND a.settlement='settled' AND a.state IN ('failed','cancelled'))`;
+
+function taskCard(task: StoredTask): UIMessage["parts"][number] {
+  const choice = task.kind === "choice";
+  return {
+    type: choice ? "tool-request_plan_choice" : "tool-solve_schedule",
+    toolCallId: task.task_id, state: "output-available", input: {},
+    output: {
+      taskId: task.task_id, taskState: task.state, confirmationRequired: true, restore: true,
+      ...(task.replaced && { replaced: true }),
+      ...(choice
+        ? { question: task.proposal.question, options: task.proposal.options, basis: task.proposal.basis,
+          selected: task.selected ?? undefined, retryable: task.retryable, expiresAt: task.expires_at?.toISOString() }
+        : { proposal: task.proposal, ...(task.artifact_id ? { solved: true, artifactId: task.artifact_id } : {}) }),
+    },
+  };
+}
+
 type CloudQuery = Pick<Pool, "query">;
 
-async function restoreThreadTasks(db: CloudQuery, scope: Scope, threads: Pick<AgentConversation, "id" | "messages">[]): Promise<{
-  task_id: string; kind: string; state: string; retryable: boolean;
-}[]> {
-  void db;
-  void scope;
-  void threads;
-  return [];
+async function restoreThreadTasks(db: CloudQuery, scope: Scope, threads: Pick<AgentConversation, "id" | "messages">[]) {
+  if (!threads.length) return [];
+  const references = new Set(threads.flatMap(thread => (thread.messages ?? []).flatMap(message =>
+    message.parts.map(taskReference).filter(id => id !== undefined))));
+  const { rows } = await db.query<StoredTask>(`WITH scoped AS MATERIALIZED (
+      SELECT r.user_id,r.thread_id,r.task_id,r.kind,r.state,r.checkpoint,r.result,r.created_at,
+        ${taskExpiry} AS expires_at FROM app.agent_task_run r
+      WHERE (r.user_id,r.game_id,r.server_id,r.role_id)=($1,$2,$3,$4) AND r.thread_id=ANY($5::text[])
+        AND r.checkpoint->'proposal' IS NOT NULL AND (r.created_at>now()-interval '7 days' OR r.task_id=ANY($6::text[]))
+    )
+    SELECT r.thread_id,r.task_id,r.kind,r.expires_at,
+    CASE WHEN r.expires_at>now() AND NOT (r.kind='schedule' AND r.state='completed'
+      AND a.id IS NULL AND (r.result ? 'artifactId') IS TRUE) THEN r.state ELSE 'unavailable' END AS state,
+    r.checkpoint->'proposal' AS proposal,r.checkpoint->'replaced' AS replaced,CASE WHEN r.expires_at>now() THEN a.id END AS artifact_id,
+    CASE WHEN r.kind='choice' THEN (r.result->>'option')::int END AS selected,
+    (coalesce(r.expires_at>now(),false) AND (${retryableChoice})) AS retryable
+    FROM scoped r LEFT JOIN app.agent_plan_artifact a
+      ON r.kind='schedule' AND r.state='completed' AND a.id=r.result->>'artifactId' AND a.user_id=r.user_id AND a.expires_at>now()
+    WHERE r.expires_at>now() OR r.task_id=ANY($6::text[])
+    ORDER BY r.created_at ASC,r.task_id ASC`, [...scope, threads.map(thread => thread.id), [...references]]);
+  for (const thread of threads) {
+    const remaining = new Map(rows.filter(task => task.thread_id === thread.id).map(task => [task.task_id, task]));
+    thread.messages = (thread.messages ?? []).map(message => ({
+      ...message, parts: message.parts.flatMap(part => {
+        const id = taskReference(part);
+        if (!id) return [part];
+        const task = remaining.get(id);
+        remaining.delete(id);
+        return task ? [taskCard(task)] : [];
+      }),
+    })).filter(message => message.parts.length || hasIncompleteAgentAnswer(message));
+    // The server may have committed the checkpoint before the client received a tool part.
+    for (const task of remaining.values()) {
+      if (task.state !== "pending" && task.state !== "running" && !task.retryable && !task.artifact_id) continue;
+      thread.messages.push({ id: "pending-" + task.task_id, role: "assistant", parts: [taskCard(task)] });
+    }
+  }
+  return rows;
 }
 
 export async function recentConversations(pool: CloudQuery, scope: Scope): Promise<AgentConversation[]> {
@@ -161,7 +219,9 @@ export type ThreadCursor = { time: string; id: string };
 export async function listThreads(db: CloudQuery, scope: Scope, limit: number, cursor?: ThreadCursor) {
   const { rows } = await db.query<ThreadSummary & { cursor: string }>(`SELECT ${threadFields},
     to_char(t.updated_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor,
-    false AS "hasSuspendedTask"
+    EXISTS (SELECT 1 FROM app.agent_task_run r
+      WHERE (r.user_id,r.game_id,r.server_id,r.role_id,r.thread_id)=(t.user_id,t.game_id,t.server_id,t.role_id,t.thread_id)
+      AND ${taskUnexpired} AND (r.state='pending' OR (${retryableChoice}))) AS "hasSuspendedTask"
     FROM app.agent_thread t WHERE ${match} AND ($5::timestamptz IS NULL OR (t.updated_at,t.thread_id)<($5,$6))
     ORDER BY t.updated_at DESC,t.thread_id DESC LIMIT $7`, [...scope, cursor?.time ?? null, cursor?.id ?? null, limit + 1]);
   const page = rows.slice(0, limit);

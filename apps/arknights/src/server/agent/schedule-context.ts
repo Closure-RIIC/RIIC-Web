@@ -21,14 +21,13 @@ export class AgentScheduleContext {
   readonly userId: string;
   readonly conversationId: string;
   private readonly allowed: Set<string>;
-  private activeId: string | undefined;
+  private readonly activeId: string | undefined;
   private readonly load: ArtifactLoader;
   constructor(userId: string, conversationId: string, references: readonly string[], load: ArtifactLoader) {
     this.userId = userId; this.conversationId = conversationId; this.allowed = new Set(references);
     this.activeId = references.at(-1); this.load = load;
   }
   get hasReference() { return this.activeId !== undefined; }
-  remember(id: string) { this.allowed.add(id); this.activeId = id; }
   async read(id = this.activeId) {
     if (!id || !this.allowed.has(id)) return { available: false as const, error: "当前对话没有这份排班的可验证引用，请重新生成排班后再问。" };
     const artifact = await this.load(id, this.userId);

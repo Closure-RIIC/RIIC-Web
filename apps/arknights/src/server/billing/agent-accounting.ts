@@ -100,8 +100,22 @@ export async function beginAgentRun(input: { userId: string; conversationId: str
 export function agentSessionId(userId: string, conversationId: string) {
   return createHash("sha256").update(`${userId}\0${conversationId}`).digest("hex");
 }
-async function remainingPlanPoints(): Promise<number | undefined> {
-  return undefined;
+async function remainingPlanPoints(client: PoolClient, run: Run) {
+  if (!run.planning_session_id) return;
+  // The wallet is already locked. A resume may create a new run, never a
+  // new allowance. Include interrupted and waived attempts in the step cap.
+  const { rows: [plan] } = await client.query(
+    `SELECT p.budget_points,
+      (SELECT count(*) FROM app.agent_model_call c JOIN app.agent_run r ON r.id=c.run_id
+        WHERE r.planning_session_id=p.id) AS calls,
+      (SELECT coalesce(sum(r.charged_points),0) FROM app.agent_run r WHERE r.planning_session_id=p.id AND r.id<>$3) AS charged,
+      EXISTS (SELECT 1 FROM app.agent_run r WHERE r.planning_session_id=p.id AND r.id<>$3
+        AND r.settlement <> 'settled') AS pending
+     FROM app.agent_planning_session p WHERE p.id=$1 AND p.user_id=$2 AND p.expires_at>now()`,
+    [run.planning_session_id, run.user_id, run.id]);
+  if (!plan || plan.pending) throw new AgentAccountingError("usage_pending", "规划已过期或前序用量尚未确认。");
+  if (Number(plan.calls) >= AGENT_MAX_MODEL_STEPS) throw new AgentAccountingError("step_limit", "本次规划已达总步数上限。");
+  return sumPoints(plan.budget_points, -Number(plan.charged));
 }
 
 // Run inside admission so an unaffordable turn cannot advance a cloud version
@@ -109,7 +123,7 @@ async function remainingPlanPoints(): Promise<number | undefined> {
 export async function reserveFirstReply(client: PoolClient, runId: string, budget: ModelCallBudget) {
   const { run, wallet } = await lockRun(client, runId);
   const minimum = budgetPoints(run.policy, budget);
-  const planLimit = await remainingPlanPoints();
+  const planLimit = await remainingPlanPoints(client, run);
   if (planLimit !== undefined && minimum > planLimit) throw insufficientPoints();
   await ensureHold(client, run, wallet, minimum);
 }
@@ -134,7 +148,7 @@ export async function beginModelCall(runId: string, step: number, request: numbe
     const limit = calls.find(call => call.continuation_limit_points !== null)?.continuation_limit_points;
     const firstContinuation = limit === undefined && typeof options === "object" && options.continuation;
     if (limit !== undefined && (!validPoints(limit) || typeof request === "number")) throw new Error("Invalid continuation reservation");
-    const planLimit = await remainingPlanPoints();
+    const planLimit = await remainingPlanPoints(client, run);
     let budget: number;
     let outputTokenOverride: number | undefined;
     if (typeof request === "number") {

@@ -1,5 +1,6 @@
 import type { ModelMessage, ToolSet } from "ai";
 import { convertToLanguageModelPrompt, prepareTools } from "ai/internal";
+import type { Planner } from "../runtime/planner.ts";
 import { modelCallBudget } from "../billing-guard/model-budget.ts";
 import { AGENT_MIN_OUTPUT_TOKENS } from "./execution-limits.ts";
 
@@ -11,8 +12,11 @@ export async function minimumReplyBudget(input: {
   messages: ModelMessage[];
   tools: ToolSet;
   activeTools: () => string[];
+  planner?: Planner;
 }) {
-  const first = { system: input.system, messages: input.messages, activeTools: input.activeTools() };
+  const first = input.planner
+    ? await (await import("../runtime/planner.ts")).initialPlanningPrompt(input.system, input.messages, input.planner)
+    : { system: input.system, messages: input.messages, activeTools: input.activeTools() };
   const selected = Object.fromEntries(Object.entries(input.tools).filter(([name]) => first.activeTools.includes(name)));
   const [prompt, tools] = await Promise.all([
     convertToLanguageModelPrompt({
