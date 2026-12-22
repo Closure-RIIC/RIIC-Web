@@ -73,7 +73,13 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
     return successResponse({
       taskId,
       status: task.status,
-      ...(task.status === "failed" ? { error: task.error } : {}),
+      ...(task.status === "failed"
+        ? {
+            error: task.error,
+            ...(task.errorCode ? { errorCode: task.errorCode } : {}),
+            ...(task.diagnosticId ? { diagnosticId: task.diagnosticId } : {}),
+          }
+        : {}),
     }, requestId);
   } catch (error) {
     return failureResponse(error, requestId, `/api/tasks/${(await params).id}`, startedAt, "AIC-SYS-5000", request);

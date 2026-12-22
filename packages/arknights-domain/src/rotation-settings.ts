@@ -372,3 +372,57 @@ export function rotationShiftCountFromKey(key: string): number | null {
   if (!timing) return null;
   return typeof timing === "string" ? rotationShiftCount(timing) : timing.shift_hours.length;
 }
+
+function isPositiveAutoShiftPair(value: readonly number[] | null | undefined): value is readonly [number, number] {
+  return (
+    Array.isArray(value)
+    && value.length === 2
+    && value.every((hour) => typeof hour === "number" && Number.isFinite(hour) && hour > 0)
+  );
+}
+
+/**
+ * 恢复云端工作区或已保存排班时的换班键解析（严格保真）：
+ * - 已验证的 profile（含 "auto"、"auto_24_24"、"auto_12_12"、custom_* 等）原样保留；
+ * - 绝不把 "auto_24_24" 改写为 "auto"，也不把 "auto" 覆写为 "auto_H1_H2"；
+ * - 仅当 profile 无法解码时，才回退到 auto_metadata 时长或默认 profile。
+ */
+export function resolveRestoredRotationKey(
+  profile: string | null | undefined,
+  autoShiftHours?: readonly number[] | null,
+): string {
+  if (typeof profile === "string" && decodeRotationKey(profile) !== null) {
+    return profile;
+  }
+  if (isPositiveAutoShiftPair(autoShiftHours)) {
+    return encodeRotationKey({ topology: "auto", shift_hours: [autoShiftHours[0], autoShiftHours[1]] });
+  }
+  return normalizeRotationProfile(profile);
+}
+
+/**
+ * 排班任务完成后的换班键收敛：
+ * - 优先使用提交任务时捕获的 submittedRotationKey（忽略排队期间下拉框的切换）；
+ * - 若缺少提交态（如旧版刷新恢复），对已有的 "auto" / "auto_*" 原样保真，不互写。
+ */
+export function resolveCompletedPlanRotationKey(input: {
+  submittedRotationKey?: string | null;
+  currentRotationKey: string;
+  autoShiftHours?: readonly number[] | null;
+}): string {
+  if (typeof input.submittedRotationKey === "string" && decodeRotationKey(input.submittedRotationKey) !== null) {
+    return input.submittedRotationKey;
+  }
+  if (isPositiveAutoShiftPair(input.autoShiftHours)) {
+    if (input.currentRotationKey === "auto") return input.currentRotationKey;
+    const decodedCurrent = decodeRotationKey(input.currentRotationKey);
+    if (decodedCurrent !== null && typeof decodedCurrent !== "string" && decodedCurrent.topology === "auto") {
+      return input.currentRotationKey;
+    }
+    return encodeRotationKey({
+      topology: "auto",
+      shift_hours: [input.autoShiftHours[0], input.autoShiftHours[1]],
+    });
+  }
+  return input.currentRotationKey;
+}

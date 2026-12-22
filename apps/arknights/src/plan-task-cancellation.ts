@@ -1,5 +1,5 @@
 import type { PlanTaskPollData, PlanTaskStatus } from "./api.ts";
-import type { PublicPlanData, ResultStatus } from "@riic/arknights-domain/types";
+import type { AppErrorCode, PublicPlanData, ResultStatus } from "@riic/arknights-domain/types";
 
 const RUNNING_POLL_MS = 1_000;
 const NEAR_QUEUE_POLL_MS = 2_000;
@@ -47,6 +47,11 @@ export function planTaskPollDelayMs(input: {
   return Math.round(baseDelayMs * (0.9 + Math.min(1, Math.max(0, random())) * JITTER_RATIO * 2));
 }
 
+export type PlanTaskFailureMeta = {
+  errorCode?: AppErrorCode;
+  diagnosticId?: string;
+};
+
 export type PlanTaskPollResponseDecision = {
   kind: "continue";
   status: "buffered" | "pending" | "running";
@@ -62,6 +67,8 @@ export type PlanTaskPollResponseDecision = {
   kind: "terminal";
   status: "failed" | "cancelled";
   message: string;
+  errorCode?: AppErrorCode;
+  diagnosticId?: string;
   notifyFailure: boolean;
   clearStoredTask: true;
 };
@@ -83,6 +90,8 @@ export function planTaskPollResponseDecision(
       kind: "terminal",
       status: data.status,
       message: data.error ?? (data.status === "cancelled" ? "任务已取消。" : "排班失败，请重试。"),
+      ...(data.status === "failed" && data.errorCode ? { errorCode: data.errorCode } : {}),
+      ...(data.status === "failed" && data.diagnosticId ? { diagnosticId: data.diagnosticId } : {}),
       notifyFailure: data.status === "failed",
       clearStoredTask: true,
     };
@@ -99,10 +108,12 @@ export function planTaskPollResponseDecision(
 export type PlanTaskPollErrorDecision = {
   kind: "terminal";
   message: string;
+  errorCode?: AppErrorCode;
   clearStoredTask: true;
 } | {
   kind: "pause" | "stopped";
   message: string;
+  errorCode?: AppErrorCode;
   clearStoredTask: false;
 } | {
   kind: "retry";
@@ -117,13 +128,13 @@ export function planTaskPollErrorDecision(
   retryAfterMs = 0,
 ): PlanTaskPollErrorDecision {
   if (errorCode === "AIC-REQ-1001") {
-    return { kind: "terminal", message: "任务不存在或已过期，请重新生成排班。", clearStoredTask: true };
+    return { kind: "terminal", message: "任务不存在或已过期，请重新生成排班。", errorCode: "AIC-REQ-1001", clearStoredTask: true };
   }
   if (errorCode === "AIC-AUTH-2002") {
-    return { kind: "terminal", message: "任务状态异常，请刷新页面后重试。", clearStoredTask: true };
+    return { kind: "terminal", message: "任务状态异常，请刷新页面后重试。", errorCode: "AIC-AUTH-2002", clearStoredTask: true };
   }
   if (errorCode === "AIC-AUTH-2001" || errorCode === "AIC-AUTH-2008") {
-    return { kind: "pause", message: "登录已过期，请重新登录后刷新页面继续查询。", clearStoredTask: false };
+    return { kind: "pause", message: "登录已过期，请重新登录后刷新页面继续查询。", errorCode, clearStoredTask: false };
   }
   if (attempt < PLAN_TASK_POLL_BACKOFF_MS.length || retryAfterMs > 0) {
     return {
@@ -133,7 +144,7 @@ export function planTaskPollErrorDecision(
       clearStoredTask: false,
     };
   }
-  return { kind: "stopped", message: "网络异常，请点击查询进度。", clearStoredTask: false };
+  return { kind: "stopped", message: "网络异常，请点击查询进度。", errorCode: "AIC-SYS-5000", clearStoredTask: false };
 }
 
 export type PlanTaskPollAttemptEffects = {
@@ -142,11 +153,16 @@ export type PlanTaskPollAttemptEffects = {
   errorCode: (error: unknown) => string | null;
   retryAfterMs?: (error: unknown) => number;
   finishDone: (result: PublicPlanData | null, resultStatus?: ResultStatus) => void;
-  finishTerminal: (status: "failed" | "cancelled", message: string, notifyFailure: boolean) => void;
+  finishTerminal: (
+    status: "failed" | "cancelled",
+    message: string,
+    notifyFailure: boolean,
+    meta?: PlanTaskFailureMeta,
+  ) => void;
   continueActive: (decision: Extract<PlanTaskPollResponseDecision, { kind: "continue" }>) => void;
   schedule: (taskId: string, attempt: number, delayMs: number) => void;
-  pause: (message: string) => void;
-  stop: (message: string, recoverOnNetwork: boolean) => void;
+  pause: (message: string, meta?: PlanTaskFailureMeta) => void;
+  stop: (message: string, recoverOnNetwork: boolean, meta?: PlanTaskFailureMeta) => void;
 };
 
 export async function runPlanTaskPollAttempt(
@@ -164,7 +180,10 @@ export async function runPlanTaskPollAttempt(
       return;
     }
     if (decision.kind === "terminal") {
-      effects.finishTerminal(decision.status, decision.message, decision.notifyFailure);
+      effects.finishTerminal(decision.status, decision.message, decision.notifyFailure, {
+        ...(decision.errorCode ? { errorCode: decision.errorCode } : {}),
+        ...(decision.diagnosticId ? { diagnosticId: decision.diagnosticId } : {}),
+      });
       return;
     }
     effects.continueActive(decision);
@@ -174,17 +193,23 @@ export async function runPlanTaskPollAttempt(
     const errorCode = effects.errorCode(error);
     const decision = planTaskPollErrorDecision(errorCode, attempt, effects.retryAfterMs?.(error));
     if (decision.kind === "terminal") {
-      effects.finishTerminal("failed", decision.message, true);
+      effects.finishTerminal("failed", decision.message, true, {
+        ...(decision.errorCode ? { errorCode: decision.errorCode } : {}),
+      });
       return;
     }
     if (decision.kind === "pause") {
-      effects.pause(decision.message);
+      effects.pause(decision.message, {
+        ...(decision.errorCode ? { errorCode: decision.errorCode } : {}),
+      });
       return;
     }
     if (decision.kind === "retry") {
       effects.schedule(taskId, decision.nextAttempt, decision.delayMs);
       return;
     }
-    effects.stop(decision.message, errorCode === null || errorCode === "AIC-SYS-5000");
+    effects.stop(decision.message, errorCode === null || errorCode === "AIC-SYS-5000", {
+      ...(decision.errorCode ? { errorCode: decision.errorCode } : {}),
+    });
   }
 }

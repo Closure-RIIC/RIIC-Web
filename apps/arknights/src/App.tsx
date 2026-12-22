@@ -64,6 +64,7 @@ import {
   getHealth,
   getSampleOperbox,
   getSklandAccounts,
+  isRetryablePlanTaskError,
   refreshSklandStatus,
   submitPlanTask,
   saveFeedback,
@@ -153,6 +154,8 @@ import {
   decodeSubmittableRotationKey,
   encodeRotationKey,
   isCustomRotationKey,
+  resolveCompletedPlanRotationKey,
+  resolveRestoredRotationKey,
   toRotationTiming,
   validateCustomRotation,
   DEFAULT_ROTATION_PROFILE,
@@ -285,8 +288,19 @@ function layoutWithProductChange(layout: BaseBlueprint, change: ProductChange): 
     : updateTradeOrder(layout, change.roomId, change.order);
 }
 
-function displayError(code: DisplayError["code"], message: string, retryable = false): DisplayError {
-  return { code, message, retryable };
+function displayError(
+  code: DisplayError["code"],
+  message: string,
+  retryable = false,
+  extra?: { diagnosticId?: string; requestId?: string },
+): DisplayError {
+  return {
+    code,
+    message,
+    retryable,
+    ...(extra?.diagnosticId ? { diagnosticId: extra.diagnosticId } : {}),
+    ...(extra?.requestId ? { requestId: extra.requestId } : {}),
+  };
 }
 
 function resolvePreset(value: PresetDef | undefined): PresetDef {
@@ -801,7 +815,7 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
 
   const planTask = usePlanTask({
     messages: planTaskMessages,
-    onDone: (rawResult) => {
+    onDone: (rawResult, meta) => {
       agentRuntime.flush();
       agentHistoryStore.startNew();
       workspaceMutationEpochRef.current += 1;
@@ -810,11 +824,11 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
       const autoHours = rawResult.schedule.rotation_mode === "auto_rotation"
         ? rawResult.schedule.auto_metadata?.timing?.shift_hours
         : undefined;
-      if (autoHours?.length === 2) {
-        setRotationKey((current) => current === "auto" || (autoHours[0] === 24 && autoHours[1] === 24)
-          ? "auto"
-          : encodeRotationKey({ topology: "auto", shift_hours: autoHours }));
-      }
+      setRotationKey((current) => resolveCompletedPlanRotationKey({
+        submittedRotationKey: meta?.submittedRotationKey,
+        currentRotationKey: current,
+        autoShiftHours: autoHours,
+      }));
       commitCanonicalResult(rawResult);
       setLoading(false);
       if (currentBoxSourceRef.current !== "sample") completeOnboarding();
@@ -833,9 +847,15 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
       setActiveShift(0);
       setResultClearNotice(languageEffectRef.current.intl("App.legacyResultRecalculationRequired"));
     },
-    onFailed: (message) => {
+    onFailed: (message, detail) => {
       setLoading(false);
-      setApiError(displayError("AIC-PLAN-3004", message));
+      const code = detail?.errorCode ?? "AIC-PLAN-3004";
+      setApiError(displayError(
+        code,
+        message,
+        isRetryablePlanTaskError(code, message),
+        detail?.diagnosticId ? { diagnosticId: detail.diagnosticId } : undefined,
+      ));
     },
   });
   const progressionAdjustmentTask = usePlanTask({
@@ -2114,22 +2134,26 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
 
     try {
       trackTelemetry({ type: "interaction", name: "plan_submit", page: "calculator" });
+      const submittedRotationKey = encodeRotationKey(resolvedRotation);
+      const submittedRotationProfile: RotationProfile = isRotationProfile(submittedRotationKey)
+        ? submittedRotationKey
+        : DEFAULT_ROTATION_PROFILE;
       const payload = {
         layout: planLayout,
         operbox: normalizeOperboxEntries(planInput.operbox),
         sourceName: planInput.sourceName,
         boxSource: planInput.boxSource,
-        rotation: resolvedRotation ?? activeRotationProfile,
-        fiammetta_enable: effectiveFiammettaSetting(planInput.operbox, activeRotationProfile, fiammettaEnabled),
+        rotation: resolvedRotation,
+        fiammetta_enable: effectiveFiammettaSetting(planInput.operbox, submittedRotationProfile, fiammettaEnabled),
         supportCombinationsEnable: supportCombinationsEnabled,
       };
       if (!taskQueueEnabled || payload.boxSource === "sample") {
-        planTask.complete(await computePlan(payload));
+        planTask.complete(await computePlan(payload), { submittedRotationKey });
         return true;
       }
       const submitted = await submitPlanTask(payload);
-      if (submitted.status === "done") planTask.complete(submitted.result);
-      else planTask.begin(submitted);
+      if (submitted.status === "done") planTask.complete(submitted.result, { submittedRotationKey });
+      else planTask.begin(submitted, { submittedRotationKey });
       return true;
     } catch (error) {
       const normalized = toDisplayError(error, intl("App.theScheduleRequestFailedTryAgainLater"));
@@ -2153,6 +2177,17 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
   async function handleSimulateUpgrades(trialOperbox: OperBoxEntry[]): Promise<PublicPlanData> {
     if (!operbox) throw new Error(intl("App.importOperatorDataFirst"));
     if (!trialOperbox.some((entry) => entry.own)) throw new Error(intl("App.selectAtLeastOneOperatorForTheSimulation"));
+    if (resolvedRotation === null) {
+      throw new ApiClientError(displayError(
+        "AIC-REQ-1001",
+        intl("App.rotationCycleInvalidSummary", { allowed: ALLOWED_CYCLE_HOURS.join(" / ") }),
+      ));
+    }
+    const submittedRotation = resolvedRotation;
+    const submittedRotationKey = encodeRotationKey(submittedRotation);
+    const submittedRotationProfile: RotationProfile = isRotationProfile(submittedRotationKey)
+      ? submittedRotationKey
+      : DEFAULT_ROTATION_PROFILE;
     const normalizedTrialOperbox = normalizeOperboxEntries(trialOperbox);
     const submittedMutationEpoch = workspaceMutationEpochRef.current;
     const submittedBoxSource = boxSource;
@@ -2167,8 +2202,8 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
         sourceName: intl("App.progressionAdjustmentBoxJson"),
         // 示例数据的替代 BOX 不能沿用 sample；森空岛来源则保留其数据归属标签。
         boxSource: nextBoxSource,
-        rotation: resolvedRotation ?? activeRotationProfile,
-        fiammetta_enable: effectiveFiammettaSetting(trialOperbox, activeRotationProfile, fiammettaEnabled),
+        rotation: submittedRotation,
+        fiammetta_enable: effectiveFiammettaSetting(normalizedTrialOperbox, submittedRotationProfile, fiammettaEnabled),
         supportCombinationsEnable: supportCombinationsEnabled,
       };
       const response = taskQueueEnabled
@@ -3570,7 +3605,14 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
   const progressionAdjustmentPollError = progressionAdjustmentActivity.active
     && progressionAdjustmentTask.pollStopped
     && progressionAdjustmentTask.error
-    ? displayError("AIC-PLAN-3004", progressionAdjustmentTask.error, true)
+    ? displayError(
+      progressionAdjustmentTask.errorCode ?? "AIC-PLAN-3004",
+      progressionAdjustmentTask.error,
+      true,
+      progressionAdjustmentTask.diagnosticId
+        ? { diagnosticId: progressionAdjustmentTask.diagnosticId }
+        : undefined,
+    )
     : null;
   const activity = usePlanActivity({
     loading: progressionAdjustmentActivity.active
@@ -3832,17 +3874,10 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
           setLayout(restoredLayout);
           setLayoutDirty(JSON.stringify(restoredLayout) !== JSON.stringify(buildBlueprint(restoredPreset)));
           setLayoutSource("local");
-          setLocalLayoutBackup(null);
           const autoHours = saved.result?.schedule.rotation_mode === "auto_rotation"
             ? saved.result.schedule.auto_metadata?.timing?.shift_hours
             : undefined;
-          if (autoHours?.length === 2) {
-            setRotationKey(autoHours[0] === 24 && autoHours[1] === 24
-              ? "auto"
-              : encodeRotationKey({ topology: "auto", shift_hours: autoHours }));
-          } else {
-            setRotationKey(context.rotationProfile);
-          }
+          setRotationKey(resolveRestoredRotationKey(context.rotationProfile, autoHours));
           setFiammettaEnabled(context.fiammettaEnabled);
           workspaceMutationEpochRef.current += 1;
           commitCanonicalResult(saved.result);

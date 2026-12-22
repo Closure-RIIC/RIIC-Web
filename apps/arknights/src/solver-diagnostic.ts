@@ -5,10 +5,14 @@ import type { DisplayError } from "@riic/arknights-domain/types";
 
 export interface SolverDiagnostic { title: string; suggestion: string }
 
+const UNSAFE_UPSTREAM_TEXT_RE = /\b(?:panicked at|backtrace|tokio|serde|axum|infra-cli|Solver (?:backend|job))\b|crates\/|\.(?:rs|ts|mts|js):\d+|[A-Za-z]:\\|\/(?:home|srv|var|etc|tmp|usr|opt)\/|Bearer\s+\S+|(?:token|secret|password)\s*[=:]/i;
+
 /** 服务端返回的错误码自带通用标题；当 message 是具体原因时，标题优先用具体原因。 */
 function specificMessage(error: DisplayError, en: AppLocale): string | null {
-  const message = localizedOperationError(error.message, en).trim();
-  if (!message) return null;
+  const raw = error.message?.trim() ?? "";
+  if (!raw || UNSAFE_UPSTREAM_TEXT_RE.test(raw)) return null;
+  const message = localizedOperationError(raw, en).trim();
+  if (!message || UNSAFE_UPSTREAM_TEXT_RE.test(message)) return null;
   // 和通用定义相同的文字说明没有额外信息，仍然用 guidance 标题。
   const generic = [
     localize_solver_diagnostic.text(en, "guidance3"),
@@ -59,10 +63,12 @@ export function solverDiagnosticFor(error: DisplayError, en: AppLocale = "zh-CN"
 
 export function formatSolverDiagnostic(error: DisplayError, en: AppLocale = "zh-CN") {
   const diagnostic = solverDiagnosticFor(error, en);
+  const safeDetail = specificMessage(error, en);
   return [
     diagnostic.title,
-    localizedOperationError(error.message, en),
+    ...(safeDetail && safeDetail !== diagnostic.title ? [safeDetail] : []),
     `${localize_solver_diagnostic.text(en, "errorCode")}：${error.code}`,
+    ...(error.diagnosticId ? [`${localize_solver_diagnostic.text(en, "diagnosticId")}：${error.diagnosticId}`] : []),
     ...(error.requestId ? [`${localize_solver_diagnostic.text(en, "requestId")}：${error.requestId}`] : []),
     ...(error.retryAfterSeconds ? [`${localize_solver_diagnostic.text(en, "suggestedWait")}：${error.retryAfterSeconds} ${localize_solver_diagnostic.text(en, "seconds")}`] : []),
     `${localize_solver_diagnostic.text(en, "suggestion")}：${diagnostic.suggestion}`,

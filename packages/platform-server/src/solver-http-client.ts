@@ -100,6 +100,40 @@ export function prepareDormSlotLocksForSolver<
   return next;
 }
 
+export function solverJobFailureHttpStatus(code: string | undefined): number {
+  switch (code) {
+    case "VALIDATION_ERROR":
+    case "SOLVE_ERROR":
+    case "PLAN_FAILED":
+    case "UNSUPPORTED":
+    case "UNSUPPORTED_SOLVER_CAPABILITY":
+      return 422;
+    case "INVALID_JSON":
+    case "INVALID_BODY":
+    case "INVALID_QUERY":
+    case "INVALID_HEADER":
+      return 400;
+    case "PAYLOAD_TOO_LARGE":
+      return 413;
+    case "UNSUPPORTED_MEDIA_TYPE":
+      return 415;
+    case "TIMEOUT":
+    case "SOLVE_TIMEOUT":
+    case "FAST_TIMEOUT":
+    case "BODY_READ_TIMEOUT":
+      return 408;
+    case "QUEUE_FULL":
+      return 429;
+    case "JOB_SPOOL_FULL":
+    case "SERVICE_UNAVAILABLE":
+    case "BACKEND_UNAVAILABLE":
+    case "BACKEND_UNCONFIGURED":
+      return 503;
+    default:
+      return 502;
+  }
+}
+
 export class SolverHttpError extends Error {
   readonly status: number;
   readonly code: string;
@@ -910,11 +944,17 @@ export class SolverHttpClient {
         };
       }
       if (status.status === "failed" || status.status === "cancelled") {
+        const errorCode = status.error?.code ?? (status.status === "cancelled" ? "JOB_CANCELLED" : "JOB_FAILED");
+        const mappedStatus = status.status === "cancelled" ? 499 : solverJobFailureHttpStatus(status.error?.code);
         throw new SolverHttpError({
           message: status.error?.message ?? `Solver job ${status.status}.`,
-          status: status.status === "cancelled" ? 499 : 502,
-          code: status.error?.code ?? (status.status === "cancelled" ? "JOB_CANCELLED" : "JOB_FAILED"),
-          retryable: status.error?.retryable ?? true,
+          status: mappedStatus,
+          code: errorCode,
+          retryable: status.error?.retryable ?? (
+            status.status === "cancelled"
+              ? false
+              : mappedStatus === 408 || mappedStatus === 429 || mappedStatus >= 500
+          ),
         });
       }
 

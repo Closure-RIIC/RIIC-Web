@@ -6758,7 +6758,7 @@ export const references = [
   {
     "key": "AK_Raw_App.cloudComputingProvidedBy",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:4102"
+    "source": "apps/arknights/src/App.tsx:4137"
   },
   {
     "key": "AK_Raw_components_agent_AgentChat.6Elite2Operators",
@@ -11223,297 +11223,297 @@ export const references = [
   {
     "key": "App.about",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:4077"
+    "source": "apps/arknights/src/App.tsx:4112"
   },
   {
     "key": "App.additional1",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:1651"
+    "source": "apps/arknights/src/App.tsx:1671"
   },
   {
     "key": "App.additional2",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:1745"
+    "source": "apps/arknights/src/App.tsx:1765"
   },
   {
     "key": "App.additional3",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:2224"
+    "source": "apps/arknights/src/App.tsx:2259"
   },
   {
     "key": "App.additional4",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:2919"
+    "source": "apps/arknights/src/App.tsx:2954"
   },
   {
     "key": "App.agentArtifactAppliedText",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:4012"
+    "source": "apps/arknights/src/App.tsx:4047"
   },
   {
     "key": "App.agentArtifactBannerText",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:3990"
+    "source": "apps/arknights/src/App.tsx:4025"
   },
   {
     "key": "App.agentArtifactErrorText",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:4025"
+    "source": "apps/arknights/src/App.tsx:4060"
   },
   {
     "key": "App.agentArtifactIgnore",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:4005"
+    "source": "apps/arknights/src/App.tsx:4040"
   },
   {
     "key": "App.agentArtifactLoading",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:3998"
+    "source": "apps/arknights/src/App.tsx:4033"
   },
   {
     "key": "App.agentArtifactOpen",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:3998"
+    "source": "apps/arknights/src/App.tsx:4033"
   },
   {
     "key": "App.changedTo",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:2734"
+    "source": "apps/arknights/src/App.tsx:2769"
   },
   {
     "key": "App.cloudLegacyResultRecalculationRequired",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:3851"
+    "source": "apps/arknights/src/App.tsx:3886"
   },
   {
     "key": "App.couldNotDeleteSklandDataTryAgainLater",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:3481"
+    "source": "apps/arknights/src/App.tsx:3516"
   },
   {
     "key": "App.couldNotLoadTheStatusCenterTryAgainLater",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:1611"
+    "source": "apps/arknights/src/App.tsx:1631"
   },
   {
     "key": "App.couldNotReadSampleDataTryAgainLater",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:2225"
+    "source": "apps/arknights/src/App.tsx:2260"
   },
   {
     "key": "App.couldNotRestoreTheSklandSessionRefreshAndTry",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:1566"
+    "source": "apps/arknights/src/App.tsx:1586"
   },
   {
     "key": "App.couldNotSaveFeedbackTryAgainLater",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:2656"
+    "source": "apps/arknights/src/App.tsx:2691"
   },
   {
     "key": "App.couldNotSignOutOfSklandTryAgainLater",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:2039"
+    "source": "apps/arknights/src/App.tsx:2059"
   },
   {
     "key": "App.couldNotSwitchCharacter",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:1907"
+    "source": "apps/arknights/src/App.tsx:1927"
   },
   {
     "key": "App.couldNotSwitchCharacterTryAgainLater",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:1923"
+    "source": "apps/arknights/src/App.tsx:1943"
   },
   {
     "key": "App.currentFacility",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:4199"
+    "source": "apps/arknights/src/App.tsx:4234"
   },
   {
     "key": "App.environment",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:2604"
+    "source": "apps/arknights/src/App.tsx:2639"
   },
   {
     "key": "App.environmentDetails",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:2603"
+    "source": "apps/arknights/src/App.tsx:2638"
   },
   {
     "key": "App.generateAScheduleBeforeSubmittingAnIssue",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:2595"
+    "source": "apps/arknights/src/App.tsx:2630"
   },
   {
     "key": "App.importOperatorDataFirst",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:2154"
+    "source": "apps/arknights/src/App.tsx:2178"
   },
   {
     "key": "App.invalidLayoutFileCheckRoomNamesTypesAndFacility",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:2898"
+    "source": "apps/arknights/src/App.tsx:2933"
   },
   {
     "key": "App.layout",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:2784"
+    "source": "apps/arknights/src/App.tsx:2819"
   },
   {
     "key": "App.legacyResultRecalculationRequired",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:795"
+    "source": "apps/arknights/src/App.tsx:809"
   },
   {
     "key": "App.maaExportOffline",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:2238"
+    "source": "apps/arknights/src/App.tsx:2273"
   },
   {
     "key": "App.manuallySelectedBox",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:1757"
+    "source": "apps/arknights/src/App.tsx:1777"
   },
   {
     "key": "App.newSetting",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:4201"
+    "source": "apps/arknights/src/App.tsx:4236"
   },
   {
     "key": "App.pastedArknightsOperboxExportJson",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:1739"
+    "source": "apps/arknights/src/App.tsx:1759"
   },
   {
     "key": "App.planTaskAlreadyRunning",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:797"
+    "source": "apps/arknights/src/App.tsx:811"
   },
   {
     "key": "App.planTaskCancelled",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:798"
+    "source": "apps/arknights/src/App.tsx:812"
   },
   {
     "key": "App.planTaskCancelPending",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:799"
+    "source": "apps/arknights/src/App.tsx:813"
   },
   {
     "key": "App.planTaskNoResult",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:796"
+    "source": "apps/arknights/src/App.tsx:810"
   },
   {
     "key": "App.powerShortfallSummary",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:2096"
+    "source": "apps/arknights/src/App.tsx:2116"
   },
   {
     "key": "App.privacy",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:4075"
+    "source": "apps/arknights/src/App.tsx:4110"
   },
   {
     "key": "App.progressionAdjustedBox",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:2181"
+    "source": "apps/arknights/src/App.tsx:2216"
   },
   {
     "key": "App.progressionAdjustmentBoxJson",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:2167"
+    "source": "apps/arknights/src/App.tsx:2202"
   },
   {
     "key": "App.progressionAdjustmentFailedPleaseTryAgainLater",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:2192"
+    "source": "apps/arknights/src/App.tsx:2227"
   },
   {
     "key": "App.rotationCycleInvalidSummary",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:2088"
+    "source": "apps/arknights/src/App.tsx:2108"
   },
   {
     "key": "App.savedOperatorData",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:1195"
+    "source": "apps/arknights/src/App.tsx:1215"
   },
   {
     "key": "App.selectAtLeastOneOperatorForTheSimulation",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:2155"
+    "source": "apps/arknights/src/App.tsx:2179"
   },
   {
     "key": "App.settingsChanged",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:2734"
+    "source": "apps/arknights/src/App.tsx:2769"
   },
   {
     "key": "App.sFacilityLevelMustBeBetween1And",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:324"
+    "source": "apps/arknights/src/App.tsx:338"
   },
   {
     "key": "App.sponsoredBy",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:4092"
+    "source": "apps/arknights/src/App.tsx:4127"
   },
   {
     "key": "App.sponsoredByRainyunOpensInANewTab",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:4088"
+    "source": "apps/arknights/src/App.tsx:4123"
   },
   {
     "key": "App.terms",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:4074"
+    "source": "apps/arknights/src/App.tsx:4109"
   },
   {
     "key": "App.theBrowserCouldNotClearLocalDataCheckSite",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:3534"
+    "source": "apps/arknights/src/App.tsx:3569"
   },
   {
     "key": "App.theBrowserCouldNotReadLocalDataButSchedules",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:1236"
+    "source": "apps/arknights/src/App.tsx:1256"
   },
   {
     "key": "App.theBrowserCouldNotRetainImportedDataSeparatelyThe",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:3452"
+    "source": "apps/arknights/src/App.tsx:3487"
   },
   {
     "key": "App.theBrowserCouldNotSaveLocalDataButSchedules",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:1316"
+    "source": "apps/arknights/src/App.tsx:1336"
   },
   {
     "key": "App.theLayoutMustIncludeAControlCenter",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:317"
+    "source": "apps/arknights/src/App.tsx:331"
   },
   {
     "key": "App.theScheduleRequestFailedTryAgainLater",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:2135"
+    "source": "apps/arknights/src/App.tsx:2159"
   },
   {
     "key": "App.theSchedulingServiceIsTemporarilyUnavailableTryAgainLater",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:1366"
+    "source": "apps/arknights/src/App.tsx:1386"
   },
   {
     "key": "App.thisSolveTookNoticeablyLongerThanExpected",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:2587"
+    "source": "apps/arknights/src/App.tsx:2622"
   },
   {
     "key": "App.wishes",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:4078"
+    "source": "apps/arknights/src/App.tsx:4113"
   },
   {
     "key": "ChangelogPage.description",
@@ -11568,12 +11568,12 @@ export const references = [
   {
     "key": "Common.copiedTraining",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:3726"
+    "source": "apps/arknights/src/App.tsx:3768"
   },
   {
     "key": "Common.factoryRecipe",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:4200"
+    "source": "apps/arknights/src/App.tsx:4235"
   },
   {
     "key": "Common.language",
@@ -11593,7 +11593,7 @@ export const references = [
   {
     "key": "Common.personalBoxRequired",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:2599"
+    "source": "apps/arknights/src/App.tsx:2634"
   },
   {
     "key": "Common.requestFailed",
@@ -11618,7 +11618,7 @@ export const references = [
   {
     "key": "Common.tradeStrategy",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:4200"
+    "source": "apps/arknights/src/App.tsx:4235"
   },
   {
     "key": "Common.unknownOperator",
@@ -12188,7 +12188,7 @@ export const references = [
   {
     "key": "components_CompactScheduleView.battleRecord",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:2727"
+    "source": "apps/arknights/src/App.tsx:2762"
   },
   {
     "key": "components_CompactScheduleView.clear",
@@ -12223,7 +12223,7 @@ export const references = [
   {
     "key": "components_CompactScheduleView.lmdOrder",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:2729"
+    "source": "apps/arknights/src/App.tsx:2764"
   },
   {
     "key": "components_CompactScheduleView.noLayoutRoomsToDisplay",
@@ -12233,22 +12233,22 @@ export const references = [
   {
     "key": "components_CompactScheduleView.originiumOrder",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:2729"
+    "source": "apps/arknights/src/App.tsx:2764"
   },
   {
     "key": "components_CompactScheduleView.originiumShard",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:2727"
+    "source": "apps/arknights/src/App.tsx:2762"
   },
   {
     "key": "components_CompactScheduleView.pureGold",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:2727"
+    "source": "apps/arknights/src/App.tsx:2762"
   },
   {
     "key": "components_CompactScheduleView.recipe",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:2727"
+    "source": "apps/arknights/src/App.tsx:2762"
   },
   {
     "key": "components_CompactScheduleView.reportScheduleIssue",
@@ -14228,12 +14228,12 @@ export const references = [
   {
     "key": "components_pages_SklandStatus.sklandLinkSReachedTheSevenDayLimitAnd",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:1017"
+    "source": "apps/arknights/src/App.tsx:1037"
   },
   {
     "key": "components_pages_SklandStatus.sklandStatus",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:1016"
+    "source": "apps/arknights/src/App.tsx:1036"
   },
   {
     "key": "components_pages_SklandStatus.slot",
@@ -14598,7 +14598,7 @@ export const references = [
   {
     "key": "components_pages_TrainingAdvice.syncFailed",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:1034"
+    "source": "apps/arknights/src/App.tsx:1054"
   },
   {
     "key": "components_pages_TrainingAdvice.syncing",
@@ -15138,7 +15138,7 @@ export const references = [
   {
     "key": "components_RotationSettings.rotation",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:2686"
+    "source": "apps/arknights/src/App.tsx:2721"
   },
   {
     "key": "components_RotationSettings.shiftCount",
@@ -15658,7 +15658,7 @@ export const references = [
   {
     "key": "components_ui_live_activity.autoQueueResultReady",
     "prefix": false,
-    "source": "apps/arknights/src/App.tsx:3586"
+    "source": "apps/arknights/src/App.tsx:3628"
   },
   {
     "key": "components_ui_live_activity.callingTheSchedulingServicePleaseWait",
@@ -21566,154 +21566,159 @@ export const references = [
     "source": "apps/arknights/src/skland-status-metrics.ts:37"
   },
   {
+    "key": "solver_diagnostic.diagnosticId",
+    "prefix": false,
+    "source": "apps/arknights/src/solver-diagnostic.ts:71"
+  },
+  {
     "key": "solver_diagnostic.errorCode",
     "prefix": false,
-    "source": "apps/arknights/src/solver-diagnostic.ts:65"
+    "source": "apps/arknights/src/solver-diagnostic.ts:70"
   },
   {
     "key": "solver_diagnostic.guidance1",
     "prefix": false,
-    "source": "apps/arknights/src/solver-diagnostic.ts:15"
+    "source": "apps/arknights/src/solver-diagnostic.ts:19"
   },
   {
     "key": "solver_diagnostic.guidance10",
     "prefix": false,
-    "source": "apps/arknights/src/solver-diagnostic.ts:48"
+    "source": "apps/arknights/src/solver-diagnostic.ts:52"
   },
   {
     "key": "solver_diagnostic.guidance11",
     "prefix": false,
-    "source": "apps/arknights/src/solver-diagnostic.ts:49"
+    "source": "apps/arknights/src/solver-diagnostic.ts:53"
   },
   {
     "key": "solver_diagnostic.guidance12",
     "prefix": false,
-    "source": "apps/arknights/src/solver-diagnostic.ts:49"
+    "source": "apps/arknights/src/solver-diagnostic.ts:53"
   },
   {
     "key": "solver_diagnostic.guidance13",
     "prefix": false,
-    "source": "apps/arknights/src/solver-diagnostic.ts:50"
+    "source": "apps/arknights/src/solver-diagnostic.ts:54"
   },
   {
     "key": "solver_diagnostic.guidance14",
     "prefix": false,
-    "source": "apps/arknights/src/solver-diagnostic.ts:50"
+    "source": "apps/arknights/src/solver-diagnostic.ts:54"
   },
   {
     "key": "solver_diagnostic.guidance15",
     "prefix": false,
-    "source": "apps/arknights/src/solver-diagnostic.ts:51"
+    "source": "apps/arknights/src/solver-diagnostic.ts:55"
   },
   {
     "key": "solver_diagnostic.guidance16",
     "prefix": false,
-    "source": "apps/arknights/src/solver-diagnostic.ts:51"
+    "source": "apps/arknights/src/solver-diagnostic.ts:55"
   },
   {
     "key": "solver_diagnostic.guidance17",
     "prefix": false,
-    "source": "apps/arknights/src/solver-diagnostic.ts:52"
+    "source": "apps/arknights/src/solver-diagnostic.ts:56"
   },
   {
     "key": "solver_diagnostic.guidance18",
     "prefix": false,
-    "source": "apps/arknights/src/solver-diagnostic.ts:52"
+    "source": "apps/arknights/src/solver-diagnostic.ts:56"
   },
   {
     "key": "solver_diagnostic.guidance19",
     "prefix": false,
-    "source": "apps/arknights/src/solver-diagnostic.ts:53"
+    "source": "apps/arknights/src/solver-diagnostic.ts:57"
   },
   {
     "key": "solver_diagnostic.guidance2",
     "prefix": false,
-    "source": "apps/arknights/src/solver-diagnostic.ts:26"
+    "source": "apps/arknights/src/solver-diagnostic.ts:30"
   },
   {
     "key": "solver_diagnostic.guidance20",
     "prefix": false,
-    "source": "apps/arknights/src/solver-diagnostic.ts:53"
+    "source": "apps/arknights/src/solver-diagnostic.ts:57"
   },
   {
     "key": "solver_diagnostic.guidance21",
     "prefix": false,
-    "source": "apps/arknights/src/solver-diagnostic.ts:16"
+    "source": "apps/arknights/src/solver-diagnostic.ts:20"
   },
   {
     "key": "solver_diagnostic.guidance22",
     "prefix": false,
-    "source": "apps/arknights/src/solver-diagnostic.ts:56"
+    "source": "apps/arknights/src/solver-diagnostic.ts:60"
   },
   {
     "key": "solver_diagnostic.guidance23",
     "prefix": false,
-    "source": "apps/arknights/src/solver-diagnostic.ts:56"
+    "source": "apps/arknights/src/solver-diagnostic.ts:60"
   },
   {
     "key": "solver_diagnostic.guidance3",
     "prefix": false,
-    "source": "apps/arknights/src/solver-diagnostic.ts:14"
+    "source": "apps/arknights/src/solver-diagnostic.ts:18"
   },
   {
     "key": "solver_diagnostic.guidance4",
     "prefix": false,
-    "source": "apps/arknights/src/solver-diagnostic.ts:34"
+    "source": "apps/arknights/src/solver-diagnostic.ts:38"
   },
   {
     "key": "solver_diagnostic.guidance5",
     "prefix": false,
-    "source": "apps/arknights/src/solver-diagnostic.ts:46"
+    "source": "apps/arknights/src/solver-diagnostic.ts:50"
   },
   {
     "key": "solver_diagnostic.guidance6",
     "prefix": false,
-    "source": "apps/arknights/src/solver-diagnostic.ts:46"
+    "source": "apps/arknights/src/solver-diagnostic.ts:50"
   },
   {
     "key": "solver_diagnostic.guidance7",
     "prefix": false,
-    "source": "apps/arknights/src/solver-diagnostic.ts:47"
+    "source": "apps/arknights/src/solver-diagnostic.ts:51"
   },
   {
     "key": "solver_diagnostic.guidance8",
     "prefix": false,
-    "source": "apps/arknights/src/solver-diagnostic.ts:47"
+    "source": "apps/arknights/src/solver-diagnostic.ts:51"
   },
   {
     "key": "solver_diagnostic.guidance9",
     "prefix": false,
-    "source": "apps/arknights/src/solver-diagnostic.ts:48"
+    "source": "apps/arknights/src/solver-diagnostic.ts:52"
   },
   {
     "key": "solver_diagnostic.guidanceInsufficientPower",
     "prefix": false,
-    "source": "apps/arknights/src/solver-diagnostic.ts:33"
+    "source": "apps/arknights/src/solver-diagnostic.ts:37"
   },
   {
     "key": "solver_diagnostic.guidanceRotationCycle",
     "prefix": false,
-    "source": "apps/arknights/src/solver-diagnostic.ts:43"
+    "source": "apps/arknights/src/solver-diagnostic.ts:47"
   },
   {
     "key": "solver_diagnostic.requestId",
     "prefix": false,
-    "source": "apps/arknights/src/solver-diagnostic.ts:66"
+    "source": "apps/arknights/src/solver-diagnostic.ts:72"
   },
   {
     "key": "solver_diagnostic.seconds",
     "prefix": false,
-    "source": "apps/arknights/src/solver-diagnostic.ts:67"
+    "source": "apps/arknights/src/solver-diagnostic.ts:73"
   },
   {
     "key": "solver_diagnostic.suggestedWait",
     "prefix": false,
-    "source": "apps/arknights/src/solver-diagnostic.ts:67"
+    "source": "apps/arknights/src/solver-diagnostic.ts:73"
   },
   {
     "key": "solver_diagnostic.suggestion",
     "prefix": false,
-    "source": "apps/arknights/src/solver-diagnostic.ts:68"
+    "source": "apps/arknights/src/solver-diagnostic.ts:74"
   },
   {
     "key": "TrainingPlanner.addOperator",

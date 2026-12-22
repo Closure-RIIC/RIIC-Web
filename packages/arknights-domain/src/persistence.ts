@@ -284,17 +284,29 @@ function clampActiveShift(value: unknown, result: PublicPlanData | null): number
   return Math.max(0, Math.min(Math.max(0, shiftCount - 1), Number(value)));
 }
 
-function deriveSelectionFromValidResult(
+export function deriveSelectionFromValidResult(
   result: PublicPlanData,
-  fallbackProfile: RotationProfile,
+  fallbackProfile: RotationProfile | string,
 ): string | undefined {
   const { schedule } = result;
   let candidate: string | undefined;
   if (schedule.rotation_mode === "auto_rotation" && schedule.auto_metadata) {
     const hours = schedule.auto_metadata.timing.shift_hours;
-    candidate = hours[0] === 24 && hours[1] === 24 && fallbackProfile === "auto"
-      ? "auto"
-      : encodeRotationKey({ topology: "auto", shift_hours: hours });
+    if (fallbackProfile === "auto") {
+      candidate = "auto";
+    } else {
+      const decodedFallback = decodeRotationKey(String(fallbackProfile));
+      if (
+        typeof fallbackProfile === "string"
+        && decodedFallback !== null
+        && typeof decodedFallback !== "string"
+        && decodedFallback.topology === "auto"
+      ) {
+        candidate = fallbackProfile;
+      } else {
+        candidate = encodeRotationKey({ topology: "auto", shift_hours: hours });
+      }
+    }
   } else if (schedule.profile_key === "generic_single" && schedule.shifts.length === 1) {
     candidate = encodeRotationKey({
       topology: "single",
@@ -360,11 +372,14 @@ function normalizeSession(value: unknown, now: number): PersistedSessionV5 | nul
         ? value.fileName.slice(0, 80)
         : null;
   const hasLegacySklandIdentity = boxSource === "skland" && rawSourceName?.startsWith("skland:");
+  const rawRotationProfile = typeof value.rotationProfile === "string" ? value.rotationProfile : undefined;
   const rotationProfile = normalizeRotationProfile(value.rotationProfile);
   const explicitSelection =
     typeof value.rotationSelection === "string" && decodeRotationKey(value.rotationSelection) !== null
       ? value.rotationSelection
-      : undefined;
+      : rawRotationProfile && !isRotationProfile(rawRotationProfile) && decodeRotationKey(rawRotationProfile) !== null
+        ? rawRotationProfile
+        : undefined;
   const customRotation = normalizeStoredCustomRotation(value.customRotation);
   const hasNonNullStoredResult = value.result !== null && value.result !== undefined && !hasLegacySklandIdentity;
   const result = hasLegacySklandIdentity

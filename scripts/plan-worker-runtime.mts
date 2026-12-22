@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import { normalizePersistedPlanData } from "@riic/arknights-domain/persistence";
 import { decodeSubmittableRotationKey } from "@riic/arknights-domain/rotation-settings";
-import { PublicApiError } from "@riic/platform-server/api-contract";
+import { isAppErrorCode, PublicApiError } from "@riic/platform-server/api-contract";
 import { diagnosticText } from "@riic/platform-server/diagnostic-text";
 import { makeDiagnostic, persistDiagnostic } from "@riic/platform-server/request-diagnostics";
 import { getDatabasePool } from "@riic/platform-server/db";
@@ -556,7 +556,8 @@ export async function executePlanTask(
       return null;
     }
 
-    const errorCode = errorCodeOf(error);
+    const rawErrorCode = errorCodeOf(error);
+    const errorCode = isAppErrorCode(rawErrorCode) ? rawErrorCode : "AIC-SYS-5000";
     const diagnosticReason = diagnosticText(artifactResult?.error)
       ?? diagnosticText(error instanceof Error ? error.message : String(error));
     const diagnosticCause = diagnosticText(error instanceof Error && error.cause instanceof Error ? error.cause.message : null);
@@ -595,6 +596,8 @@ export async function executePlanTask(
         outcome: {
           status: "failed",
           error: error instanceof PublicApiError ? error.message : "排班失败，请重试。",
+          errorCode,
+          diagnosticId,
         },
         runRecord: {
           diagnosticId,
