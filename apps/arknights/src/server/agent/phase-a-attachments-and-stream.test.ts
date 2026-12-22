@@ -33,19 +33,25 @@ import {
 } from "./attachments.ts";
 import { AgentHistoryError, prepareAgentHistory } from "./message-history.ts";
 import { DEFAULT_AGENT_SYSTEM_PROMPT } from "./persona.ts";
-import { withAgentAnswerBoundary } from "./answer-boundary.ts";
+import { createContinuableAgentAnswerBoundary } from "./answer-boundary.ts";
 import { compileFilterPolicy, createFilteredTextBuffer } from "./filter-policy.ts";
 import { createAgentStreamPolicy } from "./stream-policy.ts";
+import { AGENT_MAX_OUTPUT_TOKENS } from "@riic/agent-core/gateway/execution-limits";
+import { modelCallBudget } from "@riic/agent-core/billing-guard/model-budget";
+import { DEFAULT_IMAGE_TOKEN_RESERVATION } from "../../agent-image-limits.ts";
+import { defaultModelPolicy, type AgentModelSelection } from "./model-policy.ts";
 import { createGatewayAnswerStream } from "./gateway-answer-stream.ts";
 import {
-  AGENT_MAX_OUTPUT_TOKENS,
   budgetPoints,
   defaultRatePolicy,
-  estimateModelCallBudget,
   fitModelCallBudget,
-  IMAGE_ATTACHMENT_TOKEN_BUDGET,
   validateMeasuredUsage,
 } from "../billing/rate-policy.ts";
+
+const selection: AgentModelSelection = {
+  ...defaultModelPolicy().models[2], enabled: true, vision: true, policyVersion: "models:1",
+  provider: "riic-gpt", model: "gpt-6.1-sol", protocol: "chat", upstreamProtocol: "responses",
+};
 
 function makeMockLanguageModel(
   responder: (options: LanguageModelV4CallOptions, callIndex: number) => LanguageModelV4StreamPart[],
@@ -198,7 +204,7 @@ test("prepareAgentHistory filters text in a mixed upload, rejects a fifth file, 
     },
   ];
 
-  const prepared = await prepareAgentHistory(messages, check);
+  const prepared = await prepareAgentHistory(messages, check, { selection });
   assert.equal(prepared.length, 3);
   assert.equal(prepared[0].parts.filter(p => p.type === "file").length, 1);
   const extractedTexts = prepared[0].parts.filter(p => p.type === "text").map(p => p.text);
@@ -244,15 +250,16 @@ test("prepareAgentHistory filters text in a mixed upload, rejects a fifth file, 
 });
 
 test("rate-policy decouples image base64 from text byte limit, preserves tool JSON weight, and fits continuation budgets", () => {
-  const policy = defaultRatePolicy();
+  const policy = defaultRatePolicy("1.2");
+  policy.models.push({ ...policy.models[1], provider: selection.provider, model: selection.model });
   const largeBase64Image = "A".repeat(1_500_000);
-  const budget = estimateModelCallBudget({
+  const budget = modelCallBudget(selection, {
     prompt: [
       {
         role: "user",
         content: [
           { type: "text", text: "看看这张公招截图" },
-          { type: "file", mediaType: "image/png", data: largeBase64Image },
+          { type: "file", mediaType: "image/png", data: { type: "data", data: largeBase64Image } },
         ],
       },
     ],
@@ -262,14 +269,14 @@ test("rate-policy decouples image base64 from text byte limit, preserves tool JS
 
   // 1.5 MB image did NOT trip 512 KB text limit and added 8192 image tokens rather than 1.5M
   assert.ok(budget.inputTokens < 20_000, `expected decoupled inputTokens < 20000, got ${budget.inputTokens}`);
-  assert.ok(budget.inputTokens >= 8_192 + IMAGE_ATTACHMENT_TOKEN_BUDGET);
+  assert.ok(budget.inputTokens >= 8_192 + DEFAULT_IMAGE_TOKEN_RESERVATION);
   assert.equal(budget.maxOutputTokens, AGENT_MAX_OUTPUT_TOKENS);
 
   const pts = budgetPoints(policy, budget);
   assert.ok(pts > 0 && pts < 5, `reasonable reservation points, got ${pts}`);
 
   // Tool output JSON containing { type: "file", data: ... } is NOT redacted
-  assert.throws(() => estimateModelCallBudget({
+  assert.throws(() => modelCallBudget(selection, {
     prompt: [
       {
         role: "tool",
@@ -278,7 +285,7 @@ test("rate-policy decouples image base64 from text byte limit, preserves tool JS
             type: "tool-result",
             toolCallId: "t1",
             toolName: "read",
-            output: { type: "file", mediaType: "image/png", data: "B".repeat(600_000) },
+            output: { type: "json", value: { type: "file", mediaType: "image/png", data: "B".repeat(600_000) } },
           },
         ],
       },
@@ -286,13 +293,13 @@ test("rate-policy decouples image base64 from text byte limit, preserves tool JS
   }), /budget limits/);
 
   // fitModelCallBudget trims output tokens monotonically to fit remaining continuation budget
-  const fullPts = budgetPoints(policy, { inputTokens: 10_000, maxOutputTokens: AGENT_MAX_OUTPUT_TOKENS });
+  const fullPts = budgetPoints(policy, { ...budget, inputTokens: 10_000 });
   const halfCap = Number((fullPts / 2).toFixed(4));
-  const fitted = fitModelCallBudget(policy, { inputTokens: 10_000, maxOutputTokens: AGENT_MAX_OUTPUT_TOKENS }, halfCap);
+  const fitted = fitModelCallBudget(policy, { ...budget, inputTokens: 10_000 }, halfCap);
   assert.ok(fitted);
   assert.ok(fitted.maxOutputTokens > 0 && fitted.maxOutputTokens < AGENT_MAX_OUTPUT_TOKENS);
   assert.ok(fitted.points <= halfCap);
-  assert.equal(fitModelCallBudget(policy, { inputTokens: 10_000, maxOutputTokens: AGENT_MAX_OUTPUT_TOKENS }, 0), undefined);
+  assert.equal(fitModelCallBudget(policy, { ...budget, inputTokens: 10_000 }, 0), undefined);
 
   // validateMeasuredUsage guards int4 & cache bounds
   assert.throws(() => validateMeasuredUsage({ inputTokens: 2_147_483_648, outputTokens: 1, cachedInputTokens: 0 }));
@@ -338,7 +345,7 @@ test("inline thinking filter, history restore, layout, and transport preserve in
 
 test("answer-boundary supports >64k single-path output and filter-policy sliding window handles cross-chunk redaction & allowPrefix", async () => {
   const longText = "中".repeat(70_000);
-  const model = withAgentAnswerBoundary(makeMockLanguageModel(() => [
+  const { model } = createContinuableAgentAnswerBoundary(makeMockLanguageModel(() => [
     { type: "text-start", id: "t1" },
     { type: "text-delta", id: "t1", delta: longText },
     { type: "text-end", id: "t1" },
@@ -354,8 +361,8 @@ test("answer-boundary supports >64k single-path output and filter-policy sliding
   }
   assert.equal(collected.length, 70_000);
 
-  // withAgentAnswerBoundary flushes safe prefix on length without carrying stale <think> state across calls
-  const lengthModel = withAgentAnswerBoundary(makeMockLanguageModel((_, idx) => (
+  // Only release a potential internal marker once the next segment disambiguates it.
+  const boundary = createContinuableAgentAnswerBoundary(makeMockLanguageModel((_, idx) => (
     idx === 0
       ? [
           { type: "text-start", id: "c1" },
@@ -371,21 +378,23 @@ test("answer-boundary supports >64k single-path output and filter-policy sliding
         ]
   )));
   let seg1 = "";
-  const r1 = (await lengthModel.doStream({ prompt: [] } as LanguageModelV4CallOptions)).stream.getReader();
+  const r1 = (await boundary.model.doStream({ prompt: [] } as LanguageModelV4CallOptions)).stream.getReader();
   while (true) {
     const { value, done } = await r1.read();
     if (done) break;
     if (value.type === "text-delta") seg1 += value.delta;
   }
-  assert.equal(seg1, "正常前文[sys");
+  assert.equal(seg1, "正常前文");
+  assert.equal(boundary.continueFromTail(), "[sys");
   let seg2 = "";
-  const r2 = (await lengthModel.doStream({ prompt: [] } as LanguageModelV4CallOptions)).stream.getReader();
+  const r2 = (await boundary.model.doStream({ prompt: [] } as LanguageModelV4CallOptions)).stream.getReader();
   while (true) {
     const { value, done } = await r2.read();
     if (done) break;
     if (value.type === "text-delta") seg2 += value.delta;
   }
-  assert.equal(seg2, "tem_note]安全续写");
+  assert.equal(seg2, "[system_note]安全续写");
+  assert.equal(seg1 + seg2, "正常前文[system_note]安全续写");
 
   // Sliding window with allowPrefix lookbehind
   const compiled = compileFilterPolicy({
@@ -459,6 +468,7 @@ test("createGatewayAnswerStream performs multi-segment auto-continuation, single
   });
 
   const stream = createGatewayAnswerStream({
+    replyModel: () => ({ id: selection.id, label: selection.label }),
     signal: new AbortController().signal,
     model: mockModel,
     system: "sys",
@@ -489,6 +499,7 @@ test("createGatewayAnswerStream performs multi-segment auto-continuation, single
   let emptyDelivered = 0;
   let emptyFinal = "";
   const emptyStream = createGatewayAnswerStream({
+    replyModel: () => ({ id: selection.id, label: selection.label }),
     signal: new AbortController().signal,
     model: makeMockLanguageModel(() => [
       { type: "text-start", id: "t-empty" },
@@ -512,6 +523,7 @@ test("createGatewayAnswerStream performs multi-segment auto-continuation, single
 
   // Step-limit reached on continuous length stops with AGENT_STEP_LIMIT
   const limitStream = createGatewayAnswerStream({
+    replyModel: () => ({ id: selection.id, label: selection.label }),
     signal: new AbortController().signal,
     model: makeMockLanguageModel((_, i) => [
       { type: "text-start", id: `t-${i}` },
@@ -536,6 +548,7 @@ test("createGatewayAnswerStream performs multi-segment auto-continuation, single
   const allowHits: string[] = [];
   let allowFinal = "";
   const allowStream = createGatewayAnswerStream({
+    replyModel: () => ({ id: selection.id, label: selection.label }),
     signal: new AbortController().signal,
     model: makeMockLanguageModel((_, i) => (
       i === 0
@@ -571,6 +584,7 @@ test("createGatewayAnswerStream performs multi-segment auto-continuation, single
 
   const seenContinuationPrompts: unknown[] = [];
   const redactStream = createGatewayAnswerStream({
+    replyModel: () => ({ id: selection.id, label: selection.label }),
     signal: new AbortController().signal,
     model: makeMockLanguageModel((options, i) => {
       seenContinuationPrompts.push(options.prompt);

@@ -1,122 +1,132 @@
+import { minimumReplyBudget } from "@riic/agent-core/gateway/admission-budget";
+import { assemblePrompt } from "@riic/agent-core/runtime/prompt";
+import type { LanguageModelV4 } from "@ai-sdk/provider";
+import type { AgentModelSelection } from "./model-policy.ts";
+import { adaptiveSteps } from "@riic/agent-core/runtime/steps";
+import { AGENT_ANSWER_RULES, scopeTools } from "@riic/agent-tools-arknights";
 import "@tanstack/react-start/server-only";
 import { createHash } from "node:crypto";
-import { convertToModelMessages, createUIMessageStreamResponse, type ToolSet, type UIMessage } from "ai";
+import { convertToModelMessages, createUIMessageStreamResponse, type UIMessage } from "ai";
 import { PublicApiError } from "@riic/platform-server/api-contract";
-import { activeAgentPolicies, agentSessionId, beginAgentRun, beginToolCharge, finishToolCharge, recordFilterEvent } from "../billing/agent-accounting.ts";
+import { activeAgentPolicies, agentSessionId, beginAgentRun, billingTransaction, reserveFirstReply, recordFilterEvent, settleAgentRun, type ActiveAgentPolicies } from "../billing/agent-accounting.ts";
 import { AgentFilterError, compileFilterPolicy } from "./filter-policy.ts";
 import { createGatewayRun } from "./gateway-runtime.ts";
 import { gatewaySettings } from "./gateway-config.ts";
-import { assemblePrompt } from "@riic/agent-core/runtime/prompt";
-import { AGENT_ANSWER_RULES, scopeTools } from "@riic/agent-tools-arknights";
-import { buildAgentSystemPrompt, toolGuidance } from "./persona.ts";
-import { createGatewayAnswerStream } from "./gateway-answer-stream.ts";
-import { buildAgentTools, prepareSchedule } from "./tools.ts";
-import { prepareAgentHistory } from "./message-history.ts";
+import { buildAgentSystemPrompt } from "./persona.ts";
+import { continuationMessages, createGatewayAnswerStream } from "./gateway-answer-stream.ts";
+import { buildAgentTools } from "./tools.ts";
+import { prepareAgentHistory, resolveAnswerContinuation } from "./message-history.ts";
 import type { AgentResourcePolicy } from "./resource-policy.ts";
 import { agentPageContextPrompt, type AgentPageContext } from "../../agent-page-context.ts";
+import { selectAgentModel } from "./model-catalog.ts";
+
 import { restoreAgentScheduleContext } from "./schedule-context-service.ts";
 import { scheduleContextPrompt } from "./schedule-context.ts";
-import { executeDirectSolveSchedule } from "./direct-solve.ts";
 
 export async function gatewayChat(request: Request, userId: string, requestId: string, body: {
-  messages: UIMessage[]; planArtifactIds?: unknown; id?: unknown; conversationId?: unknown; attemptId?: unknown; pageContext?: AgentPageContext | null;
-}, personaContent?: string | null, resources?: { id: string; policy: AgentResourcePolicy }) {
-  gatewaySettings();
+  messages: UIMessage[]; continueAnswer?: unknown; preferences?: string; model?: unknown; images?: unknown; planArtifactIds?: unknown; id?: unknown; conversationId?: unknown; attemptId?: unknown; pageContext?: AgentPageContext | null;
+}, personaContent?: string | null, resources?: { id: string; policy: AgentResourcePolicy }, admittedPolicies?: ActiveAgentPolicies,
+  direct?: { model: LanguageModelV4; selection: AgentModelSelection }) {
+  if (!direct) gatewaySettings();
   const conversationId = body.conversationId ?? body.id;
   const attemptId = body.attemptId;
   if (typeof conversationId !== "string" || !/^[\w:-]{1,128}$/.test(conversationId)
     || typeof attemptId !== "string" || !/^[\w-]{16,128}$/.test(attemptId)) throw new PublicApiError("AIC-REQ-1001", { message: "请刷新页面后重新发送。" });
   if (body.messages.length > 200) throw new PublicApiError("AIC-REQ-1001", { message: "对话过长，请新建对话。" });
-  const policies = await activeAgentPolicies();
+  const policies = admittedPolicies ?? await activeAgentPolicies();
+  const catalog = policies.models;
+  let selection;
+  try { selection = direct?.selection ?? selectAgentModel(body.model, catalog, policies.rates.policy); }
+  catch (error) { throw new PublicApiError("AIC-REQ-1001", { message: error instanceof Error ? error.message : "请选择可用的模型。" }); }
   const filter = compileFilterPolicy(policies.filter.policy);
+  const recordHit = (error: AgentFilterError, stage: string) =>
+    recordFilterEvent({ requestId, userId, version: policies.filter.id, stage, ruleIds: error.ruleIds });
   const check = async (text: string, stage: string) => {
     try { filter.assert(text); }
     catch (error) {
-      if (error instanceof AgentFilterError) await recordFilterEvent({ requestId, userId, version: policies.filter.id, stage, ruleIds: error.ruleIds });
+      if (error instanceof AgentFilterError) await recordHit(error, stage);
       throw error;
     }
   };
   await check(personaContent ?? "", "persona");
-  const messages = await prepareAgentHistory(body.messages, check);
+  const continuing = body.continueAnswer !== undefined;
+  const images = body.images === undefined ? (continuing ? "exclude" : "include") : body.images;
+  if (continuing && body.planArtifactIds !== undefined) {
+    throw new PublicApiError("AIC-REQ-1001");
+  }
+  const question = body.messages.at(-1)!;
+  const resume = resolveAnswerContinuation(body.continueAnswer, question);
+  if (resume) await check(resume.text, "history");
+  const messages = await prepareAgentHistory(body.messages, check, { selection, images });
   const scheduleContext = restoreAgentScheduleContext(userId, conversationId, body.planArtifactIds);
+  const activeRun: { id?: string } = {};
   const factories = buildAgentTools({
-    request, userId, scheduleContext, resources: resources?.policy,
-    proposeSchedule: async settings => executeDirectSolveSchedule(
-      userId, settings, await prepareSchedule({ request, userId }, settings), { gatewayBilling: true, scheduleContext },
-    ),
+    request, userId, scheduleContext, resourceId: resources?.id, resources: resources?.policy,
+    proposeSchedule: async settings => {
+      const [{ executeDirectSolveSchedule }, { prepareSchedule }] = await Promise.all([
+        import("./direct-solve.ts"),
+        import("./tools.ts"),
+      ]);
+      return executeDirectSolveSchedule(
+        userId, settings, await prepareSchedule({ request, userId }, settings), { runId: activeRun.id, scheduleContext },
+      );
+    },
   });
-  const sessionTools = await scopeTools(factories, messages, {
-    guidance: () => toolGuidance(resources?.policy),
+  const sessionTools = resume ? undefined : await scopeTools(factories, messages, {
+    guidance: async () => (await import("./persona.ts")).toolGuidance(resources?.policy),
     hasScheduleReference: scheduleContext.hasReference,
     wrap: execute => async (input, options) => {
       await check(JSON.stringify(input), "tool_input");
-      return execute(input, options);
+      try {
+        const output = await execute(input, options);
+        filter.assert(JSON.stringify(output));
+        return output;
+      } catch (error) {
+        if (!(error instanceof AgentFilterError)) throw error;
+        await recordHit(error, "tool_output");
+        return { error: "工具结果未通过内容检查。" };
+      }
     },
   });
-  const tools: ToolSet = { ...sessionTools.tools };
-  const solveExec = sessionTools.approvals.get("solve_schedule");
-  if (solveExec && tools.solve_schedule) tools.solve_schedule = { ...tools.solve_schedule, execute: solveExec };
+  const tools = sessionTools?.tools ?? {};
   const system = assemblePrompt({
     core: await buildAgentSystemPrompt(personaContent, resources?.policy),
-    context: [agentPageContextPrompt(body.pageContext ?? null), await scheduleContextPrompt(scheduleContext)],
-    tools: [sessionTools.rules, await sessionTools.guidance(), AGENT_ANSWER_RULES],
+    context: [body.preferences, agentPageContextPrompt(body.pageContext ?? null), await scheduleContextPrompt(scheduleContext)],
+    tools: sessionTools ? [sessionTools.rules, await sessionTools.guidance(), AGENT_ANSWER_RULES] : undefined,
   });
   await check(system, "system");
-  const runId = await beginAgentRun({ userId, conversationId, idempotencyKey: attemptId,
-    requestHash: createHash("sha256").update(JSON.stringify({ messages, system, resources: resources?.id, planArtifactIds: body.planArtifactIds ?? [] })).digest("hex"), rates: policies.rates, filterVersion: policies.filter.id });
-  const run = createGatewayRun({ runId, sessionId: agentSessionId(userId, conversationId), filter });
+  const admission = { userId, conversationId, idempotencyKey: attemptId,
+    requestHash: createHash("sha256").update(JSON.stringify({ messages, system, continueAnswer: resume && { id: resume.message.id, text: resume.text }, resources: resources?.id, selection, images, planArtifactIds: body.planArtifactIds ?? [] })).digest("hex"), rates: policies.rates, filterVersion: policies.filter.id, modelSelection: selection };
+  const history = await convertToModelMessages(messages, { tools });
+  const initial = resume ? continuationMessages(history, resume.text) : history;
+  const minimum = await minimumReplyBudget({
+    selection, system, messages: initial, tools, activeTools: () => sessionTools?.prepareStep().activeTools ?? [],
+  });
+  const runId = await billingTransaction(async tx => {
+    const id = await beginAgentRun(admission, tx);
+    await reserveFirstReply(tx, id, minimum);
+    return id;
+  });
+  activeRun.id = runId;
+  let run: ReturnType<typeof createGatewayRun>;
   try {
-    const toolReservations = new Map<string, string>();
-    for (const [name, tool] of Object.entries(tools)) {
-      const execute = tool.execute;
-      if (!execute) continue;
-      tool.execute = async (input, options) => {
-        const chargeId = name === "solve_schedule" ? await beginToolCharge(runId, options.toolCallId, name) : undefined;
-        try {
-          const output = await execute(input, options);
-          // RIIC tools return promises, never async iterators.
-          await check(JSON.stringify(output), "tool_output");
-          const failed = !!output && typeof output === "object" && "error" in output;
-          if (chargeId) {
-            if (failed) await finishToolCharge(chargeId, false);
-            else toolReservations.set(options.toolCallId, chargeId);
-          }
-          return output;
-        } catch (error) {
-          if (chargeId) await finishToolCharge(chargeId, false);
-          if (error instanceof AgentFilterError) return { error: "工具结果未通过内容检查。" };
-          throw error;
-        }
-      };
-    }
-    const stream = createGatewayAnswerStream({
-      signal: request.signal,
-      model: run.model,
-      system,
-      messages: await convertToModelMessages(messages, { tools }),
-      tools,
-      prepareStep: () => sessionTools.prepareStep(),
-      enterContinuation: run.enterContinuation,
-      deliver: async (toolCallId) => {
-        const chargeId = toolCallId ? toolReservations.get(toolCallId) : undefined;
-        if (toolCallId && chargeId) {
-          toolReservations.delete(toolCallId);
-          await finishToolCharge(chargeId, true);
-          return;
-        }
-        await run.deliver();
-      },
-      finalize: run.finalize,
-      outputFilter: {
-        policy: filter,
-        record: ruleIds => recordFilterEvent({ requestId, userId, version: policies.filter.id, stage: "output", ruleIds }),
-      },
+    run = createGatewayRun({ runId, sessionId: agentSessionId(userId, conversationId), requestId, userId, filterVersion: policies.filter.id, filter, selection, directModel: direct?.model });
+  } catch (error) {
+    await settleAgentRun(runId, "failed");
+    throw error;
+  }
+  try {
+    const stream = createGatewayAnswerStream({ signal: request.signal, resume,
+      model: run.model, system, prepareStep: sessionTools && adaptiveSteps(sessionTools.prepareStep), messages: initial, tools, internalTools: ["load_agent_skill"],
+      deliver: () => run.deliver(),
+      replyModel: run.replyModel, finalize: run.finalize, enterContinuation: run.enterContinuation,
+      outputFilter: { policy: filter, record: ruleIds => recordFilterEvent({ requestId, userId, version: policies.filter.id, stage: "output", ruleIds }) },
     });
     // Consume the SDK stream even after a disconnected browser, so cancellation and accounting finish.
-    return createUIMessageStreamResponse({
-      headers: { "X-Request-Id": requestId, "X-Agent-Run-Id": runId, "X-Agent-Resource-Version": resources?.id ?? "configured" },
+    return createUIMessageStreamResponse({ headers: { "X-Request-Id": requestId, "X-Agent-Run-Id": runId, "X-Agent-Resource-Version": resources?.id ?? "configured" },
       stream,
-      consumeSseStream: ({ stream }) => stream.pipeTo(new WritableStream()).catch(() => {}),
+      consumeSseStream: ({ stream }) => stream.pipeTo(new WritableStream())
+        .catch(error => console.error("Agent stream consumption failed", { runId, error })),
     });
   } catch (error) { await run.finalize(error instanceof AgentFilterError ? "blocked" : "failed"); throw error; }
 }
