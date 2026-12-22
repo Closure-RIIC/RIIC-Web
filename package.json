@@ -43,6 +43,7 @@
     "assets:gacha-up": "node scripts/sync-gacha-up.mjs",
     "assets:gacha-titles": "node scripts/sync-gacha-titles.mjs",
     "assets:recruitment": "node scripts/generate-recruitment-data.mjs",
+    "test": "node --experimental-transform-types --experimental-test-module-mocks --test apps/arknights/src/server/gacha-agent-service.test.ts scripts/i18n/*.test.mjs",
     "lint": "eslint .",
     "check": "npm run check:public-repository && npm run check:frozen-legacy && npm run assets:check && npm run check:i18n && npm run lint && npm run check:types",
     "db:generate": "drizzle-kit generate",
@@ -102,10 +103,10 @@
     "typescript": "^6.0.3",
     "typescript-eslint": "^8.72.0",
     "use-intl": "^4.14.9",
-    "vite": "^8.3.5"
+    "vite": "^8.3.8"
   },
   "overrides": {
-    "postcss": "8.5.31",
+    "postcss": "8.5.35",
     "esbuild": "0.28.2",
     "sharp": "0.35.5"
   },

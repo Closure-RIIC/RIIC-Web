@@ -67,3 +67,65 @@ test("queryAgentGachaRecordsFromHistory caps limit to 50", () => {
   );
   assert.deepEqual([result.returnedCount, result.nextOffset], [50, 50]);
 });
+
+test("summary scopes statistics to the selected range but keeps live pity across banners", () => {
+  const history = buildFixtureHistory();
+  const now = Date.parse("2026-12-16T12:00:00+08:00");
+  const day = 86_400_000;
+  const old = now - 40 * day;
+  history.records = [
+    draw("classic", "CLASSIC_DOUBLE_78_0_2", "中坚寻访", "char_017_huang", "煌", 6, old),
+    ...Array.from({ length: 55 }, (_, i) => draw(
+      "classic", i < 50 ? "CLASSIC_DOUBLE_78_0_2" : "CLASSIC_DOUBLE_80_0_1",
+      "中坚寻访", "char_124_kroos", "克洛丝", 3, (i < 50 ? old : now - day) + (i + 1) * 1000,
+    )),
+  ];
+  const summary = computeAgentGachaSummaryFromHistory(history, { timeRange: "30d", now });
+  assert.equal(summary.overview.totalDraws, 5);
+  assert.equal(summary.byKind.find(k => k.id === "classic")?.sixCount, 0);
+  assert.deepEqual(summary.recentSixStars, []);
+  const track = summary.pityTracks.find(t => t.id === "classic");
+  assert.deepEqual([track?.count, track?.atLeast, track?.probability], [55, false, 14]);
+  const empty = computeAgentGachaSummaryFromHistory(history, { timeRange: "30d", now: now + 31 * day });
+  assert.equal(empty.overview.totalDraws, 0);
+  assert.deepEqual(empty.pityTracks.find(t => t.id === "classic"), track);
+});
+
+test("a recent six-star retains its full per-pool pull interval across the time boundary", () => {
+  const history = buildFixtureHistory();
+  const now = Date.parse("2026-12-16T12:00:00+08:00");
+  const boundary = now - 30 * 86_400_000;
+  history.records = [
+    draw("classic", "CLASSIC_37_0_1", "中坚寻访", "char_124_kroos", "克洛丝", 3, boundary - 1000),
+    draw("classic", "CLASSIC_37_0_1", "中坚寻访", "char_017_huang", "煌", 6, boundary),
+  ];
+  const summary = computeAgentGachaSummaryFromHistory(history, { timeRange: "30d", now });
+  assert.equal(summary.overview.totalDraws, 1);
+  assert.equal(summary.recentSixStars[0].drawCount, 2);
+});
+
+test("pool filters must match the same six-star while totals include the whole matching pool", () => {
+  const history = buildFixtureHistory();
+  history.records.push(draw("classic", "CLASSIC_37_0_1", "中坚寻访", "char_124_kroos", "克洛丝", 3, 1765100020000));
+  const filter = { poolKind: "classic", onlyOffBanner: true } as const;
+  for (const groupBy of ["pool", "six_star_pulls"] as const) {
+    const query = (operatorName: string) => queryAgentGachaRecordsFromHistory(history, { ...filter, groupBy, operatorName });
+    assert.equal(query("煌").totalMatched, 0);
+    assert.equal(query("克洛丝").totalMatched, 0);
+    assert.equal(query("凯尔希").totalMatched, 1);
+    assert.equal(query(" CHAR_003_KALTS ").totalMatched, 1);
+  }
+  const result = queryAgentGachaRecordsFromHistory(history, { ...filter, operatorName: "凯尔希", groupBy: "pool" });
+  assert.equal(result.groupBy, "pool");
+  assert.deepEqual([result.items[0].draws, result.items[0].sixCount, result.items[0].offCount], [3, 2, 1]);
+});
+
+test("pool lookup preserves empty six-star groups and does not treat unknown UP as off-banner", () => {
+  const history = buildFixtureHistory();
+  history.records = [
+    draw("other", "unknown", "未知卡池", "char_017_huang", "煌", 6, 1765100000000),
+    draw("classic", "CLASSIC_37_0_1", "中坚寻访", "char_124_kroos", "克洛丝", 3, 1765100020000),
+  ];
+  assert.equal(queryAgentGachaRecordsFromHistory(history, { groupBy: "pool" }).totalMatched, 2);
+  assert.equal(queryAgentGachaRecordsFromHistory(history, { groupBy: "pool", onlyOffBanner: true }).totalMatched, 0);
+});

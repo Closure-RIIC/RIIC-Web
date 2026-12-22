@@ -1,0 +1,76 @@
+{
+  "AK_Raw_components_agent_AgentChat": {
+    "sklandSnapshot": "帳號快照 <part1></part1>",
+    "sklandDisconnected": "未連線帳號 <part1></part1>"
+  },
+  "AK_account_health_advice": {
+    "connectSklandOrFillInventoryManuallyToAssess": "手動填寫庫存後可評估庫存缺口。"
+  },
+  "AK_components_docs_DocsContent": {
+    "chooseSklandOrMaaWeLlWalkYou": "跟著圖文指引匯入 MAA 檔案。"
+  },
+  "AK_components_referral_ReferralPage": {
+    "description": "邀請獎勵需完成遊戲帳號認證，目前站點未開放認證。",
+    "joinTitle": "註冊並完成帳號認證",
+    "joinDescription": "首次註冊時使用邀請連結或填寫邀請碼。驗證信箱並完成遊戲帳號認證後，新人可獲 {welcome} 永久積分，邀請人每次可獲 {points} 積分，直到達到人數上限。目前站點未開放認證。",
+    "eligibilityBody": "邀請關係在好友首次註冊時確定。須驗證信箱並完成遊戲帳號認證，同一網站帳號和同一遊戲帳號身分只能領取一次新人獎勵。目前站點未開放認證。",
+    "qrDescription": "好友可掃碼註冊，領取獎勵還需驗證信箱和遊戲帳號。目前站點未開放遊戲帳號認證。",
+    "rewardTitle": "好友註冊並完成認證",
+    "status_pending": "已註冊 · 待認證"
+  },
+  "AK_components_workbench_AccountHealthRoute": {
+    "skland": "上次同步",
+    "connectASklandRoleToReadInventory": "庫存同步未開放。可在養成計算中手動填寫庫存。",
+    "importAnOperatorBoxOrSyncSklandTo": "匯入幹員 Box 後可檢視培養畫像。"
+  },
+  "Admin_billing_console": {
+    "referralRules": "新使用者須首次註冊、驗證信箱並完成遊戲帳號認證才能獲得永久積分。目前站點未開放認證，人數上限僅限制邀請人。依發放時的設定結算，已發放的金額不變。"
+  },
+  "App": {
+    "couldNotRestoreTheSklandSessionRefreshAndTry": "無法還原同步工作階段，請重新整理後再試。",
+    "couldNotSignOutOfSklandTryAgainLater": "登出同步失敗，請稍後再試。",
+    "theBrowserCouldNotRetainImportedDataSeparatelyThe": "無法單獨保留匯入資料，已清除本機工作階段以移除同步資料。",
+    "couldNotDeleteSklandDataTryAgainLater": "刪除同步資料失敗，請稍後再試。"
+  },
+  "Docs": {
+    "importWithSklandOrMaa": "MAA 匯入",
+    "schedulingUsesTheBoxInYourCurrentConfigurationAfter": "排班使用目前設定的 Box。匯入 MAA 檔案後，請先確認已套用幹員資料，再產生排班。",
+    "assistantAccessDependsOnYourAccountPermissionsAndFeature": "助理入口取決於帳號權限和功能開放狀態。積分不足時可查看付費方案。請勿在訊息中貼上密碼或登入憑證。"
+  },
+  "ImportGuide": {
+    "part6": "<element1><element2>回到第 1 步「幹員資料」。已有 Box 時，點目前資料卡片右側「更換」。</element2><value3></value3><element4>頁面顯示 MAA 匯入入口。</element4></element1>",
+    "part8": "選擇 MAA 檔案匯入。",
+    "part9": "<element1><element2>選擇 MAA 匯入自己的 Box。工具列的「全角色匯入」會載入全精二範例。</element2><value3></value3><element4>頁面顯示 MAA 檔案上傳入口。</element4></element1>",
+    "part11": "按以下步驟匯入 MAA 檔案。",
+    "detail14": "在設定中選擇 MAA。",
+    "detail15": "幹員資料頁面中的 MAA 來源標籤",
+    "detail16": "選擇 MAA"
+  },
+  "Onboarding": {
+    "boxDescription": "匯入 MAA 檔案，再確認基建佈局。"
+  },
+  "RecyclingRoom": {
+    "noUpstreamData": "暫無資料"
+  },
+  "TrainingPlanner": {
+    "costSourceNote": "技能和模組預設按未升級計算，可手動調整目標。",
+    "loadingInventory": "正在讀取本機庫存…",
+    "inventoryUnavailable": "使用本機庫存，可手動調整數量。"
+  },
+  "app_admin_users_solver_metrics_client": {
+    "skland": "同步資料",
+    "theErrorRateCoversRecordedSolverRunsOnlyIt": "錯誤率僅統計實際求解紀錄，不含限流或准入拒絕。佇列僅統計非同步任務，快取命中按實際執行來源統計。同步資料求解略過快取。"
+  },
+  "components_pages_TrainingAdvice": {
+    "autoSync": "根據目前幹員資料產生建議。",
+    "syncing": "正在更新建議…",
+    "syncFailed": "更新失敗，已保留上次建議。"
+  },
+  "help_knowledge": {
+    "boxAnswer": "檢查是否仍在使用全角色範例。回到「設定 Box 與佈局」的幹員資料步驟，匯入 MAA 匯出的 Arknights_OperBox_Export.json，儲存後重新產生。"
+  },
+  "records": {
+    "importSteps": "MAA 匯入步驟",
+    "importBox": "點選上傳入口，拖入或選擇 MAA 匯出的 Arknights_OperBox_Export.json。"
+  }
+}

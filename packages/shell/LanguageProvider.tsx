@@ -3,7 +3,7 @@
 import { createContext, lazy, Suspense, use, useCallback, useContext, useEffect, useMemo, useRef, useState, type ComponentProps, type ComponentType, type ReactNode } from "react";
 import { IntlProvider, useMessages, type AbstractIntlMessages } from "use-intl";
 import { isAppLocale, parseLocale, type AppLocale } from "@riic/contracts/locale";
-import { getCatalog, registerMessages } from "@riic/arknights-domain/i18n/localize";
+import { getCatalog, refreshDevCatalog, registerMessages } from "@riic/arknights-domain/i18n/localize";
 import { PrimitiveLabelsProvider, type PrimitiveLabels } from "@riic/ui-primitives/labels";
 import { createMessageResources } from "./message-resources.ts";
 
@@ -12,6 +12,12 @@ declare module "use-intl" { interface AppConfig { Locale: AppLocale } }
 type Language = { locale: AppLocale; pending: boolean; error: boolean; setLocale: (locale: AppLocale) => Promise<boolean> };
 const LanguageContext = createContext<Language | null>(null);
 const ResourcesContext = createContext<ReturnType<typeof createMessageResources> | null>(null);
+
+function currentMessages(locale: AppLocale, messages: AbstractIntlMessages) {
+  registerMessages(locale, messages);
+  if (!import.meta.hot || import.meta.env.SSR) return messages;
+  return Object.fromEntries(Object.keys(messages).map(name => [name, getCatalog(locale, name)]));
+}
 
 export function LanguageProvider({ initialLocale, initialMessages, cookieName, legacyStorage, loadMessages, onLocaleChange, children }: {
   initialLocale: AppLocale;
@@ -28,6 +34,16 @@ export function LanguageProvider({ initialLocale, initialMessages, cookieName, l
   const sequence = useRef(0);
   const [resources] = useState(() => createMessageResources(loadMessages));
   resources.seed(initialLocale, initialMessages);
+  useEffect(() => {
+    const hot = import.meta.hot;
+    if (!hot) return;
+    const update = ({ locale, namespace, catalog }: { locale: AppLocale; namespace: string; catalog: AbstractIntlMessages }) => {
+      refreshDevCatalog(locale, namespace, catalog);
+      setSnapshot(current => current.locale === locale ? { ...current } : current);
+    };
+    hot.on("riic:catalog", update);
+    return () => { hot.off("riic:catalog", update); };
+  }, []);
   const setLocale = useCallback(async (locale: AppLocale) => {
     if (!isAppLocale(locale)) return false;
     const request = ++sequence.current;
@@ -71,11 +87,11 @@ export function LanguageProvider({ initialLocale, initialMessages, cookieName, l
     } catch { /* Disabled storage must not prevent using the page. */ }
   }, [cookieName, legacyStorage, setLocale]);
   // Hydration receives serialized resources rather than executing the server's loader.
-  registerMessages(snapshot.locale, snapshot.messages);
+  const messages = currentMessages(snapshot.locale, snapshot.messages);
   const value = useMemo(() => ({ locale: snapshot.locale, pending, error, setLocale }), [snapshot.locale, pending, error, setLocale]);
   // Preserve the nested provider's independent message identity (manual draft combobox regression).
   return <LanguageContext.Provider value={value}><ResourcesContext.Provider value={resources}>
-    <IntlProvider locale={snapshot.locale} messages={{ ...snapshot.messages }} timeZone="Asia/Shanghai"><PrimitiveLabelsProvider labels={getCatalog<PrimitiveLabels>(snapshot.locale, "Interface")}>{children}</PrimitiveLabelsProvider></IntlProvider>
+    <IntlProvider locale={snapshot.locale} messages={{ ...messages }} timeZone="Asia/Shanghai"><PrimitiveLabelsProvider labels={getCatalog<PrimitiveLabels>(snapshot.locale, "Interface")}>{children}</PrimitiveLabelsProvider></IntlProvider>
   </ResourcesContext.Provider></LanguageContext.Provider>;
 }
 
@@ -90,8 +106,7 @@ export function MessageBoundary({ namespaces, children }: { namespaces: readonly
   // catalogs enter the cache. Seeded SSR resources can still render synchronously.
   const request = resources.request(locale, namespaces);
   const messages = request ? use(request) : available ?? use(resources.load(locale, namespaces));
-  registerMessages(locale, messages);
-  return <IntlProvider locale={locale} messages={{ ...parent, ...messages }} timeZone="Asia/Shanghai">{children}</IntlProvider>;
+  return <IntlProvider locale={locale} messages={{ ...parent, ...currentMessages(locale, messages) }} timeZone="Asia/Shanghai">{children}</IntlProvider>;
 }
 
 export function createMessageComponents(features: Record<string, readonly string[]>) {

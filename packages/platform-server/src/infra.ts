@@ -1992,8 +1992,11 @@ export async function runPlan(
     verifiedSolver?: PlanCacheSolverIdentity | null;
     clientJobKey?: string;
     signal?: AbortSignal;
+    resumeJobId?: string;
+    beforeSubmit?: () => Promise<void>;
     onJobSubmitted?: (jobId: string) => void | Promise<void>;
     onIdentityMismatch?: (jobId: string) => void;
+    withCancellation?: (cancel: () => Promise<void>, jobId: string) => Promise<void>;
   } = {},
 ): Promise<PlanApiResponse> {
   let runDir = "";
@@ -2126,17 +2129,22 @@ export async function runPlan(
           });
         }
       }
+      if (options.resumeJobId !== undefined && !options.clientJobKey) {
+        throw new PublicApiError("AIC-PLAN-3001", { message: "恢复求解作业缺少任务标识。" });
+      }
       if (options.clientJobKey) {
         const parsedJobKey = parseClientJobKey(options.clientJobKey);
         const jobResult = await httpClient.runJobAndWait({
           clientJobKey: options.clientJobKey,
           expectedTaskId: parsedJobKey?.taskId,
           expectedAttempt: parsedJobKey?.attempt,
-          request: solveRequest,
+          ...(options.resumeJobId === undefined ? { request: solveRequest } : { resumeJobId: options.resumeJobId }),
           timeoutMs,
           signal: options.signal,
+          beforeSubmit: options.beforeSubmit,
           onSubmitted: (job) => options.onJobSubmitted?.(job.job_id),
           onIdentityMismatch: options.onIdentityMismatch,
+          withCancellation: options.withCancellation,
         });
         solveResponse = jobResult.response;
         httpElapsedMs = jobResult.elapsedMs;
