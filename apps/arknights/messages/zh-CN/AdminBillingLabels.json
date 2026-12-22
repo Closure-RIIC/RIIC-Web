@@ -5,7 +5,7 @@
   "ledger": "积分流水",
   "orders": "支付订单",
   "rates": "模型费率",
-  "reviews": "对账",
+  "reviews": "AI 对账",
   "codes": "兑换码",
   "audit": "操作审计",
   "policies": "网关与过滤",
@@ -45,5 +45,11 @@
   "provider": "供应商",
   "model": "模型",
   "call_id": "调用 ID",
-  "referral": "邀请活动"
+  "referral": "邀请活动",
+  "payments": "付款异常",
+  "quantity": "份数",
+  "custom_order_id": "本站订单号",
+  "reference_user_id": "订单用户（参考）",
+  "refund_registered_at": "退款登记时间",
+  "reference_email_hint": "参考邮箱"
 }

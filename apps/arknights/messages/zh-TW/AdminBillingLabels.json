@@ -5,7 +5,7 @@
   "ledger": "積分流水",
   "orders": "支付訂單",
   "rates": "模型費率",
-  "reviews": "對賬",
+  "reviews": "AI 對帳",
   "codes": "兌換碼",
   "audit": "操作審計",
   "policies": "閘道器與過濾",
@@ -45,5 +45,11 @@
   "provider": "供應商",
   "model": "模型",
   "call_id": "呼叫 ID",
-  "referral": "邀請活動"
+  "referral": "邀請活動",
+  "payments": "付款異常",
+  "quantity": "份數",
+  "custom_order_id": "本站訂單號",
+  "reference_user_id": "訂單使用者（參考）",
+  "refund_registered_at": "退款登記時間",
+  "reference_email_hint": "參考信箱"
 }

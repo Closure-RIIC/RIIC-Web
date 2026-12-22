@@ -36,6 +36,7 @@ const requiredBuildFiles = [
   "apps/arknights/.output/public",
   "apps/arknights/.output/public/assets",
   "apps/arknights/.output/scripts/backfill-business-data.mjs",
+  "apps/arknights/.output/scripts/backfill-afdian.mjs",
   "apps/arknights/.output/scripts/migrate-db.mjs",
   "apps/arknights/.output/scripts/check-auth-readiness.mjs",
   "apps/arknights/.output/drizzle",

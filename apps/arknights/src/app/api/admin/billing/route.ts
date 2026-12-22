@@ -1,7 +1,7 @@
 import { assertSameOrigin, createRequestId, enforceRateLimit, failureResponse, PublicApiError, readJsonBody, successResponse } from "@riic/platform-server/api-contract";
 import { requireWebsiteAdmin } from "@riic/platform-server/auth/authorization";
 import { getReferralCampaign, setReferralCampaign, ReferralError } from "@riic/platform-server/referral/service";
-import { adjustBilling, BillingAdminError, billingOverview, billingRange, billingRunDetail, changeAgentPolicy, getAgentPolicies, listBilling, resolveBillingReview, testAgentFilter } from "@/server/billing/admin";
+import { registerBillingRefund, recoverBillingPayment, adjustBilling, BillingAdminError, billingOverview, billingRange, billingRunDetail, changeAgentPolicy, getAgentPolicies, listBilling, resolveBillingReview, testAgentFilter } from "@/server/billing/admin";
 
 async function handle(request: Request) {
   const id = createRequestId(); const start = performance.now(); let response: Response;
@@ -23,6 +23,8 @@ async function handle(request: Request) {
       else if (section === "policies") data = await changeAgentPolicy(session.user.id, body);
       else if (section === "referral") data = await setReferralCampaign(session.user.id, body);
       else if (section === "filter-test") data = await testAgentFilter(body);
+      else if (section === "recover") data = await recoverBillingPayment(session.user.id, body);
+      else if (section === "register-refund") data = await registerBillingRefund(session.user.id, body);
       else if (section === "review") data = await resolveBillingReview(session.user.id, body);
       else throw new BillingAdminError("未知操作。");
     }

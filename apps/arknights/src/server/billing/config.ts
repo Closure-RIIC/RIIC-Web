@@ -62,7 +62,7 @@ export function billingProduct(productId: string): BillingProduct | null {
 }
 
 export function billingTestProductEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return env.NODE_ENV !== "production" || env.BILLING_PROTOTYPE_MODE === "1";
+  return (env.NODE_ENV !== "production" && env.APP_DEPLOYMENT_ENV !== "production") || env.BILLING_PROTOTYPE_MODE === "1";
 }
 
 const AFDIAN_URL_ENV: Record<string, string> = {
@@ -72,6 +72,10 @@ const AFDIAN_URL_ENV: Record<string, string> = {
   monthly_19_9: "AFDIAN_PAYMENT_URL_MONTHLY_19_9",
 };
 
+export function hasAfdianLink(productId: string, env: NodeJS.ProcessEnv = process.env) {
+  return Boolean(env[AFDIAN_URL_ENV[productId]]?.trim() || (productId === "points_5" && env.AFDIAN_TEST_PAYMENT_URL?.trim()));
+}
+
 /** Each price must have its own Afdian item/plan; query parameters do not select a price. */
 export function afdianCheckoutUrl(productId: string, env: NodeJS.ProcessEnv = process.env): string | null {
   const raw = env[AFDIAN_URL_ENV[productId]]?.trim()
@@ -79,20 +83,29 @@ export function afdianCheckoutUrl(productId: string, env: NodeJS.ProcessEnv = pr
   if (!raw) return null;
   try {
     const url = new URL(raw);
-    if (url.protocol !== "https:" || !["afdian.com", "www.afdian.com", "afdian.net", "www.afdian.net"].includes(url.hostname)) return null;
-    if (!/^\/(item|plan)\/[a-z0-9]+\/?$/i.test(url.pathname)) return null;
+    if (url.username || url.password || url.port || url.protocol !== "https:" || !["afdian.com", "www.afdian.com", "afdian.net", "www.afdian.net"].includes(url.hostname)) return null;
+    const planId = afdianPlanId(url);
+    if (!planId) return null;
     for (const otherProductId of Object.keys(AFDIAN_URL_ENV)) {
       if (otherProductId === productId) continue;
       const otherRaw = env[AFDIAN_URL_ENV[otherProductId]]?.trim()
         || (otherProductId === "points_5" ? env.AFDIAN_TEST_PAYMENT_URL?.trim() : undefined);
       if (!otherRaw) continue;
       const otherUrl = new URL(otherRaw);
-      if (otherUrl.origin === url.origin && otherUrl.pathname.replace(/\/$/, "") === url.pathname.replace(/\/$/, "")) return null;
+      if (afdianPlanId(otherUrl) === planId) return null;
     }
     return url.toString();
   } catch {
     return null;
   }
+}
+
+export function afdianPlanId(url: URL) {
+  const id = /^\/(?:item|plan)\/([a-z0-9]+)\/?$/i.exec(url.pathname)?.[1];
+  if (id) return id;
+  const direct = url.searchParams.get("plan_id");
+  return url.pathname === "/order/create" && url.searchParams.get("product_type") === "1"
+    && url.searchParams.getAll("plan_id").length === 1 && direct && /^[a-z0-9]+$/i.test(direct) ? direct : null;
 }
 
 export function formatRmb(amountFen: number): string {

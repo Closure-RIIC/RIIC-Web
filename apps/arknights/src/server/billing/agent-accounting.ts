@@ -1,4 +1,5 @@
 import "@tanstack/react-start/server-only";
+import { syncMonthlyWallet } from "./monthly.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { Decimal } from "decimal.js";
 import type { PoolClient } from "pg";
@@ -51,10 +52,10 @@ export async function recordFilterEvent(input: { requestId: string; userId: stri
 }
 async function lockWallet(client: PoolClient, userId: string) {
   await client.query("INSERT INTO app.billing_wallet (user_id) VALUES ($1) ON CONFLICT DO NOTHING", [userId]);
-  const { rows: [wallet] } = await client.query<Wallet>("SELECT *,(monthly_expires_at IS NOT NULL AND monthly_expires_at<=clock_timestamp()) AS monthly_expired FROM app.billing_wallet WHERE user_id=$1 FOR UPDATE", [userId]);
-  return { ...wallet, paid_points: Number(wallet.paid_points), monthly_points: Number(wallet.monthly_points),
-    held_paid_points: Number(wallet.held_paid_points), held_monthly_points: Number(wallet.held_monthly_points),
-    monthly_expired: Boolean(wallet.monthly_expired) };
+  const wallet = await syncMonthlyWallet(client, userId);
+  return { user_id: userId, paid_points: wallet.paidPoints, monthly_points: wallet.monthlyPoints,
+    held_paid_points: wallet.heldPaidPoints, held_monthly_points: wallet.heldMonthlyPoints,
+    monthly_expires_at: wallet.monthlyExpiresAt, monthly_expired: !wallet.monthlyExpiresAt };
 }
 async function lockRun(client: PoolClient, id: string) {
   const { rows: [owner] } = await client.query<{ user_id: string | null }>("SELECT user_id FROM app.agent_run WHERE id=$1", [id]);
@@ -69,7 +70,9 @@ async function ensureHold(client: PoolClient, run: Run, wallet: Wallet, target: 
   const extra = Math.max(0, sumPoints(target, -run.held_paid, -run.held_monthly));
   if (!extra) return;
   const monthlyActive = Boolean(wallet.monthly_expires_at) && !(wallet.monthly_expired ?? (wallet.monthly_expires_at! <= new Date()));
-  const monthlyAvailable = monthlyActive ? Math.max(0, sumPoints(wallet.monthly_points, -wallet.held_monthly_points)) : 0;
+  // Each run records one monthly expiry. Never expand a previous period's hold from a new pass.
+  const samePeriod = !run.monthly_expires_at || +run.monthly_expires_at === wallet.monthly_expires_at?.getTime();
+  const monthlyAvailable = monthlyActive && samePeriod ? Math.max(0, sumPoints(wallet.monthly_points, -wallet.held_monthly_points)) : 0;
   const monthly = Math.min(extra, monthlyAvailable); const paid = sumPoints(extra, -monthly);
   if (sumPoints(wallet.paid_points, -wallet.held_paid_points) < paid) throw new AgentAccountingError("insufficient_points", "可用积分不足以继续本次请求，请充值或缩短对话后重试。");
   await client.query("UPDATE app.billing_wallet SET held_paid_points=held_paid_points+$2,held_monthly_points=held_monthly_points+$3,updated_at=now() WHERE user_id=$1", [run.user_id, paid, monthly]);

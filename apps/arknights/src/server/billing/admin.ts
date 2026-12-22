@@ -1,4 +1,7 @@
 import "@tanstack/react-start/server-only";
+import { recoverPayment } from "./payments.ts";
+import { BillingError } from "./billing-error.ts";
+import { syncMonthlyWallet } from "./monthly.ts";
 import { createHash, randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import { getDatabasePool } from "@riic/platform-server/db";
@@ -40,7 +43,9 @@ export async function billingOverview(from: Date, to?: Date) {
     pool.query(`SELECT coalesce(sum(paid_points),0)::text AS paid_points,
       coalesce(sum(CASE WHEN monthly_expires_at > now() THEN monthly_points ELSE 0 END),0)::text AS monthly_points,
       coalesce(sum(held_paid_points+held_monthly_points),0)::text AS reserved_points FROM app.billing_wallet`),
-    pool.query("SELECT count(*)::int AS open_reviews FROM app.billing_review WHERE status='open'"),
+    pool.query(`SELECT count(*)::int AS open_reviews,
+      count(*) FILTER (WHERE kind IN ('afdian_payment','alipay_payment'))::int AS open_payments
+      FROM app.billing_review WHERE status='open'`),
     pool.query(`SELECT (created_at AT TIME ZONE 'Asia/Shanghai')::date::text AS day,count(*)::int AS runs,
       sum(points)::text AS points,count(*) FILTER (WHERE upstream_cost_rmb_fen IS NULL)::int AS unknown_cost_runs,
       sum(upstream_cost_rmb_fen)::text AS known_cost_fen FROM app.agent_usage WHERE created_at >= $1 AND (($3 AND created_at < $2) OR (NOT $3 AND created_at <= clock_timestamp())) GROUP BY 1 ORDER BY 1`, [from, effectiveTo, hasExplicitTo]),
@@ -79,11 +84,27 @@ const listings = {
     time: "t.created_at",
   },
   orders: {
-    from: 'app.billing_order t LEFT JOIN public."user" u ON u.id=t.user_id',
-    select: "t.id,t.user_id,u.email,t.product_id,t.provider,t.status,t.amount_fen,t.points,t.custom_order_id,t.provider_order_id,t.created_at,t.paid_at",
+    from: 'app.billing_order t LEFT JOIN public."user" u ON u.id=t.user_id LEFT JOIN app.billing_refund_registration f ON f.order_id=t.id',
+    select: `t.id,t.user_id,u.email,t.product_id,t.provider,t.status,t.amount_fen,t.points,t.quantity,t.custom_order_id,
+      t.provider_order_id,t.created_at,t.paid_at,f.created_at AS refund_registered_at,f.reason AS refund_reason,
+      (t.status='paid' AND f.order_id IS NULL AND EXISTS (
+        SELECT 1 FROM app.billing_payment p WHERE p.provider=t.provider AND p.provider_order_id=t.provider_order_id
+          AND p.order_id=t.id AND p.amount_fen=t.amount_fen AND p.status='fulfilled'
+      )) AS can_register_refund`,
     q: "concat_ws(' ',t.id,t.user_id,t.custom_order_id,t.provider_order_id,u.email)",
     status: "t.status",
     time: "t.created_at",
+  },
+  payments: {
+    from: `app.billing_review t
+      LEFT JOIN app.billing_payment p ON p.id=coalesce(t.evidence->>'paymentId',substring(t.id FROM '^payment:(.+)$'))
+      LEFT JOIN app.billing_order o ON o.custom_order_id=p.custom_order_id AND o.provider=p.provider
+      LEFT JOIN public."user" hint ON hint.id=o.user_id`,
+    select: `t.*,p.id AS payment_id,p.provider,coalesce(p.provider_order_id,t.evidence->>'trade') AS provider_order_id,
+      coalesce(p.custom_order_id,t.evidence->>'customOrderId') AS custom_order_id,p.amount_fen,p.quantity,
+      t.evidence->>'reason' AS reason,o.user_id AS reference_user_id,hint.email AS reference_email_hint,o.product_id`,
+    q: "concat_ws(' ',p.provider_order_id,p.custom_order_id,o.user_id,hint.email,t.evidence->>'trade',t.evidence->>'reason')",
+    status: "t.status", time: "t.created_at",
   },
   reviews: {
     from: `app.billing_review t
@@ -117,16 +138,19 @@ const listings = {
   },
 } as const;
 export async function listBilling(section: string, params: URLSearchParams) {
-  if (!(section in listings)) throw new BillingAdminError("未知记录类型。");
+  if (!Object.hasOwn(listings, section)) throw new BillingAdminError("未知记录类型。");
   const config = listings[section as keyof typeof listings];
   const page = Number(params.get("page") || "1");
   if (!Number.isSafeInteger(page) || page < 1 || page > 10_000) throw new BillingAdminError("页码无效。");
   const { from, to } = billingRange(params);
   const hasExplicitTo = Boolean(params.get("to"));
   const q = (params.get("q") ?? "").trim().slice(0, 200); const status = (params.get("status") ?? "").slice(0, 80);
-  const where = `WHERE ($1='' OR (${config.q}) ILIKE '%' || $1 || '%') AND ($2='' OR ${config.status}=$2)
+  const queueFilter = section === "payments" ? "t.kind IN ('afdian_payment','alipay_payment') AND "
+    : section === "reviews" && params.get("queue") === "agent"
+    ? "t.kind NOT IN ('afdian_payment','alipay_payment') AND " : "";
+  const where = `WHERE ${queueFilter}($1='' OR (${config.q}) ILIKE '%' || $1 || '%') AND ($2='' OR ${config.status}=$2)
     AND ($5 OR (${config.time} >= $3 AND (($6 AND ${config.time} < $4) OR (NOT $6 AND ${config.time} <= clock_timestamp()))))`;
-  const values = [q, status, from, to, section === "wallets", hasExplicitTo];
+  const values = [q, status, from, to, section === "wallets" || (section === "payments" && !hasExplicitTo && !params.get("from")), hasExplicitTo];
   const pool = getDatabasePool();
   const [rows, count] = await Promise.all([
     pool.query(`SELECT ${config.select} FROM ${config.from} ${where} ORDER BY ${config.time} DESC LIMIT 25 OFFSET $7`, [...values, (page - 1) * 25]),
@@ -162,14 +186,12 @@ export async function adjustBilling(actor: string, input: unknown) {
       if (prior.rows[0].details.fingerprint !== fingerprint) throw new BillingAdminError("相同操作 ID 不能用于不同操作。");
       return { ...prior.rows[0].details, duplicate: true };
     }
-    let paymentId: string | null = null;
-    if (providerOrderId) {
-      const payment = (await client.query("SELECT id,status,provider_status FROM app.billing_payment WHERE provider='afdian' AND provider_order_id=$1 FOR UPDATE", [providerOrderId])).rows[0];
-      if (!payment || payment.provider_status !== 2 || payment.status !== "review") throw new BillingAdminError("只能补入已核验且待对账的付款，已处理付款不能重复补入。");
-      paymentId = payment.id;
-    }
+    // Prior requests above stay idempotent. New payment-linked adjustments must
+    // verify and fulfil the original product, quantity and owner in one transaction.
+    if (providerOrderId) throw new BillingAdminError("请在资金异常中核验补单，禁止用普通调账认领交易。");
     if (!(await client.query('SELECT id FROM public."user" WHERE id=$1', [userId])).rowCount) throw new BillingAdminError("用户不存在。");
     await client.query("INSERT INTO app.billing_wallet (user_id) VALUES ($1) ON CONFLICT DO NOTHING", [userId]);
+    await syncMonthlyWallet(client, userId);
     const wallet = (await client.query("SELECT *, clock_timestamp() AS db_now FROM app.billing_wallet WHERE user_id=$1 FOR UPDATE", [userId])).rows[0];
     for (const key of ["paid_points", "monthly_points", "held_paid_points", "held_monthly_points"]) wallet[key] = Number(wallet[key]);
     let paid = action === "debit" ? -points : points; let monthly = 0; let expiredPoints = 0;
@@ -194,13 +216,9 @@ export async function adjustBilling(actor: string, input: unknown) {
     if (sumPoints(wallet.paid_points, paid) < wallet.held_paid_points) throw new BillingAdminError("可用永久积分不足；预留积分不能补扣。");
     await client.query("UPDATE app.billing_wallet SET paid_points=paid_points+$2,monthly_points=monthly_points+$3,monthly_expires_at=$4,updated_at=now() WHERE user_id=$1", [userId, paid, monthly, monthlyExpiresAt]);
     const id = randomUUID();
-    const details = { fingerprint, ledgerId: id, requestedPoints: points, paidPoints: Math.abs(paid), monthlyPoints: monthly, monthlyExpiresAt, expiredPoints, reason, ...(providerOrderId ? { providerOrderId } : {}) };
+    const details = { fingerprint, ledgerId: id, requestedPoints: points, paidPoints: Math.abs(paid), monthlyPoints: monthly, monthlyExpiresAt, expiredPoints, reason };
     await client.query(`INSERT INTO app.billing_ledger (id,user_id,kind,points_delta,paid_points_after,monthly_points_after,reference_type,reference_id,idempotency_key,metadata)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, [id,userId,`admin_${action}`,sumPoints(paid,monthly),sumPoints(wallet.paid_points,paid),sumPoints(wallet.monthly_points,monthly),providerOrderId ? "afdian_order" : referenceId ? "billing_ledger" : "admin",providerOrderId ?? referenceId ?? actor,`admin:${key}`,JSON.stringify(details)]);
-    if (paymentId) {
-      await client.query("UPDATE app.billing_payment SET status='fulfilled',updated_at=now() WHERE id=$1", [paymentId]);
-      await client.query("UPDATE app.billing_review SET status='resolved',resolution=$2,actor_id=$3,resolved_at=now() WHERE id=$1 AND status='open'", ["payment:" + paymentId, JSON.stringify({ resolution: "adjusted", reason, ledgerId: id }), actor]);
-    }
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, [id,userId,`admin_${action}`,sumPoints(paid,monthly),sumPoints(wallet.paid_points,paid),sumPoints(wallet.monthly_points,monthly),referenceId ? "billing_ledger" : "admin",referenceId ?? actor,`admin:${key}`,JSON.stringify(details)]);
     await audit(client, actor, action, userId, reason, key, details);
     return details;
   });
@@ -270,20 +288,58 @@ export async function resolveBillingReview(actor: string, input: unknown) {
   return billingTransaction(async client => {
     // Payment processing locks payment before review; keep the same order here.
     const review = (await client.query("SELECT kind,evidence FROM app.billing_review WHERE id=$1", [id])).rows[0];
-    if (review?.kind === "afdian_payment") await client.query("SELECT id FROM app.billing_payment WHERE id=$1 FOR UPDATE", [review.evidence?.paymentId]);
+    const paymentId = review?.evidence?.paymentId ?? (id.startsWith("payment:") ? id.slice(8) : null);
+    if (["afdian_payment", "alipay_payment"].includes(review?.kind)) await client.query("SELECT id FROM app.billing_payment WHERE id=$1 FOR UPDATE", [paymentId]);
     const row = (await client.query("SELECT * FROM app.billing_review WHERE id=$1 FOR UPDATE", [id])).rows[0];
     if (!row) throw new BillingAdminError("对账记录不存在。");
     if (row.status !== "open") return { duplicate: true };
     const ledgerId = resolution === "adjusted" ? field(body.ledgerId, "调账流水") : null;
-    if (row.kind === "afdian_payment") {
-      const paymentId = row.evidence?.paymentId;
+    if (["afdian_payment", "alipay_payment"].includes(row.kind)) {
       const payment = (await client.query("SELECT * FROM app.billing_payment WHERE id=$1 FOR UPDATE", [paymentId])).rows[0];
       if (!payment) throw new BillingAdminError("付款记录不存在。");
+      if (row.kind === "alipay_payment" && ledgerId) throw new BillingAdminError("支付宝补单请使用付款核验。");
       if (ledgerId && !(await client.query("SELECT id FROM app.billing_ledger WHERE id=$1 AND kind='admin_credit' AND points_delta>0 AND (metadata->>'providerOrderId'=$2 OR (reference_type='afdian_order' AND reference_id=$2))", [ledgerId,payment.provider_order_id])).rowCount) throw new BillingAdminError("调账流水必须明确关联此付款交易号。");
       await client.query("UPDATE app.billing_payment SET status='closed',updated_at=now() WHERE id=$1 AND status<>'fulfilled'", [paymentId]);
+      await client.query(`UPDATE app.billing_order SET status='cancelled',updated_at=now()
+        WHERE provider=$1 AND custom_order_id=$2
+        AND (status='review' OR (product_kind IS NULL AND status IN ('pending','expired')))
+        AND NOT EXISTS (SELECT 1 FROM app.billing_payment WHERE provider=$1 AND custom_order_id=$2 AND status='review')`,
+        [payment.provider, payment.custom_order_id]);
     } else if (ledgerId && !(await client.query("SELECT l.id FROM app.billing_ledger l JOIN app.agent_run r ON r.user_id=l.user_id WHERE l.id=$1 AND r.id=$2 AND l.kind LIKE 'admin_%'", [ledgerId,row.run_id])).rowCount) throw new BillingAdminError("调账流水与用户不匹配。");
     await client.query("UPDATE app.billing_review SET status='resolved',resolution=$2,actor_id=$3,resolved_at=now() WHERE id=$1", [id,JSON.stringify({ resolution, reason, ledgerId }),actor]);
     await audit(client, actor, "review_resolve", id, reason, `review:${id}`, { resolution, ledgerId });
     return { resolved: true };
+  });
+}
+
+export async function recoverBillingPayment(actor: string, input: unknown) {
+  const body = input as Record<string, unknown>;
+  const paymentId = field(body?.paymentId, "付款记录");
+  const reference = field(body.reference, "网站订单号", 64);
+  const targetUserId = field(body.targetUserId, "核验后的网站用户 ID");
+  const reason = field(body.reason, "核验依据", 500);
+  if (!/^riic-[0-9a-f]{24}$/.test(reference)) throw new BillingAdminError("网站订单号无效。");
+  try {
+    return await recoverPayment({ actor, paymentId, targetUserId, reference, reason });
+  } catch (error) {
+    if (error instanceof BillingError) throw new BillingAdminError(error.message);
+    throw error;
+  }
+}
+
+/** Exactly one registration per paid order. Never reverse the wallet or report a cash refund. */
+export async function registerBillingRefund(actor: string, input: unknown) {
+  const body = input as Record<string, unknown>;
+  const orderId = field(body?.orderId, "网站订单");
+  const reason = field(body.reason, "退款登记原因", 500);
+  return billingTransaction(async client => {
+    const { rows: [order] } = await client.query(`SELECT o.amount_fen FROM app.billing_order o JOIN app.billing_payment p
+      ON p.order_id=o.id AND p.provider=o.provider AND p.provider_order_id=o.provider_order_id AND p.amount_fen=o.amount_fen
+      WHERE o.id=$1 AND o.status='paid' AND p.status='fulfilled' FOR UPDATE OF o`, [orderId]);
+    if (!order) throw new BillingAdminError("仅已核验且已付款的订单可登记退款。");
+    const inserted = await client.query(`INSERT INTO app.billing_refund_registration(order_id,actor_id,reason,amount_fen)
+      VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING`, [orderId, actor, reason, order.amount_fen]);
+    if (inserted.rowCount) await audit(client, actor, "refund_registered", orderId, reason, "register-refund:" + orderId, { amountFen: order.amount_fen });
+    return { registered: true, duplicate: !inserted.rowCount };
   });
 }

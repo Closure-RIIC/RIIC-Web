@@ -16,7 +16,7 @@ await cp(path.join(repoRoot, "fixtures"), path.join(standaloneRoot, "fixtures"),
 await mkdir(path.join(standaloneRoot, "scripts"), { recursive: true });
 await build({
   absWorkingDir: repoRoot,
-  entryPoints: ["scripts/migrate-db.mts", "scripts/backfill-business-data.mts", "scripts/check-auth-readiness.mts"],
+  entryPoints: ["scripts/migrate-db.mts", "scripts/backfill-business-data.mts", "scripts/check-auth-readiness.mts", "scripts/backfill-afdian.mjs"],
   bundle: true, platform: "node", format: "esm", outdir: path.join(standaloneRoot, "scripts"),
   outExtension: { ".js": ".mjs" },
   banner: { js: 'import { createRequire } from "node:module"; const require = createRequire(import.meta.url);' },

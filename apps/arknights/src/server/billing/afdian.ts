@@ -1,5 +1,6 @@
 import "@tanstack/react-start/server-only";
 
+import { setTimeout as delay } from "node:timers/promises";
 import { createHash } from "node:crypto";
 
 export type AfdianOrder = {
@@ -12,6 +13,11 @@ export type AfdianOrder = {
   remark?: string;
   product_type?: number;
   sku_detail?: unknown[];
+  month?: number;
+  show_amount?: string | number;
+  discount?: string | number;
+  redeem_id?: string;
+  create_time?: string | number;
 };
 
 type AfdianApiResponse = {
@@ -21,9 +27,11 @@ type AfdianApiResponse = {
 };
 
 export class AfdianApiError extends Error {
-  constructor(message: string, options?: { cause?: unknown }) {
+  readonly transient: boolean;
+  constructor(message: string, options?: { cause?: unknown; transient?: boolean }) {
     super(message, options);
     this.name = "AfdianApiError";
+    this.transient = options?.transient === true;
   }
 }
 
@@ -46,6 +54,11 @@ export function afdianApiConfigured(env: NodeJS.ProcessEnv = process.env): boole
   return Boolean(env.AFDIAN_API_TOKEN?.trim() && env.AFDIAN_USER_ID?.trim());
 }
 
+export function afdianRequested(env: NodeJS.ProcessEnv = process.env): boolean {
+  return Boolean(env.AFDIAN_API_TOKEN?.trim() || env.AFDIAN_USER_ID?.trim() || env.AFDIAN_TEST_PAYMENT_URL?.trim()
+    || Object.keys(env).some(key => key.startsWith("AFDIAN_PAYMENT_URL_") && env[key]?.trim()));
+}
+
 export async function queryAfdianOrders(input: { page?: number; outTradeNo?: string } = {}): Promise<AfdianApiResponse["data"]> {
   const config = apiConfig();
   if (!config) throw new AfdianApiError("爱发电主动查询尚未配置创作者 user_id。");
@@ -62,21 +75,34 @@ export async function queryAfdianOrders(input: { page?: number; outTradeNo?: str
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ user_id: config.userId, params, ts, sign: signRequest(config.token, config.userId, params, ts) }),
       signal: controller.signal,
-      cache: "no-store",
+      cache: "no-store", redirect: "error",
     });
-    if (!response.ok) throw new AfdianApiError(`爱发电主动查询返回 HTTP ${response.status}。`);
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw new AfdianApiError(`爱发电主动查询返回 HTTP ${response.status}。`, { transient: response.status >= 500 });
+    }
     const payload = await response.json() as AfdianApiResponse;
     if (payload.ec !== 200) throw new AfdianApiError(`爱发电主动查询失败（${payload.ec ?? "unknown"}）。`);
-    return payload.data ?? { list: [] };
+    if (!Array.isArray(payload.data?.list)) throw new AfdianApiError("爱发电查询结果格式错误。");
+    return payload.data;
   } catch (error) {
     if (error instanceof AfdianApiError) throw error;
-    throw new AfdianApiError("爱发电主动查询暂时失败。", { cause: error });
+    throw new AfdianApiError("爱发电主动查询暂时失败。", { cause: error, transient: true });
   } finally {
     clearTimeout(timeout);
   }
 }
 
 export async function findAfdianOrderByOutTradeNo(outTradeNo: string): Promise<AfdianOrder | null> {
-  const data = await queryAfdianOrders({ outTradeNo });
-  return data?.list?.find((item) => item.out_trade_no === outTradeNo) ?? null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const data = await queryAfdianOrders({ outTradeNo });
+      const match = data?.list?.find(item => item.out_trade_no === outTradeNo);
+      if (match) return match;
+    } catch (error) {
+      if (attempt || !(error instanceof AfdianApiError) || !error.transient) throw error;
+    }
+    if (!attempt) await delay(250);
+  }
+  return null;
 }

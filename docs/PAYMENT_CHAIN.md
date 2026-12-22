@@ -3,82 +3,92 @@
 > 文档角色：current-reference
 > 生命周期状态：current
 > 领域键：billing.payment
-> 当前真源：self（当前实现）；爱发电开发者手册（外部协议）
-> 摘要：从付款未到账症状定位建单、付款验证、履约、恢复和人工处理，明确各阶段写入与保证边界
-> 代码范围：apps/arknights/src/server/billing/；apps/arknights/src/app/api/billing/；packages/platform-server/src/db/schema.ts；scripts/agent-worker.mts
-> 代码锚点：apps/arknights/src/server/billing/service.ts::createBillingOrder / fulfillBillingOrder；apps/arknights/src/server/billing/payments.ts::processAfdianPayment；apps/arknights/src/server/billing/reconciliation.ts::reconcileAfdianPayments；apps/arknights/src/server/billing/admin.ts::adjustBilling / resolveBillingReview
-> 关联链路：[Agent 计费入口](agent-billing-prototype.md)、[开放策略](FEATURE_ROLLOUT.md)、[发布流程](PR_RELEASE_GUIDE.md)
-> 核验基线：develop 9b21c8f + 本次支付恢复变更（2026-11-06）；代码变化时复核本页状态流和验证覆盖
+> 当前真源：本仓计费服务、数据库迁移、支付平台协议
+> 摘要：核对建单、收款、分期发放、人工补单与退款登记
+> 代码范围：apps/arknights/src/server/billing/、apps/arknights/src/app/api/billing/、packages/platform-server/src/db/schema.ts、scripts/agent-worker.mts
+> 代码锚点：[建单](../apps/arknights/src/server/billing/orders.ts)、[支付核验与履约](../apps/arknights/src/server/billing/payments.ts)、[月卡](../apps/arknights/src/server/billing/monthly.ts)、[对账](../apps/arknights/src/server/billing/reconciliation.ts)、[后台处理](../apps/arknights/src/server/billing/admin.ts)
+> 关联链路：[Agent 计费](agent-billing-prototype.md)、[开放策略](FEATURE_ROLLOUT.md)、[发布流程](PR_RELEASE_GUIDE.md)
 
-## 1. 触发、入口与信任边界
+## 1. 入口和使用规则
 
-本站支付入口为 `/billing`，需网站账号及 billing 功能权限。`POST /api/billing` 创建本地订单；爱发电通过 `POST /api/billing/webhooks/afdian` 通知交易号；现有 Agent worker 主动扫描上游订单；管理员在 `/admin/billing` 处理异常。前端显示或 Webhook 确认接收，都不能单独证明积分已到账。
+登录后在 `/billing` 选商品及可用渠道。支付宝可在本站选 1–24 份，爱发电在原商品页选份数。支付宝按终端生成电脑或手机网站支付链接。浏览器在当前页跳转。用户可复制本站订单号，已付款未到账时请保留渠道交易号和本站订单号，避免再次付款。
 
-[爱发电官方手册](https://guide.afdian.com/creator/developer) 规定查询请求的 MD5 签名、`query-order`、`data.order` 通知和 `ec=200` 确认响应。[afdian.ts](../apps/arknights/src/server/billing/afdian.ts) 对序列化后的 params、ts、user_id 按官方算法签名，默认请求 `https://afdian.com/api/open/query-order`。本站不信任通知提供的关联号、状态和金额：通知只用于提取交易号，再通过持有 API Token 的主动查询核验。API 请求签名不是 Webhook 自带签名。
+- ¥5、¥10 积分包每份分别发 50、110 永久积分。¥1 测试包每份 10 永久积分，仅对有权限的管理员显示。
+- ¥19.90 月卡每份有效 30 天，每期发 300 积分。续费排在当前权益和已购各期之后。当前积分提前用完也不提前发下一期。一次买 12 份合计 ¥238.80，覆盖 360 天，首期生效时可用 300 分，另有 11 期待生效。
+- 到期清除未用月卡积分。进行中请求的冻结额只供原请求结算，过期释放部分同时清除。永久积分不受影响。钱包读取、扣费和 Worker 都能推进到期月份，停机跨过多期时逐期记录发放与过期。
+- 退款仅登记申请。管理员操作不会调用渠道退款、扣回积分、取消月卡或把订单改成已退款。原有消费流水退还仍只处理站内积分。
 
-官方回调没有本站自定义密钥头。直接接入时 `AFDIAN_WEBHOOK_SECRET` 留空；只有受控代理注入 `x-afdian-prototype-secret` 时才启用该项。回调验证探针不发积分、不创建付款。
+## 2. 如何判断是否到账
 
-## 2. 类型、身份与状态 owner
+| 数据 | 核对依据 |
+| --- | --- |
+| `billing_order` | 本站用户、唯一 `custom_order_id`、渠道、购买方式、商品和单价快照。爱发电实际付款份数在核验后回写 |
+| `billing_checkout_request` | 用户与请求键绑定同一意向单，重复请求不能换商品或渠道 |
+| `billing_payment` | 渠道和交易号联合唯一。保留首次来源、首次证据、核验金额和订单关系。旧付款无法恢复此前已被覆盖的来源 |
+| `billing_monthly_grant` | 一单多期，每期起止时间、积分、发放时间。已排期和已入账分别核对 |
+| `billing_wallet`、`billing_ledger` | 余额、预留及带唯一幂等键的实际变动。月卡尚未生效的各期不计入可用余额 |
+| `billing_review`、`billing_admin_audit` | 异常原因、处理人、核实依据和处理方式。关闭异常本身不会发分 |
+| `billing_refund_registration` | 已付款订单的退款登记，每单一条，保留操作人、金额、原因和时间。此记录不能证明现金已退回 |
 
-| 记录 | owner / 主键 | 保存什么 | 不能证明什么 |
-|---|---|---|---|
-| billing_order | [schema](../packages/platform-server/src/db/schema.ts)、service；本地 id、唯一 custom_order_id | 网站 user_id、建单价格和积分、原支付链接、pending/paid 状态 | pending 不代表没有发生上游付款 |
-| billing_payment | schema、payments；唯一 provider + provider_order_id | 经 API 核验的交易、关联号、金额（分）、上游状态、证据、pending/review/fulfilled/closed | review 不代表已识别网站用户；fulfilled 也可来自管理员补账 |
-| billing_ledger / wallet | service、admin；账本幂等键及用户钱包 | 实际积分变动、余额、交易依据 | 不是爱发电现金退款凭证 |
-| billing_review | payments、admin；payment:付款 id | 待处理原因、核验依据、处理方式与操作者 | resolved 本身不等于补过积分 |
-| billing_reconciliation | reconciliation；provider | next_page、next_run_at | 游标不是上游稳定快照 |
+`POST /api/billing` 校验账号、来源、商品、份数和渠道。相同用户 30 分钟内重复下单，优先复用同档位、渠道、份数、支付方式、相同快照且仍可支付的订单。支付宝签名链接即时生成。恢复支付前重新核对订单所有者、状态、隐藏标记、有效期和渠道绑定。清空待支付订单只改变展示。旧版已进入核验的订单也会屏蔽恢复支付。
 
-`custom_order_id` 用于网站订单关联；`out_trade_no` 用于上游付款去重，两者不可替代。金额使用 Decimal 转换成整数分，不通过四舍五入把异常金额变成有效付款。
+履约在同一 PostgreSQL 事务锁定付款、订单和钱包，核对历史付款及补账记录，更新账本或月卡排期，标记订单 `paid` 和付款 `fulfilled`，并关闭对应异常。写入失败整笔回滚。重复通知不重复发放。另一笔交易绑定同一订单、金额或份数冲突时进入核验。已过期或已隐藏的订单仍可接收迟到的真实付款。
 
-## 3. 主链阶段与写入顺序
+## 3. 渠道验证
 
-1. [billing API](../apps/arknights/src/app/api/billing/route.ts) 校验会话、来源和商品，交给 `createBillingOrder`。service 持久化用户、价格、积分快照及带 `custom_order_id` 的商品链接，再返回前端；未配置商品链接时拒绝建单。
-2. [BillingPrototype](../apps/arknights/src/components/billing/BillingPrototype.tsx) 打开该链接，每笔待支付订单保留“恢复支付”原链接；存在待支付订单时每 5 秒刷新完整账单，避免最新待支付订单遮蔽旧单到账。弹窗被拦截后仍可使用原链接。
-3. [Webhook](../apps/arknights/src/app/api/billing/webhooks/afdian/route.ts) 主动查询准确交易号。API 未验证成功就返回失败；验证后交给 `processAfdianPayment`。
-4. payments 事务插入并锁定唯一付款，保存证据。已 fulfilled/closed 不重开；已存非空关联号或金额与新证据冲突时保留原依据并进入对账。已有带准确交易号的正向账本或 paid 本地订单视为已处理。
-5. 成功付款具备关联号、精确金额并满足恢复时间边界后，调用 `fulfillBillingOrder`。其事务先锁付款、再锁订单和钱包，核对渠道、交易绑定、金额及订单状态；钱包、唯一账本、订单 paid、付款 fulfilled、开放对账关闭一起提交。积分来自建单时的 order.points。
-6. 无关联、金额异常、订单不存在或绑定冲突则保留付款并创建唯一对账。只有持久化成功后才确认接收；`ec=200` 只表示本站接收了已验证交易。瞬时数据库错误向上失败，重试仍消费同一付款。
+### 爱发电
 
-## 4. 分支、恢复与错误
+按[爱发电开发者手册](https://guide.afdian.com/creator/developer)，[服务端](../apps/arknights/src/server/billing/afdian.ts)签名调用 `query-order`。通知入口 `POST /api/billing/webhooks/afdian` 只提取交易号。付款人、状态、关联号、金额、商品和数量都取自主查结果。验证探针不发积分。普通回调有频率限制，相同在途查单合并，暂未查到时短暂缓存并返回 503。接收成功的 `ec=200` 也可能表示已留存待核验付款。
 
-| 症状 / 条件 | 当前行为 | 下一步 |
-|---|---|---|
-| 上游付了，但没有 custom_order_id | 付款 review，原因 missing_reference，钱包不变 | 核实付款人与处理依据，不能按金额/时间认领 |
-| 回调未到或本站瞬时失败 | worker 查询页复用同一 processor | 查看 worker 是否运行、API 配置和游标到期 |
-| 交易重复回调 / 多 worker | 唯一付款、唯一订单交易索引和事务锁去重 | 已处理付款不重复发积分 |
-| 相同本地订单再次被另一交易支付 | 另一付款进入 local_order_conflict | 核实重复付款及退款处理 |
-| 历史订单 / 已退款旧批次 | 对账默认不自动补入；关闭后不重开 | 记录退款依据，不调用模拟到账补积分 |
-| 回调字段伪造 | 只采用主动查询的真实字段 | API 不成功时不给接收成功响应 |
+仅接受成功状态 2，核对 `plan_id` 和原商品。售卖商品取唯一 SKU 的整数 `count`，常规方案取整数 `month`。校验 1–24 份并精确比对实付分数与单价乘份数。混合规格、折扣、兑换、缺份数或不一致时转人工。关联号可从独立的备注片段识别，多号冲突不自动发放。持久化证据限定为查账所需字段，避免保存地址、电话或整段备注。
 
-已真实复现的外部路径是：从带关联号商品页点击创作者名称进入主页，再选择商品结算，关联号丢失。直接在原商品页付款保留关联号。此证据证明一种丢失路径，不证明所有历史漏单都走过它；本站无法替上游页面保存导航参数。需要换商品时应返回本站建单。
+### 支付宝
 
-[reconciliation.ts](../apps/arknights/src/server/billing/reconciliation.ts) 每 5 分钟处理一页，session advisory lock 覆盖网络与处理，多个 worker 共用持久化游标。请求前写重试延迟，失败保持同页，末页回到第一页。按创建时间倒序的上游分页可能因新单插入重复或延迟扫描；这里依靠付款去重和循环扫描，不声明快照一致。网关维护失败不阻断独立支付扫描。
+[支付宝适配器](../apps/arknights/src/server/billing/alipay.ts)使用[官方 Node.js SDK](https://github.com/alipay/alipay-sdk-nodejs-all)。电脑端 `alipay.trade.page.pay`，移动端 `alipay.trade.wap.pay`。有效期 30 分钟。金额和订单号由服务端生成。返回页只用本账号的订单 ID 触发节流查单，URL 里的金额、状态均无权发分。
+
+`POST /api/billing/webhooks/alipay` 接收有大小限制的表单，解析一次，拒绝重复字段，执行 RSA2 验签，核对应用、卖家、本站订单、商户绑定和精确金额。成功交易只接受 `TRADE_SUCCESS` 或 `TRADE_FINISHED`，履约提交或确认相同交易已履约后才返回纯文本 `success`。合法的等待付款或关闭通知可确认接收，绝不发分。验签失败、成功交易冲突或事务失败返回 `fail`。
+
+## 4. 自动对账和定点查漏
+
+[Worker](../scripts/agent-worker.mts)分别调度网关维护、两渠道查单、过期订单和月卡。日志 `billing_payment_review` 提示新付款异常，`afdian_page_failed`、`alipay_merchant_mismatch` 或任务名带 `_failed` 提示检查配置与可用性。日志只记录渠道、阶段、计数或原因码，不传递支付凭据。外部告警接收端由部署环境配置。
+
+- 爱发电首页目标间隔 30–60 秒。另一路逐页扫描，通常覆盖最近 7 天并重叠 6 小时，完整一轮后等待一小时。长时间中断时从首页重新追溯到上次完整扫描之前。已入账、已关闭、待人工核验的付款批量跳过。游标使用数据库租约，网络请求期间不占用数据库连接，失败保留重试位置。
+- 上游按创建时间倒序分页。缺少显式时间时，只将合法交易号日期前缀用作扫描边界提示。无法识别整页时间时继续翻页。新订单插入、停机、限流或接口故障均可能延迟到账，不能保证一分钟内完成。
+- 支付宝每轮最多查 20 笔同商户待处理单，校验响应签名后履约。未创建交易且超时才标过期。等待付款且超时先请求关单，只有确认关闭才更新订单。查单失败保留重试，异商户待支付单单独告警。
+- 源码环境用 `npm run billing:backfill`，独立制品用 `node .output/scripts/backfill-afdian.mjs`。从标准输入逐行传入 1–50 个爱发电交易号，使用私有输入重定向，避免把交易号写入命令行或公开日志。默认只查询渠道和本站状态，输出序号和核对结果。核对后使用 `npm run billing:backfill -- --apply` 或制品命令追加 `--apply` 才可能写入。必须配置恢复时间，仍受同一历史边界、核验和去重限制。操作逐笔提交，失败返回非零，可安全重试。已关闭或待处理记录不自动重开。
 
 ## 5. 人工处理与副作用
 
-在“对账”按交易号或关联号搜索，查看详情中的金额、上游买家 ID 和异常原因。对账列表只按关联的 Agent 请求读取用户邮箱。付款异常保留交易号和关联号检索，邮箱显示为未知。缺少关联时需要独立核实网站用户及是否已退款、已补偿，不能凭昵称或临近同金额订单认领。
+在 `/admin/billing` 从待核验付款提示进入「付款异常」。此页默认展示全部日期的待处理付款，AI 计量问题单列在「AI 对账」。可按交易号、本站订单号、订单用户 ID 或参考邮箱搜索。订单关联用户只供核查，不确认为付款人。没有可靠的关联记录时不能凭同金额、时间、昵称或邮箱认领。
 
-- 已退款或无需积分调整：现有“处理对账”记录核验依据并关闭付款。只记录处理，不执行现金退款、不改变钱包。
-- 确认需要补入永久积分：在目标用户的钱包“调账”选补入，填写准确爱发电交易号、积分和依据。后端只接受上游状态成功且仍 review 的付款；同一事务写正向账本、钱包、付款 fulfilled 和对账 resolved。同一操作键重试返回原结果，不同键重复补同一付款被拒绝。补入交易号会存入 ledger metadata 与 afdian_order reference，通知重放不再自动补入。
-- 未填写交易号的一般调账仍为原有管理功能，不自动认领爱发电付款。爱发电补账不能通过一般调账加模拟支付组合完成。
-
-人工永久积分补入不等于本地商品订单自动变成 paid，也不实现月卡权益恢复；此类权益需要另外核实处理。
+1. 核实渠道付款凭证、用户身份、商品、是否退款以及是否已经补偿。缺少确认依据时保留待核验状态。
+2. 需要补发时选「核验补单」，提供匹配的本站订单号、独立核实的用户 ID 和依据。爱发电会再次查单，支付宝核对已验签凭证。服务端决定商品、份数和权益，校验不通过不会修改钱包。缺少可核验订单时保留异常，不用普通调账代领。
+3. 确认已处理或无需发分时再选「关闭异常」，填写依据。关闭后重放不再发分。未关联付款的一般调账保留，旧交易补入请求只支持原幂等键重试。
+4. 在「支付订单」对已核验、已付款的订单选择「登记退款」，填写依据。登记后显示时间，详情和审计可查。此操作不会发起实际退款，也不会影响收入统计。
 
 ## 6. 上线配置与迁移
 
-应用当前迁移链，包含 [0029](../drizzle/0029_afdian_payment_recovery.sql)。已有重复渠道交易号会让唯一索引迁移失败，应核对订单和账本，不删除记录或绕开约束。服务端和 worker 均需继承正确的 `AFDIAN_API_TOKEN`、`AFDIAN_USER_ID` 与商品链接配置；密钥不能进入文档、日志或前端。有历史退款/补偿数据的环境，上线前必须配置有效恢复时间并确认旧批次在范围外；留空不保护旧 Webhook 重放，不能以“扫描默认不发分”代替这项检查。
+[环境变量模板](../.env.example)只放占位符。Web 和 Worker 应使用同一账户及恢复边界。商户私钥和证书由部署环境挂载，限制文件权限，禁止入库、下发浏览器或写入日志。文件轮换后重启两端。
 
-`AFDIAN_RECONCILE_FULFILL_AFTER` 是显式恢复上线时间（ISO 8601，含时区）。留空时主动扫描只记录/对账历史付款，不发积分，正常 Webhook 仍实时履约。配置后自动恢复仅覆盖该时间及以后创建的本地订单，且相同时间保护旧 Webhook 重放。启用前确认已退款、已补偿历史订单在范围外；付款日期不是这个判断字段。
+| 配置 | 用途 |
+| --- | --- |
+| `BILLING_ACCESS_MODE` | 控制登录用户访问。上线前保持管理员范围。生产保持 `BILLING_PROTOTYPE_MODE=0` |
+| `AFDIAN_API_TOKEN`、`AFDIAN_USER_ID` | 签名主查必需。各 `AFDIAN_PAYMENT_URL_*` 需绑定不同商品，支持 HTTPS 商品、方案以及配置明确的 `/order/create?product_type=1&plan_id=…`。实际渠道先验证能否保留关联号 |
+| `AFDIAN_WEBHOOK_SECRET` | 平台直接回调时留空。仅受控代理注入 `x-afdian-prototype-secret` 时启用 |
+| `AFDIAN_RECONCILE_FULFILL_AFTER` | 带时区的 ISO 8601 时间，以本站订单创建时间为准。留空时扫描只记录或转核验，新订单可由已核实通知履约。设置后，时间点前的旧单连同通知重放都转人工。上线前核对历史退款、补偿和这一时间点 |
+| `ALIPAY_MODE`、`ALIPAY_AUDIENCE` | 默认 `off`、`admin`。沙箱 `sandbox` 限非生产环境管理员。正式 `live` 先限管理员验证，通过后才考虑 `all` |
+| `BETA_PUBLIC_ORIGIN`、`ALIPAY_APP_ID`、`ALIPAY_SELLER_ID` | 本站 HTTPS 源，无路径或尾斜杠，以及应用 ID 和卖家 PID |
+| `ALIPAY_PRIVATE_KEY_PATH` | RSA 应用私钥文件。配合 `ALIPAY_PUBLIC_KEY_PATH` 指向支付宝公钥，或使用下列三证书 |
+| `ALIPAY_APP_CERT_PATH`、`ALIPAY_PUBLIC_CERT_PATH`、`ALIPAY_ROOT_CERT_PATH` | 应用公钥证书、支付宝公钥证书与根证书，须成套使用，不能再配置普通公钥 |
 
-回滚旧代码前停用支付扫描 worker；新增表可保留，但旧代码仍可能丢下无关联付款。代码推送和 PR 不等于迁移、生产部署或恢复开关已经启用。
+1. 先备份，核对数据库角色及迁移连接，执行 `npm run db:migrate`。迁移脚本只读检查已应用时间与哈希前缀。发现倒序、未知哈希或缺失前缀时先核对，禁止重写历史迁移。
+2. [0035](../drizzle/0035_payment_channels.sql)增加商品快照、分期、幂等请求、退款登记和索引。保留旧钱包、冻结额、历史账本和原始订单。旧订单份数默认 1，无新快照时用原始金额、积分和付款链接匹配。索引创建需要考虑写入锁和部署窗口。
+3. 同步切换 Web 与 Worker，避免两版写入并存。核对生效版本、健康检查、回调地址、真实渠道查单与钱包终态。缺失密钥时对应渠道拒绝建单，其他可用渠道和余额读取保留。
+4. 回退先收紧前台开放范围，保留已付款通知、查单和月卡发放能力。存在未结算订单或排期时，不能切回不识别新表的旧写入端。保留新增表和流水，优先前向修复。不要通过删记录、清空钱包或重跑历史批次恢复。
 
-## 7. 验证与保证范围
+## 7. 验证范围
 
-| 验证入口 | 证明的范围 |
-|---|---|
-| npm run test:feature-access | 回调只采用查询验证字段，伪造字段及探针不能发积分 |
-| AUTH_INTEGRATION_DATABASE_URL=隔离的_test数据库 npm run test:billing-integration | PostgreSQL 付款并发去重、无关联留存、金额异常、历史边界、关闭重放、人工补入幂等及分页失败恢复 |
-| npx playwright test e2e/billing-page.spec.ts --project=chromium --workers=1 | 原链接恢复、多订单刷新、弹窗拦截及原有账单行为（mock API） |
-| npm run check；npm run check:types；npm run worker:build；npm run build:ci:arknights | 仓库约束、类型、worker 与应用构建 |
-
-数据库测试须使用独立 `_test` 数据库，不能指向生产。浏览器 mock 测试不证明真实平台付款成功；真实付款复现不证明所有历史订单原因。现金退款、已入账积分冲正与商品 kind/duration 完整历史快照不在本次修复范围；当前 points 使用订单快照，商品类型与月卡时长仍来自配置。
+- `npm test` 包含金额、份数、商品链接和既有导出用例。
+- `npm run test:auth-integration` 真实连接隔离 PostgreSQL，覆盖支付事务、并发、历史订单、月卡、Agent 预留、管理员与原有账号回归。使用本机独立且已迁移的 `AUTH_INTEGRATION_DATABASE_URL`，数据库名以 `_test` 结尾。
+- 同一提交构建 `npm run build:ci:arknights` 和 `npm run worker:build`，将 `APP_BUILD_ID` 设为候选 SHA。安装 Playwright Chromium 后运行 `npm run test:billing-http`，通过实际 Nitro、Better Auth、浏览器、Worker 与隔离数据库核对结果。使用 `scripts/check-required-results.mjs` 校验报告与候选 SHA。
+- 自动化仅用临时 RSA 密钥和本地渠道响应，浏览器跳转在外部请求发出前截停。商户资质、真实沙箱或正式支付、渠道到账、证书链校验与实际通知可达性需在对应环境独立验收。

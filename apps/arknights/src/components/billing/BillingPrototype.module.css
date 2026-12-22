@@ -77,3 +77,14 @@
   .row { gap: 10px; }
   .breakdown { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+
+.channel { display: flex; flex: 1; align-items: center; justify-content: center; gap: 8px; min-height: 48px; padding: 8px; border: 1px solid var(--border); border-radius: 12px; font-size: 14px; cursor: pointer; }
+.channel input { accent-color: var(--billing-provider-text); }
+.channel:has(:checked) { border-color: var(--billing-provider-text); color: var(--billing-provider-text); background: color-mix(in srgb, var(--billing-provider-text) 7%, transparent); font-weight: 600; }
+.stepper { display: inline-flex; align-items: center; gap: 4px; border: 1px solid var(--border); border-radius: 12px; }
+.stepper select { min-width: 48px; height: 40px; text-align: center; background: var(--background); font-variant-numeric: tabular-nums; }
+.reference { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding-block: 4px; color: var(--muted-foreground); font: 11px/1.6 ui-monospace, monospace; text-align: left; cursor: pointer; }
+.reference span { overflow-wrap: anywhere; user-select: all; }
+.reference:hover { color: var(--foreground); }
+.row .status { display: block; }
+@media (min-width: 1100px) { .products:has(> :nth-child(4)) { grid-template-columns: repeat(4, minmax(0, 1fr)); } }

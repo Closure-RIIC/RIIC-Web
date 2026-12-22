@@ -1,6 +1,7 @@
 import { assertSameOrigin, createRequestId, failureResponse, successResponse, PublicApiError } from "@riic/platform-server/api-contract";
 import { requireFeatureSession } from "@/server/auth/feature-access";
 import { requireWebsiteAdmin } from "@riic/platform-server/auth/authorization";
+import { billingTestProductEnabled } from "@/server/billing/config";
 import { BillingError, fulfillBillingOrder, getOrder } from "@/server/billing/service";
 
 
@@ -8,7 +9,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   const requestId = createRequestId();
   const startedAt = performance.now();
   try {
-    if (process.env.NODE_ENV === "production" && process.env.BILLING_PROTOTYPE_MODE !== "1") {
+    if (!billingTestProductEnabled()) {
       throw new PublicApiError("AIC-AUTH-2007");
     }
     assertSameOrigin(request);
