@@ -14,9 +14,14 @@ import { useAdminRequest } from "../admin-context";
 import { BillingCodes } from "./billing-codes";
 import { BillingReferral } from "./billing-referral";
 import { PolicyEditor, type PolicyVersion } from "./policy-editor";
+import { AgentModelDirectory, type AgentModelEntry } from "../agent/model-directory";
+import type { AgentModelChoice } from "@/agent-models";
+import type { ModelSettingsData } from "@/agent-model-settings";
+import { ModelSettingsEditor } from "./model-settings-editor";
 
 type Row = Record<string, unknown>;
 type Listing = { rows: Row[]; total: number; page: number; pages: number };
+type Policies = { modelSettings: ModelSettingsData; versions: PolicyVersion[]; gateway: Row[]; modelDirectory?: AgentModelEntry[]; models?: AgentModelChoice[]; modelConfiguration?: AgentModelChoice[]; rateModels?: { id: string; provider: string; model: string }[] };
 const tabs = ["summary","usage","wallets","ledger","orders","rates","reviews","codes","referral","audit"] as const;
 const agentTabs = ["policies","filters","attempts"] as const;
 const columns: Record<string, string[]> = {
@@ -53,7 +58,7 @@ export function BillingConsole({ agent = false }: { agent?: boolean }) {
   const [page, setPage] = useState(1); const [q, setQ] = useState(""); const [query, setQuery] = useState(""); const [status, setStatus] = useState("");
   const [from, setFrom] = useState(""); const [to, setTo] = useState("");
   const [listing, setListing] = useState<Listing | null>(null); const [summary, setSummary] = useState<Row | null>(null);
-  const [policies, setPolicies] = useState<{ versions: PolicyVersion[]; gateway: Row[] } | null>(null);
+  const [policies, setPolicies] = useState<Policies | null>(null);
   const [loading, setLoading] = useState(false); const [error, setError] = useState(""); const [notice, setNotice] = useState("");
   const [detail, setDetail] = useState<unknown>(null); const sequence = useRef(0);
   const [adjust, setAdjust] = useState<{ userId: string; action: string; referenceId: string; providerOrderId: string; points: string; reason: string; idempotencyKey: string } | null>(null);
@@ -65,13 +70,14 @@ export function BillingConsole({ agent = false }: { agent?: boolean }) {
       const params = new URLSearchParams({ section: section === "rates" ? "policies" : section, page: String(page), q: query, status });
       if (from) params.set("from", new Date(`${from}T00:00:00+08:00`).toISOString());
       if (to) params.set("to", new Date(`${to}T23:59:59.999+08:00`).toISOString());
-      const data = await request<Listing & Row & { versions: PolicyVersion[]; gateway: Row[] }>(`/api/admin/billing?${params}`);
+      const data = await request<Listing & Row & Policies>(`/api/admin/billing?${params}`);
       if (seq !== sequence.current) return;
       if (section === "summary") setSummary(data); else if (["rates", "policies"].includes(section)) setPolicies(data); else setListing(data);
     } catch (e) { if (seq === sequence.current) setError(e instanceof Error ? e.message : String(e)); }
     finally { if (seq === sequence.current) setLoading(false); }
   }, [section, page, query, status, from, to, request]);
   useEffect(() => { void reload(); const counter = sequence; return () => { counter.current++; }; }, [reload]);
+  const directory = policies?.modelDirectory ?? [];
   const codeLabel = (key: string, code: string) => {
     const label = valueLabels[`${section}.${key}.${code}`];
     return label ? `${adminText.text(locale, label)}（${code}）` : code;
@@ -126,7 +132,13 @@ export function BillingConsole({ agent = false }: { agent?: boolean }) {
     </div></td></tr>)}</tbody></table>{!listing.rows.length && <p className="p-8 text-center text-sm text-muted-foreground">{adminText.text(locale, "noMatchingRecords")}</p>}</div><div className="flex items-center justify-between"><span className="text-sm">{listing.total} {adminText.text(locale, "records")} · {listing.page}/{listing.pages}</span><div className="flex gap-2"><Button variant="outline" disabled={loading || page <= 1} onClick={() => setPage(page-1)}>{adminText.text(locale, "previous")}</Button><Button variant="outline" disabled={loading || page >= listing.pages} onClick={() => setPage(page+1)}>{adminText.text(locale, "next")}</Button></div></div></>}
     {section === "codes" && <BillingCodes />}
     {section === "referral" && <BillingReferral />}
-    {["rates","policies"].includes(section) && policies && <>{section === "policies" && <div className="rounded-xl border bg-card p-4"><h2 className="font-semibold">{adminText.text(locale, "gatewaySyncStatus")}</h2>{policies.gateway.length ? policies.gateway.map(row => <p key={String(row.id)} className="mt-2 text-sm">{String(row.id)} · {String(row.status)} · {String(row.filter_version)} · {value("updated_at",row.updated_at)}</p>) : <p className="mt-2 text-sm text-muted-foreground">{adminText.text(locale, "waitingForGatewayWorker")}</p>}<p className="mt-2 text-xs text-muted-foreground">{adminText.text(locale, "deepseekFirstGlmOnFailureApplicationFilteringRemains")}</p></div>}<PolicyEditor key={`${section}:${policies.versions.find(v => v.kind === (section === "rates" ? "rates" : "filter") && v.status === "active")?.id}`} kind={section === "rates" ? "rates" : "filter"} versions={policies.versions} refresh={reload} /></>}
+    {["rates","policies"].includes(section) && policies && <>
+      {section === "policies" && <AgentModelDirectory models={directory} />}
+      {section === "policies" && <div className="rounded-xl border bg-card p-4"><h2 className="font-semibold">{adminText.text(locale, "gatewaySyncStatus")}</h2>{policies.gateway.length ? policies.gateway.map(row => <p key={String(row.id)} className="mt-2 text-sm">{String(row.id)} · {String(row.status)} · {String(row.filter_version)} · {value("updated_at",row.updated_at)}</p>) : <p className="mt-2 text-sm text-muted-foreground">{adminText.text(locale, "waitingForGatewayWorker")}</p>}<p className="mt-2 text-xs text-muted-foreground">{adminText.text(locale, "deepseekFirstGlmOnFailureApplicationFilteringRemains")}</p></div>}
+      {section === "rates"
+        ? <ModelSettingsEditor key={policies.modelSettings.active?.id ?? "initial"} settings={policies.modelSettings} refresh={reload} modelChoices={policies.modelConfiguration ?? policies.models} rateModels={policies.rateModels} modelDirectory={directory} />
+        : <PolicyEditor key={policies.versions.find(v => v.kind === "filter" && v.status === "active")?.id} versions={policies.versions} refresh={reload} />}
+    </>}
     <Dialog open={detail !== null} onOpenChange={open => { if (!open) setDetail(null); }}><DialogContent className="sm:max-w-3xl"><DialogHeader><DialogTitle>{adminText.text(locale, "recordDetails")}</DialogTitle><DialogDescription>{adminText.text(locale, "amountsRetainTheirOriginalPrecisionNullMeansUnknown")}</DialogDescription></DialogHeader><DialogBody><pre className="whitespace-pre-wrap break-all text-xs">{JSON.stringify(detail,null,2)}</pre></DialogBody></DialogContent></Dialog>
     <Dialog open={!!adjust} onOpenChange={open => { if (!open && !saving) setAdjust(null); }}><DialogContent><DialogHeader><DialogTitle>{adminText.text(locale, "pointAdjustment")}</DialogTitle><DialogDescription>{adminText.text(locale, "pointsOnlyNoCashRefundsRefundsRequireAn")}</DialogDescription></DialogHeader>{adjust && <DialogBody className="space-y-4"><p className="break-all text-xs">{adjust.userId} {adjust.referenceId}</p>{adjust.action !== "refund" && <Label>{adminText.text(locale, "action")}<select className="h-9 rounded-md border bg-background px-2" value={adjust.action} onChange={e => setAdjust({ ...adjust, action: e.target.value, providerOrderId: e.target.value === "credit" ? adjust.providerOrderId : "" })}><option value="credit">{adminText.text(locale, "creditPermanentPoints")}</option><option value="debit">{adminText.text(locale, "debitPermanentPoints")}</option></select></Label>}{adjust.action === "credit" && <Label>{adminText.text(locale, "afdianTradeOptional")}<Input value={adjust.providerOrderId} onChange={e => setAdjust({ ...adjust, providerOrderId: e.target.value })} /></Label>}<Label>{adminText.text(locale, "points2")}<Input type="number" min="0.0001" max="100000" step="0.0001" value={adjust.points} onChange={e => setAdjust({ ...adjust, points: e.target.value })} /></Label><Label>{adminText.text(locale, "reason")}<Input value={adjust.reason} onChange={e => setAdjust({ ...adjust, reason: e.target.value })} /></Label>{error && <p role="alert" className="text-sm text-destructive">{error}</p>}</DialogBody>}<DialogFooter><Button disabled={saving || !adjust?.reason.trim() || !Number(adjust?.points)} onClick={() => void mutation("adjust",adjust)}>{adminText.text(locale, "confirmAdjustment")}</Button></DialogFooter></DialogContent></Dialog>
     <Dialog open={!!review} onOpenChange={open => { if (!open && !saving) setReview(null); }}><DialogContent><DialogHeader><DialogTitle>{adminText.text(locale, "resolveReview")}</DialogTitle><DialogDescription>{adminText.text(locale, "thisRecordsTheResolutionCompletePointAdjustmentsFirst")}</DialogDescription></DialogHeader>{review && <DialogBody className="space-y-4"><Label>{adminText.text(locale, "resolution")}<select className="h-9 rounded-md border bg-background px-2" value={review.resolution} onChange={e => setReview({ ...review, resolution: e.target.value })}><option value="platform_absorbed">{adminText.text(locale, "platformAbsorbs")}</option><option value="verified">{adminText.text(locale, "verifiedNoDiscrepancy")}</option><option value="adjusted">{adminText.text(locale, "adjusted")}</option></select></Label>{review.resolution === "adjusted" && <Label>{adminText.text(locale, "adjustmentLedgerId")}<Input value={review.ledgerId} onChange={e => setReview({ ...review, ledgerId: e.target.value })} /></Label>}<Label>{adminText.text(locale, "evidenceReason")}<Input value={review.reason} onChange={e => setReview({ ...review, reason: e.target.value })} /></Label>{error && <p role="alert" className="text-sm text-destructive">{error}</p>}</DialogBody>}<DialogFooter><Button disabled={saving || !review?.reason.trim()} onClick={() => void mutation("review",review)}>{adminText.text(locale, "resolve2")}</Button></DialogFooter></DialogContent></Dialog>
