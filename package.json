@@ -43,7 +43,7 @@
     "assets:gacha-up": "node scripts/sync-gacha-up.mjs",
     "assets:gacha-titles": "node scripts/sync-gacha-titles.mjs",
     "assets:recruitment": "node scripts/generate-recruitment-data.mjs",
-    "test": "node --experimental-transform-types --experimental-test-module-mocks --test packages/agent-tools-arknights/src/*.test.ts apps/arknights/src/agent-plan-production.test.ts apps/arknights/src/server/agent/hybrid-search.test.ts apps/arknights/src/server/agent/gacha-tools.test.ts apps/arknights/src/server/gacha-agent-service.test.ts scripts/i18n/*.test.mjs",
+    "test": "node --experimental-transform-types --experimental-test-module-mocks --test packages/agent-core/src/**/*.test.ts packages/agent-tools-arknights/src/*.test.ts apps/arknights/src/agent-plan-production.test.ts apps/arknights/src/server/agent/config.test.ts apps/arknights/src/server/agent/model-catalog.test.ts apps/arknights/src/server/agent/model-policy.test.ts apps/arknights/src/server/agent/phase-a-attachments-and-stream.test.ts apps/arknights/src/server/agent/hybrid-search.test.ts apps/arknights/src/server/agent/gacha-tools.test.ts apps/arknights/src/server/gacha-agent-service.test.ts apps/arknights/src/app/admin/billing/model-settings-editor.test.mjs scripts/i18n/*.test.mjs deploy/agent-model*.test.mjs",
     "lint": "eslint .",
     "check": "npm run check:public-repository && npm run check:frozen-legacy && npm run assets:check && npm run check:i18n && npm run lint && npm run check:types",
     "db:generate": "drizzle-kit generate",

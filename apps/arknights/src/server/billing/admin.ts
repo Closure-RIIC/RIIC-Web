@@ -3,12 +3,18 @@ import { createHash, randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import { getDatabasePool } from "@riic/platform-server/db";
 import { compileFilterPolicy, parseFilterPolicy } from "../agent/filter-policy.ts";
-import { activeAgentPolicies, billingTransaction } from "./agent-accounting.ts";
-import { OFFICIAL_DEEPSEEK_MODEL, OFFICIAL_DEEPSEEK_PROVIDER, parseRatePolicy } from "./rate-policy.ts";
+import { ensureAgentFilterPolicy, billingTransaction } from "./agent-accounting.ts";
+import { SUPPLEMENTAL_MODEL_ID, SUPPLEMENTAL_MODEL_PROVIDER, createRatePolicyDraft, parseRatePolicy, findModelRate, type RatePolicy } from "./rate-policy.ts";
+import { configuredAgentChoices, selectAgentModel } from "../agent/model-catalog.ts";
+import { defaultModelPolicy, parseModelPolicy, type AgentModelPolicy } from "../agent/model-policy.ts";
+import { AGENT_MODEL_IDS, AGENT_MODELS } from "../../agent-models.ts";
+import { agentLlmSettings } from "../agent/config.ts";
 import { knowledgeFingerprint, preparePublication, storeKnowledgeIndex, type PreparedIndex } from "../agent/hybrid-search.ts";
 import { parseResourcePolicy } from "../agent/resource-policy.ts";
+import { adminModelDirectory } from "../agent/admin-models.ts";
 import { sumPoints, validPoints } from "./points.ts";
 import { MIN_POINT_AMOUNT } from "../../billing-points.ts";
+import type { AgentModelSettingsPayload, AgentModelSettingsVersion, ModelSettingsData } from "../../agent-model-settings.ts";
 
 export class BillingAdminError extends Error {}
 function numericBillingFields(row: Record<string, unknown>) {
@@ -206,11 +212,114 @@ export async function adjustBilling(actor: string, input: unknown) {
     return details;
   });
 }
+type StoredModelSettings = AgentModelSettingsPayload & { linkedVersions?: { ratesId: string; modelsId: string } };
+type ModelSettingsRow = { id: string; version: number; status: AgentModelSettingsVersion["status"]; payload: StoredModelSettings; created_at: Date | string };
+function parseModelSettings(value: unknown): AgentModelSettingsPayload {
+  if (!value || typeof value !== "object" || (value as AgentModelSettingsPayload).schema !== 1) throw new Error("Invalid model settings");
+  const payload = value as AgentModelSettingsPayload;
+  return { schema: 1, rates: parseRatePolicy(payload.rates), models: parseModelPolicy(payload.models) };
+}
+async function insertPolicyVersion(client: PoolClient, kind: string, payload: unknown, actor: string | null) {
+  const version = Number((await client.query("SELECT coalesce(max(version),0)+1 AS version FROM app.agent_policy_version WHERE kind=$1", [kind])).rows[0].version);
+  const id = `${kind}:${version}`;
+  await client.query("INSERT INTO app.agent_policy_version (id,kind,version,payload,author_id) VALUES ($1,$2,$3,$4,$5)", [id, kind, version, JSON.stringify(payload), actor]);
+  return id;
+}
+/** Call while holding riic-agent-policy; bind each historical pair without changing its individual snapshots. */
+async function ensureModelSettingsBaseline(client: PoolClient, actor: string | null = null) {
+  const { rows } = await client.query<{ id: string; kind: string; payload: unknown }>("SELECT id,kind,payload FROM app.agent_policy_version WHERE status='active' AND kind IN ('rates','models')");
+  const rates = rows.find(row => row.kind === "rates"); const models = rows.find(row => row.kind === "models");
+  if (!rates || !models) return null;
+  let payload: AgentModelSettingsPayload;
+  try { payload = parseModelSettings({ schema: 1, rates: rates.payload, models: models.payload }); }
+  catch { return null; } // Keep invalid historical versions readable for administrator repair.
+  const linkedVersions = { ratesId: rates.id, modelsId: models.id };
+  const active = (await client.query<ModelSettingsRow>("SELECT * FROM app.agent_policy_version WHERE kind='model-settings' AND status='active'")).rows[0];
+  if (active?.payload.linkedVersions?.ratesId === rates.id && active.payload.linkedVersions.modelsId === models.id) return { id: active.id, ...linkedVersions, payload };
+  const id = await insertPolicyVersion(client, "model-settings", { ...payload, linkedVersions }, actor);
+  await client.query("UPDATE app.agent_policy_version SET status='retired' WHERE kind='model-settings' AND status='active'");
+  await client.query("UPDATE app.agent_policy_version SET status='active',published_at=now() WHERE id=$1", [id]);
+  return { id, ...linkedVersions, payload };
+}
+function modelSettingsVersion(row: ModelSettingsRow): AgentModelSettingsVersion {
+  return { id: row.id, version: row.version, status: row.status, payload: parseModelSettings(row.payload),
+    created_at: new Date(row.created_at).toISOString(), ratesId: row.payload.linkedVersions?.ratesId ?? null, modelsId: row.payload.linkedVersions?.modelsId ?? null };
+}
+async function currentModelVersionIds(client: PoolClient) {
+  const { rows } = await client.query<{ id: string; kind: string }>("SELECT id,kind FROM app.agent_policy_version WHERE status='active' AND kind IN ('rates','models')");
+  return { ratesId: rows.find(row => row.kind === "rates")?.id ?? null, modelsId: rows.find(row => row.kind === "models")?.id ?? null };
+}
+function validateEnabledModelRates(models: AgentModelPolicy, rates: RatePolicy, modelsId: string) {
+  for (const entry of models.models.filter(row => row.enabled)) {
+    const selected = selectAgentModel(entry.id, { id: modelsId, policy: models }, rates);
+    for (const route of selected.routes ?? [selected]) findModelRate(rates, route.provider, route.model);
+  }
+}
 export async function getAgentPolicies() {
-  await activeAgentPolicies();
-  const pool = getDatabasePool();
-  const [versions, gateway] = await Promise.all([pool.query("SELECT * FROM app.agent_policy_version WHERE kind IN ('rates','filter') ORDER BY created_at DESC LIMIT 100"), pool.query("SELECT * FROM app.agent_gateway_status ORDER BY id")]);
-  return { versions: versions.rows, gateway: gateway.rows };
+  await ensureAgentFilterPolicy();
+  return billingTransaction(async client => {
+    await client.query("SELECT pg_advisory_xact_lock(hashtext('riic-agent-policy'))");
+    const active = await ensureModelSettingsBaseline(client);
+    const expectedActive = await currentModelVersionIds(client);
+    const versions = await client.query(`SELECT * FROM (
+      SELECT *,row_number() OVER (PARTITION BY kind ORDER BY (status='active') DESC,created_at DESC,version DESC) AS policy_rank
+      FROM app.agent_policy_version WHERE kind IN ('rates','filter','models')
+    ) versions WHERE policy_rank<=34 ORDER BY created_at DESC,version DESC`);
+    const jointVersions = await client.query<ModelSettingsRow>("SELECT * FROM app.agent_policy_version WHERE kind='model-settings' ORDER BY (status='active') DESC,created_at DESC,version DESC LIMIT 34");
+    const gateway = await client.query("SELECT * FROM app.agent_gateway_status ORDER BY id");
+    let initialModels = defaultModelPolicy();
+    try { initialModels = parseModelPolicy(versions.rows.find(row => row.kind === "models" && row.status === "active")?.payload); } catch { /* Use an editable template when historical data is invalid. */ }
+    const initialPayload: AgentModelSettingsPayload = active?.payload ?? { schema: 1, rates: createRatePolicyDraft(), models: initialModels };
+    const modelSettings: ModelSettingsData = { active, expectedActive, initialPayload, versions: jointVersions.rows.map(modelSettingsVersion) };
+    // An unpublished template has no multiplier. Availability must not price it.
+    const availableRates = active?.payload.rates ?? { ...createRatePolicyDraft(), markup: "1", models: [] };
+    return { versions: versions.rows, gateway: gateway.rows, initialRates: createRatePolicyDraft(), modelSettings,
+      models: configuredAgentChoices(initialPayload.models, availableRates), modelDirectory: adminModelDirectory(versions.rows),
+      modelConfiguration: configuredAgentChoices({ ...initialPayload.models, models: initialPayload.models.models.map(row => ({ ...row, enabled: true })) }, availableRates),
+      rateModels: [...AGENT_MODEL_IDS.map(id => ({ id, provider: AGENT_MODELS[id].provider, model: agentLlmSettings(id).model })),
+        { id: "deepseek-official", provider: SUPPLEMENTAL_MODEL_PROVIDER, model: process.env.AGENT_LLM_DEEPSEEK_OFFICIAL_MODEL?.trim() || SUPPLEMENTAL_MODEL_ID }] };
+  });
+}
+export async function changeAgentModelSettings(actor: string, input: unknown) {
+  const body = input as Record<string, unknown>;
+  const reason = field(body?.reason, "变更原因", 500); const action = field(body.action, "操作");
+  if (!["draft", "publish", "rollback"].includes(action)) throw new BillingAdminError("配置操作无效。");
+  const expected = body.expectedActive as { ratesId?: unknown; modelsId?: unknown } | undefined;
+  if (!expected || (expected.ratesId !== null && typeof expected.ratesId !== "string") || (expected.modelsId !== null && typeof expected.modelsId !== "string")) throw new BillingAdminError("请刷新模型配置后重试。");
+  await ensureAgentFilterPolicy();
+  return billingTransaction(async client => {
+    await client.query("SELECT pg_advisory_xact_lock(hashtext('riic-agent-policy'))");
+    const active = await ensureModelSettingsBaseline(client, actor);
+    const current = await currentModelVersionIds(client);
+    if (expected.ratesId !== current.ratesId || expected.modelsId !== current.modelsId) throw new BillingAdminError("配置已更新，请刷新后重试。");
+    let source = body.payload;
+    if (action !== "draft") {
+      const id = field(body.id, "配置版本");
+      const row = (await client.query<ModelSettingsRow>("SELECT * FROM app.agent_policy_version WHERE id=$1 AND kind='model-settings'", [id])).rows[0];
+      if (!row || (action === "publish" ? row.status !== "draft" : row.status === "draft")) throw new BillingAdminError(action === "publish" ? "草稿不存在或已经发布。" : "回滚版本不存在或尚未发布。");
+      source = row.payload;
+    }
+    let payload: AgentModelSettingsPayload;
+    try { payload = parseModelSettings(source); }
+    catch { throw new BillingAdminError("配置格式无效，请检查模型能力、图片预算和费率。"); }
+    if (action !== "draft") {
+      try {
+        validateEnabledModelRates(payload.models, payload.rates, current.modelsId ?? "unpublished");
+      } catch { throw new BillingAdminError("模型线路、图片预算或费率未完整配置，未发布。请先停用受影响模型或补齐配置。"); }
+    }
+    const id = action === "publish" ? String(body.id) : await insertPolicyVersion(client, "model-settings", payload, actor);
+    let ratesId = current.ratesId; let modelsId = current.modelsId;
+    if (action !== "draft") {
+      ratesId = await insertPolicyVersion(client, "rates", payload.rates, actor);
+      modelsId = await insertPolicyVersion(client, "models", payload.models, actor);
+      await client.query("UPDATE app.agent_policy_version SET status='retired' WHERE kind IN ('rates','models','model-settings') AND status='active'");
+      await client.query("UPDATE app.agent_policy_version SET status='active',published_at=now() WHERE id=ANY($1::text[])", [[ratesId, modelsId]]);
+      await client.query("UPDATE app.agent_policy_version SET status='active',published_at=now(),payload=$2 WHERE id=$1", [id, JSON.stringify({ ...payload, linkedVersions: { ratesId, modelsId } })]);
+    }
+    await audit(client, actor, `model_settings_${action}`, id, reason, randomUUID(), { previous: { id: active?.id ?? null, ...current }, ratesId, modelsId,
+      ...(action === "rollback" ? { restoredFrom: body.id } : {}) });
+    return { id, action, status: action === "draft" ? "draft" : "active", ratesId, modelsId };
+  });
 }
 async function stageResourceVersion(action: string, id: unknown): Promise<PreparedIndex> {
   const pool = getDatabasePool();
@@ -230,12 +339,13 @@ export async function changeAgentPolicy(actor: string, input: unknown) {
   const body = input as Record<string, unknown>;
   const reason = field(body?.reason, "变更原因", 500); const action = field(body.action, "操作");
   const kind = field(body.kind, "配置类型");
-  if (!["rates", "filter", "resources"].includes(kind) || !["draft", "publish", "rollback"].includes(action)) throw new BillingAdminError("配置操作无效。");
+  if (!["rates", "filter", "resources", "models"].includes(kind) || !["draft", "publish", "rollback"].includes(action)) throw new BillingAdminError("配置操作无效。");
   const prepared = kind === "resources" && action !== "draft" ? await stageResourceVersion(action, body.id) : null;
   return billingTransaction(async client => {
     await client.query("SELECT pg_advisory_xact_lock(hashtext('riic-agent-policy'))");
     const active = (await client.query("SELECT * FROM app.agent_policy_version WHERE kind=$1 AND status='active'", [kind])).rows[0];
-    if (body.expectedActive !== active?.id) throw new BillingAdminError("配置已更新，请刷新后重试。");
+    if ((body.expectedActive ?? null) !== (active?.id ?? null)) throw new BillingAdminError("配置已更新，请刷新后重试。");
+    if (kind === "rates" || kind === "models") await ensureModelSettingsBaseline(client, actor);
     let payload = body.payload; let id: string;
     if (action === "publish") {
       const draft = (await client.query("SELECT * FROM app.agent_policy_version WHERE id=$1 AND kind=$2 AND status='draft'", [body.id, kind])).rows[0];
@@ -246,21 +356,25 @@ export async function changeAgentPolicy(actor: string, input: unknown) {
         const old = (await client.query("SELECT payload FROM app.agent_policy_version WHERE id=$1 AND kind=$2", [body.id, kind])).rows[0];
         if (!old) throw new BillingAdminError("回滚版本不存在。"); payload = old.payload;
       }
-      try { payload = kind === "rates" ? parseRatePolicy(payload) : kind === "resources" ? parseResourcePolicy(payload) : parseFilterPolicy(payload); }
+      try { payload = kind === "rates" ? parseRatePolicy(payload) : kind === "models" ? parseModelPolicy(payload) : kind === "resources" ? parseResourcePolicy(payload) : parseFilterPolicy(payload); }
       catch { throw new BillingAdminError("配置格式无效，请检查费率、词条或规则上限。"); }
       const version = (await client.query("SELECT coalesce(max(version),0)+1 AS version FROM app.agent_policy_version WHERE kind=$1", [kind])).rows[0].version;
       id = `${kind}:${version}`;
       await client.query("INSERT INTO app.agent_policy_version (id,kind,version,payload,author_id) VALUES ($1,$2,$3,$4,$5)", [id,kind,version,JSON.stringify(payload),actor]);
     }
     if (action !== "draft") {
-      if (kind === "rates") {
-        let rates;
-        try { rates = parseRatePolicy(payload); } catch { throw new BillingAdminError("费率版本校验失败，未发布。"); }
-        if (process.env.AGENT_GATEWAY_OFFICIAL_FALLBACK_ENABLED === "1" &&
-          !rates.models.some(rate => rate.provider === OFFICIAL_DEEPSEEK_PROVIDER && rate.model === OFFICIAL_DEEPSEEK_MODEL)) {
-          throw new BillingAdminError("已配置官网兜底，发布或回滚的费率必须包含官网模型；撤销兜底后才能恢复旧费率。");
+      // Validate at publication too: a draft can outlive route and rate changes.
+      try {
+        if (kind === "models") {
+          const policy = parseModelPolicy(payload);
+          const rates = parseRatePolicy((await client.query("SELECT payload FROM app.agent_policy_version WHERE kind='rates' AND status='active'")).rows[0]?.payload);
+          validateEnabledModelRates(policy, rates, id);
+        } else if (kind === "rates") {
+          const rates = parseRatePolicy(payload);
+          const modelRow = (await client.query("SELECT payload FROM app.agent_policy_version WHERE kind='models' AND status='active'")).rows[0];
+          validateEnabledModelRates(modelRow ? parseModelPolicy(modelRow.payload) : defaultModelPolicy(), rates, id);
         }
-      }
+      } catch { throw new BillingAdminError("模型线路、图片预算或费率未完整配置，未发布。请先停用受影响模型或补齐配置。"); }
       if (kind === "resources") {
         const files = parseResourcePolicy(payload).knowledge.files;
         if (!prepared || prepared.fingerprint !== knowledgeFingerprint(files)) throw new BillingAdminError("资源版本已变更，未发布。");
@@ -269,7 +383,8 @@ export async function changeAgentPolicy(actor: string, input: unknown) {
       await client.query("UPDATE app.agent_policy_version SET status='retired' WHERE kind=$1 AND status='active'", [kind]);
       await client.query("UPDATE app.agent_policy_version SET status='active',published_at=now() WHERE id=$1", [id]);
     }
-    await audit(client, actor, `policy_${action}`, id, reason, randomUUID(), { previous: active?.id });
+    const combined = action !== "draft" && (kind === "rates" || kind === "models") ? await ensureModelSettingsBaseline(client, actor) : null;
+    await audit(client, actor, `policy_${action}`, id, reason, randomUUID(), { previous: active?.id, ...(combined ? { modelSettingsId: combined.id } : {}) });
     return { id, status: action === "draft" ? "draft" : "active" };
   });
 }
