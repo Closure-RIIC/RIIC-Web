@@ -795,3 +795,23 @@ export const billingCdk = appSchema.table("billing_cdk", {
   index("billing_cdk_issuer_created_idx").on(table.issuerUserId, table.createdAt),
   index("billing_cdk_batch_idx").on(table.batchId),
 ]);
+
+const tsvector = customType<{ data: string }>({ dataType: () => "tsvector" });
+
+export const agentKnowledgeChunk = appSchema.table("agent_knowledge_chunk", {
+  gameId: text("game_id").notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  policyId: text("policy_id").notNull().references(() => agentPolicyVersion.id, { onDelete: "cascade" }),
+  ordinal: integer("ordinal").notNull(),
+  path: text("path").notNull(),
+  heading: text("heading").notNull(),
+  body: text("body").notNull(),
+  parent: text("parent").notNull(),
+  terms: text("terms").notNull(),
+  lexemes: tsvector("lexemes").generatedAlwaysAs(sql`to_tsvector('simple', "terms")`),
+  embedding: text("embedding").notNull(),
+  embeddingModel: text("embedding_model").notNull().default("legacy"),
+}, t => [
+  uniqueIndex("agent_knowledge_version").on(t.gameId, t.policyId, t.ordinal),
+  index("agent_knowledge_lexemes").using("gin", t.lexemes),
+]);

@@ -3,11 +3,18 @@ async function main() {
   loadEnvConfig(process.cwd());
   const { maintainAgentGateway, recordGatewayMaintenanceFailure } = await import("../apps/arknights/src/server/agent/gateway-maintenance.ts");
   const { getDatabasePool } = await import("@riic/platform-server/db");
+  const { pruneKnowledgeIndexes } = await import("../apps/arknights/src/server/agent/hybrid-search.ts");
   const { recoverAgentRuns } = await import("../apps/arknights/src/server/billing/agent-accounting.ts");
   const { reconcileAfdianPayments } = await import("../apps/arknights/src/server/billing/reconciliation.ts");
   let stopped = false;
   process.once("SIGTERM", () => { stopped = true; }); process.once("SIGINT", () => { stopped = true; });
+  let nextPrune = 0;
   while (!stopped) {
+    if (Date.now() >= nextPrune) {
+      nextPrune = Date.now() + 3_600_000;
+      await pruneKnowledgeIndexes(getDatabasePool()).catch(() =>
+        console.error(JSON.stringify({ event: "agent_knowledge_prune_failed" })));
+    }
     try { const result = await maintainAgentGateway(); if (result.imported || result.recovered) console.log(JSON.stringify({event:"agent_maintenance",...result})); }
     catch { console.error(JSON.stringify({event:"agent_maintenance_failed"})); await recordGatewayMaintenanceFailure().catch(()=>{}); await recoverAgentRuns().catch(()=>{}); }
     if (!stopped) {

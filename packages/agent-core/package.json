@@ -1,0 +1,13 @@
+{
+  "name": "@riic/agent-core",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./*": "./src/*.ts"
+  },
+  "dependencies": {
+    "ai": "^7.0.149",
+    "decimal.js": "^10.6.0"
+  }
+}

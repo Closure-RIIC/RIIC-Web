@@ -6,14 +6,17 @@ import { activeAgentPolicies, agentSessionId, beginAgentRun, beginToolCharge, fi
 import { AgentFilterError, compileFilterPolicy } from "./filter-policy.ts";
 import { createGatewayRun } from "./gateway-runtime.ts";
 import { gatewaySettings } from "./gateway-config.ts";
-import { buildAgentSystemPrompt } from "./persona.ts";
+import { assemblePrompt } from "@riic/agent-core/runtime/prompt";
+import { AGENT_ANSWER_RULES, scopeTools } from "@riic/agent-tools-arknights";
+import { buildAgentSystemPrompt, toolGuidance } from "./persona.ts";
 import { createGatewayAnswerStream } from "./gateway-answer-stream.ts";
-import { buildAgentTools } from "./tools.ts";
+import { buildAgentTools, prepareSchedule } from "./tools.ts";
 import { prepareAgentHistory } from "./message-history.ts";
 import type { AgentResourcePolicy } from "./resource-policy.ts";
 import { agentPageContextPrompt, type AgentPageContext } from "../../agent-page-context.ts";
 import { restoreAgentScheduleContext } from "./schedule-context-service.ts";
 import { scheduleContextPrompt } from "./schedule-context.ts";
+import { executeDirectSolveSchedule } from "./direct-solve.ts";
 
 export async function gatewayChat(request: Request, userId: string, requestId: string, body: {
   messages: UIMessage[]; planArtifactIds?: unknown; id?: unknown; conversationId?: unknown; attemptId?: unknown; pageContext?: AgentPageContext | null;
@@ -36,19 +39,38 @@ export async function gatewayChat(request: Request, userId: string, requestId: s
   await check(personaContent ?? "", "persona");
   const messages = await prepareAgentHistory(body.messages, check);
   const scheduleContext = restoreAgentScheduleContext(userId, conversationId, body.planArtifactIds);
-  const system = `${await buildAgentSystemPrompt(personaContent, resources?.policy)}${agentPageContextPrompt(body.pageContext ?? null)}${await scheduleContextPrompt(scheduleContext)}`;
+  const factories = buildAgentTools({
+    request, userId, scheduleContext, resources: resources?.policy,
+    proposeSchedule: async settings => executeDirectSolveSchedule(
+      userId, settings, await prepareSchedule({ request, userId }, settings), { gatewayBilling: true, scheduleContext },
+    ),
+  });
+  const sessionTools = await scopeTools(factories, messages, {
+    guidance: () => toolGuidance(resources?.policy),
+    hasScheduleReference: scheduleContext.hasReference,
+    wrap: execute => async (input, options) => {
+      await check(JSON.stringify(input), "tool_input");
+      return execute(input, options);
+    },
+  });
+  const tools: ToolSet = { ...sessionTools.tools };
+  const solveExec = sessionTools.approvals.get("solve_schedule");
+  if (solveExec && tools.solve_schedule) tools.solve_schedule = { ...tools.solve_schedule, execute: solveExec };
+  const system = assemblePrompt({
+    core: await buildAgentSystemPrompt(personaContent, resources?.policy),
+    context: [agentPageContextPrompt(body.pageContext ?? null), await scheduleContextPrompt(scheduleContext)],
+    tools: [sessionTools.rules, await sessionTools.guidance(), AGENT_ANSWER_RULES],
+  });
   await check(system, "system");
   const runId = await beginAgentRun({ userId, conversationId, idempotencyKey: attemptId,
     requestHash: createHash("sha256").update(JSON.stringify({ messages, system, resources: resources?.id, planArtifactIds: body.planArtifactIds ?? [] })).digest("hex"), rates: policies.rates, filterVersion: policies.filter.id });
   const run = createGatewayRun({ runId, sessionId: agentSessionId(userId, conversationId), filter });
   try {
-    const tools: ToolSet = buildAgentTools({ request, userId, gatewayBilling: true, scheduleContext, resources: resources?.policy });
     const toolReservations = new Map<string, string>();
     for (const [name, tool] of Object.entries(tools)) {
       const execute = tool.execute;
       if (!execute) continue;
       tool.execute = async (input, options) => {
-        await check(JSON.stringify(input), "tool_input");
         const chargeId = name === "solve_schedule" ? await beginToolCharge(runId, options.toolCallId, name) : undefined;
         try {
           const output = await execute(input, options);
@@ -73,6 +95,7 @@ export async function gatewayChat(request: Request, userId: string, requestId: s
       system,
       messages: await convertToModelMessages(messages, { tools }),
       tools,
+      prepareStep: () => sessionTools.prepareStep(),
       enterContinuation: run.enterContinuation,
       deliver: async (toolCallId) => {
         const chargeId = toolCallId ? toolReservations.get(toolCallId) : undefined;

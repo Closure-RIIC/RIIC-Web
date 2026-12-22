@@ -246,6 +246,13 @@
       "when": 1797590621567,
       "tag": "0034_skland_force_rebind",
       "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "7",
+      "when": 1797927766581,
+      "tag": "0035_agent_knowledge_rag",
+      "breakpoints": true
     }
   ]
 }

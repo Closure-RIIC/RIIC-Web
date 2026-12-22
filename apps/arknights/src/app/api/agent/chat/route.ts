@@ -1,6 +1,9 @@
+import { assemblePrompt } from "@riic/agent-core/runtime/prompt";
+import { AGENT_ANSWER_RULES, scopeTools } from "@riic/agent-tools-arknights";
 import { restoreAgentScheduleContext } from "@/server/agent/schedule-context-service";
 import { scheduleContextPrompt } from "@/server/agent/schedule-context";
-import { convertToModelMessages, createUIMessageStreamResponse, stepCountIs, streamText, type UIMessage } from "ai";
+import { executeDirectSolveSchedule } from "@/server/agent/direct-solve";
+import { convertToModelMessages, createUIMessageStreamResponse, stepCountIs, streamText, type ToolSet, type UIMessage } from "ai";
 import { appendFile } from "node:fs/promises";
 
 import { assertSameOrigin, createRequestId, enforceRateLimit, failureResponse, PublicApiError, readJsonBody, successResponse } from "@riic/platform-server/api-contract";
@@ -9,9 +12,9 @@ import { createAgentUsage, finalizeAgentUsage, getWallet } from "@/server/billin
 import { agentLlmSettings, agentModelChoices } from "@/server/agent/config";
 import { getAgentModel } from "@/server/agent/llm";
 import { createAgentStreamPolicy } from "@/server/agent/stream-policy";
-import { buildAgentSystemPrompt } from "@/server/agent/persona";
+import { buildAgentSystemPrompt, toolGuidance } from "@/server/agent/persona";
 import { listBuiltinAgentPersonas, resolveAgentPersonaContent } from "@/server/agent/persona-catalog";
-import { buildAgentTools } from "@/server/agent/tools";
+import { buildAgentTools, prepareSchedule } from "@/server/agent/tools";
 import { calculateAgentTokenCost } from "@/server/billing/pricing";
 import { splitPoints } from "@/server/billing/points";
 import { agentGatewayEnabled, gatewaySettings } from "@/server/agent/gateway-runtime";
@@ -179,7 +182,24 @@ export async function POST(request: Request) {
     const noPlanReferences = body.planArtifactIds === undefined || (Array.isArray(body.planArtifactIds) && body.planArtifactIds.length === 0);
     const scheduleContext = conversationId == null && noPlanReferences ? undefined
       : restoreAgentScheduleContext(session.user.id, conversationId, body.planArtifactIds);
-    const tools = buildAgentTools({ request, scheduleContext, userId: session.user.id, resources: resources?.policy });
+    const factories = buildAgentTools({
+      request, scheduleContext, userId: session.user.id, resources: resources?.policy,
+      proposeSchedule: async input => executeDirectSolveSchedule(
+        session.user.id, input, await prepareSchedule({ request, userId: session.user.id }, input), { gatewayBilling: false, scheduleContext },
+      ),
+    });
+    const sessionTools = await scopeTools(factories, messages, {
+      guidance: () => toolGuidance(resources?.policy),
+      hasScheduleReference: scheduleContext?.hasReference,
+    });
+    const tools: ToolSet = { ...sessionTools.tools };
+    const solveExec = sessionTools.approvals.get("solve_schedule");
+    if (solveExec && tools.solve_schedule) tools.solve_schedule = { ...tools.solve_schedule, execute: solveExec };
+    const system = assemblePrompt({
+      core: await buildAgentSystemPrompt(personaContent, resources?.policy),
+      context: [agentPageContextPrompt(pageContext), scheduleContext ? await scheduleContextPrompt(scheduleContext) : undefined],
+      tools: [sessionTools.rules, await sessionTools.guidance(), AGENT_ANSWER_RULES],
+    });
     // 临时监控：记录本次请求的完整输入（含历史消息与附件元数据）
     await monitorLog({
       event: "agent_request",
@@ -194,9 +214,10 @@ export async function POST(request: Request) {
       ...streamPolicy.options,
       maxOutputTokens: AGENT_MAX_OUTPUT_TOKENS,
       model: withAgentAnswerBoundary(getAgentModel(settings)),
-      system: `${await buildAgentSystemPrompt(personaContent, resources?.policy)}${agentPageContextPrompt(pageContext)}${scheduleContext ? await scheduleContextPrompt(scheduleContext) : ""}`,
+      system,
       messages: await convertToModelMessages(messages, { tools }),
       tools,
+      prepareStep: () => sessionTools.prepareStep(),
       stopWhen: stepCountIs(AGENT_MAX_MODEL_STEPS),
       onFinish: async (event) => {
         // 临时监控：记录模型逐步原始输出（文本/推理/工具调用与结果/用量）

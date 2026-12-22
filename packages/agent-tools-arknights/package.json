@@ -1,0 +1,15 @@
+{
+  "name": "@riic/agent-tools-arknights",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./schedule": "./src/schedule.ts"
+  },
+  "dependencies": {
+    "@riic/arknights-domain": "*",
+    "ai": "^7.0.149",
+    "zod": "^4.6.7"
+  }
+}
