@@ -6,7 +6,7 @@ import { normalizeRecycleRoomInLayout, PRESETS } from "@riic/arknights-domain/bl
 import type { CloudSyncStatus } from "@/cloud-sync";
 import type { CloudUpload } from "@/cloud-sync-session";
 import { normalizeOperboxEntries } from "@riic/arknights-domain/operbox-normalization";
-import { encodeRotationKey, normalizeRotationProfile } from "@riic/arknights-domain/rotation-settings";
+import { normalizeRotationProfile, resolveRestoredRotationKey } from "@riic/arknights-domain/rotation-settings";
 import type {
   BaseBlueprint,
   BoxSource,
@@ -102,11 +102,7 @@ export function useAccountCloudWorkspace(value: AccountCloudWorkspaceInput | nul
       ? cloud.result.schedule.auto_metadata?.timing?.shift_hours
       : undefined;
     const nextRotationProfile: RotationProfile = setRotationSelection
-      ? (autoHours?.length === 2
-        ? (autoHours[0] === 24 && autoHours[1] === 24
-          ? "auto"
-          : encodeRotationKey({ topology: "auto", shift_hours: autoHours }))
-        : state.rotationProfile) as RotationProfile
+      ? resolveRestoredRotationKey(state.rotationProfile, autoHours) as RotationProfile
       : normalizeRotationProfile(state.rotationProfile);
     const nextActiveShift = cloud.result ? state.activeShift : 0;
 

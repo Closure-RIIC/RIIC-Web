@@ -389,7 +389,7 @@ export function LiveActivity({ activity: planActivity, notice, trainingSync, onR
                       ? progressionAdjustment
                         ? (intl("components_ui_live_activity.theAdjustedScheduleIsReadyForComparison"))
                         : (intl("components_ui_live_activity.theThreeShiftResultIsReadyToViewOr"))
-                      : `${activity.error?.code ?? "AIC-PLAN"}${activity.error?.requestId ? ` · ${activity.error.requestId}` : ""}`}
+                      : `${activity.error?.code ?? "AIC-PLAN"}${activity.error?.diagnosticId ? ` · ${activity.error.diagnosticId}` : activity.error?.requestId ? ` · ${activity.error.requestId}` : ""}`}
                   </span>
                 )}
               </span>

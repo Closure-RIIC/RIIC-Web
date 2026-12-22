@@ -1061,7 +1061,7 @@ function httpCapabilitySummary(
   return { observation, solverHealth };
 }
 
-function mapSolverHttpErrorToPublicApiError(error: unknown): PublicApiError {
+export function mapSolverHttpErrorToPublicApiError(error: unknown): PublicApiError {
   if (error instanceof PublicApiError) return error;
   if (error instanceof SolverHttpError) {
     if (
@@ -1073,7 +1073,7 @@ function mapSolverHttpErrorToPublicApiError(error: unknown): PublicApiError {
       return new PublicApiError("AIC-PLAN-3001", {
         status: 499,
         message: "排班请求已取消。",
-        retryable: error.retryable,
+        retryable: false,
         cause: error,
       });
     }
@@ -1083,25 +1083,73 @@ function mapSolverHttpErrorToPublicApiError(error: unknown): PublicApiError {
       || error.code === "TIMEOUT"
       || error.code === "SOLVE_TIMEOUT"
       || error.code === "FAST_TIMEOUT"
+      || error.code === "BODY_READ_TIMEOUT"
     ) {
       return new PublicApiError("AIC-PLAN-3003", { cause: error });
     }
-    if (error.status === 429) {
+    if (error.status === 429 || error.code === "QUEUE_FULL") {
       return new PublicApiError("AIC-PLAN-3002", { cause: error });
+    }
+    if (
+      error.status === 503
+      || error.code === "JOB_SPOOL_FULL"
+      || error.code === "SERVICE_UNAVAILABLE"
+      || error.code === "BACKEND_UNAVAILABLE"
+      || error.code === "BACKEND_UNCONFIGURED"
+    ) {
+      return new PublicApiError("AIC-PLAN-3001", { cause: error });
+    }
+    if (error.status === 413 || error.code === "PAYLOAD_TOO_LARGE") {
+      return new PublicApiError("AIC-REQ-1002", { cause: error });
     }
     if (error.code === "UNSUPPORTED_SOLVER_CAPABILITY") {
       return new PublicApiError("AIC-REQ-1001", {
-        status: error.status || 422,
-        message: error.message,
+        status: 422,
+        message: "当前求解器版本不支持此功能，请升级求解器或调整配置后重试。",
         retryable: false,
         cause: error,
       });
     }
-    if (error.status === 400 || error.status === 422) {
-      return new PublicApiError("AIC-REQ-1001", { cause: error });
+    if (error.code === "SOLVE_ERROR" || error.code === "PLAN_FAILED") {
+      return new PublicApiError("AIC-REQ-1001", {
+        status: 422,
+        message: "当前基建配置或干员数据无法完成排班计算，请检查布局、换班设置与干员数据后重试。",
+        retryable: false,
+        cause: error,
+      });
     }
-    if (error.status === 503 || error.code === "BACKEND_UNAVAILABLE" || error.code === "BACKEND_UNCONFIGURED") {
-      return new PublicApiError("AIC-PLAN-3001", { cause: error });
+    if (
+      error.code === "VALIDATION_ERROR"
+      || error.code === "UNSUPPORTED"
+      || error.status === 422
+      || error.status === 501
+    ) {
+      return new PublicApiError("AIC-REQ-1001", {
+        status: 422,
+        message: "请求参数或配置不在当前求解器支持范围内，请检查后重试。",
+        retryable: false,
+        cause: error,
+      });
+    }
+    if (error.code === "UNSUPPORTED_MEDIA_TYPE" || error.status === 415) {
+      return new PublicApiError("AIC-REQ-1001", {
+        status: 415,
+        retryable: false,
+        cause: error,
+      });
+    }
+    if (
+      error.code === "INVALID_JSON"
+      || error.code === "INVALID_BODY"
+      || error.code === "INVALID_QUERY"
+      || error.code === "INVALID_HEADER"
+      || error.status === 400
+    ) {
+      return new PublicApiError("AIC-REQ-1001", {
+        status: 400,
+        retryable: false,
+        cause: error,
+      });
     }
     return new PublicApiError("AIC-PLAN-3004", { cause: error });
   }

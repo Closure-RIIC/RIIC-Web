@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ApiClientError,
   cancelPlanTask,
+  isRetryablePlanTaskError,
   pollPlanTask,
   type PlanTaskStatus,
   type PlanTaskSubmitData,
@@ -12,8 +13,9 @@ import {
 import {
   planTaskCancellationDecision,
   runPlanTaskPollAttempt,
+  type PlanTaskFailureMeta,
 } from "@/plan-task-cancellation";
-import type { PublicPlanData, ResultStatus } from "@riic/arknights-domain/types";
+import type { AppErrorCode, PublicPlanData, ResultStatus } from "@riic/arknights-domain/types";
 
 const STORAGE_KEY = "aic-plan-task-v1";
 const MANUAL_QUERY_INTERVAL_MS = 1_000;
@@ -26,6 +28,12 @@ export type PlanTaskUiState = {
   pollStopped: boolean;
   result: PublicPlanData | null;
   error: string | null;
+  errorCode: AppErrorCode | null;
+  diagnosticId: string | null;
+};
+
+export type PlanTaskDoneMeta = {
+  submittedRotationKey?: string;
 };
 
 export type PlanTaskMessages = {
@@ -45,8 +53,8 @@ const DEFAULT_PLAN_TASK_MESSAGES: PlanTaskMessages = {
 };
 
 type PlanTaskOptions = {
-  onDone: (result: PublicPlanData) => void;
-  onFailed: (message: string) => void;
+  onDone: (result: PublicPlanData, meta?: PlanTaskDoneMeta) => void;
+  onFailed: (message: string, detail?: PlanTaskFailureMeta) => void;
   onLegacyRecalculationRequired?: () => void;
   messages?: Partial<PlanTaskMessages>;
   /** Disable persistence for secondary task flows that cannot be restored without their local context. */
@@ -55,22 +63,32 @@ type PlanTaskOptions = {
   rejectOnAuthPause?: boolean;
 };
 
-function readStoredTaskId(storageKey: string | null): string | null {
+function readStoredTask(storageKey: string | null): { taskId: string; submittedRotationKey?: string } | null {
   if (!storageKey) return null;
   try {
     const raw = localStorage.getItem(storageKey);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as { taskId?: unknown };
-    return typeof parsed.taskId === "string" && parsed.taskId ? parsed.taskId : null;
+    const parsed = JSON.parse(raw) as { taskId?: unknown; submittedRotationKey?: unknown };
+    if (typeof parsed.taskId !== "string" || !parsed.taskId) return null;
+    return {
+      taskId: parsed.taskId,
+      ...(typeof parsed.submittedRotationKey === "string" && parsed.submittedRotationKey
+        ? { submittedRotationKey: parsed.submittedRotationKey }
+        : {}),
+    };
   } catch {
     return null;
   }
 }
 
-function writeStoredTaskId(storageKey: string | null, taskId: string) {
+function writeStoredTask(storageKey: string | null, taskId: string, submittedRotationKey?: string) {
   if (!storageKey) return;
   try {
-    localStorage.setItem(storageKey, JSON.stringify({ taskId, savedAt: Date.now() }));
+    localStorage.setItem(storageKey, JSON.stringify({
+      taskId,
+      savedAt: Date.now(),
+      ...(submittedRotationKey ? { submittedRotationKey } : {}),
+    }));
   } catch {
     // localStorage 不可用时降级为纯内存轮询。
   }
@@ -102,11 +120,14 @@ export function usePlanTask({
     pollStopped: false,
     result: null,
     error: null,
+    errorCode: null,
+    diagnosticId: null,
   });
   const [resumeDisabled, setResumeDisabled] = useState(false);
   const [resumeCountdown, setResumeCountdown] = useState(0);
 
   const taskIdRef = useRef<string | null>(null);
+  const submittedRotationKeyRef = useRef<string | undefined>(undefined);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const cooldownRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const onDoneRef = useRef(onDone);
@@ -177,10 +198,21 @@ export function usePlanTask({
     waiter?.resolve(result);
   }, []);
 
-  const rejectWaiter = useCallback((message: string) => {
+  const rejectWaiter = useCallback((
+    message: string,
+    options?: PlanTaskFailureMeta & { retryable?: boolean },
+  ) => {
     const waiter = waiterRef.current;
     waiterRef.current = null;
-    waiter?.reject(new Error(message));
+    if (!waiter) return;
+    const code: AppErrorCode = options?.errorCode ?? "AIC-PLAN-3004";
+    const retryable = options?.retryable ?? isRetryablePlanTaskError(code, message);
+    waiter.reject(new ApiClientError({
+      code,
+      message,
+      ...(options?.diagnosticId ? { diagnosticId: options.diagnosticId } : {}),
+      retryable,
+    }));
   }, []);
 
   const finish = useCallback((next: Partial<PlanTaskUiState> & { status: PlanTaskStatus | null }) => {
@@ -188,6 +220,7 @@ export function usePlanTask({
     stopResumeCooldown();
     clearStoredTaskId(taskStorageKey);
     taskIdRef.current = null;
+    submittedRotationKeyRef.current = undefined;
     networkStoppedRef.current = false;
     setState((current) => ({
       ...current,
@@ -197,6 +230,8 @@ export function usePlanTask({
       pollStopped: false,
       result: null,
       error: null,
+      errorCode: null,
+      diagnosticId: null,
       ...next,
     }));
   }, [clearTimer, stopResumeCooldown, taskStorageKey]);
@@ -207,7 +242,7 @@ export function usePlanTask({
     finish({ status: null });
     retryAfterUntilRef.current = 0;
     manualQueryUntilRef.current = 0;
-    rejectWaiter("Task context changed.");
+    rejectWaiter("Task context changed.", { errorCode: "AIC-PLAN-3001", retryable: false });
   }, [finish, rejectWaiter]);
 
   const pollOnceRef = useRef<(taskId: string, attempt: number) => Promise<void>>(async () => undefined);
@@ -237,28 +272,45 @@ export function usePlanTask({
           return delay;
         },
         finishDone: (result, resultStatus?: ResultStatus) => {
+          const submittedRotationKey = submittedRotationKeyRef.current;
           if (resultStatus === "legacy_recalculation_required") {
             const message = messagesRef.current.legacyRecalculationRequired;
             finish({ status: "done", result: null, error: null });
             onLegacyRef.current?.();
-            rejectWaiter(message);
+            rejectWaiter(message, { errorCode: "AIC-PLAN-3004", retryable: false });
             return;
           }
           if (!result) {
             const message = messagesRef.current.noResult;
-            finish({ status: "failed", error: message });
-            onFailedRef.current(message);
-            rejectWaiter(message);
+            finish({ status: "failed", error: message, errorCode: "AIC-PLAN-3004", diagnosticId: null });
+            onFailedRef.current(message, { errorCode: "AIC-PLAN-3004" });
+            rejectWaiter(message, { errorCode: "AIC-PLAN-3004", retryable: true });
             return;
           }
           finish({ status: "done", result, error: null });
-          onDoneRef.current(result);
+          onDoneRef.current(result, submittedRotationKey ? { submittedRotationKey } : undefined);
           resolveWaiter(result);
         },
-        finishTerminal: (status, message, notifyFailure) => {
-          finish({ status, error: message });
-          if (notifyFailure) onFailedRef.current(message);
-          rejectWaiter(message);
+        finishTerminal: (status, message, notifyFailure, meta) => {
+          const resolvedCode: AppErrorCode | undefined = status === "cancelled"
+            ? "AIC-PLAN-3001"
+            : meta?.errorCode;
+          const failureDetail: PlanTaskFailureMeta = {
+            ...(meta?.errorCode ? { errorCode: meta.errorCode } : {}),
+            ...(meta?.diagnosticId ? { diagnosticId: meta.diagnosticId } : {}),
+          };
+          finish({
+            status,
+            error: message,
+            errorCode: resolvedCode ?? null,
+            diagnosticId: meta?.diagnosticId ?? null,
+          });
+          if (notifyFailure) onFailedRef.current(message, failureDetail);
+          rejectWaiter(message, {
+            errorCode: resolvedCode ?? "AIC-PLAN-3004",
+            diagnosticId: meta?.diagnosticId,
+            ...(status === "cancelled" ? { retryable: false } : {}),
+          });
         },
         continueActive: (decision) => setState((current) => ({
           ...current,
@@ -268,19 +320,25 @@ export function usePlanTask({
           pollStopped: false,
         })),
         schedule: schedulePoll,
-        pause: (message) => {
+        pause: (message, meta) => {
           if (rejectOnAuthPause) {
-            finish({ status: "failed", error: message });
-            rejectWaiter(message);
+            finish({ status: "failed", error: message, errorCode: meta?.errorCode ?? "AIC-AUTH-2008", diagnosticId: null });
+            rejectWaiter(message, { errorCode: meta?.errorCode ?? "AIC-AUTH-2008", retryable: false });
             return;
           }
           clearTimer();
           networkStoppedRef.current = false;
-          setState((current) => ({ ...current, error: message }));
+          setState((current) => ({ ...current, error: message, errorCode: meta?.errorCode ?? null, diagnosticId: null }));
         },
-        stop: (message, recoverOnNetwork) => {
+        stop: (message, recoverOnNetwork, meta) => {
           networkStoppedRef.current = recoverOnNetwork;
-          setState((current) => ({ ...current, pollStopped: true, error: message }));
+          setState((current) => ({
+            ...current,
+            pollStopped: true,
+            error: message,
+            errorCode: meta?.errorCode ?? null,
+            diagnosticId: null,
+          }));
         },
       });
     } finally {
@@ -291,7 +349,10 @@ export function usePlanTask({
     pollOnceRef.current = pollOnce;
   }, [pollOnce]);
 
-  const begin = useCallback((submitted: string | Exclude<PlanTaskSubmitData, { status: "done" }>) => {
+  const begin = useCallback((
+    submitted: string | Exclude<PlanTaskSubmitData, { status: "done" }>,
+    options?: PlanTaskDoneMeta,
+  ) => {
     const initial = typeof submitted === "string"
       ? { taskId: submitted, status: "pending" as const, queuePosition: 1, etaSeconds: 3 }
       : submitted;
@@ -299,8 +360,9 @@ export function usePlanTask({
     clearTimer();
     stopResumeCooldown();
     taskIdRef.current = taskId;
+    submittedRotationKeyRef.current = options?.submittedRotationKey;
     networkStoppedRef.current = false;
-    writeStoredTaskId(taskStorageKey, taskId);
+    writeStoredTask(taskStorageKey, taskId, options?.submittedRotationKey);
     setState({
       taskId,
       status: initial.status,
@@ -309,26 +371,32 @@ export function usePlanTask({
       pollStopped: false,
       result: null,
       error: null,
+      errorCode: null,
+      diagnosticId: null,
     });
     void pollOnce(taskId, 0);
   }, [clearTimer, pollOnce, stopResumeCooldown, taskStorageKey]);
 
-  const complete = useCallback((result: PublicPlanData) => {
+  const complete = useCallback((result: PublicPlanData, options?: PlanTaskDoneMeta) => {
     finish({ status: "done", result, error: null });
-    onDoneRef.current(result);
+    onDoneRef.current(result, options?.submittedRotationKey ? { submittedRotationKey: options.submittedRotationKey } : undefined);
   }, [finish]);
 
-  const run = useCallback((submitted: PlanTaskSubmitData): Promise<PublicPlanData> => {
+  const run = useCallback((submitted: PlanTaskSubmitData, options?: PlanTaskDoneMeta): Promise<PublicPlanData> => {
     if (submitted.status === "done") {
-      complete(submitted.result);
+      complete(submitted.result, options);
       return Promise.resolve(submitted.result);
     }
     if (waiterRef.current || taskIdRef.current) {
-      return Promise.reject(new Error(messagesRef.current.taskAlreadyRunning));
+      return Promise.reject(new ApiClientError({
+        code: "AIC-PLAN-3005",
+        message: messagesRef.current.taskAlreadyRunning,
+        retryable: false,
+      }));
     }
     return new Promise<PublicPlanData>((resolve, reject) => {
       waiterRef.current = { resolve, reject };
-      begin(submitted);
+      begin(submitted, options);
     });
   }, [begin, complete]);
 
@@ -340,7 +408,7 @@ export function usePlanTask({
     startResumeCooldown(manualQueryUntilRef.current);
     networkStoppedRef.current = false;
     clearTimer();
-    setState((current) => ({ ...current, pollStopped: false, error: null }));
+    setState((current) => ({ ...current, pollStopped: false, error: null, errorCode: null, diagnosticId: null }));
     void pollOnce(taskId, 0);
   }, [clearTimer, pollOnce, startResumeCooldown]);
 
@@ -370,7 +438,7 @@ export function usePlanTask({
       const decision = planTaskCancellationDecision(response);
       if (decision.clearTask) {
         finish({ status: "cancelled", error: null });
-        rejectWaiter(messagesRef.current.cancelled);
+        rejectWaiter(messagesRef.current.cancelled, { errorCode: "AIC-PLAN-3001", retryable: false });
         return true;
       }
       setState((current) => ({
@@ -395,8 +463,10 @@ export function usePlanTask({
   useEffect(() => {
     if (restoredRef.current) return;
     restoredRef.current = true;
-    const stored = readStoredTaskId(taskStorageKey);
-    if (stored) begin(stored);
+    const stored = readStoredTask(taskStorageKey);
+    if (stored) {
+      begin(stored.taskId, stored.submittedRotationKey ? { submittedRotationKey: stored.submittedRotationKey } : undefined);
+    }
   }, [begin, taskStorageKey]);
 
   // 卸载清理。
