@@ -1,5 +1,6 @@
 {
   "errorCode": "Error code",
+  "diagnosticId": "Diagnostic ID",
   "requestId": "Request ID",
   "suggestedWait": "Suggested wait",
   "seconds": "seconds",

@@ -43,6 +43,7 @@ const SKLAND_API_PREFIX = process.env.APP_CLIENT_SKLAND_API_PREFIX ?? "";
 export class ApiClientError extends Error implements DisplayError {
   readonly code: AppErrorCode;
   readonly requestId?: string;
+  readonly diagnosticId?: string;
   readonly retryable: boolean;
   readonly retryAfterSeconds?: number;
   readonly fieldErrors?: ApiFailure["error"]["fieldErrors"];
@@ -54,12 +55,26 @@ export class ApiClientError extends Error implements DisplayError {
     this.name = "ApiClientError";
     this.code = error.code;
     this.requestId = error.requestId;
+    this.diagnosticId = error.diagnosticId;
     this.retryable = error.retryable;
     this.retryAfterSeconds = error.retryAfterSeconds;
     this.fieldErrors = error.fieldErrors;
     this.details = error.details;
     this.isNetworkError = options?.isNetworkError;
   }
+}
+
+export function isRetryablePlanTaskError(code: AppErrorCode, message?: string | null): boolean {
+  if (message === "排班请求已取消。") return false;
+  return code === "AIC-PLAN-3001"
+    || code === "AIC-PLAN-3002"
+    || code === "AIC-PLAN-3003"
+    || code === "AIC-PLAN-3004"
+    || code === "AIC-PLAN-3006"
+    || code === "AIC-PLAN-3007"
+    || code === "AIC-PLAN-3008"
+    || code === "AIC-SYS-5000"
+    || code === "AIC-RATE-6001";
 }
 
 function networkError(): ApiClientError {
@@ -139,6 +154,7 @@ export function toDisplayError(error: unknown, fallback: string): DisplayError {
       code: error.code,
       message: error.message,
       requestId: error.requestId,
+      ...(error.diagnosticId ? { diagnosticId: error.diagnosticId } : {}),
       retryable: error.retryable,
       retryAfterSeconds: error.retryAfterSeconds,
       fieldErrors: error.fieldErrors,
@@ -214,6 +230,8 @@ export type PlanTaskPollData = {
   selectionPoolSize?: number;
   result?: PublicPlanData;
   error?: string | null;
+  errorCode?: AppErrorCode;
+  diagnosticId?: string;
 };
 
 export async function submitPlanTask(payload: {
