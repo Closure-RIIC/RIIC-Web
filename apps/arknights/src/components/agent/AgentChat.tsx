@@ -21,7 +21,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 import { Chat, useChat } from "@ai-sdk/react";
 import { type FileUIPart, type UIMessage } from "ai";
-import { ArrowDown, ArrowUpRight, Bot, ChevronDown, FileText, Paperclip, Play, Plus, RotateCcw, Settings2, Trash2, Upload, X } from "lucide-react";
+import { ArrowDown, ArrowUpRight, Bot, ChevronDown, CloudUpload, FileText, Paperclip, Play, Plus, RotateCcw, Settings2, Trash2, Upload, X } from "lucide-react";
 import { Link } from "@tanstack/react-router";
 import { useLocale, useTranslations } from "use-intl";
 
@@ -48,11 +48,12 @@ import { useAgentAppearance } from "./agent-appearance-store";
 import { parsePersonaAvatar } from "@/agent-persona-avatar";
 import { builtinAgentPersona, type AgentPersona, type BuiltinAgentPersona, type UploadedAgentPersona } from "@/agent-personas";
 import { MAX_PERSONA_LENGTH, removeLocalPersona, saveLocalPersona, setAgentPersonaSelection, updateLocalPersonaAvatar, useAgentPersona } from "./agent-persona-store";
-import { buildAgentDisplayTurns, continuationFor, hasActiveAgentContent, hasIncompleteAgentAnswer, readAgentReplyPersona, snapshotAgentReplyPersona } from "@/agent-response-layout";
+import { buildAgentDisplayTurns, continuationFor, hasActiveAgentContent, hasVisibleAgentPart, hasIncompleteAgentAnswer, readAgentReplyPersona, snapshotAgentReplyPersona } from "@/agent-response-layout";
 import { agentRequestMessages, createAgentChatTransport } from "@/agent-chat-transport";
 import { AGENT_INCOMPLETE_ANSWER, AGENT_INSUFFICIENT_POINTS, agentChatErrorMessage } from "@/agent-chat-errors";
 import { useAgentRuntime } from "./AgentRuntimeProvider";
 import { useAgentHistory } from "@/hooks/use-agent-history";
+import { restoreAgentMessages, type AgentConversation } from "@/agent-history";
 import { useAgentViewport } from "@/hooks/use-agent-viewport";
 import { useAgentScroll } from "@/hooks/use-agent-scroll";
 import { useIsMobile } from "@/hooks/use-mobile";
@@ -299,7 +300,7 @@ function AttachmentPreview({ file, onRemove }: { file: FileUIPart; onRemove?: ()
   </div>;
 }
 
-export function AgentChat({ conversationId, initialMessages, userName, userId, billingAllowed = false, compact = false, pageContext, sharePageContext, onSharePageContextChange, onClose }: {
+type AgentChatProps = {
   conversationId: string;
   initialMessages: UIMessage[];
   userName?: string;
@@ -310,14 +311,94 @@ export function AgentChat({ conversationId, initialMessages, userName, userId, b
   sharePageContext?: boolean;
   onSharePageContextChange?: (value: boolean) => void;
   onClose?: () => void;
+};
+
+export function AgentChat(props: AgentChatProps) {
+  const history = useAgentHistory();
+  const legacy = history.legacy?.conversations.find(entry => entry.id === history.activeLegacyId);
+  if (!history.ready || history.history.activeId !== props.conversationId) return null;
+  if (legacy) return <LegacyAgentChat entry={legacy} history={history} compact={props.compact} onClose={props.onClose} />;
+  const opened = history.openedCloudThread?.id === props.conversationId ? history.openedCloudThread.messages : undefined;
+  return <ActiveAgentChat {...props} openedCloudMessages={opened} />;
+}
+
+function LegacyAgentChat({ entry, history, compact, onClose }: {
+  entry: AgentConversation;
+  history: ReturnType<typeof useAgentHistory>;
+  compact?: boolean;
+  onClose?: () => void;
 }) {
+  const locale = useLocale();
+  const [confirm, setConfirm] = useState(false);
+  const messages = useMemo(() => restoreAgentMessages(entry.messages), [entry]);
+  const imported = history.legacyImports?.[entry.id];
+  const status = imported?.status;
+  const statusKey = status === "done" ? "legacyImportDone" : status === "conflict" ? "legacyImportConflict"
+    : status === "empty" ? "legacyImportEmpty" : status === "error" ? "legacyImportError" : undefined;
+  return <section className={`${dialogueStyles.theme} ${dialogueStyles.chat} ${compact ? dialogueStyles.compactChat : ""}`} data-agent-chat data-agent-legacy-conversation>
+    <header className="flex flex-wrap items-center gap-2 px-3 py-2">
+      {!compact && <SidebarTrigger className="size-11 shrink-0 md:hidden" />}
+      <div className="min-w-0 flex-1">
+        <h2 className="break-words font-medium">{entry.title}</h2>
+        <p className="text-xs text-muted-foreground">{uiText.text(locale, "legacyReadOnly")}</p>
+      </div>
+      {history.scope && status !== "done" && <Button variant="outline" size="sm" disabled={status === "pending" || status === "empty" || status === "conflict"}
+        onClick={() => setConfirm(true)}><CloudUpload className="size-4" aria-hidden="true" />{uiText.text(locale, status === "pending" ? "legacyImportPending" : "legacyImport")}</Button>}
+      {imported?.threadId && <Button variant="outline" size="sm" disabled={history.loadingThreadId === imported.threadId}
+        onClick={() => { if (imported.threadId) void history.store.select(imported.threadId, false, true); }}>{uiText.text(locale, "legacyOpenImported")}</Button>}
+      <Button variant="outline" size="icon-sm" aria-label={uiText.text(locale, "newConversation")} title={uiText.text(locale, "newConversation")} onClick={history.store.startNew}>
+        <Plus className="size-4" aria-hidden="true" />
+      </Button>
+      {compact && <Button variant="ghost" size="icon-sm" aria-label={uiText.text(locale, "closeAssistant")} onClick={onClose}><X className="size-4" aria-hidden="true" /></Button>}
+    </header>
+    {statusKey && <p role="status" className="px-3 pb-2 text-xs text-muted-foreground">{uiText.text(locale, statusKey)}</p>}
+    {imported?.threadId && history.threadError === imported.threadId && <p role="status" className="px-3 pb-2 text-xs text-muted-foreground">{uiText.text(locale, "legacyOpenImportedError")}</p>}
+    <AgentConversationScrollArea floating={compact} className="min-h-0 flex-1" viewportClassName="grid content-start gap-4 px-3 py-4 sm:px-6">
+      {messages.map(message => <article key={message.id} className="grid gap-2 break-words text-sm">
+        <h3 className="font-medium">{uiText.text(locale, message.role === "user" ? "doctor" : "closureAssistant")}</h3>
+        {message.parts.map((part, index) => {
+          if (part.type === "text") return <p key={index} className="whitespace-pre-wrap">{part.text}</p>;
+          if (part.type === "file") {
+            const name = part.filename || uiText.text(locale, "legacyAttachment");
+            if (/^data:image\/(?:png|jpeg|webp);base64,/.test(part.url)) {
+              return <img key={index} src={part.url} alt={name} loading="lazy" className="max-h-56 max-w-full object-contain" />;
+            }
+            if (/^data:text\/(?:plain|markdown);base64,/.test(part.url)) {
+              return <a key={index} href={part.url} download={name} className="underline">{name}</a>;
+            }
+            return <p key={index}>{name}</p>;
+          }
+          if (!isToolPart(part) || !hasVisibleAgentPart(part, false)) return null;
+          const output = asRecord(part.output);
+          if (output?.confirmationRequired === true &&
+            (part.type === "tool-solve_schedule" || part.type === "tool-request_plan_choice")) {
+            return <p key={index} className="text-xs text-muted-foreground">{uiText.text(locale, "legacyPendingTask")}</p>;
+          }
+          return <AgentToolCard key={index} part={part} active={false} />;
+        })}
+      </article>)}
+    </AgentConversationScrollArea>
+    <Dialog open={confirm} onOpenChange={setConfirm}>
+      <DialogContent>
+        <DialogHeader><DialogTitle>{uiText.text(locale, "legacyImport")}</DialogTitle></DialogHeader>
+        <DialogBody><DialogDescription>{uiText.text(locale, "legacyImportDescription")}</DialogDescription></DialogBody>
+        <DialogFooter>
+          <Button variant="outline" onClick={() => setConfirm(false)}>{uiText.text(locale, "legacyImportCancel")}</Button>
+          <Button onClick={() => { setConfirm(false); void history.store.importLegacy(entry.id); }}>{uiText.text(locale, "legacyImportConfirm")}</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  </section>;
+}
+
+function ActiveAgentChat({ conversationId, initialMessages, openedCloudMessages, userName, userId, billingAllowed = false, compact = false, pageContext, sharePageContext, onSharePageContextChange, onClose }: AgentChatProps & { openedCloudMessages?: UIMessage[] }) {
   const rawLocale = useRawLocale();
   useAgentViewport(!compact);
   const isMobile = useIsMobile();
   const en = useLocale();
   const intl = useTranslations();
   const appearanceText = useTranslations("AgentAppearance");
-  const { store: historyStore, error: historyError } = useAgentHistory();
+  const { store: historyStore, scope: cloudScope, expectedScope, scopeChanged, error: historyError } = useAgentHistory();
   const [agentStatus, setAgentStatus] = useState<AgentStatus>("loading");
   const [creditRevision, setCreditRevision] = useState(0);
   useEffect(() => {
@@ -359,12 +440,19 @@ export function AgentChat({ conversationId, initialMessages, userName, userId, b
   const [restoredMessageIds] = useState(() => new Set(initialMessages.map((message) => message.id)));
   const runtime = useAgentRuntime();
   const [runtimeConversation] = useState(() => runtime.getConversation(userId ?? "anonymous", conversationId, initialMessages, historyStore.save,
-    () => new Chat({ id: conversationId, messages: initialMessages, transport: createAgentChatTransport() })));
-  const { messages, sendMessage, status, error, stop, clearError, regenerate } = useChat({
+    () => new Chat({ id: conversationId, messages: initialMessages, transport: createAgentChatTransport(
+      version => historyStore.admitted(conversationId, version), historyStore.localCheckpoint) })));
+  const { messages, setMessages, sendMessage, status, error, stop, clearError, regenerate } = useChat({
     chat: runtimeConversation.chat,
     throttle: 50,
   });
   const busy = status === "submitted" || status === "streaming";
+  useEffect(() => {
+    if (!openedCloudMessages || !historyStore.consumeCloudOpening(openedCloudMessages) || runtimeConversation.running) return;
+    const restored = restoreAgentMessages(openedCloudMessages);
+    for (const message of restored) restoredMessageIds.add(message.id);
+    setMessages(restored);
+  }, [historyStore, openedCloudMessages, restoredMessageIds, runtimeConversation, setMessages]);
   const personaName = pureMode ? appearanceText("glowName") : activePersona ? personaPresentation(activePersona, en).name : uiText.text(en, "closure");
   const personaTheme = pureMode ? billingStyles.monthly : activePersona?.kind === "builtin" ? BUILTIN_PERSONA_THEMES[activePersona.theme] : !activePersona ? personaStyles.closure : "";
   const personaUnavailable = activePersona?.kind === "builtin" && !builtinPersonas.some(persona => persona.id === activePersona.id);
@@ -382,6 +470,7 @@ export function AgentChat({ conversationId, initialMessages, userName, userId, b
     setSelectedModel(id); setImageMode(images); setUploadError(null);
     runtime.setRequestOptions(runtimeConversation, { ...runtimeConversation.requestOptions,
       body: { ...runtimeConversation.requestOptions?.body, model: id, images } });
+    historyStore.setPreferences(conversationId, { selectedModel: id, imageMode: images });
   };
   const selectModel = (choice: AgentModelChoice) => {
     if (!choice.available || busy || runtimeConversation.running) return;
@@ -432,27 +521,30 @@ export function AgentChat({ conversationId, initialMessages, userName, userId, b
     fetch("/api/agent/chat", { credentials: "same-origin", signal: controller.signal })
       .then(async (response) => {
         if (response.status === 401) {
-          if (!controller.signal.aborted) setAgentStatus("unauthenticated");
+          if (!controller.signal.aborted && historyStore.isCurrent()) setAgentStatus("unauthenticated");
           return;
         }
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || !historyStore.isCurrent()) return;
+        const saved = historyStore.getSnapshot().history.conversations.find(entry => entry.id === conversationId);
         const options = runtimeConversation.requestOptions?.body as { model?: unknown; images?: unknown } | undefined;
-        const previous = options?.model;
-        setImageMode(options?.images === "exclude" ? "exclude" : "include");
+        const previous = options?.model ?? saved?.selectedModel;
+        setImageMode((options?.images ?? saved?.imageMode) === "exclude" ? "exclude" : "include");
         if (response.status === 402) {
+          // The catalog is gated at zero. A top-up may happen on another
+          // device, so keep this thread's selection until the catalog returns.
           if (isAgentModelId(previous)) setSelectedModel(previous);
           setAgentStatus("payment_required");
           return;
         }
         if (!response.ok) {
-          if (!controller.signal.aborted) setAgentStatus("unavailable");
+          if (!controller.signal.aborted && historyStore.isCurrent()) setAgentStatus("unavailable");
           return;
         }
         const payload = (await response.json()) as {
           success?: boolean;
           data?: { enabled?: boolean; defaultModel?: AgentModelId; personas?: { id?: unknown }[]; provider?: AgentModelId | null; models?: AgentModelChoice[] };
         };
-        if (!controller.signal.aborted) {
+        if (!controller.signal.aborted && historyStore.isCurrent()) {
           const choices = (payload.data?.models ?? []).map(choice => ({ ...choice, available: choice.available !== false, vision: choice.vision === true }));
           setModelChoices(choices);
           const restored = choices.find(choice => choice.id === previous && choice.available);
@@ -470,19 +562,19 @@ export function AgentChat({ conversationId, initialMessages, userName, userId, b
         }
       })
       .catch(() => {
-        if (!controller.signal.aborted) setAgentStatus("unavailable");
+        if (!controller.signal.aborted && historyStore.isCurrent()) setAgentStatus("unavailable");
       });
     return () => {
       controller.abort();
     };
-  }, [runtimeConversation, creditRevision]);
+  }, [runtimeConversation, creditRevision, historyStore, conversationId]);
 
   // 求解完成时通知同浏览器内已打开的工作台标签页（幂等，每个工具结果只广播一次）。
   // Restoring history must not re-announce old solver results to other pages.
   const broadcastRef = useRef<Set<string>>(new Set(initialMessages.flatMap((message) => message.parts.map((_, index) => `${message.id}:${index}`))));
   const channelRef = useRef<BroadcastChannel | null>(null);
   useEffect(() => {
-    if (typeof window === "undefined" || typeof BroadcastChannel === "undefined") return;
+    if (!historyStore.isCurrent() || typeof window === "undefined" || typeof BroadcastChannel === "undefined") return;
     channelRef.current ??= new BroadcastChannel(AGENT_BROADCAST_CHANNEL);
     for (const message of messages) {
       message.parts.forEach((part, partIndex) => {
@@ -498,7 +590,7 @@ export function AgentChat({ conversationId, initialMessages, userName, userId, b
         });
       });
     }
-  }, [messages]);
+  }, [historyStore, messages]);
 
   useEffect(() => () => {
     channelRef.current?.close();
@@ -508,6 +600,7 @@ export function AgentChat({ conversationId, initialMessages, userName, userId, b
   const submit = async (text: string, files = attachments) => {
     const trimmed = text.trim();
     if (readingAttachments) return;
+    if (!historyStore.isCurrent() || scopeChanged || !userId || !expectedScope) return;
     if (!personaHydrated || personaUnavailable || (!trimmed && files.length === 0) || busy || runtimeConversation.running || agentStatus !== "ready") return;
     if (currentModel?.available === false) { setUploadError(modelAvailabilityText(currentModel, en)); return; }
     if (files.some(isImagePart) && !currentModel?.vision) return;
@@ -524,44 +617,54 @@ export function AgentChat({ conversationId, initialMessages, userName, userId, b
       || agentTextPayloadBytes(requestMessages) > AGENT_TEXT_PAYLOAD_BYTES) {
       setUploadError(uiText.text(en, "messagePayloadTooLarge")); return;
     }
+    historyStore.setPreferences(conversationId, { selectedModel, imageMode });
     setUploadError(null);
     setDraft("");
     setAttachments([]);
     followLatest();
     runtime.setRequestOptions(runtimeConversation, { body: {
-      model: selectedModel, images: imageMode,
+      model: selectedModel, images: imageMode, expectedScope, cloudScope, cloudVersion: historyStore.cloudVersion(conversationId),
       conversationId, attemptId: crypto.randomUUID(),
       ...(pureMode ? { persona: { kind: "none" } } : activePersona ? { persona: activePersona.kind === "builtin" ? { id: activePersona.id, kind: "builtin" } : { id: activePersona.id, name: activePersona.name, content: activePersona.content } } : {}),
       pageContext: compact && sharePageContext ? pageContext ?? null : null,
     } });
-    await runtime.run(runtimeConversation, () => sendMessage(
-      { text: trimmed, files, metadata: { replyPersona: snapshotAgentReplyPersona(activePersona, pureMode ? "pure" : undefined) } },
-      runtimeConversation.requestOptions,
-    ));
+    await runtime.run(runtimeConversation, async () => {
+      await sendMessage(
+        { text: trimmed, files, metadata: { replyPersona: snapshotAgentReplyPersona(activePersona, pureMode ? "pure" : undefined) } },
+        runtimeConversation.requestOptions,
+      );
+      if (cloudScope) void historyStore.refreshPreferences().catch(() => {});
+    });
   };
 
   const canContinue = !busy && !!continuationFor(messages);
+  // A zero balance gates the catalog on reload. The saved model still
+  // identifies the option to show when payment happens on another device.
   const canResendImages = canContinue && historyHasImages && imageMode === "include" &&
     Boolean(currentModel?.vision ?? (agentStatus === "payment_required" && selectedModel && AGENT_MODELS[selectedModel].vision));
   const retryDisabled = busy || (agentStatus !== "ready" && agentStatus !== "payment_required");
   const needsCredits = error?.message === AGENT_INSUFFICIENT_POINTS || (!busy && agentStatus === "payment_required" && messages.length > 0);
   const retryAnswer = async (resendImages = false) => {
+    if (!historyStore.isCurrent() || scopeChanged || !userId || !expectedScope) return;
     if (retryDisabled || runtimeConversation.running || (resendImages && !canResendImages)) return;
     const question = [...messages].reverse().find((message) => message.role === "user");
     if (!question) return;
     if (currentModel?.available === false) { setUploadError(modelAvailabilityText(currentModel, en)); return; }
     if (agentStatus === "payment_required" && !selectedModel) { setCreditRevision(value => value + 1); return; }
     if (!canContinue && historyNeedsDecision && selectedModel && currentModel) { setPendingModel(selectedModel); return; }
+    historyStore.setPreferences(conversationId, { selectedModel, imageMode });
     clearError();
     followLatest();
     const options = { body: {
       ...runtimeConversation.requestOptions?.body,
       ...(readAgentReplyPersona(question.metadata).mode === "pure" ? { persona: { kind: "none" } } : {}),
-      model: selectedModel, images: imageMode,
+      model: selectedModel, images: imageMode, expectedScope, cloudScope, cloudVersion: historyStore.cloudVersion(conversationId),
       conversationId,
       attemptId: crypto.randomUUID(),
       pageContext: compact && sharePageContext ? pageContext ?? null : null,
     } };
+    // Continuing is a one-off choice. Keep the model's normal image setting
+    // for the next question and for any remount after a top-up.
     runtime.setRequestOptions(runtimeConversation, options);
     await runtime.run(runtimeConversation, () => canContinue
       ? sendMessage(undefined, { body: { ...options.body, continueAnswer: true, images: resendImages ? "include" : "exclude" } })
@@ -697,6 +800,7 @@ export function AgentChat({ conversationId, initialMessages, userName, userId, b
       </div> : null}
 
       {historyError ? <p role="alert" className="text-xs text-destructive">{uiText.text(en, "chatHistoryCouldNotBeSavedInThis")}</p> : null}
+      {scopeChanged ? <p role="alert" className="text-xs text-destructive">{uiText.text(en, "historyScopeChanged")}</p> : null}
       {agentStatus === "ready" && personaUnavailable ? <p role="alert" className="text-xs text-destructive">{uiText.text(en, "thisPersonaIsUnavailableChooseAnotherPersonaTo")}</p> : null}
 
       <ChatPanel
@@ -706,7 +810,7 @@ export function AgentChat({ conversationId, initialMessages, userName, userId, b
           </Button> : null}
           <PromptBar
             busy={busy}
-            disabled={readingAttachments || !personaHydrated || personaUnavailable || currentModel?.available === false || newImagesNeedVision || (!draft.trim() && attachments.length === 0)}
+            disabled={readingAttachments || !!scopeChanged || !userId || !expectedScope || !personaHydrated || personaUnavailable || currentModel?.available === false || newImagesNeedVision || (!draft.trim() && attachments.length === 0)}
             sendLabel={uiText.text(en, "sendMessage")}
             stopLabel={uiText.text(en, "stopGenerating")}
             onSend={() => void submit(draft)}

@@ -865,6 +865,10 @@ export async function revokeAccountDataConsentAndPurgeCloudData(userId: string):
     await tx.delete(userWorkspace).where(eq(userWorkspace.userId, userId));
     await tx.delete(savedPlan).where(eq(savedPlan.userId, userId));
     await tx.delete(operboxSnapshot).where(eq(operboxSnapshot.userId, userId));
+    await tx.execute(sql`DELETE FROM app.agent_message WHERE user_id=${userId}`);
+    await tx.execute(sql`DELETE FROM app.agent_thread WHERE user_id=${userId}`);
+    await tx.execute(sql`DELETE FROM app.agent_user_memory WHERE user_id=${userId}`);
+    await tx.execute(sql`DELETE FROM app.agent_plan_artifact WHERE user_id=${userId}`);
     await tx.update(planRun).set({
       calculationContext: null,
       publicResultSha256: null,
