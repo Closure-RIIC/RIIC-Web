@@ -1,4 +1,5 @@
 import { minimumReplyBudget } from "@riic/agent-core/gateway/admission-budget";
+import { summaryPrefix } from "@riic/agent-core/memory/history";
 import { assemblePrompt } from "@riic/agent-core/runtime/prompt";
 import type { LanguageModelV4 } from "@ai-sdk/provider";
 import type { AgentModelSelection } from "./model-policy.ts";
@@ -6,6 +7,8 @@ import { adaptiveSteps } from "@riic/agent-core/runtime/steps";
 import { AGENT_ANSWER_RULES, scopeTools } from "@riic/agent-tools-arknights";
 import "@tanstack/react-start/server-only";
 import { createHash } from "node:crypto";
+import { getDatabasePool } from "@riic/platform-server/db";
+import { accountConsentGeneration } from "@riic/platform-server/data-consent";
 import { convertToModelMessages, createUIMessageStreamResponse, type UIMessage } from "ai";
 import { PublicApiError } from "@riic/platform-server/api-contract";
 import { activeAgentPolicies, agentSessionId, beginAgentRun, billingTransaction, reserveFirstReply, recordFilterEvent, settleAgentRun, type ActiveAgentPolicies } from "../billing/agent-accounting.ts";
@@ -24,7 +27,7 @@ import { restoreAgentScheduleContext } from "./schedule-context-service.ts";
 import { scheduleContextPrompt } from "./schedule-context.ts";
 
 export async function gatewayChat(request: Request, userId: string, requestId: string, body: {
-  messages: UIMessage[]; continueAnswer?: unknown; preferences?: string; model?: unknown; images?: unknown; planArtifactIds?: unknown; id?: unknown; conversationId?: unknown; attemptId?: unknown; pageContext?: AgentPageContext | null;
+  messages: UIMessage[]; cloudVersion?: unknown; cloudScope?: unknown; trigger?: unknown; continueAnswer?: unknown; preferences?: string; model?: unknown; images?: unknown; planArtifactIds?: unknown; id?: unknown; conversationId?: unknown; attemptId?: unknown; pageContext?: AgentPageContext | null;
 }, personaContent?: string | null, resources?: { id: string; policy: AgentResourcePolicy }, admittedPolicies?: ActiveAgentPolicies,
   direct?: { model: LanguageModelV4; selection: AgentModelSelection }) {
   if (!direct) gatewaySettings();
@@ -55,13 +58,24 @@ export async function gatewayChat(request: Request, userId: string, requestId: s
     throw new PublicApiError("AIC-REQ-1001");
   }
   const question = body.messages.at(-1)!;
-  const resume = resolveAnswerContinuation(body.continueAnswer, question);
+  const turn = body.cloudVersion === undefined ? undefined : await (await import("./cloud.ts"))
+    .prepareCloudTurn(userId, conversationId, question, { ...body, trigger: continuing ? "regenerate-message" : body.trigger, modelId: selection.id });
+  const resume = resolveAnswerContinuation(body.continueAnswer, question, turn ? turn.history ?? [] : undefined);
   if (resume) await check(resume.text, "history");
-  const messages = await prepareAgentHistory(body.messages, check, { selection, images });
+  const messages = await prepareAgentHistory(body.messages, check, { selection, images, history: turn?.history });
+  if (turn?.summary) {
+    const text = summaryPrefix + turn.summary;
+    await check(text, "history");
+    const first = messages[0]?.parts[0];
+    if (first?.type === "text" && first.text.startsWith(summaryPrefix)) messages.shift();
+    messages.unshift({ id: "older-messages", role: "user", parts: [{ type: "text", text }] });
+  }
   const scheduleContext = restoreAgentScheduleContext(userId, conversationId, body.planArtifactIds);
+  const pool = getDatabasePool();
+  const consentGeneration = turn?.consentGeneration ?? await accountConsentGeneration(pool, userId);
   const activeRun: { id?: string } = {};
   const factories = buildAgentTools({
-    request, userId, scheduleContext, resourceId: resources?.id, resources: resources?.policy,
+    request, userId, roleId: turn?.scope[3], scheduleContext, resourceId: resources?.id, resources: resources?.policy,
     proposeSchedule: async settings => {
       const [{ executeDirectSolveSchedule }, { prepareSchedule }] = await Promise.all([
         import("./direct-solve.ts"),
@@ -91,7 +105,7 @@ export async function gatewayChat(request: Request, userId: string, requestId: s
   const tools = sessionTools?.tools ?? {};
   const system = assemblePrompt({
     core: await buildAgentSystemPrompt(personaContent, resources?.policy),
-    context: [body.preferences, agentPageContextPrompt(body.pageContext ?? null), await scheduleContextPrompt(scheduleContext)],
+    context: [turn?.preferences ?? body.preferences, agentPageContextPrompt(body.pageContext ?? null), await scheduleContextPrompt(scheduleContext)],
     tools: sessionTools ? [sessionTools.rules, await sessionTools.guidance(), AGENT_ANSWER_RULES] : undefined,
   });
   await check(system, "system");
@@ -103,14 +117,19 @@ export async function gatewayChat(request: Request, userId: string, requestId: s
     selection, system, messages: initial, tools, activeTools: () => sessionTools?.prepareStep().activeTools ?? [],
   });
   const runId = await billingTransaction(async tx => {
+    if (turn) {
+      await tx.query("SELECT pg_advisory_xact_lock(hashtext($1))", [userId]);
+      if (await accountConsentGeneration(tx, userId) !== consentGeneration) throw new PublicApiError("AIC-DATA-8004");
+    }
     const id = await beginAgentRun(admission, tx);
+    await turn?.begin(tx);
     await reserveFirstReply(tx, id, minimum);
     return id;
   });
   activeRun.id = runId;
   let run: ReturnType<typeof createGatewayRun>;
   try {
-    run = createGatewayRun({ runId, sessionId: agentSessionId(userId, conversationId), requestId, userId, filterVersion: policies.filter.id, filter, selection, directModel: direct?.model });
+    run = createGatewayRun({ runId, sessionId: agentSessionId(userId, conversationId), requestId, userId, filterVersion: policies.filter.id, filter, selection, directModel: direct?.model }, turn?.billing);
   } catch (error) {
     await settleAgentRun(runId, "failed");
     throw error;
@@ -123,7 +142,7 @@ export async function gatewayChat(request: Request, userId: string, requestId: s
       outputFilter: { policy: filter, record: ruleIds => recordFilterEvent({ requestId, userId, version: policies.filter.id, stage: "output", ruleIds }) },
     });
     // Consume the SDK stream even after a disconnected browser, so cancellation and accounting finish.
-    return createUIMessageStreamResponse({ headers: { "X-Request-Id": requestId, "X-Agent-Run-Id": runId, "X-Agent-Resource-Version": resources?.id ?? "configured" },
+    return createUIMessageStreamResponse({ headers: { ...(turn ? { "X-Agent-Thread-Version": String(turn.version) } : {}), "X-Request-Id": requestId, "X-Agent-Run-Id": runId, "X-Agent-Resource-Version": resources?.id ?? "configured" },
       stream,
       consumeSseStream: ({ stream }) => stream.pipeTo(new WritableStream())
         .catch(error => console.error("Agent stream consumption failed", { runId, error })),

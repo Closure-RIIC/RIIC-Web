@@ -14,6 +14,7 @@ registerHooks({ resolve(specifier, context, next) {
 test("direct requests preserve all seven gateway filter stages before delivery or tool execution", async t => {
   const events: Array<{ stage: string }> = [];
   let system = "Safe system";
+  let summary = "";
   let toolOutput = "safe result";
   let executed = 0;
   let admitted = 0;
@@ -57,6 +58,7 @@ test("direct requests preserve all seven gateway filter stages before delivery o
         execute: async () => { executed++; return { result: toolOutput }; } }),
     }) }) }],
     [new URL("./plan-artifact.ts", import.meta.url), { getAgentPlanArtifact: async () => { throw new Error("Unexpected plan lookup"); } }],
+    [new URL("./cloud.ts", import.meta.url), { prepareCloudTurn: async () => ({ summary }) }],
     [new URL("../billing/agent-accounting.ts", import.meta.url), {
       activeAgentPolicies: async () => policies,
       agentSessionId: () => "session:test",
@@ -73,24 +75,25 @@ test("direct requests preserve all seven gateway filter stages before delivery o
   const direct = { model: directModel, selection: { ...models.policy.models[0], provider: "riic-deepseek", model: modelId,
     policyVersion: models.id, protocol: "chat" as const, vision: false } };
   const message = (text: string): UIMessage => ({ id: "question", role: "user", parts: [{ type: "text", text }] });
-  const send = (messages = [message("hello")], persona?: string, continueAnswer?: { id: string; text: string }) =>
+  const send = (messages = [message("hello")], persona?: string, cloudVersion?: number) =>
     gatewayChat(new Request("https://riic.test/api/agent/chat"), "user:test", "request:test",
-      { conversationId: "conversation:test", attemptId: "attempt-filter-test", messages, continueAnswer }, persona, undefined, policies, direct);
+      { conversationId: "conversation:test", attemptId: "attempt-filter-test", messages, cloudVersion }, persona, undefined, policies, direct);
 
   for (const stage of ["persona", "input", "attachment", "system", "history"]) {
     await t.test(stage, async () => {
       const before = admitted;
       system = stage === "system" ? "BLOCKED_WORD" : "Safe system";
-      const messages: UIMessage[] = stage === "attachment" ? [{
+      summary = stage === "history" ? "BLOCKED_WORD" : "";
+      const messages = stage === "attachment" ? [{
         id: "question", role: "user" as const, parts: [{ type: "file" as const, mediaType: "text/plain", url: "data:text/plain;base64," + Buffer.from("BLOCKED_WORD").toString("base64") }],
       }] : [message(stage === "input" ? "BLOCKED_WORD" : "hello")];
-      await assert.rejects(send(messages, stage === "persona" ? "BLOCKED_WORD" : undefined, stage === "history" ? { id: "incomplete", text: "BLOCKED_WORD" } : undefined), /不允许/);
+      await assert.rejects(send(messages, stage === "persona" ? "BLOCKED_WORD" : undefined, stage === "history" ? 0 : undefined), /不允许/);
       assert.equal(events.at(-1)!.stage, stage);
       assert.equal(admitted, before);
       assert.equal(called, 0);
     });
   }
-  system = "Safe system";
+  system = "Safe system"; summary = "";
   await t.test("tool_input", async () => {
     scripts.push(callTool("BLOCKED_WORD"));
     const response = await send();

@@ -87,6 +87,15 @@ export async function POST(request: Request) {
     if (body.model === undefined) body.model = body.modelId;
     body.persona ??= body.personaSelection;
     body.deepPlan ??= body.mode === "deep";
+    if (body.expectedScope !== undefined || body.scope !== undefined) {
+      const { agentScope } = await import("./cloud.ts");
+      const { scopeId } = await import("./cloud-store.ts");
+      const scope = await agentScope(session.user.id);
+      if ((body.expectedScope !== undefined && body.expectedScope !== scopeId(scope)) ||
+          (body.scope !== undefined && (body.scope?.gameId !== scope[1] || body.scope.serverId !== scope[2] || body.scope.roleId !== scope[3]))) {
+        throw new PublicApiError("AIC-DATA-8004");
+      }
+    }
     if (!Array.isArray(body.messages) || body.messages.length === 0) {
       const response = failureResponse(new Error("缺少对话消息。"), requestId, "/api/agent/chat", startedAt);
       return new Response(response.body, { status: 400, headers: response.headers });
@@ -101,8 +110,10 @@ export async function POST(request: Request) {
     }
     if (body.model !== undefined && !(automatic && body.model === null) && !isAgentModelId(body.model)) throw new PublicApiError("AIC-REQ-1001", { message: "请选择可用的模型。" });
     if (body.images !== undefined && body.images !== "include" && body.images !== "exclude") throw new PublicApiError("AIC-REQ-1001", { message: "图片上下文选项无效。" });
+    const preferences = body.cloudScope === undefined || body.cloudVersion !== undefined ? "" :
+      await (await import("./cloud.ts")).preferenceContext(session.user.id,body.cloudScope);
     // The gateway owns credentials; the selected catalog entry owns routing for the whole run.
-    if (automatic) return await gatewayChat(request, session.user.id, requestId, { ...body, messages: body.messages, pageContext }, personaContent, resources ?? undefined, policies);
+    if (automatic) return await gatewayChat(request, session.user.id, requestId, { ...body, messages: body.messages, pageContext, preferences }, personaContent, resources ?? undefined, policies);
     if (body.model !== undefined && body.model !== "deepseek" && body.model !== "glm") {
       throw new PublicApiError("AIC-REQ-1001", { message: "请选择可用的模型。" });
     }
@@ -132,7 +143,7 @@ export async function POST(request: Request) {
     const noPlanReferences = body.planArtifactIds === undefined || (Array.isArray(body.planArtifactIds) && body.planArtifactIds.length === 0);
     if (conversationId == null && !noPlanReferences) throw new PublicApiError("AIC-REQ-1001");
     return await gatewayChat(request, session.user.id, requestId, {
-      ...body, messages: body.messages, pageContext,
+      ...body, messages: body.messages, pageContext, preferences,
       conversationId: conversationId ?? requestId, attemptId: body.attemptId ?? requestId,
     }, personaContent, resources ?? undefined, directPolicies, {
       model: getAgentModel(settings), selection: { ...entry, model: settings.model, provider: rateProvider,

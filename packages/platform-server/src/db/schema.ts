@@ -799,6 +799,52 @@ export const billingCdk = appSchema.table("billing_cdk", {
   index("billing_cdk_batch_idx").on(table.batchId),
 ]);
 
+function agentScopeColumns() {
+  return {
+    userId: text("user_id").notNull().references(() => user.id, { onDelete: "cascade" }),
+    gameId: text("game_id").notNull(),
+    serverId: text("server_id").notNull(),
+    roleId: text("role_id").notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  };
+}
+
+export const agentThread = appSchema.table("agent_thread", {
+  ...agentScopeColumns(),
+  threadId: text("thread_id").notNull(),
+  revision: bigint("revision", { mode: "number" }).notNull(),
+  metadata: jsonb("metadata").notNull(),
+  summary: text("summary").notNull().default(""),
+  version: integer("version").notNull().default(1),
+}, t => [
+  uniqueIndex("agent_thread_identity").on(t.userId, t.gameId, t.serverId, t.roleId, t.threadId),
+  index("agent_thread_recent").on(t.userId, t.gameId, t.serverId, t.roleId, t.updatedAt),
+]);
+
+export const agentMessage = appSchema.table("agent_message", {
+  ...agentScopeColumns(),
+  threadId: text("thread_id").notNull(),
+  position: integer("position").notNull(),
+  payload: jsonb("payload").notNull(),
+}, t => [
+  uniqueIndex("agent_message_position").on(t.userId, t.gameId, t.serverId, t.roleId, t.threadId, t.position),
+]);
+
+export const agentUserMemory = appSchema.table("agent_user_memory", {
+  ...agentScopeColumns(),
+  key: text("key").notNull(),
+  value: jsonb("value"),
+  source: text("source").notNull().default("explicit"),
+  confidence: numeric("confidence", { precision: 3, scale: 2, mode: "number" }).notNull().default(1),
+  sourceThreadId: text("source_thread_id"),
+  revision: integer("revision").notNull().default(1),
+  deletedAt: timestamp("deleted_at", { withTimezone: true }),
+}, t => [
+  uniqueIndex("agent_memory_identity").on(t.userId, t.gameId, t.serverId, t.roleId, t.key),
+  check("agent_memory_source", sql`${t.source} in ('explicit','inferred')`),
+  check("agent_memory_confidence", sql`${t.confidence} between 0 and 1`),
+]);
+
 const tsvector = customType<{ data: string }>({ dataType: () => "tsvector" });
 
 export const agentKnowledgeChunk = appSchema.table("agent_knowledge_chunk", {
