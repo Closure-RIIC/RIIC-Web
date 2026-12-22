@@ -13,7 +13,7 @@ import type UiMessages from "../../../messages/zh-CN/AK_components_agent_AgentCh
 const uiText = createUiLocalizer<typeof UiMessages>("AK_components_agent_AgentChat");
 
 import { INTERNAL_ANSWER_MARKERS, sanitizeAssistantTextParts } from "@/agent-answer";
-import { AGENT_ATTACHMENT_ACCEPT, AgentAttachmentClientError, MAX_AGENT_ATTACHMENTS, prepareAttachmentFiles } from "@/agent-attachments";
+import { AGENT_ATTACHMENT_ACCEPT, AgentAttachmentClientError, isImagePart, prepareAttachmentFiles, resolveAttachmentMediaType } from "@/agent-attachments";
 import { WorkbenchPageHeading } from "@/components/workbench/WorkbenchPageHeading";
 import { WorkbenchCard } from "@/components/workbench/WorkbenchCard";
 
@@ -21,7 +21,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 import { Chat, useChat } from "@ai-sdk/react";
 import { type FileUIPart, type UIMessage } from "ai";
-import { ArrowDown, ArrowUpRight, Bot, ChevronDown, FileText, Paperclip, Plus, RotateCcw, Settings2, Trash2, Upload, X } from "lucide-react";
+import { ArrowDown, ArrowUpRight, Bot, ChevronDown, FileText, Paperclip, Play, Plus, RotateCcw, Settings2, Trash2, Upload, X } from "lucide-react";
 import { Link } from "@tanstack/react-router";
 import { useLocale, useTranslations } from "use-intl";
 
@@ -35,7 +35,7 @@ import { FluidOrb } from "@/components/ui/fluid-orb";
 import { accountOrbColor } from "@/account-orb";
 import { requestAccountSignIn } from "@riic/shell/account-sign-in";
 import { AgentConversationScrollArea } from "./AgentConversationScrollArea";
-import { Dialog, DialogContent } from "@/components/ui/dialog";
+import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { ChatBubble, ChatPanel, LoadingState, PromptBar, StreamingText, ThinkingState, ToolChip } from "./beautiful/ChatPrimitives";
 import dialogueStyles from "./beautiful/Dialogue.module.css";
 import billingStyles from "@/components/billing/BillingPrototype.module.css";
@@ -48,9 +48,9 @@ import { useAgentAppearance } from "./agent-appearance-store";
 import { parsePersonaAvatar } from "@/agent-persona-avatar";
 import { builtinAgentPersona, type AgentPersona, type BuiltinAgentPersona, type UploadedAgentPersona } from "@/agent-personas";
 import { MAX_PERSONA_LENGTH, removeLocalPersona, saveLocalPersona, setAgentPersonaSelection, updateLocalPersonaAvatar, useAgentPersona } from "./agent-persona-store";
-import { buildAgentDisplayTurns, hasActiveAgentContent, hasIncompleteAgentAnswer, readAgentReplyPersona, snapshotAgentReplyPersona } from "@/agent-response-layout";
-import { createAgentChatTransport } from "@/agent-chat-transport";
-import { AGENT_INCOMPLETE_ANSWER, agentChatErrorMessage } from "@/agent-chat-errors";
+import { buildAgentDisplayTurns, continuationFor, hasActiveAgentContent, hasIncompleteAgentAnswer, readAgentReplyPersona, snapshotAgentReplyPersona } from "@/agent-response-layout";
+import { agentRequestMessages, createAgentChatTransport } from "@/agent-chat-transport";
+import { AGENT_INCOMPLETE_ANSWER, AGENT_INSUFFICIENT_POINTS, agentChatErrorMessage } from "@/agent-chat-errors";
 import { useAgentRuntime } from "./AgentRuntimeProvider";
 import { useAgentHistory } from "@/hooks/use-agent-history";
 import { useAgentViewport } from "@/hooks/use-agent-viewport";
@@ -59,13 +59,19 @@ import { useIsMobile } from "@/hooks/use-mobile";
 import { AGENT_BROADCAST_CHANNEL, agentArtifactFromOutput, requestAgentArtifactOpen } from "@/agent-artifact-bridge";
 import type { AgentPlanProjection } from "@/server/agent/plan-artifact";
 import type { AgentPageContext } from "@/agent-page-context";
+import { AGENT_MODELS, isAgentModelId, type AgentModelChoice, type AgentModelId } from "@/agent-models";
+import { AGENT_TEXT_ATTACHMENT_BYTES, AGENT_TEXT_ATTACHMENT_COUNT, AGENT_TEXT_PAYLOAD_BYTES, DEFAULT_AGENT_IMAGE_LIMITS, agentTextPayloadBytes, imageDataUrlLimit } from "@/agent-image-limits";
 
 type AgentStatus = "loading" | "ready" | "unconfigured" | "unauthenticated" | "payment_required" | "unavailable";
-type AgentModelChoice = { id: "deepseek" | "glm"; label: string };
 
 type PersonaCard = UploadedAgentPersona;
 
 const BUILTIN_PERSONA_THEMES = { blue: billingStyles.monthly, red: personaStyles.closure, yellow: personaStyles.sunny } satisfies Record<BuiltinAgentPersona["theme"], string>;
+function modelAvailabilityText(choice: AgentModelChoice, locale: AppLocale) {
+  const reason = choice.reason;
+  return uiText.text(locale, reason === "disabled" ? "modelDisabled" : reason === "route_unconfigured" ? "modelRouteUnconfigured"
+    : reason === "rate_missing" ? "modelRateMissing" : reason === "image_budget_missing" ? "modelImageBudgetMissing" : "modelUnavailable");
+}
 
 const TOOL_LABELS: Record<string, keyof typeof RawMessages> = {
   resolve_operator: "tool_resolve_operator",
@@ -75,6 +81,8 @@ const TOOL_LABELS: Record<string, keyof typeof RawMessages> = {
   analyze_stock_and_training: "tool_analyze_stock_and_training",
   analyze_daily_production: "tool_analyze_daily_production",
   diagnose_account_health: "tool_diagnose_account_health",
+  get_gacha_summary: "tool_get_gacha_summary",
+  query_gacha_records: "tool_query_gacha_records",
   preview_solve_defaults: "tool_preview_solve_defaults",
   diagnose_account: "tool_diagnose_account",
   solve_schedule: "tool_solve_schedule",
@@ -312,14 +320,21 @@ export function AgentChat({ conversationId, initialMessages, userName, userId, b
   const { store: historyStore, error: historyError } = useAgentHistory();
   const [agentStatus, setAgentStatus] = useState<AgentStatus>("loading");
   const [creditRevision, setCreditRevision] = useState(0);
-  useEffect(() => subscribeBillingUpdates(() => {
-    if (agentStatus === "payment_required") setCreditRevision(value => value + 1);
-  }), [agentStatus]);
+  useEffect(() => {
+    if (agentStatus !== "payment_required") return;
+    const refresh = () => setCreditRevision(value => value + 1);
+    window.addEventListener("focus", refresh);
+    const unsubscribe = subscribeBillingUpdates(refresh);
+    return () => { window.removeEventListener("focus", refresh); unsubscribe(); };
+  }, [agentStatus]);
   const [modelChoices, setModelChoices] = useState<AgentModelChoice[]>([]);
-  const [automaticRouting, setAutomaticRouting] = useState(false);
-  const [selectedModel, setSelectedModel] = useState<AgentModelChoice["id"]>();
+  const [selectedModel, setSelectedModel] = useState<AgentModelId>();
+  const [imageMode, setImageMode] = useState<"include" | "exclude">("include");
+  const [pendingModel, setPendingModel] = useState<AgentModelId>();
   const [draft, setDraft] = useState("");
   const [attachments, setAttachments] = useState<FileUIPart[]>([]);
+  const [pendingAttachmentReads, setPendingAttachmentReads] = useState(0);
+  const readingAttachments = pendingAttachmentReads > 0;
   const { selectedPersona, uploadedPersonas } = useAgentPersona();
   const [appearance, setAppearance] = useAgentAppearance();
   const pureMode = appearance === "glow-cloud";
@@ -354,8 +369,37 @@ export function AgentChat({ conversationId, initialMessages, userName, userId, b
   const personaTheme = pureMode ? billingStyles.monthly : activePersona?.kind === "builtin" ? BUILTIN_PERSONA_THEMES[activePersona.theme] : !activePersona ? personaStyles.closure : "";
   const personaUnavailable = activePersona?.kind === "builtin" && !builtinPersonas.some(persona => persona.id === activePersona.id);
   const displayTurns = useMemo(() => buildAgentDisplayTurns(messages, busy), [messages, busy]);
-  const modeLabel = (id?: AgentModelChoice["id"]) => id === "glm" ? (uiText.text(en, "deep")) : (uiText.text(en, "fast"));
   const currentModel = modelChoices.find((choice) => choice.id === selectedModel);
+  const historyImageCount = useMemo(() => messages.reduce((count, message) =>
+    message.role === "user" ? count + message.parts.filter(isImagePart).length : count, 0), [messages]);
+  const historyHasImages = historyImageCount > 0;
+  const newImagesNeedVision = attachments.some(isImagePart) && !currentModel?.vision;
+  const historyNeedsDecision = historyHasImages && imageMode === "include" && !currentModel?.vision;
+  const visionModel = modelChoices.find(choice => choice.vision && choice.available);
+  const imageLimits = currentModel?.imageLimits ?? visionModel?.imageLimits ?? DEFAULT_AGENT_IMAGE_LIMITS;
+
+  const applyModel = (id: AgentModelId, images: "include" | "exclude") => {
+    setSelectedModel(id); setImageMode(images); setUploadError(null);
+    runtime.setRequestOptions(runtimeConversation, { ...runtimeConversation.requestOptions,
+      body: { ...runtimeConversation.requestOptions?.body, model: id, images } });
+  };
+  const selectModel = (choice: AgentModelChoice) => {
+    if (!choice.available || busy || runtimeConversation.running) return;
+    if (!choice.vision && historyHasImages && imageMode !== "exclude") { setPendingModel(choice.id); return; }
+    applyModel(choice.id, choice.vision ? "include" : imageMode);
+  };
+  const modelSelector = modelChoices.length ? <Combobox items={modelChoices} filteredItems={modelChoices}
+    value={currentModel ?? null} itemToStringValue={(choice) => choice.label} isItemEqualToValue={(choice, value) => choice.id === value.id}
+    disabled={busy} onValueChange={(choice) => { if (choice) selectModel(choice); }}>
+    <ComboboxTrigger ref={modeAnchor} aria-label={uiText.text(en, "assistantModel")} className={`${dialogueStyles.modeTrigger} max-w-52`}>
+      <span className="min-w-0 text-left"><span className="block truncate text-xs font-semibold">{currentModel?.label ?? uiText.text(en, "selectModel")}</span>
+        <span className="block truncate text-[10px] leading-4 text-muted-foreground">{currentModel?.vision ? uiText.text(en, "visionModel") : uiText.text(en, "textModel")}</span></span>
+    </ComboboxTrigger>
+    <ComboboxContent anchor={modeAnchor} className="min-w-60"><ComboboxList>{(choice) => <ComboboxItem key={choice.id} value={choice} disabled={!choice.available} className="min-h-14">
+      <span><span className="block font-medium">{choice.label}{choice.vision ? ` · ${uiText.text(en, "visionModel")}` : ""}</span>
+        {!choice.available ? <span className="block text-xs text-muted-foreground">{modelAvailabilityText(choice, en)}</span> : null}</span>
+    </ComboboxItem>}</ComboboxList></ComboboxContent>
+  </Combobox> : null;
 
   useEffect(() => {
     const mobile = window.matchMedia("(max-width: 767px)");
@@ -384,34 +428,36 @@ export function AgentChat({ conversationId, initialMessages, userName, userId, b
   }, [appearance, personaHydrated, rawLocale]);
 
   useEffect(() => {
-    let cancelled = false;
-    fetch("/api/agent/chat", { credentials: "same-origin" })
+    const controller = new AbortController();
+    fetch("/api/agent/chat", { credentials: "same-origin", signal: controller.signal })
       .then(async (response) => {
         if (response.status === 401) {
-          if (!cancelled) setAgentStatus("unauthenticated");
+          if (!controller.signal.aborted) setAgentStatus("unauthenticated");
           return;
         }
+        if (controller.signal.aborted) return;
+        const options = runtimeConversation.requestOptions?.body as { model?: unknown; images?: unknown } | undefined;
+        const previous = options?.model;
+        setImageMode(options?.images === "exclude" ? "exclude" : "include");
         if (response.status === 402) {
-          if (!cancelled) setAgentStatus("payment_required");
+          if (isAgentModelId(previous)) setSelectedModel(previous);
+          setAgentStatus("payment_required");
           return;
         }
         if (!response.ok) {
-          if (!cancelled) setAgentStatus("unavailable");
+          if (!controller.signal.aborted) setAgentStatus("unavailable");
           return;
         }
         const payload = (await response.json()) as {
           success?: boolean;
-          data?: { enabled?: boolean; automatic?: boolean; personas?: { id?: unknown }[]; provider?: AgentModelChoice["id"] | null; models?: AgentModelChoice[] };
+          data?: { enabled?: boolean; defaultModel?: AgentModelId; personas?: { id?: unknown }[]; provider?: AgentModelId | null; models?: AgentModelChoice[] };
         };
-        if (!cancelled) {
-          const choices = payload.data?.models ?? [];
-          const automatic = payload.data?.automatic === true;
+        if (!controller.signal.aborted) {
+          const choices = (payload.data?.models ?? []).map(choice => ({ ...choice, available: choice.available !== false, vision: choice.vision === true }));
           setModelChoices(choices);
-          setAutomaticRouting(automatic);
-          const previous = (runtimeConversation.requestOptions?.body as { model?: unknown } | undefined)?.model;
-          setSelectedModel(automatic ? undefined : choices.find((choice) => choice.id === previous)?.id
-            ?? choices.find((choice) => choice.id === "deepseek")?.id
-            ?? choices[0]?.id ?? payload.data?.provider ?? undefined);
+          const restored = choices.find(choice => choice.id === previous && choice.available);
+          const fallback = choices.find(choice => choice.id === payload.data?.defaultModel && choice.available) ?? choices.find(choice => choice.available);
+          setSelectedModel(restored?.id ?? fallback?.id ?? payload.data?.provider ?? undefined);
           setBuiltinPersonas((payload.data?.personas ?? []).flatMap(card => {
             const persona = builtinAgentPersona(card.id);
             return persona ? [persona] : [];
@@ -424,10 +470,10 @@ export function AgentChat({ conversationId, initialMessages, userName, userId, b
         }
       })
       .catch(() => {
-        if (!cancelled) setAgentStatus("unavailable");
+        if (!controller.signal.aborted) setAgentStatus("unavailable");
       });
     return () => {
-      cancelled = true;
+      controller.abort();
     };
   }, [runtimeConversation, creditRevision]);
 
@@ -461,12 +507,29 @@ export function AgentChat({ conversationId, initialMessages, userName, userId, b
 
   const submit = async (text: string, files = attachments) => {
     const trimmed = text.trim();
+    if (readingAttachments) return;
     if (!personaHydrated || personaUnavailable || (!trimmed && files.length === 0) || busy || runtimeConversation.running || agentStatus !== "ready") return;
+    if (currentModel?.available === false) { setUploadError(modelAvailabilityText(currentModel, en)); return; }
+    if (files.some(isImagePart) && !currentModel?.vision) return;
+    if (historyNeedsDecision && selectedModel) { setPendingModel(selectedModel); return; }
+    const requestMessages = agentRequestMessages([...messages, { id: "draft", role: "user", parts: [{ type: "text", text: trimmed }, ...files] }], imageMode === "exclude");
+    const requestFiles = requestMessages.filter(message => message.role === "user").flatMap(message => message.parts).filter(part => part.type === "file");
+    if (requestFiles.filter(isImagePart).length > imageLimits.maxImages) {
+      setUploadError(uiText.text(en, "imageHistoryLimit", { count: imageLimits.maxImages })); return;
+    }
+    if (requestFiles.filter(part => !isImagePart(part)).length > AGENT_TEXT_ATTACHMENT_COUNT) {
+      setUploadError(rawText.text(rawLocale, "textAttachmentLimit", { count: AGENT_TEXT_ATTACHMENT_COUNT })); return;
+    }
+    if (requestFiles.some(part => part.url.length > imageDataUrlLimit(isImagePart(part) ? imageLimits.maxImageBytes : AGENT_TEXT_ATTACHMENT_BYTES))
+      || agentTextPayloadBytes(requestMessages) > AGENT_TEXT_PAYLOAD_BYTES) {
+      setUploadError(uiText.text(en, "messagePayloadTooLarge")); return;
+    }
+    setUploadError(null);
     setDraft("");
     setAttachments([]);
     followLatest();
     runtime.setRequestOptions(runtimeConversation, { body: {
-      model: automaticRouting ? undefined : selectedModel,
+      model: selectedModel, images: imageMode,
       conversationId, attemptId: crypto.randomUUID(),
       ...(pureMode ? { persona: { kind: "none" } } : activePersona ? { persona: activePersona.kind === "builtin" ? { id: activePersona.id, kind: "builtin" } : { id: activePersona.id, name: activePersona.name, content: activePersona.content } } : {}),
       pageContext: compact && sharePageContext ? pageContext ?? null : null,
@@ -477,40 +540,65 @@ export function AgentChat({ conversationId, initialMessages, userName, userId, b
     ));
   };
 
-  const retryAnswer = async () => {
-    if (busy || runtimeConversation.running) return;
+  const canContinue = !busy && !!continuationFor(messages);
+  const canResendImages = canContinue && historyHasImages && imageMode === "include" &&
+    Boolean(currentModel?.vision ?? (agentStatus === "payment_required" && selectedModel && AGENT_MODELS[selectedModel].vision));
+  const retryDisabled = busy || (agentStatus !== "ready" && agentStatus !== "payment_required");
+  const needsCredits = error?.message === AGENT_INSUFFICIENT_POINTS || (!busy && agentStatus === "payment_required" && messages.length > 0);
+  const retryAnswer = async (resendImages = false) => {
+    if (retryDisabled || runtimeConversation.running || (resendImages && !canResendImages)) return;
     const question = [...messages].reverse().find((message) => message.role === "user");
     if (!question) return;
+    if (currentModel?.available === false) { setUploadError(modelAvailabilityText(currentModel, en)); return; }
+    if (agentStatus === "payment_required" && !selectedModel) { setCreditRevision(value => value + 1); return; }
+    if (!canContinue && historyNeedsDecision && selectedModel && currentModel) { setPendingModel(selectedModel); return; }
     clearError();
     followLatest();
-    runtime.setRequestOptions(runtimeConversation, { body: {
+    const options = { body: {
       ...runtimeConversation.requestOptions?.body,
       ...(readAgentReplyPersona(question.metadata).mode === "pure" ? { persona: { kind: "none" } } : {}),
-      model: automaticRouting ? undefined : selectedModel,
+      model: selectedModel, images: imageMode,
       conversationId,
       attemptId: crypto.randomUUID(),
       pageContext: compact && sharePageContext ? pageContext ?? null : null,
-    } });
-    await runtime.run(runtimeConversation, () => regenerate({ messageId: question.id, ...runtimeConversation.requestOptions }));
+    } };
+    runtime.setRequestOptions(runtimeConversation, options);
+    await runtime.run(runtimeConversation, () => canContinue
+      ? sendMessage(undefined, { body: { ...options.body, continueAnswer: true, images: resendImages ? "include" : "exclude" } })
+      : regenerate({ messageId: question.id, ...options }));
+    if (agentStatus === "payment_required") setCreditRevision(value => value + 1);
+  };
+
+  const removeAttachment = (index: number) => {
+    setUploadError(null);
+    setAttachments(current => current.filter((_, i) => i !== index));
   };
 
   const addFiles = async (fileList: FileList | null) => {
     if (!fileList?.length) return;
     setUploadError(null);
     const incoming = Array.from(fileList);
-    if (incoming.length + attachments.length > MAX_AGENT_ATTACHMENTS) {
-      setUploadError(rawText.text(rawLocale, "attachmentLimit", { count: MAX_AGENT_ATTACHMENTS }));
+    const imageFiles = incoming.filter(file => resolveAttachmentMediaType(file.name, file.type)?.startsWith("image/"));
+    if (imageFiles.length + attachments.filter(isImagePart).length > imageLimits.maxImages) {
+      setUploadError(rawText.text(rawLocale, "imageAttachmentLimit", { count: imageLimits.maxImages }));
       return;
     }
+    if (incoming.length - imageFiles.length + attachments.filter(part => !isImagePart(part)).length > AGENT_TEXT_ATTACHMENT_COUNT) {
+      setUploadError(rawText.text(rawLocale, "textAttachmentLimit", { count: AGENT_TEXT_ATTACHMENT_COUNT })); return;
+    }
+    setPendingAttachmentReads(count => count + 1);
     try {
-      const next = await prepareAttachmentFiles(incoming);
-      setAttachments((current) => [...current, ...next].slice(0, MAX_AGENT_ATTACHMENTS));
+      const next = await prepareAttachmentFiles(incoming, imageLimits.maxImageBytes);
+      if (currentModel?.vision && next.some(isImagePart)) setImageMode("include");
+      setAttachments((current) => [...current, ...next]);
     } catch (error) {
       if (error instanceof AgentAttachmentClientError && error.code !== "read_failed") {
-        setUploadError(rawText.text(rawLocale, "attachmentUnsupported", { name: error.filename }));
+        setUploadError(rawText.text(rawLocale, "attachmentUnsupported", { name: error.filename, limit: error.maxBytes / 1024 / 1024 }));
         return;
       }
       setUploadError(rawText.text(rawLocale, "attachmentReadFailed"));
+    } finally {
+      setPendingAttachmentReads(count => count - 1);
     }
   };
 
@@ -574,22 +662,6 @@ export function AgentChat({ conversationId, initialMessages, userName, userId, b
   };
 
   const pageGuideLines = pageContext?.summary.split("\n").filter(Boolean).slice(0, 3) ?? [];
-  const modelSelector = modelChoices.length > 0 ? (
-    <Combobox
-      items={modelChoices}
-      filteredItems={modelChoices}
-      value={currentModel ?? null}
-      itemToStringValue={(choice) => `${modeLabel(choice.id)} ${choice.label}`}
-      isItemEqualToValue={(choice, value) => choice.id === value.id}
-      disabled={busy}
-      onValueChange={(choice) => { if (choice) setSelectedModel(choice.id); }}
-    >
-      <ComboboxTrigger ref={modeAnchor} aria-label={`${uiText.text(en, "assistantMode")}：${modeLabel(selectedModel)}`} className={dialogueStyles.modeTrigger}>
-        <span className="min-w-0 text-left"><span className="block truncate text-xs font-semibold">{modeLabel(selectedModel)}</span><span className="block truncate text-[10px] leading-4 text-muted-foreground">{currentModel?.label}</span></span>
-      </ComboboxTrigger>
-      <ComboboxContent anchor={modeAnchor} className="min-w-56"><ComboboxList>{(choice) => <ComboboxItem key={choice.id} value={choice} className="min-h-14"><span><span className="block font-medium">{modeLabel(choice.id)}</span><span className="block text-xs text-muted-foreground">{choice.label}</span></span></ComboboxItem>}</ComboboxList></ComboboxContent>
-    </Combobox>
-  ) : null;
   return (
     <section className={`${dialogueStyles.theme} ${dialogueStyles.chat} ${personaTheme} ${compact ? dialogueStyles.compactChat : ""}`} data-agent-chat data-agent-compact={compact ? "true" : undefined} data-agent-persona={pureMode ? "none" : activePersona?.id ?? "default"}>
       <div className={compact ? dialogueStyles.compactHeaderSlot : dialogueStyles.headerSlot} data-agent-header-slot data-hidden={headerHidden} inert={headerHidden}>
@@ -607,7 +679,6 @@ export function AgentChat({ conversationId, initialMessages, userName, userId, b
           <p className="mt-2 hidden text-xs text-muted-foreground md:block">{uiText.text(en, "yourAccountBaseAndTrainingInOneConversation")}</p>
         </div>
         <div className={dialogueStyles.headerActions}>
-        {automaticRouting && <span className="text-xs text-muted-foreground">{uiText.text(en, "auto")}</span>}
         {modelSelector}
         <AgentCreditBalance enabled={billingAllowed && (agentStatus === "ready" || agentStatus === "payment_required" || agentStatus === "unconfigured")} busy={busy} en={en} />
         <Button type="button" variant="outline" size="sm" aria-label={uiText.text(en, "newConversation")} title={uiText.text(en, "newConversation")} className={dialogueStyles.newConversation} disabled={busy || messages.length === 0} onClick={() => { runtime.flush(); historyStore.startNew(); }}>
@@ -616,12 +687,7 @@ export function AgentChat({ conversationId, initialMessages, userName, userId, b
         </div>
       </header>}
       </div>
-      {compact && modelChoices.length > 1 && modelSelector ? (
-        <div className="flex min-w-0 items-center gap-2 border-b border-border/65 px-3 py-1" data-agent-compact-model>
-          {automaticRouting && <span className="text-xs text-muted-foreground">{uiText.text(en, "auto")}</span>}
-          {modelSelector}
-        </div>
-      ) : null}
+      {compact && modelSelector ? <div className="flex min-w-0 items-center gap-2 px-3 py-1" data-agent-compact-model>{modelSelector}</div> : null}
       {compact && onSharePageContextChange ? <div className={dialogueStyles.compactContextBar}>
         <span className={dialogueStyles.compactContextLabel}><FileText size={13} aria-hidden="true" />{uiText.text(en, "pageContext")}</span>
         <label className={dialogueStyles.compactShare}>
@@ -640,7 +706,7 @@ export function AgentChat({ conversationId, initialMessages, userName, userId, b
           </Button> : null}
           <PromptBar
             busy={busy}
-            disabled={!personaHydrated || personaUnavailable || (!draft.trim() && attachments.length === 0)}
+            disabled={readingAttachments || !personaHydrated || personaUnavailable || currentModel?.available === false || newImagesNeedVision || (!draft.trim() && attachments.length === 0)}
             sendLabel={uiText.text(en, "sendMessage")}
             stopLabel={uiText.text(en, "stopGenerating")}
             onSend={() => void submit(draft)}
@@ -651,7 +717,7 @@ export function AgentChat({ conversationId, initialMessages, userName, userId, b
               placeholder: isMobile ? (uiText.text(en, "askYourAssistant")) : (uiText.text(en, "askAboutYourBaseOperatorsOrNextUpgrade")),
               rows: 1,
               value: draft,
-              onChange: (event) => setDraft(event.target.value),
+              onChange: (event) => { setDraft(event.target.value); setUploadError(null); },
               onCompositionStart: () => { composing.current = true; },
               onCompositionEnd: () => { composing.current = false; },
               onBlur: () => { composing.current = false; },
@@ -662,16 +728,21 @@ export function AgentChat({ conversationId, initialMessages, userName, userId, b
                 }
               },
             }}
-            attachments={attachments.length ? <div className="flex flex-wrap gap-2 p-1">{attachments.map((file, index) => <AttachmentPreview key={`${file.filename}-${index}`} file={file} onRemove={() => setAttachments((current) => current.filter((_, itemIndex) => itemIndex !== index))} />)}</div> : undefined}
+            attachments={attachments.length ? <div className="flex flex-wrap gap-2 p-1">{attachments.map((file, index) => <AttachmentPreview key={`${file.filename}-${index}`} file={file} onRemove={() => removeAttachment(index)} />)}</div> : undefined}
             toolbar={<>
               <AgentComposerMenu compact={compact} en={en} personaName={personaName} onAttach={() => fileInputRef.current?.click()} onPersona={() => setPersonaOpen(true)} attachmentCount={attachments.length}>
-                {attachments.map((file, index) => <AttachmentPreview key={`${file.filename}-${index}`} file={file} onRemove={() => setAttachments((current) => current.filter((_, itemIndex) => itemIndex !== index))} />)}
+                {attachments.map((file, index) => <AttachmentPreview key={`${file.filename}-${index}`} file={file} onRemove={() => removeAttachment(index)} />)}
               </AgentComposerMenu>
               <input ref={fileInputRef} type="file" aria-label={uiText.text(en, "attachFiles")} multiple accept={AGENT_ATTACHMENT_ACCEPT} className="hidden" onChange={(event) => { void addFiles(event.target.files); event.currentTarget.value = ""; }} />
               {!compact ? <Button type="button" variant="ghost" size="icon" className="hidden md:inline-flex size-9 rounded-lg text-muted-foreground" aria-label={uiText.text(en, "addAttachment")} title={uiText.text(en, "addAttachment")} onClick={() => fileInputRef.current?.click()}><Paperclip className="size-4" aria-hidden="true" /></Button> : null}
               <Button type="button" variant="ghost" size="sm" disabled={busy} className={compact ? dialogueStyles.compactPersonaButton : "hidden md:inline-flex max-w-40 rounded-lg text-xs text-muted-foreground"} aria-label={compact ? `${uiText.text(en, "persona")}：${personaName}` : undefined} onClick={() => setPersonaOpen(true)}>{compact ? null : <Settings2 className="size-3.5 shrink-0" aria-hidden="true" />}<span className="truncate">{compact ? personaName : `${uiText.text(en, "persona")}：${personaName}`}</span>{compact ? <ChevronDown className="size-3 shrink-0" aria-hidden="true" /> : null}</Button>
             </>}
           />
+          {readingAttachments && <p className="mt-1 text-xs text-muted-foreground" role="status">{uiText.text(en, "readingAttachments")}</p>}
+          {newImagesNeedVision ? <div role="status" className="mt-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground"><span>{uiText.text(en, "newImagesNeedVision")}</span>{visionModel ? <Button size="sm" variant="outline" disabled={busy} onClick={() => applyModel(visionModel.id, "include")}>{uiText.text(en, "switchToVision")}</Button> : <span>{uiText.text(en, "visionUnavailable")}</span>}</div> : null}
+          {historyHasImages && imageMode === "exclude" ? <p role="status" className="mt-2 text-xs text-muted-foreground">{uiText.text(en, "imagesExcluded")}</p> : null}
+          {currentModel?.vision && imageMode === "include" && (historyHasImages || attachments.some(isImagePart)) &&
+            (!canResendImages || draft.trim() || attachments.length > 0) ? <p className="mt-2 text-xs text-muted-foreground" data-agent-image-billing>{uiText.text(en, "imageRepeatBilling")}</p> : null}
           {uploadError ? <p role="alert" className="mt-2 px-1 text-xs text-destructive">{uploadError}</p> : !compact ? <p className="mt-2 hidden flex-wrap justify-between gap-1 px-1 text-[10px] text-muted-foreground md:flex"><span>{uiText.text(en, "upTo4Attachments8MbEach")}</span><span>{uiText.text(en, "enterToSendShiftEnterForANew")}</span></p> : null}
         </> : agentStatus === "unconfigured" || agentStatus === "payment_required" ? <div className="flex justify-start">
           <Button type="button" variant="outline" className="min-h-11 rounded-full px-4" onClick={() => setPersonaOpen(true)}><Settings2 className="size-4" aria-hidden="true" />{rawText.text(rawLocale, "persona")}：{personaName}</Button>
@@ -689,7 +760,7 @@ export function AgentChat({ conversationId, initialMessages, userName, userId, b
           {agentStatus === "unconfigured" ? <div className="my-auto grid justify-items-start gap-3 text-sm"><Bot className="size-6 text-muted-foreground" aria-hidden="true" /><h2 className="font-medium">{uiText.text(en, "assistantIsNotAvailableYet")}</h2><p className="text-muted-foreground">{uiText.text(en, "theModelConnectionNeedsToBeConfiguredPlease")}</p></div> : null}
           {agentStatus === "unavailable" ? <div role="alert" className="my-auto grid justify-items-start gap-3 text-sm"><h2 className="font-medium">{uiText.text(en, "couldNotConnectToTheAssistant")}</h2><p className="text-muted-foreground">{uiText.text(en, "pleaseRefreshThePageAndTryAgain")}</p></div> : null}
           {agentStatus === "unauthenticated" ? <div className="my-auto grid justify-items-start gap-3 text-sm"><Bot className="size-6 text-muted-foreground" aria-hidden="true" /><h2 className="font-medium">{uiText.text(en, "signInToMeetClosure")}</h2><p className="text-muted-foreground">{uiText.text(en, "useYourWebsiteAccountToAccessTheAssistant")}</p><Button onClick={event => requestAccountSignIn(event.currentTarget)} size="sm" className="h-9 rounded-full px-4">{uiText.text(en, "signIn")}</Button></div> : null}
-          {agentStatus === "payment_required" ? <div className="my-auto grid justify-items-start gap-3 text-sm"><h2 className="font-medium">{uiText.text(en, "addCreditsToGetStarted")}</h2><p className="text-muted-foreground">{uiText.text(en, "youNeedAtLeast1CreditToUse")}</p>{billingAllowed ? <Button nativeButton={false} render={<Link to="/billing" />} size="sm" className={billingStyles.pill}>{uiText.text(en, "viewPaymentPlans")}</Button> : null}</div> : null}
+          {agentStatus === "payment_required" && !messages.length ? <div className="my-auto grid justify-items-start gap-3 text-sm"><h2 className="font-medium">{uiText.text(en, "addCreditsToGetStarted")}</h2><p className="text-muted-foreground">{agentChatErrorMessage(AGENT_INSUFFICIENT_POINTS, en)}</p>{billingAllowed ? <Button nativeButton={false} render={<Link to="/billing" />} size="sm" className={billingStyles.pill}>{uiText.text(en, "viewPaymentPlans")}</Button> : null}</div> : null}
 
           {messages.length === 0 && agentStatus === "ready" ? <div className={compact ? dialogueStyles.compactWelcome : "my-auto grid gap-5 py-4 sm:py-8"} data-agent-welcome>
             {compact ? <>
@@ -757,7 +828,7 @@ export function AgentChat({ conversationId, initialMessages, userName, userId, b
                 }
                 return null;
                 });
-                if (hasIncompleteAgentAnswer(message) && !(error?.message === AGENT_INCOMPLETE_ANSWER && message.id === messages.at(-1)?.id)) {
+                if (hasIncompleteAgentAnswer(message) && !((busy || error?.message === AGENT_INCOMPLETE_ANSWER) && message.id === messages.at(-1)?.id)) {
                   parts.push(
                     <p key={`${message.id}:incomplete`} role="status" className="text-xs text-muted-foreground">{agentChatErrorMessage(AGENT_INCOMPLETE_ANSWER, en)}</p>,
                   );
@@ -767,9 +838,43 @@ export function AgentChat({ conversationId, initialMessages, userName, userId, b
               {waiting ? <div key="waiting" className={dialogueStyles.activity}><LoadingState label={uiText.text(en, "workingOnYourRequest")} /></div> : null}
             </div>;
           })}
-          {error ? <div role="alert" className="grid justify-items-start gap-2 rounded-xl border border-destructive/25 bg-destructive/5 p-3 text-sm"><p className="break-words text-destructive">{agentChatErrorMessage(error.message, en)}</p><Button variant="ghost" size="sm" disabled={busy} onClick={() => { void retryAnswer(); }}><RotateCcw className="size-3.5" aria-hidden="true" />{uiText.text(en, "tryAgain")}</Button></div> : null}
+          {error || needsCredits || canContinue ? <div role={error ? "alert" : undefined} className={error
+            ? "grid justify-items-start gap-2 rounded-xl border border-destructive/25 bg-destructive/5 p-3 text-sm" : "grid gap-2 text-sm"}>
+            {error || needsCredits ? <p className={error ? "break-words text-destructive" : "text-muted-foreground"}>
+              {agentChatErrorMessage(error?.message ?? AGENT_INSUFFICIENT_POINTS, en)}
+            </p> : null}
+            <div className="flex flex-wrap items-center gap-2">
+              {error || canContinue ? <Button variant="ghost" size="sm" disabled={retryDisabled}
+                onClick={() => { void retryAnswer(); }} title={canContinue ? uiText.text(en, "continueBilling") : undefined}>
+                {canContinue ? <Play className="size-3.5" aria-hidden="true" /> : <RotateCcw className="size-3.5" aria-hidden="true" />}
+                {uiText.text(en, canContinue ? "continueGenerating" : "tryAgain")}
+              </Button> : null}
+              {canResendImages ? <Button variant="outline" size="sm" disabled={retryDisabled} onClick={() => { void retryAnswer(true); }}>
+                <Paperclip className="size-3.5" aria-hidden="true" />
+                {uiText.text(en, "continueWithImages")}
+              </Button> : null}
+              {needsCredits && billingAllowed ? <Button nativeButton={false} render={<Link to="/billing" />} variant="outline" size="sm"
+                className={billingStyles.pill}>{uiText.text(en, "viewPaymentPlans")}</Button> : null}
+            </div>
+            {canResendImages ? <p className="text-xs leading-5 text-muted-foreground">{uiText.text(en, "continueImageBilling", { count: historyImageCount })}</p> : null}
+          </div> : null}
         </AgentConversationScrollArea>
       </ChatPanel>
+
+      <Dialog open={pendingModel !== undefined} onOpenChange={(open) => { if (!open) setPendingModel(undefined); }}>
+        <DialogContent className="rounded-[16px] sm:max-w-md sm:rounded-[16px]">
+          <DialogHeader className="pb-2 sm:pb-2">
+            <DialogTitle className="gap-0 [&>span[aria-hidden]]:hidden">{uiText.text(en, "switchToTextTitle")}</DialogTitle>
+          </DialogHeader>
+          <DialogBody className="pt-0">
+            <DialogDescription>{uiText.text(en, "switchToTextDescription")}</DialogDescription>
+          </DialogBody>
+          <DialogFooter className="flex-col items-stretch pb-5 min-[360px]:flex-row min-[360px]:items-center sm:pb-5">
+            <Button variant="outline" className="min-w-0 whitespace-normal" onClick={() => setPendingModel(undefined)}>{uiText.text(en, "keepCurrentModel")}</Button>
+            <Button className="min-w-0 whitespace-normal" onClick={() => { if (pendingModel) applyModel(pendingModel, "exclude"); setPendingModel(undefined); }}>{uiText.text(en, "continueWithoutImages")}</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={personaOpen} onOpenChange={(open) => { if (!personaSaving) setPersonaOpen(open); }}>
         <DialogContent aria-describedby={undefined} className="flex max-h-[calc(100dvh-2rem)] flex-col sm:max-w-[min(1160px,calc(100vw-2rem))]">

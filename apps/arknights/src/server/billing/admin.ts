@@ -15,6 +15,7 @@ import { adminModelDirectory } from "../agent/admin-models.ts";
 import { sumPoints, validPoints } from "./points.ts";
 import { MIN_POINT_AMOUNT } from "../../billing-points.ts";
 import type { AgentModelSettingsPayload, AgentModelSettingsVersion, ModelSettingsData } from "../../agent-model-settings.ts";
+import type { BillingModelStats } from "../../billing-model-stats.ts";
 
 export class BillingAdminError extends Error {}
 function numericBillingFields(row: Record<string, unknown>) {
@@ -37,10 +38,10 @@ export async function billingOverview(from: Date, to?: Date) {
   const pool = getDatabasePool();
   const hasExplicitTo = to !== undefined;
   const effectiveTo = to ?? new Date();
-  const [usage, orders, wallet, exceptions, series] = await Promise.all([
+  const [usage, orders, wallet, exceptions, series, modelStats] = await Promise.all([
     pool.query(`SELECT count(*)::int AS runs,coalesce(sum(points),0)::text AS points,
       count(*) FILTER (WHERE upstream_cost_rmb_fen IS NULL)::int AS unknown_cost_runs,
-      (coalesce(sum(upstream_cost_rmb_fen) FILTER (WHERE coalesce(metadata->>'billingVersion','') NOT IN ('4','5')),0)
+      (coalesce(sum(upstream_cost_rmb_fen) FILTER (WHERE coalesce(metadata->>'billingVersion','') NOT IN ('4','5','6')),0)
         +coalesce((SELECT sum(upstream_rmb)*100 FROM app.agent_model_call WHERE created_at >= $1 AND (($3 AND created_at < $2) OR (NOT $3 AND created_at <= clock_timestamp()))),0))::text AS known_cost_fen
       FROM app.agent_usage WHERE created_at >= $1 AND (($3 AND created_at < $2) OR (NOT $3 AND created_at <= clock_timestamp()))`, [from, effectiveTo, hasExplicitTo]),
     pool.query(`SELECT count(*)::int AS paid_orders,coalesce(sum(amount_fen),0)::text AS paid_fen FROM app.billing_order WHERE status='paid' AND paid_at >= $1 AND (($3 AND paid_at < $2) OR (NOT $3 AND paid_at <= clock_timestamp()))`, [from, effectiveTo, hasExplicitTo]),
@@ -51,8 +52,9 @@ export async function billingOverview(from: Date, to?: Date) {
     pool.query(`SELECT (created_at AT TIME ZONE 'Asia/Shanghai')::date::text AS day,count(*)::int AS runs,
       sum(points)::text AS points,count(*) FILTER (WHERE upstream_cost_rmb_fen IS NULL)::int AS unknown_cost_runs,
       sum(upstream_cost_rmb_fen)::text AS known_cost_fen FROM app.agent_usage WHERE created_at >= $1 AND (($3 AND created_at < $2) OR (NOT $3 AND created_at <= clock_timestamp())) GROUP BY 1 ORDER BY 1`, [from, effectiveTo, hasExplicitTo]),
+    billingModelStats("c.created_at >= $1 AND (($3 AND c.created_at < $2) OR (NOT $3 AND c.created_at <= clock_timestamp()))", [from, effectiveTo, hasExplicitTo]),
   ]);
-  return { ...usage.rows[0], ...orders.rows[0], ...wallet.rows[0], ...exceptions.rows[0], series: series.rows };
+  return { ...usage.rows[0], ...orders.rows[0], ...wallet.rows[0], ...exceptions.rows[0], series: series.rows, modelStats };
 }
 export function billingRange(params: URLSearchParams) {
   const to = params.get("to") ? new Date(params.get("to")!) : new Date();
@@ -60,38 +62,30 @@ export function billingRange(params: URLSearchParams) {
   if (!Number.isFinite(+from) || !Number.isFinite(+to) || +from >= +to || +to - +from > 366 * 86400_000) throw new BillingAdminError("日期范围应在一年以内。");
   return { from, to, hasExplicitTo: Boolean(params.get("to")) };
 }
+const actualRateJoin = `LEFT JOIN LATERAL (
+  SELECT rate FROM jsonb_array_elements(CASE WHEN jsonb_typeof(r.policy->'models')='array' THEN r.policy->'models' ELSE '[]'::jsonb END) rate
+  WHERE rate->>'provider'=c.provider AND rate->>'model'=c.model LIMIT 1
+) actual_rate ON true`;
+// Project only numeric image accounting fields, never the request or attachments.
+const imageUsageSql = `CASE WHEN c.details->'budget'->'imageCount' IS NOT NULL THEN jsonb_build_object(
+  'count',c.details->'budget'->'imageCount','tokensPerImage',c.details->'budget'->'imageTokensPerImage',
+  'tokens',c.details->'imageTokens') END`;
+const pricingTierSql = `CASE WHEN c.input_tokens IS NULL OR actual_rate.rate IS NULL THEN NULL
+  WHEN c.input_tokens::numeric > CASE WHEN (actual_rate.rate->'longContext'->>'inputTokenThreshold') ~ '^[0-9]+$'
+    THEN (actual_rate.rate->'longContext'->>'inputTokenThreshold')::numeric ELSE NULL END THEN 'long-context'
+  ELSE 'base' END`;
 const listings = {
-  usage: {
-    from: `(SELECT coalesce(u.id,r.id) AS id,coalesce(u.user_id,r.user_id) AS user_id,coalesce(r.id,u.run_id) AS run_id,
+  usage: { from: `(SELECT coalesce(u.id,r.id) AS id,coalesce(u.user_id,r.user_id) AS user_id,coalesce(r.id,u.run_id) AS run_id,
     coalesce(u.tool_name,'agent_chat') AS tool_name,coalesce(r.state,u.status) AS status,coalesce(r.settlement,'legacy') AS settlement,coalesce(u.points,r.charged_points) AS points,
-    u.input_tokens,u.output_tokens,u.cached_input_tokens,u.upstream_cost_rmb_fen,u.charged_cost_rmb_fen,
-    coalesce(r.created_at,u.created_at) AS created_at,u.metadata FROM app.agent_usage u FULL JOIN app.agent_run r ON r.id=u.id) t LEFT JOIN public."user" owner ON owner.id=t.user_id`,
-    select: "t.*,owner.email",
-    q: "concat_ws(' ',t.id,t.run_id,t.user_id,owner.email)",
-    status: "t.status",
-    time: "t.created_at",
-  },
-  wallets: {
-    from: 'app.billing_wallet t JOIN public."user" u ON u.id=t.user_id',
-    select: "t.user_id,u.name,u.email,t.paid_points,t.monthly_points,t.monthly_expires_at,t.held_paid_points,t.held_monthly_points,t.updated_at",
-    q: "t.user_id || ' ' || u.name || ' ' || u.email",
-    status: "''",
-    time: "t.updated_at",
-  },
-  ledger: {
-    from: 'app.billing_ledger t LEFT JOIN public."user" u ON u.id=t.user_id',
-    select: "t.*,u.email",
-    q: "concat_ws(' ',t.id,t.user_id,t.reference_id,u.email)",
-    status: "t.kind",
-    time: "t.created_at",
-  },
-  orders: {
-    from: 'app.billing_order t LEFT JOIN public."user" u ON u.id=t.user_id',
-    select: "t.id,t.user_id,u.email,t.product_id,t.provider,t.status,t.amount_fen,t.points,t.custom_order_id,t.provider_order_id,t.created_at,t.paid_at",
-    q: "concat_ws(' ',t.id,t.user_id,t.custom_order_id,t.provider_order_id,u.email)",
-    status: "t.status",
-    time: "t.created_at",
-  },
+    u.input_tokens,u.output_tokens,u.cached_input_tokens,u.cache_write_tokens,u.upstream_cost_rmb_fen,u.charged_cost_rmb_fen,
+    coalesce(r.created_at,u.created_at) AS created_at,u.metadata,
+    r.model_selection->>'id' AS selected_model_id,r.model_selection->>'label' AS selected_model_label,
+    coalesce((SELECT jsonb_agg(jsonb_build_object('provider',actual.provider,'model',actual.model) ORDER BY actual.provider,actual.model)
+      FROM (SELECT DISTINCT c.provider,c.model FROM app.agent_model_call c WHERE c.run_id=r.id AND (c.provider IS NOT NULL OR c.model IS NOT NULL)) actual),'[]'::jsonb) AS actual_models
+    FROM app.agent_usage u FULL JOIN app.agent_run r ON r.id=u.id) t LEFT JOIN public."user" owner ON owner.id=t.user_id`, select: "t.*,owner.email", q: "t.id || ' ' || coalesce(t.run_id,'') || ' ' || coalesce(t.user_id,'') || ' ' || coalesce(owner.email,'') || ' ' || coalesce(t.selected_model_id,'') || ' ' || coalesce(t.selected_model_label,'') || ' ' || t.actual_models::text", status: "t.status", time: "t.created_at" },
+  wallets: { from: 'app.billing_wallet t JOIN public."user" u ON u.id=t.user_id', select: "t.user_id,u.name,u.email,t.paid_points,t.monthly_points,t.monthly_expires_at,t.held_paid_points,t.held_monthly_points,t.updated_at", q: "t.user_id || ' ' || u.name || ' ' || u.email", status: "''", time: "t.updated_at" },
+  ledger: { from: 'app.billing_ledger t LEFT JOIN public."user" u ON u.id=t.user_id', select: "t.*,u.email", q: "concat_ws(' ',t.id,t.user_id,t.reference_id,u.email)", status: "t.kind", time: "t.created_at" },
+  orders: { from: 'app.billing_order t LEFT JOIN public."user" u ON u.id=t.user_id', select: "t.id,t.user_id,u.email,t.product_id,t.provider,t.status,t.amount_fen,t.points,t.custom_order_id,t.provider_order_id,t.created_at,t.paid_at", q: "concat_ws(' ',t.id,t.user_id,t.custom_order_id,t.provider_order_id,u.email)", status: "t.status", time: "t.created_at" },
   reviews: {
     from: `app.billing_review t
     LEFT JOIN app.agent_run r ON r.id=t.run_id
@@ -101,51 +95,62 @@ const listings = {
     status: "t.status",
     time: "t.created_at",
   },
-  audit: {
-    from: 'app.billing_admin_audit t LEFT JOIN public."user" u ON u.id=t.actor_id',
-    select: "t.*,u.email AS actor_email",
-    q: "concat_ws(' ',t.id,t.target,t.actor_id,u.email)",
-    status: "t.action",
-    time: "t.created_at",
-  },
-  filters: {
-    from: 'app.agent_filter_event t LEFT JOIN public."user" u ON u.id=t.user_id',
-    select: "t.*,u.email",
-    q: "concat_ws(' ',t.request_id,t.user_id,u.email)",
-    status: "t.stage",
-    time: "t.created_at",
-  },
-  attempts: {
-    from: "app.agent_gateway_usage t",
-    select: "t.*",
-    q: "t.id || ' ' || coalesce(t.call_id,'') || ' ' || t.session_id",
-    status: "t.provider",
-    time: "t.created_at",
-  },
+  audit: { from: 'app.billing_admin_audit t LEFT JOIN public."user" u ON u.id=t.actor_id', select: "t.*,u.email AS actor_email", q: "concat_ws(' ',t.id,t.target,t.actor_id,u.email)", status: "t.action", time: "t.created_at" },
+  filters: { from: 'app.agent_filter_event t LEFT JOIN public."user" u ON u.id=t.user_id', select: "t.*,u.email", q: "concat_ws(' ',t.request_id,t.user_id,u.email)", status: "t.stage", time: "t.created_at" },
+  attempts: { from: `(SELECT g.*,c.run_id,r.user_id,
+    CASE WHEN c.id IS NULL THEN NULL ELSE jsonb_build_object('id',c.id,'status',c.status,'provider',c.provider,'model',c.model,
+      'inputTokens',c.input_tokens,'cachedInputTokens',c.cached_input_tokens,'cacheWriteTokens',c.cache_write_tokens,'outputTokens',c.output_tokens,
+      'upstreamRmb',c.upstream_rmb::text,'chargedRmb',c.charged_rmb::text,'pricingTier',${pricingTierSql},'imageUsage',${imageUsageSql}) END AS related_call
+    FROM app.agent_gateway_usage g LEFT JOIN app.agent_model_call c ON c.id=g.call_id LEFT JOIN app.agent_run r ON r.id=c.run_id ${actualRateJoin}) t`,
+    select: "t.*", q: "t.id || ' ' || coalesce(t.call_id,'') || ' ' || coalesce(t.session_id,'') || ' ' || coalesce(t.user_id,'') || ' ' || coalesce(t.provider,'') || ' ' || coalesce(t.model,'')", status: "t.provider", time: "t.created_at" },
 } as const;
+function listingFilter(section: keyof typeof listings, params: URLSearchParams, range = billingRange(params)) {
+  const config = listings[section];
+  const q = (params.get("q") ?? "").trim().slice(0, 200); const status = (params.get("status") ?? "").slice(0, 80);
+  return { where: `WHERE ($1='' OR (${config.q}) ILIKE '%' || $1 || '%') AND ($2='' OR ${config.status}=$2)
+    AND ($5 OR (${config.time} >= $3 AND (($6 AND ${config.time} < $4) OR (NOT $6 AND ${config.time} <= clock_timestamp()))))`, values: [q, status, range.from, range.to, section === "wallets", range.hasExplicitTo] };
+}
+async function billingModelStats(predicate: string, values: unknown[]): Promise<BillingModelStats[]> {
+  const { rows } = await getDatabasePool().query(`SELECT c.provider,c.model,count(*)::int AS calls,
+    sum(c.input_tokens)::text AS input_tokens,sum(c.cached_input_tokens)::text AS cached_input_tokens,sum(c.output_tokens)::text AS output_tokens,
+    CASE WHEN count(c.cache_write_tokens)=count(*) THEN sum(c.cache_write_tokens)::text ELSE NULL END AS cache_write_tokens,
+    sum(c.upstream_rmb)::text AS upstream_rmb,sum(c.charged_rmb)::text AS charged_rmb,
+    count(*) FILTER (WHERE (${pricingTierSql})='long-context')::int AS long_context_calls,
+    count(*) FILTER (WHERE c.input_tokens IS NULL OR c.cached_input_tokens IS NULL OR c.output_tokens IS NULL)::int AS unknown_usage_calls,
+    count(*) FILTER (WHERE c.upstream_rmb IS NULL OR c.charged_rmb IS NULL)::int AS unknown_cost_calls,
+    count(*) FILTER (WHERE EXISTS (SELECT 1 FROM app.billing_review review WHERE review.run_id=r.id AND review.status='open'
+        AND (review.evidence->>'callId'=c.id OR review.kind='settlement')))::int AS pending_review_calls
+    FROM app.agent_model_call c JOIN app.agent_run r ON r.id=c.run_id ${actualRateJoin}
+    WHERE ${predicate} GROUP BY c.provider,c.model ORDER BY c.provider NULLS LAST,c.model NULLS LAST`, values);
+  return rows.map(row => {
+    const modelId = AGENT_MODEL_IDS.find(id => AGENT_MODELS[id].provider === row.provider) ?? null;
+    return { modelId, label: modelId ? AGENT_MODELS[modelId].label : row.model, provider: row.provider, model: row.model,
+      calls: row.calls, inputTokens: row.input_tokens, cachedInputTokens: row.cached_input_tokens, cacheWriteTokens: row.cache_write_tokens, outputTokens: row.output_tokens,
+      knownUpstreamRmb: row.upstream_rmb, knownChargedRmb: row.charged_rmb, longContextCalls: row.long_context_calls,
+      unknownUsageCalls: row.unknown_usage_calls, unknownCostCalls: row.unknown_cost_calls, pendingReviewCalls: row.pending_review_calls };
+  });
+}
 export async function listBilling(section: string, params: URLSearchParams) {
   if (!(section in listings)) throw new BillingAdminError("未知记录类型。");
   const config = listings[section as keyof typeof listings];
   const page = Number(params.get("page") || "1");
   if (!Number.isSafeInteger(page) || page < 1 || page > 10_000) throw new BillingAdminError("页码无效。");
-  const { from, to } = billingRange(params);
-  const hasExplicitTo = Boolean(params.get("to"));
-  const q = (params.get("q") ?? "").trim().slice(0, 200); const status = (params.get("status") ?? "").slice(0, 80);
-  const where = `WHERE ($1='' OR (${config.q}) ILIKE '%' || $1 || '%') AND ($2='' OR ${config.status}=$2)
-    AND ($5 OR (${config.time} >= $3 AND (($6 AND ${config.time} < $4) OR (NOT $6 AND ${config.time} <= clock_timestamp()))))`;
-  const values = [q, status, from, to, section === "wallets", hasExplicitTo];
+  const { where, values } = listingFilter(section as keyof typeof listings, params);
   const pool = getDatabasePool();
-  const [rows, count] = await Promise.all([
+  const [rows, count, modelStats] = await Promise.all([
     pool.query(`SELECT ${config.select} FROM ${config.from} ${where} ORDER BY ${config.time} DESC LIMIT 25 OFFSET $7`, [...values, (page - 1) * 25]),
     pool.query(`SELECT count(*)::int AS total FROM ${config.from} ${where}`, values),
+    section === "usage" || section === "attempts" ? billingModelStats(section === "usage"
+      ? `c.run_id IN (SELECT t.run_id FROM ${config.from} ${where})`
+      : `c.id IN (SELECT t.call_id FROM ${config.from} ${where})`, values) : Promise.resolve(undefined),
   ]);
-  return { rows: rows.rows.map(numericBillingFields), total: count.rows[0].total, page, pages: Math.max(1, Math.ceil(count.rows[0].total / 25)) };
+  return { rows: rows.rows.map(numericBillingFields), total: count.rows[0].total, page, pages: Math.max(1, Math.ceil(count.rows[0].total / 25)), ...(modelStats ? { modelStats } : {}) };
 }
 export async function billingRunDetail(id: string) {
   const pool = getDatabasePool();
   const [runs, calls, tools, ledger, reviews] = await Promise.all([
     pool.query("SELECT * FROM app.agent_run WHERE id=$1", [id]),
-    pool.query("SELECT * FROM app.agent_model_call WHERE run_id=$1 ORDER BY step", [id]),
+    pool.query(`SELECT c.*,${pricingTierSql} AS pricing_tier,${imageUsageSql} AS image_usage FROM app.agent_model_call c JOIN app.agent_run r ON r.id=c.run_id ${actualRateJoin} WHERE c.run_id=$1 ORDER BY c.step`, [id]),
     pool.query("SELECT * FROM app.agent_tool_charge WHERE run_id=$1 ORDER BY created_at", [id]),
     pool.query("SELECT * FROM app.billing_ledger WHERE reference_id=$1 ORDER BY created_at", [id]),
     pool.query("SELECT * FROM app.billing_review WHERE run_id=$1 ORDER BY created_at", [id]),
@@ -187,6 +192,11 @@ export async function adjustBilling(actor: string, input: unknown) {
       if (original.kind === "tool_charge" && (await client.query("SELECT id FROM app.billing_ledger WHERE kind='tool_refund' AND reference_type='agent_usage' AND reference_id=$1", [original.reference_id])).rowCount) throw new BillingAdminError("失败工具的积分已自动退还，不能重复退款。");
       const refunds = (await client.query("SELECT coalesce(sum((metadata->>'requestedPoints')::numeric),0) AS points,coalesce(sum((metadata->>'paidPoints')::numeric),0) AS paid FROM app.billing_ledger WHERE kind='admin_refund' AND reference_id=$1", [referenceId])).rows[0];
       if (sumPoints(points, refunds.points) > -original.points_delta) throw new BillingAdminError("累计退还积分不能超过原扣费积分。");
+      // The wallet lock serializes this decision with worker debits.
+      if (original.reference_type === "agent_run") {
+        await client.query(`UPDATE app.billing_review SET evidence=(evidence-'retry') || '{"refunded":true}'::jsonb
+          WHERE id=$1 AND status='open' AND evidence->>'retry' IN ('receipt','balance')`, ["run:" + original.reference_id]);
+      }
       const meta = original.metadata ?? {};
       if (!validPoints(meta.paidPoints) || !validPoints(meta.monthlyPoints)) throw new BillingAdminError("旧流水缺少分桶依据，需先通过对账确认，不能自动退还。");
       paid = Math.min(points, Math.max(0, sumPoints(meta.paidPoints, -Number(refunds.paid)))); monthly = sumPoints(points, -paid);
@@ -323,9 +333,9 @@ export async function changeAgentModelSettings(actor: string, input: unknown) {
 }
 async function stageResourceVersion(action: string, id: unknown): Promise<PreparedIndex> {
   const pool = getDatabasePool();
-  const status = action === "publish" ? "draft" : undefined;
-  const source = (await pool.query("SELECT payload,status FROM app.agent_policy_version WHERE id=$1 AND kind='resources'", [id])).rows[0];
-  if (!source || (status && source.status !== status)) {
+  const { rows: [source] } = await pool.query(
+    "SELECT payload,status FROM app.agent_policy_version WHERE kind='resources' AND id=$1", [id]);
+  if (!source || (source.status === "draft") !== (action === "publish")) {
     throw new BillingAdminError("知识库版本不存在或状态已变化。");
   }
   try {
@@ -335,6 +345,7 @@ async function stageResourceVersion(action: string, id: unknown): Promise<Prepar
     throw new BillingAdminError("知识库索引构建失败，旧版本继续生效。请检查文档与向量服务。");
   }
 }
+
 export async function changeAgentPolicy(actor: string, input: unknown) {
   const body = input as Record<string, unknown>;
   const reason = field(body?.reason, "变更原因", 500); const action = field(body.action, "操作");

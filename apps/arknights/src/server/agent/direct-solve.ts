@@ -4,7 +4,7 @@ import type { ScheduleInput } from "@riic/agent-tools-arknights/schedule";
 import { runPlan } from "@riic/platform-server/infra";
 import { toPublicPlanData } from "@riic/platform-server/public-plan";
 import { createRequestId } from "@riic/platform-server/api-contract";
-import { chargeAgentTool, refundFailedAgentTool } from "@/server/billing/service";
+import { beginToolCharge, finishToolCharge } from "@/server/billing/agent-accounting";
 import { SOLVE_TOOL_POINTS } from "@/server/billing/config";
 import { projectPlanResult, saveAgentPlanArtifact } from "./plan-artifact.ts";
 import { scheduleGoldBalance } from "../../agent-plan-production.ts";
@@ -24,7 +24,7 @@ function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string)
 
 export async function executeDirectSolveSchedule(
   userId: string,
-  settings: ScheduleInput,
+  _settings: ScheduleInput,
   prepared: {
     presetLabel: string;
     layout: Parameters<typeof projectPlanResult>[1];
@@ -39,16 +39,9 @@ export async function executeDirectSolveSchedule(
     scenario: string;
     scenarioNote: string;
   },
-  options: { gatewayBilling?: boolean; scheduleContext?: AgentScheduleContext },
+  options: { runId?: string; scheduleContext?: AgentScheduleContext },
 ) {
-  const runId = randomUUID();
-  const billing = options.gatewayBilling ? null : await chargeAgentTool({
-    userId,
-    toolName: "solve_schedule",
-    points: SOLVE_TOOL_POINTS,
-    idempotencyKey: `solve_schedule:${runId}`,
-    runId,
-  });
+  const chargeId = options.runId ? await beginToolCharge(options.runId, randomUUID(), "solve_schedule") : null;
   try {
     const runResult = await withTimeout(
       runPlan({
@@ -93,6 +86,7 @@ export async function executeDirectSolveSchedule(
       options.scheduleContext?.conversationId,
     );
     options.scheduleContext?.remember(artifactId);
+    if (chargeId) await finishToolCharge(chargeId, true);
     return {
       solved: true,
       artifactId,
@@ -108,12 +102,12 @@ export async function executeDirectSolveSchedule(
       tradeOrders: prepared.tradeOrders,
       boxSource: prepared.boxSource,
       operatorCount: prepared.operbox.length,
-      billing: billing ? { pointsCharged: billing.charged, usageId: billing.usageId, remainingPoints: billing.wallet.totalPoints } : { pendingSettlement: true },
+      billing: chargeId ? { pointsCharged: SOLVE_TOOL_POINTS } : { pendingSettlement: true },
       workbenchSession,
       plan: projected,
     };
   } catch (error) {
-    if (billing?.usageId) await refundFailedAgentTool(billing.usageId);
+    if (chargeId) await finishToolCharge(chargeId, false).catch(() => {});
     throw error;
   }
 }
