@@ -38,7 +38,7 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
       enforceRateLimit("billing-refresh", session.user.id, 15, 60_000);
       await refreshAlipayOrder(session.user.id, id);
     }
-    const order = await getOrder(session.user.id, id);
+    const order = await getOrder(session.user.id, id, isAdmin);
     if (!order) throw new PublicApiError("AIC-DATA-8004");
     return successResponse({ order, wallet: await getWallet(session.user.id) }, requestId);
   } catch (error) {

@@ -543,7 +543,7 @@ export const references = [
   {
     "key": "Admin_billing_console.action",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:179"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:182"
   },
   {
     "key": "Admin_billing_console.actions",
@@ -563,12 +563,12 @@ export const references = [
   {
     "key": "Admin_billing_console.adjustmentHint",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:179"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:182"
   },
   {
     "key": "Admin_billing_console.adjustmentLedgerId",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:180"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:183"
   },
   {
     "key": "Admin_billing_console.afdian",
@@ -628,12 +628,12 @@ export const references = [
   {
     "key": "Admin_billing_console.confirmAdjustment",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:179"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:182"
   },
   {
     "key": "Admin_billing_console.creditPermanentPoints",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:179"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:182"
   },
   {
     "key": "Admin_billing_console.date",
@@ -643,7 +643,7 @@ export const references = [
   {
     "key": "Admin_billing_console.debitPermanentPoints",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:179"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:182"
   },
   {
     "key": "Admin_billing_console.deepseekFirstGlmOnFailureApplicationFilteringRemains",
@@ -668,7 +668,7 @@ export const references = [
   {
     "key": "Admin_billing_console.evidenceReason",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:164"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:167"
   },
   {
     "key": "Admin_billing_console.expired",
@@ -818,7 +818,7 @@ export const references = [
   {
     "key": "Admin_billing_console.pointAdjustment",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:179"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:182"
   },
   {
     "key": "Admin_billing_console.points",
@@ -828,7 +828,7 @@ export const references = [
   {
     "key": "Admin_billing_console.points2",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:179"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:182"
   },
   {
     "key": "Admin_billing_console.pointsCharged",
@@ -838,7 +838,7 @@ export const references = [
   {
     "key": "Admin_billing_console.pointsOnlyNoCashRefundsRefundsRequireAn",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:179"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:182"
   },
   {
     "key": "Admin_billing_console.previous",
@@ -853,7 +853,7 @@ export const references = [
   {
     "key": "Admin_billing_console.reason",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:179"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:182"
   },
   {
     "key": "Admin_billing_console.recordDetails",
@@ -998,7 +998,7 @@ export const references = [
   {
     "key": "Admin_billing_console.resolution",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:180"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:183"
   },
   {
     "key": "Admin_billing_console.resolve",
@@ -1008,12 +1008,12 @@ export const references = [
   {
     "key": "Admin_billing_console.resolve2",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:180"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:183"
   },
   {
     "key": "Admin_billing_console.resolveReview",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:180"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:183"
   },
   {
     "key": "Admin_billing_console.reviewMissing",
@@ -1098,12 +1098,12 @@ export const references = [
   {
     "key": "Admin_billing_console.targetReference",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:159"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:162"
   },
   {
     "key": "Admin_billing_console.targetUserId",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:161"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:164"
   },
   {
     "key": "Admin_billing_console.testSponsor",
@@ -1113,7 +1113,7 @@ export const references = [
   {
     "key": "Admin_billing_console.thisRecordsTheResolutionCompletePointAdjustmentsFirst",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:180"
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:183"
   },
   {
     "key": "Admin_billing_console.toBeijing",
@@ -1606,6 +1606,11 @@ export const references = [
     "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:136"
   },
   {
+    "key": "AdminBillingLabels.history_user_hint",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:160"
+  },
+  {
     "key": "AdminBillingLabels.input_tokens",
     "prefix": false,
     "source": "apps/arknights/src/app/admin/billing/billing-console.tsx:136"
@@ -1738,7 +1743,7 @@ export const references = [
   {
     "key": "AdminBillingLabels.refund_registered_at",
     "prefix": false,
-    "source": "apps/arknights/src/app/admin/billing/billing-payments.tsx:86"
+    "source": "apps/arknights/src/app/admin/billing/billing-payments.tsx:90"
   },
   {
     "key": "AdminBillingLabels.resolution",

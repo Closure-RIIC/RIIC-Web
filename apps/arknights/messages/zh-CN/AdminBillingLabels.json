@@ -51,5 +51,6 @@
   "custom_order_id": "本站订单号",
   "reference_user_id": "订单用户（参考）",
   "refund_registered_at": "退款登记时间",
+  "history_user_hint": "同一爱发电账号的历史用户（仅供核查）",
   "reference_email_hint": "参考邮箱"
 }

@@ -1,6 +1,6 @@
 import "@tanstack/react-start/server-only";
 
-import { afdianApiConfigured } from "./afdian.ts";
+import { afdianApiConfigured, afdianFulfillmentCutoff } from "./afdian.ts";
 import { alipayCheckout, alipayMerchant, type Checkout } from "./alipay.ts";
 import { BillingError } from "./billing-error.ts";
 import { afdianCheckoutUrl, afdianPlanId, billingTestProductEnabled, hasAfdianLink } from "./config.ts";
@@ -9,6 +9,7 @@ import type { PaymentChannel } from "./payment-facts.ts";
 export interface PaymentProvider {
   id: PaymentChannel;
   binding: string;
+  payableFrom?: Date;
   checkout(input: Checkout): string;
 }
 
@@ -17,8 +18,10 @@ function afdian(productId: string): PaymentProvider | null {
   const base = afdianCheckoutUrl(productId);
   if (!hasAfdianLink(productId)) return null;
   if (!base || !afdianApiConfigured()) throw new BillingError("checkout_unavailable", "爱发电商品或查单配置不可用。");
+  const payableFrom = afdianFulfillmentCutoff();
+  if (payableFrom && +payableFrom > Date.now()) throw new BillingError("checkout_unavailable", "爱发电入账尚未开放。");
   return {
-    id: "afdian", binding: afdianPlanId(new URL(base))!,
+    id: "afdian", payableFrom, binding: afdianPlanId(new URL(base))!,
     checkout(input) {
       const url = new URL(base);
       url.searchParams.set("custom_order_id", input.customOrderId);

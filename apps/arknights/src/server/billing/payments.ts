@@ -5,7 +5,7 @@ import { getDatabase } from "@riic/platform-server/db";
 import {
   billingAdminAudit, billingLedger, billingOrder, billingPayment, billingReview, billingWallet,
 } from "@riic/platform-server/db/schema";
-import { findAfdianOrderByOutTradeNo, type AfdianOrder } from "./afdian.ts";
+import { afdianFulfillmentCutoff, findAfdianOrderByOutTradeNo, type AfdianOrder } from "./afdian.ts";
 import { BillingError } from "./billing-error.ts";
 import { afdianPlanId, billingProduct, billingTestProductEnabled } from "./config.ts";
 import { lockCurrentWallet, schedulePasses } from "./monthly.ts";
@@ -110,10 +110,8 @@ function conflict(payment: Payment, facts: VerifiedPayment) {
 /** Verified inputs only. Lock order is payment -> order -> wallet -> review.
  * Ambiguous payments are durable, while a transient failure rolls back every financial write. */
 async function processPayment(facts: VerifiedPayment, options: Options, manual?: Manual) {
-  const configured = facts.provider === "afdian" && process.env.AFDIAN_RECONCILE_FULFILL_AFTER?.trim();
-  const cutoff = options.fulfillAfter ?? (configured ? new Date(configured) : undefined);
-  if ((configured && !/^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:\d\d)$/.test(configured))
-    || (cutoff && !Number.isFinite(+cutoff))) throw new Error("Invalid AFDIAN_RECONCILE_FULFILL_AFTER.");
+  const cutoff = facts.provider === "afdian" ? options.fulfillAfter ?? afdianFulfillmentCutoff() : undefined;
+  if (cutoff && !Number.isFinite(+cutoff)) throw new Error("Invalid AFDIAN_RECONCILE_FULFILL_AFTER.");
   const evidence = { ...facts, source: options.source };
   const outcome = await getDatabase().transaction(async tx => {
     if (!manual) {

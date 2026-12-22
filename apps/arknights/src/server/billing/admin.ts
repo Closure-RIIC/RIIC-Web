@@ -137,6 +137,29 @@ const listings = {
     time: "t.created_at",
   },
 } as const;
+/** Do one lookup per results page. A provider account can pay for different
+ * people, so this hint must never be used to assign or fulfill an order. */
+async function addHistoryHints(rows: Record<string, unknown>[]) {
+  const missing = rows.filter(row => row.provider === "afdian" && row.status === "open"
+    && row.reason === "missing_reference" && !row.custom_order_id && row.payment_id);
+  if (!missing.length) return;
+  const result = await getDatabasePool().query<{ payment_id: string; user_id: string }>(`
+    SELECT p.id AS payment_id, min(o.user_id) AS user_id
+    FROM app.billing_payment p
+    JOIN app.billing_payment prior ON prior.provider='afdian' AND prior.status='fulfilled'
+      AND prior.evidence->>'providerBuyerId'=p.evidence->>'providerBuyerId'
+    LEFT JOIN app.billing_order o ON o.id=prior.order_id AND o.provider=prior.provider
+      AND o.status='paid' AND o.provider_order_id=prior.provider_order_id AND o.amount_fen=prior.amount_fen
+      AND o.custom_order_id=prior.evidence->>'customOrderId'
+    WHERE p.id=ANY($1::text[]) AND p.provider='afdian' AND p.status='review' AND p.custom_order_id IS NULL
+      AND (p.evidence->>'providerBuyerId') ~ '^[a-zA-Z0-9_-]{1,128}$'
+    GROUP BY p.id
+    HAVING count(*)=count(o.id) AND count(DISTINCT o.user_id)=1 AND min(o.paid_at) <= p.created_at`,
+    [missing.map(row => row.payment_id)]);
+  const hints = new Map(result.rows.map(row => [row.payment_id, row.user_id]));
+  for (const row of missing) row.history_user_hint = hints.get(String(row.payment_id)) ?? null;
+}
+
 export async function listBilling(section: string, params: URLSearchParams) {
   if (!Object.hasOwn(listings, section)) throw new BillingAdminError("未知记录类型。");
   const config = listings[section as keyof typeof listings];
@@ -156,6 +179,7 @@ export async function listBilling(section: string, params: URLSearchParams) {
     pool.query(`SELECT ${config.select} FROM ${config.from} ${where} ORDER BY ${config.time} DESC LIMIT 25 OFFSET $7`, [...values, (page - 1) * 25]),
     pool.query(`SELECT count(*)::int AS total FROM ${config.from} ${where}`, values),
   ]);
+  if (section === "payments") await addHistoryHints(rows.rows);
   return { rows: rows.rows.map(numericBillingFields), total: count.rows[0].total, page, pages: Math.max(1, Math.ceil(count.rows[0].total / 25)) };
 }
 export async function billingRunDetail(id: string) {

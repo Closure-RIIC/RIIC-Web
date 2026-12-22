@@ -1,7 +1,7 @@
 import "@tanstack/react-start/server-only";
 
 import { randomUUID } from "node:crypto";
-import { and, desc, eq, getTableColumns, gt, isNull, ne, or, sql } from "drizzle-orm";
+import { and, desc, eq, getTableColumns, gt, gte, isNull, ne, or, sql } from "drizzle-orm";
 import { getDatabase } from "@riic/platform-server/db";
 import { billingCheckoutRequest, billingOrder } from "@riic/platform-server/db/schema";
 import { PENDING_ORDER_VISIBLE_MS } from "../../billing-order-visibility.ts";
@@ -33,20 +33,41 @@ const legacyStatus = sql<string>`CASE WHEN ${billingOrder.productKind} IS NULL
         HAVING count(*)>0), ${billingOrder.status}) ELSE ${billingOrder.status} END`;
 const projectedOrder = { ...getTableColumns(billingOrder), status: legacyStatus };
 
-function publicOrder(row: Order) {
+function resumeChannel(row: Order, isAdmin: boolean) {
+  if (row.status !== "pending" || row.hiddenAt || (row.provider !== "alipay" && row.provider !== "afdian")
+    || (row.productId === "points_1_test" && !testAllowed(isAdmin))) return null;
+  const channel = paymentProvider(row.provider, row.productId, isAdmin);
+  if (!channel || (channel.payableFrom && row.createdAt < channel.payableFrom)
+    || (row.providerProductId && row.providerProductId !== channel.binding)) return null;
+  if (row.provider === "afdian") {
+    if (!row.paymentUrl || !URL.canParse(row.paymentUrl) || afdianPlanId(new URL(row.paymentUrl)) !== channel.binding) return null;
+  } else if (!row.expiresAt || row.providerProductId !== channel.binding) return null;
+  return channel;
+}
+
+function publicOrder(row: Order, isAdmin: boolean) {
   const pending = row.status === "pending";
-  const expired = pending && row.expiresAt && +row.expiresAt <= Date.now();
+  const expired = pending && (row.expiresAt?.getTime() ?? +row.createdAt + PENDING_ORDER_VISIBLE_MS) <= Date.now();
+  let paymentUrl: string | null = null;
+  if (pending && !expired) {
+    try {
+      if (resumeChannel(row, isAdmin)) paymentUrl = `/api/billing/orders/${encodeURIComponent(row.id)}?checkout=1`;
+    } catch (error) {
+      // Preserve order history even when one merchant is misconfigured.
+      if (!(error instanceof BillingError) || error.code !== "checkout_unavailable") throw error;
+    }
+  }
   return {
     id: row.id, productId: row.productId, provider: row.provider, quantity: row.quantity,
     status: expired ? "expired" : row.status,
     amountFen: row.amountFen, points: row.points, customOrderId: row.customOrderId,
-    paymentUrl: pending && !row.hiddenAt && !expired ? `/api/billing/orders/${encodeURIComponent(row.id)}?checkout=1` : null,
+    paymentUrl,
     expiresAt: row.expiresAt?.toISOString() ?? null,
     createdAt: row.createdAt.toISOString(), paidAt: row.paidAt?.toISOString() ?? null,
   };
 }
 
-export async function listOrders(userId: string, limit = 20) {
+export async function listOrders(userId: string, limit = 20, isAdmin = false) {
   const rows = await getDatabase().select(projectedOrder).from(billingOrder)
     .where(and(eq(billingOrder.userId, userId), or(
       and(ne(billingOrder.status, "pending"), ne(billingOrder.status, "expired")),
@@ -54,29 +75,24 @@ export async function listOrders(userId: string, limit = 20) {
       and(isNull(billingOrder.hiddenAt), sql`created_at > now() - interval '72 hours'`),
     )))
     .orderBy(desc(billingOrder.createdAt)).limit(Math.max(1, Math.min(limit, 50)));
-  return rows.map(publicOrder);
+  return rows.map(row => publicOrder(row, isAdmin));
 }
 
-export async function getOrder(userId: string, orderId: string) {
+export async function getOrder(userId: string, orderId: string, isAdmin = false) {
   const [row] = await getDatabase().select(projectedOrder).from(billingOrder)
     .where(and(eq(billingOrder.id, orderId), eq(billingOrder.userId, userId))).limit(1);
-  return row ? publicOrder(row) : null;
+  return row ? publicOrder(row, isAdmin) : null;
 }
 
 export async function resumeCheckout(userId: string, orderId: string, isAdmin: boolean) {
   const [row] = await getDatabase().select(projectedOrder).from(billingOrder)
     .where(and(eq(billingOrder.id, orderId), eq(billingOrder.userId, userId), eq(billingOrder.status, "pending"),
       isNull(billingOrder.hiddenAt), sql`coalesce(expires_at, created_at + interval '72 hours') > clock_timestamp()`)).limit(1);
-  if (!row || row.status !== "pending" || (row.provider !== "alipay" && row.provider !== "afdian")
-    || (row.productId === "points_1_test" && !testAllowed(isAdmin))) return null;
-  const channel = paymentProvider(row.provider, row.productId, isAdmin);
-  if (!channel || (row.providerProductId && row.providerProductId !== channel.binding)) return null;
-  if (row.provider === "afdian") {
-    if (!row.paymentUrl || afdianPlanId(new URL(row.paymentUrl)) !== channel.binding) return null;
-    return channel.checkout({ ...row, subject: "", expiresAt: row.expiresAt ?? new Date(+row.createdAt + PENDING_ORDER_VISIBLE_MS), mobile: false });
-  }
-  if (!row.expiresAt || row.providerProductId !== channel.binding) return null;
-  return channel.checkout({ ...row, expiresAt: row.expiresAt, mobile: row.checkoutMode === "wap",
+  if (!row) return null;
+  const channel = resumeChannel(row, isAdmin);
+  if (!channel) return null;
+  return channel.checkout({ ...row, expiresAt: row.expiresAt ?? new Date(+row.createdAt + PENDING_ORDER_VISIBLE_MS),
+    mobile: row.checkoutMode === "wap",
     subject: `${billingProduct(row.productId)?.name ?? row.productId} × ${row.quantity}` });
 }
 
@@ -110,6 +126,7 @@ export async function createBillingOrder(userId: string, productId: string, prov
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${"checkout:" + userId}))`);
     const { rows: [clock] } = await tx.execute<{ now: Date }>(sql`SELECT clock_timestamp() AS now`);
     const now = new Date(clock.now);
+    if (channel.payableFrom && now < channel.payableFrom) throw new BillingError("checkout_unavailable", "支付渠道尚未开放。");
     const [previous] = await tx.select().from(billingOrder).where(and(eq(billingOrder.userId, userId),
       or(eq(billingOrder.idempotencyKey, idempotencyKey),
         eq(billingOrder.id, sql`(SELECT order_id FROM app.billing_checkout_request WHERE user_id=${userId} AND key=${idempotencyKey})`))))
@@ -120,18 +137,20 @@ export async function createBillingOrder(userId: string, productId: string, prov
       eq(billingOrder.providerProductId, channel.binding), eq(billingOrder.quantity, quantity),
       eq(billingOrder.amountFen, amountFen), eq(billingOrder.points, points), gt(billingOrder.expiresAt, now),
       gt(billingOrder.createdAt, new Date(+now - 30 * 60_000)),
+      channel.payableFrom ? gte(billingOrder.createdAt, channel.payableFrom) : undefined,
     )).orderBy(desc(billingOrder.createdAt)).for("update").limit(1);
     const existing = previous ?? reusable;
     if (existing && (existing.productId !== productId || existing.provider !== provider || existing.quantity !== quantity
       || existing.checkoutMode !== checkoutMode || existing.providerProductId !== channel.binding
       || existing.amountFen !== amountFen || existing.points !== points || existing.status !== "pending"
+      || (channel.payableFrom && existing.createdAt < channel.payableFrom)
       || existing.hiddenAt || !existing.expiresAt || +existing.expiresAt <= +now)) {
       throw new BillingError("order_not_payable", "原请求已处理或商品信息变化，请刷新订单。");
     }
     const id = existing?.id ?? randomUUID();
     const customOrderId = existing?.customOrderId ?? `riic-${id.replaceAll("-", "").slice(0, 24)}`;
     const expiresAt = existing?.expiresAt ?? new Date(+now + (provider === "alipay" ? 30 * 60_000 : PENDING_ORDER_VISIBLE_MS));
-    const paymentUrl = existing?.paymentUrl ?? channel.checkout({
+    const paymentUrl = channel.checkout({
       id, customOrderId, expiresAt, amountFen, mobile, subject: `${product.name} × ${quantity}`,
     });
     if (!existing) {

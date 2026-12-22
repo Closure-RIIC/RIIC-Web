@@ -36,7 +36,7 @@ export async function GET(request: Request) {
     const [passes, ledger, orders, usage] = await Promise.all([
       pendingPasses(session.user.id),
       listLedger(session.user.id, Number(url.searchParams.get("ledgerLimit") ?? 40)),
-      listOrders(session.user.id),
+      listOrders(session.user.id, 20, isAdmin),
       listUsage(session.user.id),
     ]);
     const canSimulatePayment = isAdmin && billingTestProductEnabled();

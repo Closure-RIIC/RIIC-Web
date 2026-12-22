@@ -82,6 +82,10 @@ export function BillingPayments({ rows, queue, onDetails, onAction }: {
             <dt className="text-muted-foreground">{labels.text(locale, "reference_user_id")}</dt>
             <dd className="select-all break-all font-mono">{String(row.reference_user_id)}</dd>
           </>}
+          {queue && row.history_user_hint != null && <>
+            <dt className="max-w-32 text-muted-foreground">{labels.text(locale, "history_user_hint")}</dt>
+            <dd className="select-all break-all font-mono">{String(row.history_user_hint)}</dd>
+          </>}
           {!queue && row.refund_registered_at != null && <>
             <dt className="text-muted-foreground">{labels.text(locale, "refund_registered_at")}</dt>
             <dd>{time(row.refund_registered_at)}</dd>

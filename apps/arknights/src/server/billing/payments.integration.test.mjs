@@ -199,6 +199,34 @@ test("Expired holds and unused points never roll into the next monthly period", 
   assert.equal(Number((await one("SELECT sum(points_delta) AS balance FROM app.billing_ledger WHERE user_id=$1", id)).balance), 300);
 });
 
+test("Buyer history is only a hint for a missing Afdian reference and disappears when ambiguous", async () => {
+  const first = await user();
+  const second = await user();
+  const buyer = randomUUID().replaceAll("-", "");
+  const linked = await createBillingOrder(first, "points_5");
+  assert.ok((await processAfdianPayment(purchase(linked, 1, { user_id: buyer }))).accepted);
+  const intended = await createBillingOrder(second, "monthly_19_9");
+  const trade = purchase(intended, 1, { user_id: buyer, custom_order_id: "" });
+  const outcome = await processAfdianPayment(trade);
+  assert.equal(outcome.reason, "missing_reference");
+  const query = async () => (await listBilling("payments", new URLSearchParams({ q: trade.out_trade_no }))).rows[0];
+  const row = await query();
+  assert.equal(row.history_user_hint, first);
+  assert.equal(row.reference_user_id, null);
+  assert.equal(row.reference_email_hint, null);
+  assert.equal(row.custom_order_id, null);
+  assert.equal(row.email, undefined);
+  assert.equal((await getWallet(first)).totalPoints, 50);
+  assert.equal((await getWallet(second)).totalPoints, 0);
+  assert.equal((await getOrder(second, intended.orderId)).status, "pending");
+  const other = await createBillingOrder(second, "points_10");
+  assert.ok((await processAfdianPayment(purchase(other, 1, { user_id: buyer }))).accepted);
+  assert.equal((await query()).history_user_hint ?? null, null);
+  assert.equal((await processAfdianPayment(trade)).accepted, false);
+  assert.equal((await getWallet(second)).totalPoints, 110);
+  assert.equal((await pendingPasses(second)).count, 0);
+});
+
 test("A verified manual recovery links order and resolves review atomically", async () => {
   const id = await user();
   const actor = await user("admin");
@@ -426,10 +454,20 @@ test("The rolling window goes back to the last complete scan after extended down
 test("Invalid recovery boundary and partial credentials never issue money or create orders", async () => {
   const id = await user();
   const order = await createBillingOrder(id, "points_5");
-  process.env.AFDIAN_RECONCILE_FULFILL_AFTER = "2020-01-01";
   try {
-    await assert.rejects(processAfdianPayment(purchase(order)));
+    for (const value of ["2020-01-01", "2026-02-30T00:00:00Z", "2026-12-21T24:00+08:00", "not-a-date"]) {
+      process.env.AFDIAN_RECONCILE_FULFILL_AFTER = value;
+      await assert.rejects(processAfdianPayment(purchase(order)));
+      await assert.rejects(createBillingOrder(id, "points_10"), { code: "checkout_unavailable" });
+      await assert.rejects(resumeCheckout(id, order.orderId, false), { code: "checkout_unavailable" });
+      await assert.rejects(reconcileAfdianPayments());
+      assert.equal((await getOrder(id, order.orderId)).paymentUrl, null);
+      const product = listBillingProducts(true).find(p => p.id === "points_5");
+      assert.deepEqual(product.channels, ["alipay"]);
+      assert.deepEqual(product.unavailableChannels, ["afdian"]);
+    }
     assert.equal((await getWallet(id)).totalPoints, 0);
+    process.env.AFDIAN_RECONCILE_FULFILL_AFTER = "";
     process.env.AFDIAN_API_TOKEN = "";
     await assert.rejects(reconcileAfdianPayments());
     await assert.rejects(createBillingOrder(id, "points_10"), { code: "checkout_unavailable" });
@@ -441,6 +479,32 @@ test("Invalid recovery boundary and partial credentials never issue money or cre
     process.env.AFDIAN_RECONCILE_FULFILL_AFTER = "";
     process.env.AFDIAN_API_TOKEN = token;
     process.env.APP_DEPLOYMENT_ENV = "local";
+  }
+});
+
+test("Checkout never reuses an order from before the Afdian recovery boundary", async () => {
+  const id = await user();
+  const key = randomUUID();
+  const prior = await createBillingOrder(id, "points_5", "afdian", key);
+  const row = await one("UPDATE app.billing_order SET created_at=now()-interval '5 minutes' WHERE id=$1 RETURNING now()-interval '2 minutes' AS cutoff", prior.orderId);
+  try {
+    process.env.AFDIAN_RECONCILE_FULFILL_AFTER = new Date(Date.now() + 3600000).toISOString();
+    await assert.rejects(createBillingOrder(id, "points_10"), { code: "checkout_unavailable" });
+    process.env.AFDIAN_RECONCILE_FULFILL_AFTER = row.cutoff.toISOString();
+    assert.equal((await listOrders(id))[0].paymentUrl, null);
+    assert.equal(await resumeCheckout(id, prior.orderId, false), null);
+    await assert.rejects(createBillingOrder(id, "points_5", "afdian", key), { code: "order_not_payable" });
+    const current = await createBillingOrder(id, "points_5");
+    assert.notEqual(current.orderId, prior.orderId);
+    assert.ok((await getOrder(id, current.orderId)).paymentUrl);
+    assert.equal(await resumeCheckout(id, current.orderId, false), current.paymentUrl);
+    const oldPayment = await processAfdianPayment(purchase(prior));
+    assert.equal(oldPayment.reason, "historical_payment_requires_review");
+    assert.ok((await processAfdianPayment(purchase(current))).accepted);
+    assert.equal((await getWallet(id)).totalPoints, 50);
+    assert.equal((await listOrders(id)).length, 2);
+  } finally {
+    process.env.AFDIAN_RECONCILE_FULFILL_AFTER = "";
   }
 });
 

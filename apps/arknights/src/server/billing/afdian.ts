@@ -2,6 +2,7 @@ import "@tanstack/react-start/server-only";
 
 import { setTimeout as delay } from "node:timers/promises";
 import { createHash } from "node:crypto";
+import { BillingError } from "./billing-error.ts";
 
 export type AfdianOrder = {
   out_trade_no?: string;
@@ -48,6 +49,20 @@ function apiConfig() {
 
 function signRequest(token: string, userId: string, params: string, ts: number): string {
   return createHash("md5").update(`${token}params${params}ts${ts}user_id${userId}`).digest("hex");
+}
+
+/** Share the same boundary across checkout, webhook and worker. JS dates alone
+ * can silently turn a non-existent February date into a valid day in March. */
+export function afdianFulfillmentCutoff(env: NodeJS.ProcessEnv = process.env) {
+  const value = env.AFDIAN_RECONCILE_FULFILL_AFTER?.trim();
+  if (!value) return undefined;
+  const date = new Date(value);
+  const day = new Date(value.slice(0, 10) + "T00:00:00Z");
+  if (!/^\d{4}-\d\d-\d\dT(?:[01]\d|2[0-3]):\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:\d\d)$/.test(value)
+    || !Number.isFinite(+date) || !Number.isFinite(+day) || !day.toISOString().startsWith(value.slice(0, 10))) {
+    throw new BillingError("checkout_unavailable", "爱发电入账时间配置无效。");
+  }
+  return date;
 }
 
 export function afdianApiConfigured(env: NodeJS.ProcessEnv = process.env): boolean {

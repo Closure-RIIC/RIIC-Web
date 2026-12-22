@@ -51,5 +51,6 @@
   "custom_order_id": "Site order",
   "reference_user_id": "Order user (reference)",
   "refund_registered_at": "Refund recorded",
+  "history_user_hint": "Past user of this Afdian account (unverified)",
   "reference_email_hint": "Order email hint"
 }

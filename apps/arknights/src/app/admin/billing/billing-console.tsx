@@ -156,6 +156,9 @@ export function BillingConsole({ agent = false }: { agent?: boolean }) {
             {paymentAction.row.reference_user_id != null && <p className="select-all break-all text-xs text-muted-foreground">
               {labelsText.text(locale, "reference_user_id")} · {String(paymentAction.row.reference_user_id)}
             </p>}
+            {paymentAction.row.history_user_hint != null && <p className="break-all text-xs text-amber-700 dark:text-amber-400">
+              {labelsText.text(locale, "history_user_hint")} · <span className="select-all">{String(paymentAction.row.history_user_hint)}</span>
+            </p>}
             <Label className="grid gap-2">{adminText.text(locale, "targetReference")}<Input readOnly={!!paymentAction.row.custom_order_id} value={paymentAction.reference}
               onChange={e => setPaymentAction({ ...paymentAction, reference: e.target.value })} /></Label>
             <Label className="grid gap-2">{adminText.text(locale, "targetUserId")}<Input value={paymentAction.targetUserId}

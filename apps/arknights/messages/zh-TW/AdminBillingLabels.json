@@ -51,5 +51,6 @@
   "custom_order_id": "本站訂單號",
   "reference_user_id": "訂單使用者（參考）",
   "refund_registered_at": "退款登記時間",
+  "history_user_hint": "同一愛發電帳號的歷史使用者（僅供核對）",
   "reference_email_hint": "參考信箱"
 }

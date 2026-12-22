@@ -1,6 +1,6 @@
 import "@tanstack/react-start/server-only";
 import { getDatabasePool } from "@riic/platform-server/db";
-import { afdianApiConfigured, afdianRequested, queryAfdianOrders, type AfdianOrder } from "./afdian.ts";
+import { afdianApiConfigured, afdianFulfillmentCutoff, afdianRequested, queryAfdianOrders, type AfdianOrder } from "./afdian.ts";
 import { BillingError } from "./billing-error.ts";
 import { alipayMerchant, queryAlipayTrade } from "./alipay.ts";
 import { processAfdianPayment, processAlipayPayment } from "./payments.ts";
@@ -54,6 +54,7 @@ export async function reconcileAfdianPayments() {
     if (afdianRequested()) throw new Error("Incomplete Afdian credentials");
     return { checked: 0 };
   }
+  afdianFulfillmentCutoff(); // Reject invalid configuration before moving either scan cursor.
   const pool = getDatabasePool();
   await pool.query(`INSERT INTO app.billing_reconciliation(provider,updated_at)
     SELECT lane,coalesce((SELECT updated_at FROM app.billing_reconciliation WHERE provider='afdian'),now())
