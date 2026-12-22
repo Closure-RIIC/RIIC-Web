@@ -1,4 +1,4 @@
-import { createUIMessageStream, stepCountIs, streamText, type ModelMessage, type ToolSet, type UIMessageChunk } from "ai";
+import { createUIMessageStream, stepCountIs, streamText, type ModelMessage, type PrepareStepFunction, type ToolSet, type UIMessageChunk } from "ai";
 import type { LanguageModelV4 } from "@ai-sdk/provider";
 import { AGENT_INCOMPLETE_ANSWER, AGENT_STEP_LIMIT } from "../../agent-chat-errors.ts";
 import { AGENT_MAX_MODEL_STEPS, AGENT_MAX_OUTPUT_TOKENS } from "../billing/rate-policy.ts";
@@ -29,6 +29,7 @@ export function createGatewayAnswerStream(input: {
   system: string;
   messages: ModelMessage[];
   tools: ToolSet;
+  prepareStep?: PrepareStepFunction<ToolSet>;
   enterContinuation?: () => void;
   deliver?: (toolCallId?: string) => Promise<void>;
   finalize: (state: Outcome) => Promise<void>;
@@ -108,7 +109,7 @@ export function createGatewayAnswerStream(input: {
           model: boundedModel,
           system: input.system,
           messages,
-          ...(continuation ? {} : { tools: input.tools }),
+          ...(continuation ? {} : { tools: input.tools, ...(input.prepareStep ? { prepareStep: input.prepareStep } : {}) }),
           stopWhen: stepCountIs(continuation ? 1 : AGENT_MAX_MODEL_STEPS),
         });
         let target = continuation ? pendingEnd?.id : undefined;

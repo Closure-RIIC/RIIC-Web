@@ -4,22 +4,27 @@ import { isSupportedMasteryTarget, normalizeMasteryBox } from "../../mastery.ts"
 import { BUILDING_SKILL_CATALOG, OPERATOR_CATALOG, operatorBuildingSkillList } from "../../operatorPortraits.ts";
 import { operatorMatchesQuery } from "../../building-rooms.ts";
 import type { AgentOperatorPool } from "./calculator-tools.ts";
+import { resourceKnowledgeFile, type AgentResourcePolicy } from "./resource-policy.ts";
 import englishNames from "@riic/arknights-domain/generated/operator-english-names.json" with { type: "json" };
 import pinyinNames from "@riic/arknights-domain/generated/arkntools/operator-pinyin.json" with { type: "json" };
 
 type OperatorAliases = Record<string, { targets?: string[] }>;
 
 /** Only identity aliases are read; mechanism and combination indexes do not participate. */
-export async function resolveAgentOperator(query: string, root = process.env.AGENT_KB_DIR?.trim()) {
+export async function resolveAgentOperator(query: string, source: string | AgentResourcePolicy | undefined = process.env.AGENT_KB_DIR?.trim()) {
   const needle = query.trim().toLowerCase();
   const exact = OPERATOR_CATALOG.filter((op) => op.name.toLowerCase() === needle || op.id === needle || op.id === `char_${needle}`);
   const project = (entries: typeof OPERATOR_CATALOG) => entries.map(({ id, name }) => ({ id, name }));
   if (exact.length) return { status: "resolved" as const, candidates: project(exact), aliasSource: "not_needed" as const };
   let aliases: OperatorAliases = {};
   let aliasSource: "available" | "unavailable" = "unavailable";
-  if (root) {
+  if (source) {
     try {
-      const dictionary = JSON.parse(await readFile(path.join(root, "index/消歧字典.json"), "utf8"));
+      // A versioned turn must never mix its operator aliases with the local checkout.
+      const file = "index/消歧字典.json";
+      const dictionary = JSON.parse(typeof source === "string"
+        ? await readFile(path.join(source, file), "utf8")
+        : resourceKnowledgeFile(source, file));
       aliases = dictionary.operator_aliases ?? {};
       aliasSource = "available";
     } catch { /* Canonical names remain available without the optional external index. */ }
@@ -34,8 +39,8 @@ export async function resolveAgentOperator(query: string, root = process.env.AGE
   return { status, candidates, aliasSource };
 }
 
-export async function inspectMasteryTarget(pool: AgentOperatorPool, query: string) {
-  const resolution = await resolveAgentOperator(query);
+export async function inspectMasteryTarget(pool: AgentOperatorPool, query: string, resources?: AgentResourcePolicy) {
+  const resolution = await resolveAgentOperator(query, resources);
   const context = { source: pool.source, sourceName: pool.sourceName, isSample: pool.source === "sample", ...resolution };
   const fail = (code: string, error: string) => ({ ...context, code, error });
   if (resolution.status === "unknown") return fail("identity_unknown", `站内目录未识别「${query}」，请提供完整干员名或 ID。`);

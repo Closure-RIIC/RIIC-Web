@@ -66,6 +66,8 @@
     "@riic/ui-primitives": "*",
     "@riic/platform": "*",
     "@riic/endfield-skland": "*",
+    "@riic/agent-core": "*",
+    "@riic/agent-tools-arknights": "*",
     "@riic/arknights-domain": "*",
     "@riic/platform-server": "*",
     "@riic/contracts": "*"
