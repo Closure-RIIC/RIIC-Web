@@ -231,14 +231,17 @@ jobs:
           done
 
           echo '=== recent kernel OOM evidence (count only; inspect details via private SSH) ==='
-          oom_count="$(journalctl -k --no-pager --since '90 minutes ago' \
-            | grep -Eic 'out of memory|oom-kill|killed process' || true)"
-          printf 'kernel_oom_matches_90m=%s\n' "$oom_count"
+          if oom_output="$(journalctl -k --no-pager --since '90 minutes ago' 2>/dev/null)"; then
+            oom_count="$(printf '%s\n' "$oom_output" | grep -Eic 'out of memory|oom-kill|killed process' || true)"
+            printf 'kernel_oom_matches_90m=%s\n' "$oom_count"
+          else
+            printf 'kernel_oom_matches_90m=unavailable\n'
+          fi
 
           echo '=== internal health probe (status code only; raw body omitted in public logs) ==='
           health_status="$(curl --silent --output /dev/null --max-time 15 --write-out '%{http_code}' \
-            "http://127.0.0.1:$internal_port/api/health" || printf '000')"
-          printf 'internal_health_http_status=%s\n' "$health_status"
+            "http://127.0.0.1:$internal_port/api/health" || true)"
+          printf 'internal_health_http_status=%s\n' "${health_status:-000}"
 
           REMOTE
 

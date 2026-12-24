@@ -83,7 +83,7 @@ checks whether GitHub already applied the requested merge or approval.
 | Root build tooling, release workflow, unknown runtime paths | Yes | Yes |
 | Documentation/tests/non-release CI alone | No | No |
 
-Workspace consumers come from both revisions' manifests, including transitive dependencies. Lockfile comparisons follow each application's nested and hoisted dependencies plus shared root build tooling. An incomplete or unsupported lockfile falls back to both applications. `ENDFIELD_SHARED_LEAVES` identifies the account utilities and proxy actually imported from otherwise Arknights-hosted packages; a required dependency-contract test prevents new imports from silently expanding that boundary. Update the leaves and tests together when these dependencies change. Unknown workspace paths are treated conservatively.
+Workspace consumers come from both revisions' manifests, including transitive dependencies. Lockfile comparisons follow each application's nested and hoisted dependencies plus shared root build tooling. An incomplete or unsupported lockfile falls back to both applications. `ENDFIELD_SHARED_LEAVES` identifies the account utilities and proxy actually imported from otherwise Arknights-hosted packages. Update `ENDFIELD_SHARED_LEAVES` whenever Endfield's imports from these packages change. Unknown workspace paths are treated conservatively.
 
 Required static, hygiene, and artifact quality gates are retained. `check_apps` can include both games even when only one deploys. Neither building nor checking an application is permission to deploy it. Managed operator-data updates retain their fast path only if actual managed operator data changed and no earlier unshipped runtime change requires full static checks.
 

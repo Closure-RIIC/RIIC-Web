@@ -93,7 +93,7 @@ export function classifyAppChanges(paths, { beforeManifests, afterManifests, bef
     if (directory && file.startsWith(`${directory}/src/`) && ENDFIELD_SHARED_LEAVES[directory] &&
       !ENDFIELD_SHARED_LEAVES[directory].some((leaf) => file === `${directory}/${leaf}`)) apps.delete("endfield");
     if (directory === "packages/platform-server") check.add("endfield");
-    if (/^(?:scripts\/(?:deploy-endfield\.sh|pack-endfield-release\.sh|(?:endfield|generate-endfield|sync-endfield)-[^/]+\.[cm]?[jt]s)|deploy\/(?:endfield-|setup-endfield-))/.test(file)) apps = new Set(["endfield"]);
+    if (/^(?:scripts\/(?:deploy-endfield\.sh|pack-endfield-release\.sh|(?:endfield|generate-endfield|sync-endfield)-[^/]+\.[cm]?[jt]s)$|deploy\/(?:endfield-|setup-endfield-))/.test(file)) apps = new Set(["endfield"]);
     if (/^scripts\/(?:(?:build|plan|quality|agent)-worker(?:-[^/.]+)?|prepare-standalone|stage-standalone-release|start-standalone|start-admin-preview|arkntools-[^/.]+|sync-(?:arkntools|arknights|gacha)-[^/.]+|gacha-title-layouts|generate-(?:mastery|recruitment|training-planner)-data|mastery-rule-definitions|extract-room-emblems|bake-plush-[^/.]+|benchmark-plush|build-infra-eval-wasm|backfill-business-data|check-auth-readiness|migrate-db|http-contract-smoke)\.[cm]?[jt]s$/.test(file)) apps = new Set(["arknights"]);
     for (const app of apps) {
       check.add(app);
