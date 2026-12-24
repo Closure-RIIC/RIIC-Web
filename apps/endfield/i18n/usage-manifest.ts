@@ -3,966 +3,966 @@ export const references = [
   {
     "key": "Account",
     "prefix": true,
-    "source": "packages/shell/auth/WebsiteAuthDialog.tsx:30"
+    "source": "packages/shell/auth/WebsiteAuthDialog.tsx"
   },
   {
     "key": "Account.app_account_reset_password_reset_client.avoidCommonEasyToGuessPatterns",
     "prefix": false,
-    "source": "packages/shell/auth/ResetPasswordForm.tsx:48"
+    "source": "packages/shell/auth/ResetPasswordForm.tsx"
   },
   {
     "key": "Account.app_account_reset_password_reset_client.confirmNewPassword",
     "prefix": false,
-    "source": "packages/shell/auth/ResetPasswordForm.tsx:177"
+    "source": "packages/shell/auth/ResetPasswordForm.tsx"
   },
   {
     "key": "Account.app_account_reset_password_reset_client.enterTheNewPasswordAgain",
     "prefix": false,
-    "source": "packages/shell/auth/ResetPasswordForm.tsx:198"
+    "source": "packages/shell/auth/ResetPasswordForm.tsx"
   },
   {
     "key": "Account.app_account_reset_password_reset_client.enterTheNewPasswordAgain2",
     "prefix": false,
-    "source": "packages/shell/auth/ResetPasswordForm.tsx:209"
+    "source": "packages/shell/auth/ResetPasswordForm.tsx"
   },
   {
     "key": "Account.app_account_reset_password_reset_client.hideNewPassword",
     "prefix": false,
-    "source": "packages/shell/auth/ResetPasswordForm.tsx:167"
+    "source": "packages/shell/auth/ResetPasswordForm.tsx"
   },
   {
     "key": "Account.app_account_reset_password_reset_client.hidePasswordConfirmation",
     "prefix": false,
-    "source": "packages/shell/auth/ResetPasswordForm.tsx:200"
+    "source": "packages/shell/auth/ResetPasswordForm.tsx"
   },
   {
     "key": "Account.app_account_reset_password_reset_client.newPassword",
     "prefix": false,
-    "source": "packages/shell/auth/ResetPasswordForm.tsx:140"
+    "source": "packages/shell/auth/ResetPasswordForm.tsx"
   },
   {
     "key": "Account.app_account_reset_password_reset_client.newPassword8128Characters",
     "prefix": false,
-    "source": "packages/shell/auth/ResetPasswordForm.tsx:165"
+    "source": "packages/shell/auth/ResetPasswordForm.tsx"
   },
   {
     "key": "Account.app_account_reset_password_reset_client.passwordResetExistingSessionsHaveBeenRevokedReturnTo",
     "prefix": false,
-    "source": "packages/shell/auth/ResetPasswordForm.tsx:122"
+    "source": "packages/shell/auth/ResetPasswordForm.tsx"
   },
   {
     "key": "Account.app_account_reset_password_reset_client.passwordStrength",
     "prefix": false,
-    "source": "packages/shell/auth/ResetPasswordForm.tsx:36"
+    "source": "packages/shell/auth/ResetPasswordForm.tsx"
   },
   {
     "key": "Account.app_account_reset_password_reset_client.passwordStrength2",
     "prefix": false,
-    "source": "packages/shell/auth/ResetPasswordForm.tsx:48"
+    "source": "packages/shell/auth/ResetPasswordForm.tsx"
   },
   {
     "key": "Account.app_account_reset_password_reset_client.resetPassword",
     "prefix": false,
-    "source": "packages/shell/auth/ResetPasswordForm.tsx:80"
+    "source": "packages/shell/auth/ResetPasswordForm.tsx"
   },
   {
     "key": "Account.app_account_reset_password_reset_client.resetPassword2",
     "prefix": false,
-    "source": "packages/shell/auth/ResetPasswordForm.tsx:220"
+    "source": "packages/shell/auth/ResetPasswordForm.tsx"
   },
   {
     "key": "Account.app_account_reset_password_reset_client.resetting",
     "prefix": false,
-    "source": "packages/shell/auth/ResetPasswordForm.tsx:220"
+    "source": "packages/shell/auth/ResetPasswordForm.tsx"
   },
   {
     "key": "Account.app_account_reset_password_reset_client.showNewPassword",
     "prefix": false,
-    "source": "packages/shell/auth/ResetPasswordForm.tsx:166"
+    "source": "packages/shell/auth/ResetPasswordForm.tsx"
   },
   {
     "key": "Account.app_account_reset_password_reset_client.showPasswordConfirmation",
     "prefix": false,
-    "source": "packages/shell/auth/ResetPasswordForm.tsx:199"
+    "source": "packages/shell/auth/ResetPasswordForm.tsx"
   },
   {
     "key": "Account.app_account_reset_password_reset_client.theNewPasswordMustContain8128CharactersAnd",
     "prefix": false,
-    "source": "packages/shell/auth/ResetPasswordForm.tsx:136"
+    "source": "packages/shell/auth/ResetPasswordForm.tsx"
   },
   {
     "key": "Account.AuthFeedback.codeAttempts",
     "prefix": false,
-    "source": "packages/shell/auth/ResetPasswordForm.tsx:212"
+    "source": "packages/shell/auth/ResetPasswordForm.tsx"
   },
   {
     "key": "Account.AuthFeedback.existingAccount",
     "prefix": false,
-    "source": "packages/shell/auth/ResetPasswordForm.tsx:212"
+    "source": "packages/shell/auth/ResetPasswordForm.tsx"
   },
   {
     "key": "Account.AuthFeedback.expiredCode",
     "prefix": false,
-    "source": "packages/shell/auth/ResetPasswordForm.tsx:212"
+    "source": "packages/shell/auth/ResetPasswordForm.tsx"
   },
   {
     "key": "Account.AuthFeedback.expiredReset",
     "prefix": false,
-    "source": "packages/shell/auth/ResetPasswordForm.tsx:122"
+    "source": "packages/shell/auth/ResetPasswordForm.tsx"
   },
   {
     "key": "Account.AuthFeedback.invalidCode",
     "prefix": false,
-    "source": "packages/shell/auth/ResetPasswordForm.tsx:212"
+    "source": "packages/shell/auth/ResetPasswordForm.tsx"
   },
   {
     "key": "Account.AuthFeedback.invalidCredentials",
     "prefix": false,
-    "source": "packages/shell/auth/ResetPasswordForm.tsx:212"
+    "source": "packages/shell/auth/ResetPasswordForm.tsx"
   },
   {
     "key": "Account.AuthFeedback.invalidEmail",
     "prefix": false,
-    "source": "packages/shell/auth/ResetPasswordForm.tsx:212"
+    "source": "packages/shell/auth/ResetPasswordForm.tsx"
   },
   {
     "key": "Account.AuthFeedback.network",
     "prefix": false,
-    "source": "packages/shell/auth/ResetPasswordForm.tsx:212"
+    "source": "packages/shell/auth/ResetPasswordForm.tsx"
   },
   {
     "key": "Account.AuthFeedback.rateLimited",
     "prefix": false,
-    "source": "packages/shell/auth/ResetPasswordForm.tsx:212"
+    "source": "packages/shell/auth/ResetPasswordForm.tsx"
   },
   {
     "key": "Account.AuthFeedback.referralFormat",
     "prefix": false,
-    "source": "packages/shell/auth/ResetPasswordForm.tsx:212"
+    "source": "packages/shell/auth/ResetPasswordForm.tsx"
   },
   {
     "key": "Account.AuthFeedback.referralUnavailable",
     "prefix": false,
-    "source": "packages/shell/auth/ResetPasswordForm.tsx:212"
+    "source": "packages/shell/auth/ResetPasswordForm.tsx"
   },
   {
     "key": "Account.AuthFeedback.unavailable",
     "prefix": false,
-    "source": "packages/shell/auth/ResetPasswordForm.tsx:212"
+    "source": "packages/shell/auth/ResetPasswordForm.tsx"
   },
   {
     "key": "Account.AuthFeedback.unverifiedEmail",
     "prefix": false,
-    "source": "packages/shell/auth/ResetPasswordForm.tsx:212"
+    "source": "packages/shell/auth/ResetPasswordForm.tsx"
   },
   {
     "key": "Account.AuthFeedback.weakPassword",
     "prefix": false,
-    "source": "packages/shell/auth/ResetPasswordForm.tsx:212"
+    "source": "packages/shell/auth/ResetPasswordForm.tsx"
   },
   {
     "key": "Account.AuthFlow.changeEmail",
     "prefix": false,
-    "source": "packages/shell/auth/WebsiteAuthForm.tsx:443"
+    "source": "packages/shell/auth/WebsiteAuthForm.tsx"
   },
   {
     "key": "Account.AuthFlow.checkSpam",
     "prefix": false,
-    "source": "packages/shell/auth/WebsiteAuthForm.tsx:440"
+    "source": "packages/shell/auth/WebsiteAuthForm.tsx"
   },
   {
     "key": "Account.AuthFlow.requestNewReset",
     "prefix": false,
-    "source": "packages/shell/auth/ResetPasswordForm.tsx:127"
+    "source": "packages/shell/auth/ResetPasswordForm.tsx"
   },
   {
     "key": "Account.AuthFlow.resetComplete",
     "prefix": false,
-    "source": "packages/shell/auth/ResetPasswordForm.tsx:80"
+    "source": "packages/shell/auth/ResetPasswordForm.tsx"
   },
   {
     "key": "Account.AuthFlow.retrySession",
     "prefix": false,
-    "source": "packages/shell/auth/WebsiteAuthForm.tsx:456"
+    "source": "packages/shell/auth/WebsiteAuthForm.tsx"
   },
   {
     "key": "Account.AuthFlow.sendCode",
     "prefix": false,
-    "source": "packages/shell/auth/WebsiteAuthForm.tsx:398"
+    "source": "packages/shell/auth/WebsiteAuthForm.tsx"
   },
   {
     "key": "Account.AuthFlow.sessionChecking",
     "prefix": false,
-    "source": "packages/shell/auth/WebsiteAuthForm.tsx:454"
+    "source": "packages/shell/auth/WebsiteAuthForm.tsx"
   },
   {
     "key": "Account.AuthFlow.sessionTitle",
     "prefix": false,
-    "source": "packages/shell/auth/WebsiteAuthForm.tsx:76"
+    "source": "packages/shell/auth/WebsiteAuthForm.tsx"
   },
   {
     "key": "Account.AuthFlow.sessionUnavailable",
     "prefix": false,
-    "source": "packages/shell/auth/WebsiteAuthForm.tsx:454"
+    "source": "packages/shell/auth/WebsiteAuthForm.tsx"
   },
   {
     "key": "Account.AuthFlow.signInWithNewPassword",
     "prefix": false,
-    "source": "packages/shell/auth/ResetPasswordForm.tsx:127"
+    "source": "packages/shell/auth/ResetPasswordForm.tsx"
   },
   {
     "key": "Account.AuthFlow.useExistingCode",
     "prefix": false,
-    "source": "packages/shell/auth/WebsiteAuthForm.tsx:396"
+    "source": "packages/shell/auth/WebsiteAuthForm.tsx"
   },
   {
     "key": "Account.AuthValidation.announcement",
     "prefix": false,
-    "source": "packages/shell/auth/password-strength.tsx:33"
+    "source": "packages/shell/auth/password-strength.tsx"
   },
   {
     "key": "Account.AuthValidation.digit",
     "prefix": false,
-    "source": "packages/shell/auth/ResetPasswordForm.tsx:53"
+    "source": "packages/shell/auth/ResetPasswordForm.tsx"
   },
   {
     "key": "Account.AuthValidation.length",
     "prefix": false,
-    "source": "packages/shell/auth/ResetPasswordForm.tsx:53"
+    "source": "packages/shell/auth/ResetPasswordForm.tsx"
   },
   {
     "key": "Account.AuthValidation.letter",
     "prefix": false,
-    "source": "packages/shell/auth/ResetPasswordForm.tsx:53"
+    "source": "packages/shell/auth/ResetPasswordForm.tsx"
   },
   {
     "key": "Account.AuthValidation.nameCharacters",
     "prefix": false,
-    "source": "packages/shell/auth/WebsiteAuthForm.tsx:30"
+    "source": "packages/shell/auth/WebsiteAuthForm.tsx"
   },
   {
     "key": "Account.AuthValidation.nameHint",
     "prefix": false,
-    "source": "packages/shell/auth/WebsiteAuthForm.tsx:288"
+    "source": "packages/shell/auth/WebsiteAuthForm.tsx"
   },
   {
     "key": "Account.AuthValidation.nameLength",
     "prefix": false,
-    "source": "packages/shell/auth/WebsiteAuthForm.tsx:30"
+    "source": "packages/shell/auth/WebsiteAuthForm.tsx"
   },
   {
     "key": "Account.AuthValidation.nameSpaces",
     "prefix": false,
-    "source": "packages/shell/auth/WebsiteAuthForm.tsx:30"
+    "source": "packages/shell/auth/WebsiteAuthForm.tsx"
   },
   {
     "key": "Account.AuthValidation.passwordMismatch",
     "prefix": false,
-    "source": "packages/shell/auth/ResetPasswordForm.tsx:97"
+    "source": "packages/shell/auth/ResetPasswordForm.tsx"
   },
   {
     "key": "Account.AuthValidation.passwordRepeat",
     "prefix": false,
-    "source": "packages/shell/auth/ResetPasswordForm.tsx:97"
+    "source": "packages/shell/auth/ResetPasswordForm.tsx"
   },
   {
     "key": "Account.AuthValidation.passwordWeak",
     "prefix": false,
-    "source": "packages/shell/auth/ResetPasswordForm.tsx:91"
+    "source": "packages/shell/auth/ResetPasswordForm.tsx"
   },
   {
     "key": "Account.AuthValidation.variety",
     "prefix": false,
-    "source": "packages/shell/auth/ResetPasswordForm.tsx:53"
+    "source": "packages/shell/auth/ResetPasswordForm.tsx"
   },
   {
     "key": "Account.components_auth_password_input.hidePassword",
     "prefix": false,
-    "source": "packages/shell/auth/password-input.tsx:22"
+    "source": "packages/shell/auth/password-input.tsx"
   },
   {
     "key": "Account.components_auth_password_input.showPassword",
     "prefix": false,
-    "source": "packages/shell/auth/password-input.tsx:20"
+    "source": "packages/shell/auth/password-input.tsx"
   },
   {
     "key": "Account.components_auth_WebsiteAccountDialog.signInToManageYourWebsiteAccount",
     "prefix": false,
-    "source": "packages/shell/auth/WebsiteAuthDialog.tsx:44"
+    "source": "packages/shell/auth/WebsiteAuthDialog.tsx"
   },
   {
     "key": "Account.components_auth_WebsiteAccountDialog.websiteAccountSignIn",
     "prefix": false,
-    "source": "packages/shell/auth/WebsiteAuthDialog.tsx:43"
+    "source": "packages/shell/auth/WebsiteAuthDialog.tsx"
   },
   {
     "key": "Account.components_auth_WebsiteAccountPanel.8128Characters",
     "prefix": false,
-    "source": "packages/shell/auth/WebsiteAuthForm.tsx:325"
+    "source": "packages/shell/auth/WebsiteAuthForm.tsx"
   },
   {
     "key": "Account.components_auth_WebsiteAccountPanel.backToSignIn",
     "prefix": false,
-    "source": "packages/shell/auth/ResetPasswordForm.tsx:126"
+    "source": "packages/shell/auth/ResetPasswordForm.tsx"
   },
   {
     "key": "Account.components_auth_WebsiteAccountPanel.confirmPassword",
     "prefix": false,
-    "source": "packages/shell/auth/WebsiteAuthForm.tsx:344"
+    "source": "packages/shell/auth/WebsiteAuthForm.tsx"
   },
   {
     "key": "Account.components_auth_WebsiteAccountPanel.createAccount",
     "prefix": false,
-    "source": "packages/shell/auth/WebsiteAuthForm.tsx:408"
+    "source": "packages/shell/auth/WebsiteAuthForm.tsx"
   },
   {
     "key": "Account.components_auth_WebsiteAccountPanel.createAccountAndSendCode",
     "prefix": false,
-    "source": "packages/shell/auth/WebsiteAuthForm.tsx:411"
+    "source": "packages/shell/auth/WebsiteAuthForm.tsx"
   },
   {
     "key": "Account.components_auth_WebsiteAccountPanel.displayName",
     "prefix": false,
-    "source": "packages/shell/auth/WebsiteAuthForm.tsx:269"
+    "source": "packages/shell/auth/WebsiteAuthForm.tsx"
   },
   {
     "key": "Account.components_auth_WebsiteAccountPanel.email",
     "prefix": false,
-    "source": "packages/shell/auth/WebsiteAuthForm.tsx:293"
+    "source": "packages/shell/auth/WebsiteAuthForm.tsx"
   },
   {
     "key": "Account.components_auth_WebsiteAccountPanel.emailVerified2",
     "prefix": false,
-    "source": "packages/shell/auth/WebsiteAuthForm.tsx:78"
+    "source": "packages/shell/auth/WebsiteAuthForm.tsx"
   },
   {
     "key": "Account.components_auth_WebsiteAccountPanel.emailVerifiedYouCanNowSignIn",
     "prefix": false,
-    "source": "packages/shell/auth/WebsiteAuthForm.tsx:247"
+    "source": "packages/shell/auth/WebsiteAuthForm.tsx"
   },
   {
     "key": "Account.components_auth_WebsiteAccountPanel.enterEmailVerificationCode",
     "prefix": false,
-    "source": "packages/shell/auth/WebsiteAuthForm.tsx:77"
+    "source": "packages/shell/auth/WebsiteAuthForm.tsx"
   },
   {
     "key": "Account.components_auth_WebsiteAccountPanel.enterThe6DigitCodeFromTheEmail",
     "prefix": false,
-    "source": "packages/shell/auth/WebsiteAuthForm.tsx:434"
+    "source": "packages/shell/auth/WebsiteAuthForm.tsx"
   },
   {
     "key": "Account.components_auth_WebsiteAccountPanel.enterThePasswordAgain",
     "prefix": false,
-    "source": "packages/shell/auth/WebsiteAuthForm.tsx:361"
+    "source": "packages/shell/auth/WebsiteAuthForm.tsx"
   },
   {
     "key": "Account.components_auth_WebsiteAccountPanel.enterTheSamePasswordAgain",
     "prefix": false,
-    "source": "packages/shell/auth/WebsiteAuthForm.tsx:373"
+    "source": "packages/shell/auth/WebsiteAuthForm.tsx"
   },
   {
     "key": "Account.components_auth_WebsiteAccountPanel.forgotPassword",
     "prefix": false,
-    "source": "packages/shell/auth/WebsiteAuthForm.tsx:300"
+    "source": "packages/shell/auth/WebsiteAuthForm.tsx"
   },
   {
     "key": "Account.components_auth_WebsiteAccountPanel.ifThisEmailIsRegisteredAResetMessageWill",
     "prefix": false,
-    "source": "packages/shell/auth/WebsiteAuthForm.tsx:190"
+    "source": "packages/shell/auth/WebsiteAuthForm.tsx"
   },
   {
     "key": "Account.components_auth_WebsiteAccountPanel.iHaveAnAccount",
     "prefix": false,
-    "source": "packages/shell/auth/WebsiteAuthForm.tsx:408"
+    "source": "packages/shell/auth/WebsiteAuthForm.tsx"
   },
   {
     "key": "Account.components_auth_WebsiteAccountPanel.password",
     "prefix": false,
-    "source": "packages/shell/auth/WebsiteAuthForm.tsx:299"
+    "source": "packages/shell/auth/WebsiteAuthForm.tsx"
   },
   {
     "key": "Account.components_auth_WebsiteAccountPanel.processing",
     "prefix": false,
-    "source": "packages/shell/auth/WebsiteAuthForm.tsx:411"
+    "source": "packages/shell/auth/WebsiteAuthForm.tsx"
   },
   {
     "key": "Account.components_auth_WebsiteAccountPanel.referralCodeOptional",
     "prefix": false,
-    "source": "packages/shell/auth/WebsiteAuthForm.tsx:379"
+    "source": "packages/shell/auth/WebsiteAuthForm.tsx"
   },
   {
     "key": "Account.components_auth_WebsiteAccountPanel.resendCode",
     "prefix": false,
-    "source": "packages/shell/auth/WebsiteAuthForm.tsx:445"
+    "source": "packages/shell/auth/WebsiteAuthForm.tsx"
   },
   {
     "key": "Account.components_auth_WebsiteAccountPanel.resendInS",
     "prefix": false,
-    "source": "packages/shell/auth/WebsiteAuthForm.tsx:398"
+    "source": "packages/shell/auth/WebsiteAuthForm.tsx"
   },
   {
     "key": "Account.components_auth_WebsiteAccountPanel.resetEmailSent",
     "prefix": false,
-    "source": "packages/shell/auth/WebsiteAuthForm.tsx:78"
+    "source": "packages/shell/auth/WebsiteAuthForm.tsx"
   },
   {
     "key": "Account.components_auth_WebsiteAccountPanel.rich1",
     "prefix": false,
-    "source": "packages/shell/auth/WebsiteAuthForm.tsx:391"
+    "source": "packages/shell/auth/WebsiteAuthForm.tsx"
   },
   {
     "key": "Account.components_auth_WebsiteAccountPanel.sendResetEmail",
     "prefix": false,
-    "source": "packages/shell/auth/WebsiteAuthForm.tsx:411"
+    "source": "packages/shell/auth/WebsiteAuthForm.tsx"
   },
   {
     "key": "Account.components_auth_WebsiteAccountPanel.sentTo",
     "prefix": false,
-    "source": "packages/shell/auth/WebsiteAuthForm.tsx:420"
+    "source": "packages/shell/auth/WebsiteAuthForm.tsx"
   },
   {
     "key": "Account.components_auth_WebsiteAccountPanel.shownOnThisWebsite",
     "prefix": false,
-    "source": "packages/shell/auth/WebsiteAuthForm.tsx:282"
+    "source": "packages/shell/auth/WebsiteAuthForm.tsx"
   },
   {
     "key": "Account.components_auth_WebsiteAccountPanel.showPassword",
     "prefix": false,
-    "source": "packages/shell/auth/WebsiteAuthForm.tsx:327"
+    "source": "packages/shell/auth/WebsiteAuthForm.tsx"
   },
   {
     "key": "Account.components_auth_WebsiteAccountPanel.showPasswordConfirmation",
     "prefix": false,
-    "source": "packages/shell/auth/WebsiteAuthForm.tsx:363"
+    "source": "packages/shell/auth/WebsiteAuthForm.tsx"
   },
   {
     "key": "Account.components_auth_WebsiteAccountPanel.signIn",
     "prefix": false,
-    "source": "packages/shell/auth/WebsiteAuthForm.tsx:403"
+    "source": "packages/shell/auth/WebsiteAuthForm.tsx"
   },
   {
     "key": "Account.components_auth_WebsiteAccountPanel.theCodeIsIncorrectOrExpiredTryAgain",
     "prefix": false,
-    "source": "packages/shell/auth/WebsiteAuthForm.tsx:435"
+    "source": "packages/shell/auth/WebsiteAuthForm.tsx"
   },
   {
     "key": "Account.components_auth_WebsiteAccountPanel.verificationCodeSentCompleteVerificationWithin10Minutes",
     "prefix": false,
-    "source": "packages/shell/auth/WebsiteAuthForm.tsx:126"
+    "source": "packages/shell/auth/WebsiteAuthForm.tsx"
   },
   {
     "key": "Account.components_auth_WebsiteAccountPanel.verified",
     "prefix": false,
-    "source": "packages/shell/auth/WebsiteAuthForm.tsx:436"
+    "source": "packages/shell/auth/WebsiteAuthForm.tsx"
   },
   {
     "key": "Account.components_auth_WebsiteAccountPanel.verifyEmail",
     "prefix": false,
-    "source": "packages/shell/auth/WebsiteAuthForm.tsx:447"
+    "source": "packages/shell/auth/WebsiteAuthForm.tsx"
   },
   {
     "key": "Account.components_auth_WebsiteAccountPanel.verifying",
     "prefix": false,
-    "source": "packages/shell/auth/WebsiteAuthForm.tsx:447"
+    "source": "packages/shell/auth/WebsiteAuthForm.tsx"
   },
   {
     "key": "Account.components_interior_otp_input.digitOf",
     "prefix": false,
-    "source": "packages/shell/auth/otp-input.tsx:223"
+    "source": "packages/shell/auth/otp-input.tsx"
   },
   {
     "key": "Account.components_interior_otp_input.emailVerificationCode",
     "prefix": false,
-    "source": "packages/shell/auth/otp-input.tsx:196"
+    "source": "packages/shell/auth/otp-input.tsx"
   },
   {
     "key": "Account.components_interior_password_strength.easyToGuess",
     "prefix": false,
-    "source": "packages/shell/auth/password-strength.tsx:86"
+    "source": "packages/shell/auth/password-strength.tsx"
   },
   {
     "key": "Account.components_interior_password_strength.met",
     "prefix": false,
-    "source": "packages/shell/auth/password-strength.tsx:96"
+    "source": "packages/shell/auth/password-strength.tsx"
   },
   {
     "key": "Account.components_interior_password_strength.notMet",
     "prefix": false,
-    "source": "packages/shell/auth/password-strength.tsx:96"
+    "source": "packages/shell/auth/password-strength.tsx"
   },
   {
     "key": "Account.components_interior_password_strength.passwordStrength2",
     "prefix": false,
-    "source": "packages/shell/auth/password-strength.tsx:59"
+    "source": "packages/shell/auth/password-strength.tsx"
   },
   {
     "key": "Account.components_interior_password_strength.passwordStrength3",
     "prefix": false,
-    "source": "packages/shell/auth/password-strength.tsx:78"
+    "source": "packages/shell/auth/password-strength.tsx"
   },
   {
     "key": "Account.components_interior_wizard_steps.rich1",
     "prefix": false,
-    "source": "packages/shell/auth/wizard-steps.tsx:72"
+    "source": "packages/shell/auth/wizard-steps.tsx"
   },
   {
     "key": "Account.components_interior_wizard_steps.setupSteps",
     "prefix": false,
-    "source": "packages/shell/auth/wizard-steps.tsx:32"
+    "source": "packages/shell/auth/wizard-steps.tsx"
   },
   {
     "key": "Account.components_interior_wizard_steps.stepOf",
     "prefix": false,
-    "source": "packages/shell/auth/wizard-steps.tsx:105"
+    "source": "packages/shell/auth/wizard-steps.tsx"
   },
   {
     "key": "AccountMenu",
     "prefix": true,
-    "source": "packages/shell/SidebarAccountMenu.tsx:39"
+    "source": "packages/shell/SidebarAccountMenu.tsx"
   },
   {
     "key": "AccountRecords.app_account_reset_password_reset_client_labels",
     "prefix": true,
-    "source": "packages/shell/auth/ResetPasswordForm.tsx:23"
+    "source": "packages/shell/auth/ResetPasswordForm.tsx"
   },
   {
     "key": "AccountRecords.components_auth_WebsiteAccountPanel_labels",
     "prefix": true,
-    "source": "packages/shell/auth/WebsiteAuthForm.tsx:51"
+    "source": "packages/shell/auth/WebsiteAuthForm.tsx"
   },
   {
     "key": "AccountRecords.components_interior_password_strength_labels",
     "prefix": true,
-    "source": "packages/shell/auth/password-strength.tsx:23"
+    "source": "packages/shell/auth/password-strength.tsx"
   },
   {
     "key": "Changelog.added",
     "prefix": false,
-    "source": "apps/endfield/src/components/ReleaseEntry.tsx:6"
+    "source": "apps/endfield/src/components/ReleaseEntry.tsx"
   },
   {
     "key": "Changelog.fixed",
     "prefix": false,
-    "source": "apps/endfield/src/components/ReleaseEntry.tsx:6"
+    "source": "apps/endfield/src/components/ReleaseEntry.tsx"
   },
   {
     "key": "Changelog.improved",
     "prefix": false,
-    "source": "apps/endfield/src/components/ReleaseEntry.tsx:6"
+    "source": "apps/endfield/src/components/ReleaseEntry.tsx"
   },
   {
     "key": "Changes.item0_0",
     "prefix": false,
-    "source": "apps/endfield/src/changelog.ts:6"
+    "source": "apps/endfield/src/changelog.ts"
   },
   {
     "key": "Changes.item0_1",
     "prefix": false,
-    "source": "apps/endfield/src/changelog.ts:7"
+    "source": "apps/endfield/src/changelog.ts"
   },
   {
     "key": "Changes.item0_2",
     "prefix": false,
-    "source": "apps/endfield/src/changelog.ts:8"
+    "source": "apps/endfield/src/changelog.ts"
   },
   {
     "key": "Changes.item0_3",
     "prefix": false,
-    "source": "apps/endfield/src/changelog.ts:9"
+    "source": "apps/endfield/src/changelog.ts"
   },
   {
     "key": "Changes.title0",
     "prefix": false,
-    "source": "apps/endfield/src/changelog.ts:4"
+    "source": "apps/endfield/src/changelog.ts"
   },
   {
     "key": "EF_Raw_components_SiteFooter.cloudComputingProvidedBy",
     "prefix": false,
-    "source": "apps/endfield/src/components/SiteFooter.tsx:44"
+    "source": "apps/endfield/src/components/SiteFooter.tsx"
   },
   {
     "key": "EF_Raw_routes___root.backToSchedule",
     "prefix": false,
-    "source": "apps/endfield/src/routes/__root.tsx:42"
+    "source": "apps/endfield/src/routes/__root.tsx"
   },
   {
     "key": "EF_Raw_routes___root.pageNotFound",
     "prefix": false,
-    "source": "apps/endfield/src/routes/__root.tsx:42"
+    "source": "apps/endfield/src/routes/__root.tsx"
   },
   {
     "key": "EndfieldGameData",
     "prefix": true,
-    "source": "apps/endfield/src/i18n/game-data.ts:10"
+    "source": "apps/endfield/src/i18n/game-data.ts"
   },
   {
     "key": "Game.caster",
     "prefix": false,
-    "source": "apps/endfield/src/i18n/game-labels.ts:31"
+    "source": "apps/endfield/src/i18n/game-labels.ts"
   },
   {
     "key": "Game.clue1",
     "prefix": false,
-    "source": "apps/endfield/src/i18n/game-labels.ts:33"
+    "source": "apps/endfield/src/i18n/game-labels.ts"
   },
   {
     "key": "Game.clue2",
     "prefix": false,
-    "source": "apps/endfield/src/i18n/game-labels.ts:34"
+    "source": "apps/endfield/src/i18n/game-labels.ts"
   },
   {
     "key": "Game.clue3",
     "prefix": false,
-    "source": "apps/endfield/src/i18n/game-labels.ts:35"
+    "source": "apps/endfield/src/i18n/game-labels.ts"
   },
   {
     "key": "Game.clue4",
     "prefix": false,
-    "source": "apps/endfield/src/i18n/game-labels.ts:36"
+    "source": "apps/endfield/src/i18n/game-labels.ts"
   },
   {
     "key": "Game.clue5",
     "prefix": false,
-    "source": "apps/endfield/src/i18n/game-labels.ts:37"
+    "source": "apps/endfield/src/i18n/game-labels.ts"
   },
   {
     "key": "Game.clue6",
     "prefix": false,
-    "source": "apps/endfield/src/i18n/game-labels.ts:38"
+    "source": "apps/endfield/src/i18n/game-labels.ts"
   },
   {
     "key": "Game.clue7",
     "prefix": false,
-    "source": "apps/endfield/src/i18n/game-labels.ts:39"
+    "source": "apps/endfield/src/i18n/game-labels.ts"
   },
   {
     "key": "Game.clueCollection",
     "prefix": false,
-    "source": "apps/endfield/src/i18n/game-labels.ts:26"
+    "source": "apps/endfield/src/i18n/game-labels.ts"
   },
   {
     "key": "Game.clueProbability",
     "prefix": false,
-    "source": "apps/endfield/src/i18n/game-labels.ts:25"
+    "source": "apps/endfield/src/i18n/game-labels.ts"
   },
   {
     "key": "Game.clues",
     "prefix": false,
-    "source": "apps/endfield/src/i18n/game-labels.ts:13"
+    "source": "apps/endfield/src/i18n/game-labels.ts"
   },
   {
     "key": "Game.control",
     "prefix": false,
-    "source": "apps/endfield/src/i18n/game-labels.ts:4"
+    "source": "apps/endfield/src/i18n/game-labels.ts"
   },
   {
     "key": "Game.crystalPlots",
     "prefix": false,
-    "source": "apps/endfield/src/i18n/game-labels.ts:20"
+    "source": "apps/endfield/src/i18n/game-labels.ts"
   },
   {
     "key": "Game.crystals",
     "prefix": false,
-    "source": "apps/endfield/src/i18n/game-labels.ts:14"
+    "source": "apps/endfield/src/i18n/game-labels.ts"
   },
   {
     "key": "Game.defender",
     "prefix": false,
-    "source": "apps/endfield/src/i18n/game-labels.ts:29"
+    "source": "apps/endfield/src/i18n/game-labels.ts"
   },
   {
     "key": "Game.fungi",
     "prefix": false,
-    "source": "apps/endfield/src/i18n/game-labels.ts:15"
+    "source": "apps/endfield/src/i18n/game-labels.ts"
   },
   {
     "key": "Game.fungusPlots",
     "prefix": false,
-    "source": "apps/endfield/src/i18n/game-labels.ts:21"
+    "source": "apps/endfield/src/i18n/game-labels.ts"
   },
   {
     "key": "Game.growth",
     "prefix": false,
-    "source": "apps/endfield/src/i18n/game-labels.ts:6"
+    "source": "apps/endfield/src/i18n/game-labels.ts"
   },
   {
     "key": "Game.guard",
     "prefix": false,
-    "source": "apps/endfield/src/i18n/game-labels.ts:28"
+    "source": "apps/endfield/src/i18n/game-labels.ts"
   },
   {
     "key": "Game.manufacturing",
     "prefix": false,
-    "source": "apps/endfield/src/i18n/game-labels.ts:8"
+    "source": "apps/endfield/src/i18n/game-labels.ts"
   },
   {
     "key": "Game.manufacturing1",
     "prefix": false,
-    "source": "apps/endfield/src/i18n/game-labels.ts:9"
+    "source": "apps/endfield/src/i18n/game-labels.ts"
   },
   {
     "key": "Game.manufacturing2",
     "prefix": false,
-    "source": "apps/endfield/src/i18n/game-labels.ts:10"
+    "source": "apps/endfield/src/i18n/game-labels.ts"
   },
   {
     "key": "Game.mineralPlots",
     "prefix": false,
-    "source": "apps/endfield/src/i18n/game-labels.ts:22"
+    "source": "apps/endfield/src/i18n/game-labels.ts"
   },
   {
     "key": "Game.minerals",
     "prefix": false,
-    "source": "apps/endfield/src/i18n/game-labels.ts:16"
+    "source": "apps/endfield/src/i18n/game-labels.ts"
   },
   {
     "key": "Game.mixedLayout",
     "prefix": false,
-    "source": "apps/endfield/src/i18n/game-labels.ts:17"
+    "source": "apps/endfield/src/i18n/game-labels.ts"
   },
   {
     "key": "Game.moraleConsumption",
     "prefix": false,
-    "source": "apps/endfield/src/i18n/game-labels.ts:24"
+    "source": "apps/endfield/src/i18n/game-labels.ts"
   },
   {
     "key": "Game.moraleRecovery",
     "prefix": false,
-    "source": "apps/endfield/src/i18n/game-labels.ts:23"
+    "source": "apps/endfield/src/i18n/game-labels.ts"
   },
   {
     "key": "Game.operatorExp",
     "prefix": false,
-    "source": "apps/endfield/src/i18n/game-labels.ts:11"
+    "source": "apps/endfield/src/i18n/game-labels.ts"
   },
   {
     "key": "Game.operatorLayout",
     "prefix": false,
-    "source": "apps/endfield/src/i18n/game-labels.ts:18"
+    "source": "apps/endfield/src/i18n/game-labels.ts"
   },
   {
     "key": "Game.reception",
     "prefix": false,
-    "source": "apps/endfield/src/i18n/game-labels.ts:5"
+    "source": "apps/endfield/src/i18n/game-labels.ts"
   },
   {
     "key": "Game.striker",
     "prefix": false,
-    "source": "apps/endfield/src/i18n/game-labels.ts:30"
+    "source": "apps/endfield/src/i18n/game-labels.ts"
   },
   {
     "key": "Game.supporter",
     "prefix": false,
-    "source": "apps/endfield/src/i18n/game-labels.ts:32"
+    "source": "apps/endfield/src/i18n/game-labels.ts"
   },
   {
     "key": "Game.vanguard",
     "prefix": false,
-    "source": "apps/endfield/src/i18n/game-labels.ts:27"
+    "source": "apps/endfield/src/i18n/game-labels.ts"
   },
   {
     "key": "Game.weaponExp",
     "prefix": false,
-    "source": "apps/endfield/src/i18n/game-labels.ts:12"
+    "source": "apps/endfield/src/i18n/game-labels.ts"
   },
   {
     "key": "Game.weaponLayout",
     "prefix": false,
-    "source": "apps/endfield/src/i18n/game-labels.ts:19"
+    "source": "apps/endfield/src/i18n/game-labels.ts"
   },
   {
     "key": "Interface",
     "prefix": true,
-    "source": "packages/shell/LanguageProvider.tsx:78"
+    "source": "packages/shell/LanguageProvider.tsx"
   },
   {
     "key": "Navigation.autoSchedule",
     "prefix": false,
-    "source": "apps/endfield/src/page-labels.ts:2"
+    "source": "apps/endfield/src/page-labels.ts"
   },
   {
     "key": "Navigation.changelog",
     "prefix": false,
-    "source": "apps/endfield/src/page-labels.ts:9"
+    "source": "apps/endfield/src/page-labels.ts"
   },
   {
     "key": "Navigation.changelogAdmin",
     "prefix": false,
-    "source": "apps/endfield/src/page-labels.ts:10"
+    "source": "apps/endfield/src/page-labels.ts"
   },
   {
     "key": "Navigation.docs",
     "prefix": false,
-    "source": "apps/endfield/src/page-labels.ts:8"
+    "source": "apps/endfield/src/page-labels.ts"
   },
   {
     "key": "Navigation.manualSchedule",
     "prefix": false,
-    "source": "apps/endfield/src/page-labels.ts:3"
+    "source": "apps/endfield/src/page-labels.ts"
   },
   {
     "key": "Navigation.settings",
     "prefix": false,
-    "source": "apps/endfield/src/page-labels.ts:7"
+    "source": "apps/endfield/src/page-labels.ts"
   },
   {
     "key": "Navigation.skills",
     "prefix": false,
-    "source": "apps/endfield/src/page-labels.ts:5"
+    "source": "apps/endfield/src/page-labels.ts"
   },
   {
     "key": "Navigation.skland",
     "prefix": false,
-    "source": "apps/endfield/src/page-labels.ts:6"
+    "source": "apps/endfield/src/page-labels.ts"
   },
   {
     "key": "Navigation.step",
     "prefix": false,
-    "source": "apps/endfield/src/page-labels.ts:4"
+    "source": "apps/endfield/src/page-labels.ts"
   },
   {
     "key": "Shell_auth_WebsiteAuthDialog.close",
     "prefix": false,
-    "source": "packages/shell/auth/WebsiteAuthDialog.tsx:45"
+    "source": "packages/shell/auth/WebsiteAuthDialog.tsx"
   },
   {
     "key": "Shell_GameSwitcher.arknights",
     "prefix": false,
-    "source": "packages/shell/GameSwitcher.tsx:14"
+    "source": "packages/shell/GameSwitcher.tsx"
   },
   {
     "key": "Shell_GameSwitcher.endfield",
     "prefix": false,
-    "source": "packages/shell/GameSwitcher.tsx:14"
+    "source": "packages/shell/GameSwitcher.tsx"
   },
   {
     "key": "Shell_GameSwitcher.switchGame",
     "prefix": false,
-    "source": "packages/shell/GameSwitcher.tsx:17"
+    "source": "packages/shell/GameSwitcher.tsx"
   },
   {
     "key": "SklandDataView.close",
     "prefix": false,
-    "source": "apps/endfield/src/components/SklandDataView.tsx:24"
+    "source": "apps/endfield/src/components/SklandDataView.tsx"
   },
   {
     "key": "SklandDataView.friendly",
     "prefix": false,
-    "source": "apps/endfield/src/components/SklandDataView.tsx:24"
+    "source": "apps/endfield/src/components/SklandDataView.tsx"
   },
   {
     "key": "SklandDataView.no",
     "prefix": false,
-    "source": "apps/endfield/src/components/SklandDataView.tsx:41"
+    "source": "apps/endfield/src/components/SklandDataView.tsx"
   },
   {
     "key": "SklandDataView.noData",
     "prefix": false,
-    "source": "apps/endfield/src/components/SklandDataView.tsx:40"
+    "source": "apps/endfield/src/components/SklandDataView.tsx"
   },
   {
     "key": "SklandDataView.notSet",
     "prefix": false,
-    "source": "apps/endfield/src/components/SklandDataView.tsx:51"
+    "source": "apps/endfield/src/components/SklandDataView.tsx"
   },
   {
     "key": "SklandDataView.record",
     "prefix": false,
-    "source": "apps/endfield/src/components/SklandDataView.tsx:57"
+    "source": "apps/endfield/src/components/SklandDataView.tsx"
   },
   {
     "key": "SklandDataView.trusted",
     "prefix": false,
-    "source": "apps/endfield/src/components/SklandDataView.tsx:24"
+    "source": "apps/endfield/src/components/SklandDataView.tsx"
   },
   {
     "key": "SklandDataView.viewDetails",
     "prefix": false,
-    "source": "apps/endfield/src/components/SklandDataView.tsx:66"
+    "source": "apps/endfield/src/components/SklandDataView.tsx"
   },
   {
     "key": "SklandDataView.yes",
     "prefix": false,
-    "source": "apps/endfield/src/components/SklandDataView.tsx:41"
+    "source": "apps/endfield/src/components/SklandDataView.tsx"
   },
   {
     "key": "SklandErrors.accountBound",
     "prefix": false,
-    "source": "apps/endfield/src/skland-feedback.ts:17"
+    "source": "apps/endfield/src/skland-feedback.ts"
   },
   {
     "key": "SklandErrors.accountLimit",
     "prefix": false,
-    "source": "apps/endfield/src/skland-feedback.ts:15"
+    "source": "apps/endfield/src/skland-feedback.ts"
   },
   {
     "key": "SklandErrors.consentRequired",
     "prefix": false,
-    "source": "apps/endfield/src/skland-feedback.ts:16"
+    "source": "apps/endfield/src/skland-feedback.ts"
   },
   {
     "key": "SklandErrors.forbidden",
     "prefix": false,
-    "source": "apps/endfield/src/skland-feedback.ts:20"
+    "source": "apps/endfield/src/skland-feedback.ts"
   },
   {
     "key": "SklandErrors.invalidCredential",
     "prefix": false,
-    "source": "apps/endfield/src/skland-feedback.ts:21"
+    "source": "apps/endfield/src/skland-feedback.ts"
   },
   {
     "key": "SklandErrors.invalidData",
     "prefix": false,
-    "source": "apps/endfield/src/skland-feedback.ts:24"
+    "source": "apps/endfield/src/skland-feedback.ts"
   },
   {
     "key": "SklandErrors.invalidOrigin",
     "prefix": false,
-    "source": "apps/endfield/src/skland-feedback.ts:13"
+    "source": "apps/endfield/src/skland-feedback.ts"
   },
   {
     "key": "SklandErrors.invalidRequest",
     "prefix": false,
-    "source": "apps/endfield/src/skland-feedback.ts:22"
+    "source": "apps/endfield/src/skland-feedback.ts"
   },
   {
     "key": "SklandErrors.notAvailable",
     "prefix": false,
-    "source": "apps/endfield/src/skland-feedback.ts:18"
+    "source": "apps/endfield/src/skland-feedback.ts"
   },
   {
     "key": "SklandErrors.rateLimited",
     "prefix": false,
-    "source": "apps/endfield/src/components/SklandLoginPanel.tsx:196"
+    "source": "apps/endfield/src/components/SklandLoginPanel.tsx"
   },
   {
     "key": "SklandErrors.rebindExpired",
     "prefix": false,
-    "source": "apps/endfield/src/components/SklandLoginPanel.tsx:178"
+    "source": "apps/endfield/src/components/SklandLoginPanel.tsx"
   },
   {
     "key": "SklandErrors.sessionExpired",
     "prefix": false,
-    "source": "apps/endfield/src/skland-feedback.ts:12"
+    "source": "apps/endfield/src/skland-feedback.ts"
   },
   {
     "key": "SklandErrors.signInRequired",
     "prefix": false,
-    "source": "apps/endfield/src/skland-feedback.ts:19"
+    "source": "apps/endfield/src/skland-feedback.ts"
   },
   {
     "key": "SklandErrors.tooLarge",
     "prefix": false,
-    "source": "apps/endfield/src/skland-feedback.ts:23"
+    "source": "apps/endfield/src/skland-feedback.ts"
   },
   {
     "key": "SklandErrors.unavailable",
     "prefix": false,
-    "source": "apps/endfield/src/skland-feedback.ts:14"
+    "source": "apps/endfield/src/skland-feedback.ts"
   },
   {
     "key": "SklandFields",
     "prefix": true,
-    "source": "apps/endfield/src/components/SklandDataView.tsx:38"
+    "source": "apps/endfield/src/components/SklandDataView.tsx"
   }
 ] as const;

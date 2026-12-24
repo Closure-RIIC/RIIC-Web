@@ -6,15 +6,14 @@ The public repository deliberately separates code review from release verificati
 
 | Event | Automated work | Deployment |
 | --- | --- | --- |
-| Pull request to `develop` | `packages` verifies both application packages and required contracts | Never |
+| Pull request to `develop` | `packages` verifies public hygiene, `check:frozen-legacy`, types, lint/i18n, and independent builds | Never |
 | Pull request to `main` | `packages`, release-branch / `develop` ancestry policy, and required CODEOWNER review | Never |
-| Push/merge to `develop` | Changed-path classification, then parallel static, database, build, four-shard Chromium plus four-shard software-GPU checks, and browser-boundary checks | Development after `quality` passes |
+| Push/merge to `develop` | `Change scope`, `Repository hygiene`, `Static checks` (frozen-legacy, lint, i18n, affected types), and `Build release once` (`check:build-traces`, `check:production-client`) | Development after `quality` passes |
 | Push/merge to `main` | The same post-merge gate | Production after `quality` and Environment approval |
-| Nightly/manual compatibility run | Full WebKit suite | Never for the scheduled event |
 
-`chromium-plush` runs the full-quality plush suites and the Agent motion, persona, and workbench suites with one worker per shard. These suites share CPU-heavy software WebGL on CI; isolating them avoids renderer contention without reducing quality, assertions, or coverage. The general `chromium` project excludes the same file set, so every Chromium scenario runs exactly once across both projects.
+> Note: The legacy multi-shard Chromium/WebKit CI suites were removed in December 2026; `Post-merge release` now focuses on fast static, hygiene, build-trace, and standalone artifact gates plus real health observation during deployment.
 
-The release build is immutable within one workflow run. `Build release once` creates the solver-free standalone archive. Deployment artifacts are retained for seven days; the separate browser-verification copy is retained for one day. The deploy job downloads and validates the exact deployment artifact; it must not install dependencies or rebuild the application.
+The release build is immutable within one workflow run. `Build release once` creates the solver-free standalone archive and independent Endfield archive (retained for seven days). The deploy job downloads and validates the exact deployment artifact; it must not install dependencies or rebuild the application.
 
 For runtime changes, the latency target from branch push to a development deployment, or to the start of a production health observation, is 6–7 minutes. Production then deliberately observes 20 successful health samples over 300 seconds in the root-owned deployment helper. That observation occurs after the new release is already serving traffic, so it is reported separately from time-to-online. Human Environment approval wait time is also excluded from automation latency.
 

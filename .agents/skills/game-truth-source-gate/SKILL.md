@@ -17,7 +17,7 @@ description: >-
 2. **缺源立即停手**：在锁定真源中找不到某干员或机制依据时，必须输出 `knowledge-gap: <缺失条目>` 并停止改动等待人工提供材料，**严禁凭模型训练记忆或未核实的百科猜测数值**。
 3. **守住薄壳边界**：
    - 明日方舟基建机制/效率/心情规则唯一真源在上游 `ArkInfraCalc`（`data/*.json` + `crates/infra-core`）。
-   - **严禁**在 `RIIC-Web` 代码或 `scripts/` 中新增正则技能解析器、魔法常数表，或往冻结遗留文件（`manual-schedule-evaluator.ts`、`mood-simulation/catalog-additions.ts` 等）补规则。
+   - **严禁**在 `RIIC-Web` 代码或 `scripts/` 中新增正则技能解析器、魔法常数表，或往冻结遗留文件（唯一清单见 `scripts/check-frozen-legacy.mjs`）补规则。
 4. **优先同步脚本**：显示资源、多语言与终末地干员列表更新必须使用仓库既有 `scripts/sync-*.mjs` / `generate-*.mjs` 并通过 `--check` 验证，禁止手改生成产物。
 
 ## 3. 常见坑（Gotchas）
@@ -25,5 +25,5 @@ description: >-
 - **历史翻车 2**：曾通过脚本用正则解析游戏富文本生成前端心情模板，导致机制漂移被紧急回滚。只要需求涉及新基建机制效果，先改上游 Rust 求解器。
 
 ## 4. 验收门禁
-- 若改动下游显示/静态资源/i18n：`npm run assets:check && npm run check:i18n && npm run test:workspace && npm run check:types`（终末地追加 `npm run test:endfield`）。
+- 若改动下游显示/静态资源/i18n：`npm run check:public-repository && npm run check:frozen-legacy && npm run assets:check && npm run check:i18n && npm run check:types`（终末地可单独跑 `npm run check:endfield`）。
 - 若涉及上游 Rust 机制与数据：`cargo build --release -p infra-cli`、`infra-cli verify --all` 与 `python3 scripts/audit_building_skill_unlocks.py`。
