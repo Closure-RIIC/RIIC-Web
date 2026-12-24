@@ -20,6 +20,8 @@ description: >-
 4. **告警与降级提示零丢弃**：上游返回的 `warnings`、`lossy_notes`、缺位提示必须在 UI 清晰展示，严禁过滤吞掉。
 5. **入站出站脱敏**：经 `maa-safety.ts` 与 `public-plan.ts` 白名单过滤，严禁 `{ ...raw }` 透传服务器路径或未知诊断字段；清空 `maa_groups` 时显式传 `[]`，排查 TS 可选 `?:` 与 Rust `#[serde(default)]` 的隐性差异。
 
-## 3. 验收门禁
-- `npm run test:api-contract && npm test && npm run test:workspace && npm run check:types`（重点覆盖 `schedule-routes-contract.test.ts`、`maa-safety.test.ts`、`public-plan.test.ts`）。
-- 涉及契约或导出字段变动时，须补充至少 1 轮本地真实 `infra-cli http-serve` 往返验证并单独汇报。
+## 3. 验收门禁与真实契约核验
+- 基础门禁：`npm run check:public-repository && npm run check:frozen-legacy && npm run check:types && npm run test:maa-export`。
+- 涉及 HTTP v1 契约、求解器消费链路或导出字段变动时：
+  - 使用待发布候选求解器二进制运行 `REQUIRE_HTTP_CONTRACT_SMOKE=1 node scripts/http-contract-smoke.mjs --report <path>` 并通过 `node scripts/check-required-results.mjs --report <path> --candidate-sha <sha>` 校验，经 `SolverHttpClient` 验证合法正例与最小非法 4xx 拒绝（无副作用）。
+  - 编写 Mock 时必须使用真实 `PublicApiError` 与 `ContractScheduleModel`（`contractVersion: 2`）信封，见 [references/envelope-builders.md](references/envelope-builders.md)；汇报须分栏列出静态/Mock 与真实 `http-serve` 实测结果。

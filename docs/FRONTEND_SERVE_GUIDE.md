@@ -32,7 +32,7 @@ Before accepting traffic or executing tasks, `SolverHttpClient` verifies:
 2. `GET /v1/capabilities` matches `http_api_version === "v1"`, `contract_version === 2`, `schedule_model === "isomorphic_shifts_v1"`, and advertises required features (`solve`, `jobs`, `manual_evaluate`, `mood_simulate`, `schedule_import`, `schedule_export`).
 3. When `INFRA_CLI_EXPECTED_SHA256` is configured in managed deployments, readiness requires the live `solver_executable_sha256` to match the verified artifact; any mismatch makes `plannerReady` false fail-closed.
 
-Real consumer contract smoke is enforced by `scripts/http-contract-smoke.mjs` (default fail-closed; CI sets `REQUIRE_HTTP_CONTRACT_SMOKE=1` and checks required scenario execution with `scripts/check-required-results.mjs`). It verifies both direct solver endpoints and Web's own `SolverHttpClient` wrapper on valid and invalid inputs.
+Real consumer contract smoke is provided by `scripts/http-contract-smoke.mjs` (default fail-closed; local cross-repo release verification sets `REQUIRE_HTTP_CONTRACT_SMOKE=1` against a candidate `infra-cli` binary and checks required scenario execution with `scripts/check-required-results.mjs`). It verifies both direct solver endpoints and Web's own `SolverHttpClient` wrapper on valid and invalid inputs. Public GitHub CI does not carry the private solver binary and does not execute this smoke job directly.
 
 ## Canonical Request & Response (`isomorphic_shifts_v1`)
 

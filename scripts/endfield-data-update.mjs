@@ -60,7 +60,7 @@ export function candidateDecision(files, before, after, upstreamReview = false) 
 }
 
 export function isDataOnlyRelease(plan) {
-  return plan.scope === "operator-data" && !plan.runDatabase && !plan.runBrowser
+  return plan.scope === "operator-data"
     && plan.changedFiles.every(isManagedEndfieldPath)
     && plan.buildApps.length === 1 && plan.buildApps[0] === "endfield"
     && plan.deployApps.length === 1 && plan.deployApps[0] === "endfield";

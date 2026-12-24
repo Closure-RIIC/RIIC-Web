@@ -6,12 +6,7 @@
   - `scripts/sync-arkntools-assets.mjs`（配 `--check`）
   - `scripts/sync-arknights-i18n-data.mjs`
   - `scripts/generate-mastery-data.mjs`、`scripts/generate-recruitment-data.mjs`、`scripts/generate-training-planner-data.mjs`
-- **Web 侧禁止新添规则的遗留冻结文件**：
-  - `apps/arknights/src/manual-schedule-evaluator.ts`
-  - `apps/arknights/src/manual-schedule-native-evaluator.ts`
-  - `apps/arknights/src/lib/infra-eval/client.ts`
-  - `apps/arknights/src/mood-simulation/engine.ts`
-  - `apps/arknights/src/mood-simulation/catalog-additions.ts`
+- **Web 侧禁止新添规则的遗留冻结文件**：唯一清单见 `scripts/check-frozen-legacy.mjs`（`FROZEN_MODULE_STEMS` / `RETIRED_LEGACY_FILES`）。
 
 ## 2. 终末地（Endfield）
 - **显示数据来源声明**：`packages/endfield-data/sources.json`（锁定上游 `EndfieldData` / `AKEData` / `EndfieldAssets` 提交）。
@@ -19,4 +14,4 @@
 - **同步与验证脚本**：
   - `scripts/sync-endfield-display-data.mjs`（含 `--check`）
   - `scripts/sync-endfield-solver-operators.mjs`（含 `--check`）
-  - 校验命令：`npm run test:endfield && npm run check:endfield`
+  - 校验命令：`npm run check:endfield && npm run build:ci:endfield`

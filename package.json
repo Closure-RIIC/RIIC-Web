@@ -25,7 +25,7 @@
     "wasm:build": "node scripts/build-infra-eval-wasm.mjs",
     "release:stage": "node scripts/stage-standalone-release.mjs",
     "check:bundle-budget": "node scripts/check-bundle-budget.mjs",
-    "check:i18n": "node scripts/check-i18n.mjs && node scripts/generate-i18n-loaders.mjs --check && node scripts/generate-i18n-features.mjs --check && node scripts/generate-i18n-usages.mjs --check && npm run i18n:check",
+    "check:i18n": "node scripts/i18n/validate-catalogs.mjs && node scripts/generate-i18n-loaders.mjs --check && node scripts/generate-i18n-features.mjs --check && node scripts/generate-i18n-usages.mjs --check && npm run i18n:check",
     "check:build-traces": "node scripts/check-build-traces.mjs",
     "check:production-client": "node scripts/check-production-client.mjs",
     "check:public-repository": "node scripts/check-public-repository.mjs",
