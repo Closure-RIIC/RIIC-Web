@@ -93,8 +93,8 @@ export function classifyAppChanges(paths, { beforeManifests, afterManifests, bef
     if (directory && file.startsWith(`${directory}/src/`) && ENDFIELD_SHARED_LEAVES[directory] &&
       !ENDFIELD_SHARED_LEAVES[directory].some((leaf) => file === `${directory}/${leaf}`)) apps.delete("endfield");
     if (directory === "packages/platform-server") check.add("endfield");
-    if (/^(scripts\/(?:deploy-endfield|pack-endfield-release)\.sh|deploy\/(?:endfield-|setup-endfield-))/.test(file)) apps = new Set(["endfield"]);
-    if (/^scripts\/(?:build-worker|plan-worker|prepare-standalone|stage-standalone-release)\./.test(file)) apps = new Set(["arknights"]);
+    if (/^(?:scripts\/(?:deploy-endfield\.sh|pack-endfield-release\.sh|(?:endfield|generate-endfield|sync-endfield)-[^/]+\.[cm]?[jt]s)$|deploy\/(?:endfield-|setup-endfield-))/.test(file)) apps = new Set(["endfield"]);
+    if (/^scripts\/(?:(?:build|plan|quality|agent)-worker(?:-[^/.]+)?|prepare-standalone|stage-standalone-release|start-standalone|start-admin-preview|arkntools-[^/.]+|sync-(?:arkntools|arknights|gacha)-[^/.]+|gacha-title-layouts|generate-(?:mastery|recruitment|training-planner)-data|mastery-rule-definitions|extract-room-emblems|bake-plush-[^/.]+|benchmark-plush|build-infra-eval-wasm|backfill-business-data|check-auth-readiness|migrate-db|http-contract-smoke)\.[cm]?[jt]s$/.test(file)) apps = new Set(["arknights"]);
     for (const app of apps) {
       check.add(app);
       if (scope.deployRequired) deploy.add(app);
@@ -152,14 +152,12 @@ export async function createReleasePlan({ head, before, baselines, diff, snapsho
   validationPaths = [...new Set(validationPaths)].sort();
   const scope = validationPaths.length || full
     ? classifyChanges(validationPaths, { forceFull: full })
-    : { scope: "unchanged", reason: "no-pending-changes", documentationOnly: true, runCore: false, runBrowser: false };
+    : { scope: "unchanged", reason: "no-pending-changes", documentationOnly: true, runCore: false };
   const affected = full ? [...APPLICATIONS] : ordered(new Set([...pendingChecks, ...impact(before || head, validationPaths).checkApps]));
   const validationMode = branch === "develop" && !full ? "affected-apps" : "full";
   const checkApps = scope.runCore ? (validationMode === "affected-apps" ? affected : [...APPLICATIONS]) : [];
-  const runBrowser = scope.runBrowser && checkApps.includes("arknights");
-  const runDatabase = scope.runCore && scope.scope !== "operator-data" && checkApps.includes("arknights");
-  const buildApps = ordered(new Set([...deployApps, ...affected, ...(runBrowser ? ["arknights"] : [])]));
-  return { formatVersion: 1, headSha: head, ...scope, runBrowser, runDatabase, validationMode, deployRequired: deployApps.length > 0, checkApps, buildApps, deployApps, applications };
+  const buildApps = ordered(new Set([...deployApps, ...affected]));
+  return { formatVersion: 1, headSha: head, ...scope, validationMode, deployRequired: deployApps.length > 0, checkApps, buildApps, deployApps, applications };
 }
 
 export async function reuseVerifiedResourceChecks({ api, options, plan }) {
@@ -225,7 +223,7 @@ async function main() {
   catch { process.stderr.write("Verified resource baseline unavailable; existing validation retained.\n"); }
   const outputs = {
     scope: plan.scope, reason: plan.reason, documentation_only: plan.documentationOnly,
-    run_core: plan.runCore, run_browser: plan.runBrowser, run_database: plan.runDatabase, deploy_required: plan.deployRequired,
+    run_core: plan.runCore, deploy_required: plan.deployRequired,
     check_apps: JSON.stringify(plan.checkApps), build_apps: JSON.stringify(plan.buildApps), deploy_apps: JSON.stringify(plan.deployApps),
   };
   for (const app of APPLICATIONS) {

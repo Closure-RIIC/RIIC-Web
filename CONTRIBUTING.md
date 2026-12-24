@@ -1,13 +1,13 @@
 # 参与贡献
 
-感谢你帮助改进可露希尔基建终端。本仓库公开产品代码、公共 API 契约、单元/API/数据库集成测试和基于 mock API 的浏览器测试；求解器、服务器部署 helper、真实部署测试与内部运维资料不在公开仓库中。
+感谢你帮助改进可露希尔基建终端。本仓库公开产品代码、公共 API 契约与构建/校验脚本；求解器、服务器部署 helper、真实部署测试与内部运维资料不在公开仓库中。
 
 ## 分支与 PR
 
 1. 从最新的 `develop` 创建功能分支。
 2. 将功能、修复、文档和人工资源变更 PR 的 base branch 设为 `develop`。唯一例外是仓库内置的 arkntools 受管资源同步：它在隔离生成、路径白名单、完整检查和构建全部通过后，从固定的 `release/automation/arkntools-assets` 分支创建带 `direct-main-release` 标签的审计 PR，自动合并到 `main` 并触发完整发布流程，随后用独立 PR 对齐 `develop`。
 3. 不要向 `main` 直接提交普通 PR。`main` 只接受维护者从本仓库 `release/**` 分支发起的发布 PR；确需跳过 `develop` 的特批发布，必须由维护者添加 `direct-main-release` 标签。
-4. 普通 PR 不运行远程质量检查；PR 合并到 `develop` 或 `main` 后，目标分支才并行执行质量检查、生成一次发布产物，并在全部检查通过后部署。通过 development 验收的变更再经 release PR 晋级 `main`。
+4. 普通 PR 会运行 `packages` 必需检查（公开仓卫生、类型、lint/i18n、冻结遗留检查与独立构建校验）；PR 合并到 `develop` 或 `main` 后，目标分支执行合并后验证、生成一次发布产物，并在全部检查通过后部署。通过 development 验收的变更再经 release PR 晋级 `main`。
 
 来自 fork 的 PR 不会获得 Environment secrets，也不会触发部署。只有指向 `main` 的发布 PR 会运行只读、无依赖安装的分支来源检查。请不要为了验证部署而在 PR 中添加、打印或探测 secret。
 
@@ -46,25 +46,23 @@ npm run audit:security
 npm run build
 ```
 
-修改网站界面文案或语言选择逻辑时，应同步维护 `apps/arknights/messages/zh.ts`、`apps/arknights/messages/en.ts` 及对应命名空间，并单独运行 `npm run check:i18n`；游戏内干员名、基建技能名和描述继续由独立游戏文本目录维护，具体边界见 [`apps/arknights/messages/README.md`](./apps/arknights/messages/README.md)。
+修改网站界面文案或语言选择逻辑时，应同步维护 `apps/{arknights,endfield}/messages/{zh-CN,zh-TW,en}` 或共享 `packages/*/messages/{zh-CN,zh-TW,en}` 对应命名空间，运行 `npm run i18n:generate` 与 `npm run check:i18n`；游戏内干员名、基建技能名和描述继续由独立游戏文本目录维护，具体边界见 [`docs/I18N.md`](./docs/I18N.md)。
 
 两站分别输出到 `apps/arknights/.output` 和 `apps/endfield/.output`，开发与构建使用 Vite / TanStack Start；`npm run build:all` 构建两站。根目录命令和发布包约定见 [双应用工作区](./docs/WORKSPACES.md)。需要隔离另一份本地构建时，请使用独立工作树和独立 node_modules；不要共用或删除正在运行实例的产物。Node.js 最低版本为 22.12。
 
-修改页面交互或浏览器行为时，再运行：
+涉及 MAA/Mower 导出边界时，可运行：
 
 ```bash
-npm run test:e2e
-npm run test:e2e:production-profile
-npm run test:e2e:webkit
+npm run test:maa-export
 ```
 
-数据库集成测试需要本地 PostgreSQL 和测试专用连接串：
+数据库迁移变更应在本地隔离 PostgreSQL 上验证账本预检与迁移执行：
 
 ```bash
-npm run test:auth-integration
+npm run db:migrate
 ```
 
-不要使用生产数据库、真实账号、真实 Cookie 或线上服务完成公开测试。E2E 必须使用仓库内样例和 mock API。
+不要使用生产数据库、真实账号、真实 Cookie 或线上服务完成本地开发验证。
 
 ## 提交边界
 

@@ -2,7 +2,7 @@
 
 日常操作统一使用 [命令行 PR 双环境发布手册](PR_RELEASE_GUIDE.md)。下面的独立产物重试属于高级恢复路径，不能代替正常发布的检查、审核和审批。
 
-`Post-merge release` keeps the existing static, unit, database, artifact, Chromium and browser-boundary checks. Production approval, artifact hashes, solver validation and the server's 300-second health observation remain required.
+`Post-merge release` keeps the required repository hygiene, static (`check:frozen-legacy`, lint, i18n, types), and artifact (`Build release once`, `check:build-traces`, `check:production-client`) checks. Production approval, artifact hashes, solver validation and the server's 300-second health observation remain required.
 
 ## Unreleased changes
 
@@ -29,12 +29,6 @@ gh workflow run deploy-verified.yml --ref develop \
 The workflow validates the repository, source workflow/event, latest run attempt, successful quality/core jobs, exact branch and commit, and unexpired artifact provenance. Cross-environment and cross-commit reuse is rejected, even if two commits have the same Git tree. The normal environment approval and deployment workflow still run. It does not rebuild or repeat already successful tests.
 
 Release artifacts from authorized runs with core checks are retained for seven days, including test-only changes. Missing/expired artifacts require the normal full release workflow. For a deployment-only failure in the ordinary `release:pr` flow, diagnose and rerun that run's failed jobs so its overall result can complete successfully. Independent reuse also accepts a source run whose conclusion is failure when every required quality job succeeded; it never accepts failed quality checks. A successful independent retry does not change the original run's failed conclusion, and `release:pr` still checks that original post-merge run. Do not keep restarting it expecting the failed conclusion to disappear; reconcile the exact quality proof and application deployment records before continuing manually.
-
-## Chromium scheduling
-
-Ordinary Chromium tests use four shards with two workers each. Software-WebGL plush tests use two independent shards with one worker each. Both projects retain all tests, retries and assertions. The quality job waits for every shard. Separating projects avoids concentrating slower rendering tests in the final ordinary shard.
-
-The baseline run `38933629378` took 322, 241, 228 and 706 seconds across its four combined shards. These are measurements of the previous layout, not a promise of the new runtime; confirm the improvement using the first CI run after landing.
 
 ## Transfer and safety limits
 

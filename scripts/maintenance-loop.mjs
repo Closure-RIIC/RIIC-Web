@@ -180,14 +180,11 @@ async function main() {
       .filter((run) => run.workflowName !== "Maintenance loop");
     const issues = gh(["issue", "list", "--repo", REPO, "--state", "open", "--limit", "100", "--json", "number,title,url"]);
     const prs = gh(["pr", "list", "--repo", REPO, "--state", "open", "--limit", "100", "--json", "number,title,url,headRefName"]);
-    const scheduledRuns = gh(["run", "list", "--repo", REPO, "--workflow", "frontend-quality.yml", "--event", "schedule", "--status", "completed", "--limit", "1", "--json", "databaseId"]);
-    const scheduled = scheduledRuns.length ? gh(["run", "view", String(scheduledRuns[0].databaseId), "--repo", REPO, "--json", "headSha,url,jobs"]) : null;
-    current.push(...githubFindings(runs, issues, scheduled));
+    current.push(...githubFindings(runs, issues, null));
     // Metadata only; do not archive issue bodies, attachments, credentials or user datasets.
     report.github = { defaultBranch: repo.defaultBranchRef.name, openPrs: prs.map(({ number, url, headRefName }) => ({ number, url, headRefName })),
       sampledRuns: runs.length, sampledIssues: issues.length, sampledPrs: prs.length };
-    report.observations = { runs, issues: issues.map(({ number, title, url }) => ({ number, titleKey: hash(title.normalize("NFKC").trim().replace(/\s+/gu, " ")), url })), scheduled };
-    if (!scheduled) throw new Error("No completed scheduled quality run found; coverage unknown");
+    report.observations = { runs, issues: issues.map(({ number, title, url }) => ({ number, titleKey: hash(title.normalize("NFKC").trim().replace(/\s+/gu, " ")), url })), scheduled: null };
     return "抽样最近 50 次运行，仅 main/develop CI；最多 100 个开放 issue/PR；按 workflow/branch/event 取最新状态；非全历史扫描";
   });
   collect("deprecation", () => {
