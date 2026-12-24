@@ -230,19 +230,15 @@ jobs:
               --property=Id,ActiveState,SubState,Result,MainPID,NRestarts,MemoryCurrent,MemoryPeak,TasksCurrent,TasksMax,CPUUsageNSec,ExecMainStartTimestamp,ExecMainExitTimestamp
           done
 
-          echo '=== recent application journals ==='
-          for unit in "${units[@]}"; do
-            echo "--- $unit ---"
-            journalctl --no-pager -o short-iso --since '90 minutes ago' -n 300 -u "$unit" || true
-          done
+          echo '=== recent kernel OOM evidence (count only; inspect details via private SSH) ==='
+          oom_count="$(journalctl -k --no-pager --since '90 minutes ago' \
+            | grep -Eic 'out of memory|oom-kill|killed process' || true)"
+          printf 'kernel_oom_matches_90m=%s\n' "$oom_count"
 
-          echo '=== recent kernel OOM evidence ==='
-          journalctl -k --no-pager -o short-iso --since '90 minutes ago' \
-            | grep -Ei 'out of memory|oom-kill|killed process' || true
-
-          echo '=== internal health response (including non-2xx) ==='
-          curl --silent --show-error --max-time 15 --write-out '\nhttp_status=%{http_code}\n' \
-            "http://127.0.0.1:$internal_port/api/health" || true
+          echo '=== internal health probe (status code only; raw body omitted in public logs) ==='
+          health_status="$(curl --silent --output /dev/null --max-time 15 --write-out '%{http_code}' \
+            "http://127.0.0.1:$internal_port/api/health" || printf '000')"
+          printf 'internal_health_http_status=%s\n' "$health_status"
 
           REMOTE
 

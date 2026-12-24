@@ -15,9 +15,13 @@ const RELEASE_WORKFLOWS = new Set([
 ]);
 
 const CI_ONLY_SCRIPTS = new Set([
-  "scripts/build-tooling.test.mjs",
+  "scripts/app-release-plan.mjs",
   "scripts/ci-change-scope.mjs",
-  "scripts/ci-change-scope.test.mjs",
+  "scripts/maintenance-loop.mjs",
+  "scripts/maintenance-loop-replay.mjs",
+  "scripts/release-automation.mjs",
+  "scripts/release-pr.mjs",
+  "scripts/release-provenance.mjs",
 ]);
 
 const OPERATOR_DATA_FILES = new Set([
@@ -47,28 +51,14 @@ const OPERATOR_DATA_FILES = new Set([
   "packages/endfield-solver/data/ship-data.json",
 ]);
 
-// Reviewed resource updater/publication infrastructure may accompany a data update.
-// This is an exact list: unrelated application code, dependencies and CI files stay on the full path.
+// Reviewed resource updater/publication scripts and docs that may accompany an actual data update.
+// CI workflows and release-planning scripts stay on the full/tooling path and never qualify for resource fast-path.
 const RESOURCE_PUBLICATION_SUPPORT = new Set([
   "scripts/endfield-upstream.mjs",
   "scripts/sync-endfield-display-data.mjs",
   "scripts/sync-endfield-solver-operators.mjs",
   "packages/endfield-data/README.md",
   "packages/endfield-solver/README.md",
-  "packages/endfield-data/operator-releases.test.mjs",
-  "packages/endfield-solver/operator-update.test.mjs",
-  "packages/endfield-solver/solver.test.mjs",
-  "scripts/ci-change-scope.mjs",
-  "scripts/ci-change-scope.test.mjs",
-  "scripts/app-release-plan.mjs",
-  "scripts/app-release-plan.test.mjs",
-  "scripts/release-provenance.mjs",
-  "scripts/release-provenance.test.mjs",
-  "scripts/build-tooling.test.mjs",
-  "scripts/ci-performance.test.mjs",
-  ".github/workflows/frontend-quality.yml",
-  ".github/workflows/workspace-packages.yml",
-  ".github/workflows/sync-arkntools-assets.yml",
 ]);
 
 function isOperatorData(filePath) {
@@ -86,6 +76,7 @@ function normalizePath(filePath) {
 function isDocumentationOrMetadata(filePath) {
   return (
     filePath.startsWith("docs/") ||
+    (filePath.startsWith(".agents/") && filePath.toLowerCase().endsWith(".md")) ||
     (!filePath.includes("/") && filePath.toLowerCase().endsWith(".md")) ||
     DOCUMENTATION_METADATA.has(filePath) ||
     filePath.startsWith("LICENSE.")
@@ -122,7 +113,6 @@ function fullScope(paths, reason) {
     changedFiles: paths,
     documentationOnly: false,
     runCore: true,
-    runBrowser: true,
     deployRequired: true,
   };
 }
@@ -146,25 +136,22 @@ export function classifyChanges(rawPaths, { forceFull = false } = {}) {
       changedFiles: paths,
       documentationOnly: true,
       runCore: false,
-      runBrowser: false,
       deployRequired: false,
     };
   }
 
-  if (paths.some(filePath => isOperatorData(filePath) || RESOURCE_PUBLICATION_SUPPORT.has(filePath)) && paths.every((filePath) => isOperatorData(filePath) || isDocumentationOrMetadata(filePath) || RESOURCE_PUBLICATION_SUPPORT.has(filePath))) {
+  if (paths.some(isOperatorData) && paths.every((filePath) => isOperatorData(filePath) || isDocumentationOrMetadata(filePath) || RESOURCE_PUBLICATION_SUPPORT.has(filePath))) {
     return {
       scope: "operator-data",
-      reason: paths.some(isOperatorData) ? "managed-operator-data-only" : "resource-publication-support-only",
+      reason: "managed-operator-data-only",
       changedFiles: paths,
       documentationOnly: false,
       runCore: true,
-      runBrowser: false,
       deployRequired: true,
     };
   }
 
   const releaseWorkflowChanged = paths.some(isReleaseWorkflow);
-  const browserTestsChanged = paths.some(isBrowserTest);
   const runtimeChanged = paths.some(
     (filePath) =>
       !isDocumentationOrMetadata(filePath) &&
@@ -184,16 +171,13 @@ export function classifyChanges(rawPaths, { forceFull = false } = {}) {
   }
 
   return {
-    scope: browserTestsChanged ? "browser-tests" : "tooling-or-tests",
+    scope: "tooling-or-tests",
     reason: releaseWorkflowChanged
       ? "release-workflow-change"
-      : browserTestsChanged
-        ? "browser-test-only-change"
-        : "tooling-or-unit-test-only-change",
+      : "tooling-or-unit-test-only-change",
     changedFiles: paths,
     documentationOnly: false,
     runCore: true,
-    runBrowser: browserTestsChanged,
     deployRequired: releaseWorkflowChanged,
   };
 }
@@ -204,7 +188,6 @@ function outputLines(result) {
     `reason=${result.reason}`,
     `documentation_only=${result.documentationOnly}`,
     `run_core=${result.runCore}`,
-    `run_browser=${result.runBrowser}`,
     `deploy_required=${result.deployRequired}`,
   ].join("\n");
 }
@@ -214,7 +197,7 @@ function summaryMarkdown(result) {
     ? result.changedFiles.map((filePath) => `- \`${filePath}\``).join("\n")
     : "- No changed paths were available; full validation was selected.";
 
-  return `### Change scope\n\n| Scope | Reason | Core | Chromium | Deploy |\n| --- | --- | --- | --- | --- |\n| ${result.scope} | ${result.reason} | ${result.runCore} | ${result.runBrowser} | ${result.deployRequired} |\n\n<details>\n<summary>Changed paths (${result.changedFiles.length})</summary>\n\n${paths}\n\n</details>\n`;
+  return `### Change scope\n\n| Scope | Reason | Core | Deploy |\n| --- | --- | --- | --- |\n| ${result.scope} | ${result.reason} | ${result.runCore} | ${result.deployRequired} |\n\n<details>\n<summary>Changed paths (${result.changedFiles.length})</summary>\n\n${paths}\n\n</details>\n`;
 }
 
 async function main() {

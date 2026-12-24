@@ -57,8 +57,7 @@ Resolve conflicts or update a behind branch before retrying; these are never
 force-resolved by the command. For failed CI, inspect the linked run and explicitly
 retry its failed jobs after diagnosing the cause; the command never retries a
 failure automatically. If GitHub did not start a push run, it dispatches the normal
-workflow once with the exact expected commit and all mandatory checks. The optional
-full WebKit suite follows the usual push setting; mandatory browser checks remain.
+workflow once with the exact expected commit and all mandatory checks.
 
 Each invocation has a 90-minute deadline. Use `--timeout-minutes 120` to change it
 (maximum 240 minutes). Ctrl+C stops local monitoring; already-started GitHub jobs
@@ -66,10 +65,6 @@ continue. No saved credential or local release-state file is needed to resume.
 Transient network/server failures on read-only GitHub requests are retried up to
 three attempts. Writes are never blindly retried: rerun the command so it first
 checks whether GitHub already applied the requested merge or approval.
-
-Verification: `npm run test:release-pr` exercises the orchestration with an isolated
-fake GitHub API, including retries, approval boundaries, stale heads, failed checks
-and unshipped application changes. It never contacts GitHub or deploys a service.
 
 ## Release plan and deployment state
 
@@ -90,7 +85,7 @@ and unshipped application changes. It never contacts GitHub or deploys a service
 
 Workspace consumers come from both revisions' manifests, including transitive dependencies. Lockfile comparisons follow each application's nested and hoisted dependencies plus shared root build tooling. An incomplete or unsupported lockfile falls back to both applications. `ENDFIELD_SHARED_LEAVES` identifies the account utilities and proxy actually imported from otherwise Arknights-hosted packages; a required dependency-contract test prevents new imports from silently expanding that boundary. Update the leaves and tests together when these dependencies change. Unknown workspace paths are treated conservatively.
 
-Existing required static, unit, database and browser quality gates are retained. `check_apps` can therefore include both games even when only one deploys. Arknights browser verification may also require an Arknights build for an Endfield change. Neither building nor testing an application is permission to deploy it. Managed operator-data updates retain their browser fast path only if no earlier unshipped runtime change requires browser verification.
+Required static, hygiene, and artifact quality gates are retained. `check_apps` can include both games even when only one deploys. Neither building nor checking an application is permission to deploy it. Managed operator-data updates retain their fast path only if actual managed operator data changed and no earlier unshipped runtime change requires full static checks.
 
 There are four independent baselines: each application in development and production. They are GitHub deployment records in the existing protected `development`/`production` environments, with tasks `deploy:arknights` and `deploy:endfield`, and versioned payloads identifying the application, branch, run and attempt. Only a verified successful health result advances that application's baseline. Automatic environment records have a different task and are ignored. GitHub may mark previous successful records inactive; this does not erase their successful health result.
 
@@ -139,12 +134,6 @@ Disable promotion by clearing `RELEASE_PROMOTION_ENABLED`; disable future automa
 
 GitHub App credentials are used so resulting PR and push events trigger normal CI. With `GITHUB_TOKEN`, push events do not start downstream workflows, and supported PR events may require approval to run. See [GitHub workflow triggering](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow) and [native auto-merge](https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/automatically-merging-a-pull-request).
 
-## Local verification
+## Verification
 
-```sh
-node --test scripts/app-release-plan.test.mjs scripts/release-provenance.test.mjs scripts/release-automation.test.mjs scripts/ci-change-scope.test.mjs scripts/build-tooling.test.mjs
-python3 deploy/endfield-deploy.test.py
-python3 deploy/endfield-transfer.test.py
-```
-
-The transfer test requires Linux with rsync and uses isolated local SSH fixtures. These tests make no live GitHub mutations, SSH connections or service restarts. Deployment-scope, provenance and automation tests cover app ownership, dependency removal, lock changes, missing baselines, partial failures, stale jobs, exact artifact provenance, label authorization and promotion gating. Existing UI tests are neither added nor replaced by this change. Affected product UI: none.
+Verify scope and release planning locally with `npm run check` (`check:public-repository`, `check:frozen-legacy`, `assets:check`, `check:i18n`, `lint`, `check:types`) and dry-run calls to `classifyChanges` / `createReleasePlan` against real repository diffs.

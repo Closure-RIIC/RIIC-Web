@@ -241,7 +241,7 @@ export class ReleaseCommand {
         if (!dispatched && this.now() - started >= 60_000) {
           await this.current(branch, sha);
           await this.api(`${prefix}/actions/workflows/${workflow}/dispatches`, { method: "POST", body: {
-            ref: branch, inputs: { deploy: "true", expected_sha: sha, run_webkit: "false" },
+            ref: branch, inputs: { deploy: "true", expected_sha: sha },
           } });
           dispatched = true;
         }

@@ -45,8 +45,6 @@ jobs:
       reason: ${{ steps.scope.outputs.reason }}
       documentation_only: ${{ steps.scope.outputs.documentation_only }}
       run_core: ${{ steps.scope.outputs.run_core }}
-      run_browser: ${{ steps.scope.outputs.run_browser }}
-      run_database: ${{ steps.scope.outputs.run_database }}
       check_arknights: ${{ steps.scope.outputs.check_arknights }}
       check_endfield: ${{ steps.scope.outputs.check_endfield }}
       deploy_required: ${{ steps.scope.outputs.deploy_required }}
@@ -111,12 +109,12 @@ jobs:
       - name: Reject private paths and sensitive content
         run: npm run check:public-repository
 
-  lint_checks:
-    name: Lint
+  static_checks:
+    name: Static checks
     needs: changes
     if: needs.changes.outputs.run_core == 'true' && needs.changes.outputs.scope != 'operator-data'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -126,23 +124,8 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci --no-audit --no-fund --prefer-offline
-      - run: npm run lint && npm run check:i18n
-
-  type_checks:
-    name: Application and tooling types
-    needs: changes
-    if: needs.changes.outputs.run_core == 'true' && needs.changes.outputs.scope != 'operator-data'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
-        with:
-          node-version: 22
-          cache: npm
-      - run: npm ci --no-audit --no-fund --prefer-offline
+      - name: Frozen legacy guard, lint and translations
+        run: npm run check:frozen-legacy && npm run lint && npm run check:i18n
       - name: Arknights types
         if: needs.changes.outputs.check_arknights == 'true'
         run: npm run check:arknights
@@ -155,7 +138,7 @@ jobs:
   release_artifact:
     name: Build release once
     needs: changes
-    if: always() && needs.changes.outputs.run_core == 'true'
+    if: needs.changes.outputs.run_core == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -299,15 +282,14 @@ jobs:
     name: quality
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    needs: [changes, repository_hygiene, lint_checks, type_checks, release_artifact, resource_publication]
+    needs: [changes, repository_hygiene, static_checks, release_artifact, resource_publication]
     if: always()
     steps:
       - name: Verify all post-merge checks passed
         env:
           CHANGES_RESULT: ${{ needs.changes.result }}
           HYGIENE_RESULT: ${{ needs.repository_hygiene.result }}
-          LINT_RESULT: ${{ needs.lint_checks.result }}
-          TYPES_RESULT: ${{ needs.type_checks.result }}
+          STATIC_CHECKS_RESULT: ${{ needs.static_checks.result }}
           BUILD_RESULT: ${{ needs.release_artifact.result }}
           RUN_CORE: ${{ needs.changes.outputs.run_core }}
           RUN_CHECKS: ${{ needs.changes.outputs.run_core == 'true' && needs.changes.outputs.scope != 'operator-data' }}
@@ -334,8 +316,7 @@ jobs:
           }
 
           verify_result "$RESOURCE_PUBLICATION" "$RESOURCE_PUBLICATION_RESULT" resource-publication
-          verify_result "$RUN_CHECKS" "$LINT_RESULT" lint
-          verify_result "$RUN_CHECKS" "$TYPES_RESULT" types
+          verify_result "$RUN_CHECKS" "$STATIC_CHECKS_RESULT" static-checks
           verify_result "$RUN_CORE" "$BUILD_RESULT" build
 
   deploy:

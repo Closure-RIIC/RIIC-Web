@@ -23,7 +23,7 @@ for (const app of ["arknights", "endfield"]) {
     for (const usage of scanHelpers({ path: relative, text }, process.cwd()).usages) {
       if (usage.dynamic === "unknown") throw new Error(`Unresolved i18n reference in ${relative}: ${text.slice(usage.range.start, usage.range.end)}`);
       const id = `${usage.raw}:${usage.dynamic}`;
-      if (!references.has(id)) references.set(id, { key: usage.raw, prefix: usage.dynamic === "prefix", source: `${relative}:${text.slice(0, usage.range.start).split("\n").length}` });
+      if (!references.has(id)) references.set(id, { key: usage.raw, prefix: usage.dynamic === "prefix", source: relative });
     }
   }
   const entries = [...references.values()].sort((a, b) => a.key.localeCompare(b.key, "en"));

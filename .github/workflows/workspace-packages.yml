@@ -3,9 +3,6 @@ name: Dual application packages
 on:
   pull_request:
     branches: [main, develop]
-  push:
-    branches: ["refactor/dual-app-platform-*"]
-    paths-ignore: ["docs/**", "*.md"]
   workflow_dispatch:
 
 permissions:
@@ -48,15 +45,11 @@ jobs:
           fi
 
   checks:
-    name: PR checks (${{ matrix.suite }})
+    name: PR checks
     needs: changes
     if: needs.changes.outputs.run_core == 'true' && needs.changes.outputs.scope != 'operator-data'
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        suite: [types, lint]
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -66,12 +59,12 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci --no-audit --no-fund --prefer-offline
-      - name: Type checks
-        if: matrix.suite == 'types'
-        run: npm run check:types
+      - name: Frozen legacy guard
+        run: npm run check:frozen-legacy
       - name: Lint and translations
-        if: matrix.suite == 'lint'
         run: npm run lint && npm run check:i18n
+      - name: Type checks
+        run: npm run check:types
 
   runtime:
     name: PR build and runtime
@@ -92,22 +85,6 @@ jobs:
         env:
           APP_BUILD_ID: ${{ github.sha }}
         run: npm run build:ci:all
-      - name: Stage Endfield and platform artifacts
-        env:
-          RELEASE_SHA: ${{ github.sha }}
-        run: |
-          export RELEASE_TREE_SHA="$(git rev-parse 'HEAD^{tree}')"
-          node scripts/stage-app-release.mjs --app endfield --output "$RUNNER_TEMP/endfield-release"
-          node scripts/stage-app-release.mjs --app platform --output "$RUNNER_TEMP/platform-release"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: independent-apps-${{ github.sha }}
-          include-hidden-files: true
-          retention-days: 1
-          if-no-files-found: error
-          path: |
-            ${{ runner.temp }}/endfield-release
-            ${{ runner.temp }}/platform-release
 
   packages:
     name: packages

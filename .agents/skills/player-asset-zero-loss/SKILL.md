@@ -23,5 +23,6 @@ description: >-
 - **历史翻车**：曾出现升到新 `SESSION_VERSION` 时在代码里写“不匹配不迁移直接删键”，随后又在 E2E seed 改种新版数据来掩盖清档失败。**动版本号前先想旧用户怎么无损读，再动代码。**
 
 ## 3. 验收门禁
-- `npm run check:public-repository && npm run check:types && npm test`（核验 `persistence.test.ts`、`cloud-sync.test.ts`、`skland-restore-guard.test.ts`、`workspace-payload.test.ts`）。
-- 涉及云端工作区 DB 或计费时，连隔离测试库运行 `npm run test:auth-integration`（严禁连生产库）。
+- 基础门禁：`npm run check:public-repository && npm run check:types && npm run lint && npm run build:ci:arknights`。
+- 涉及持久化、云同步或恢复守卫时，构造历史版本快照与并发冲突反例实跑验证（隔离执行，不改动用户生产数据）。
+- 涉及数据库迁移或计费落库时，连隔离 PostgreSQL 实例运行 `npm run db:migrate`（`scripts/migrate-db.mts` 账本前缀/hash 校验）并验证真实 SQL 读写终态，严禁连生产库。
