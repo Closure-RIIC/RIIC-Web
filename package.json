@@ -32,6 +32,7 @@
     "check:frozen-legacy": "node scripts/check-frozen-legacy.mjs",
     "check:required-results": "node scripts/check-required-results.mjs",
     "test:maa-export": "node --experimental-strip-types --import ./scripts/register-hooks.mjs --test packages/platform-server/src/public-plan.test.ts",
+    "test:mobile-mirror": "node --experimental-strip-types --import ./scripts/register-hooks.mjs --test apps/arknights/src/server/mobile/mirror.test.ts",
     "start": "node scripts/start-standalone.mjs",
     "audit:security": "npm audit --audit-level=high",
     "assets:room-emblems": "node scripts/extract-room-emblems.mjs",

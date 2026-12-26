@@ -98,7 +98,8 @@ export default defineConfig(({ mode }) => {
         });
       },
     }, { name: "riic-build-metadata", apply: "build", closeBundle() { mkdirSync(new URL("./dist/", import.meta.url), { recursive: true }); writeFileSync(new URL("./dist/riic-build.json", import.meta.url), JSON.stringify({ sklandEnabled, buildId: publicEnvironment.APP_CLIENT_BUILD_ID })); } }, tailwindcss(), tanstackStart(), nitro({ preset: "node-server", compressPublicAssets: true,
-      plugins: ["./src/server/nitro-http.ts"],
+      plugins: ["./src/server/nitro-http.ts", "./src/server/mobile/plugin.ts"],
+      handlers: [{ route: "/media/mobile/**", handler: "./src/server/mobile/route.ts" }],
       routeRules: { "/assets/**": { headers: { "Cache-Control": "public, max-age=31536000, immutable" } } },
     }), react(), {
       name: "riic-development-request-cancellation",
