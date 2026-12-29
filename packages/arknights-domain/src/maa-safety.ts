@@ -10,16 +10,22 @@ const MAA_ROOM_KINDS = [
   "meeting",
   "hire",
   "processing",
+  "recycle",
 ] as const satisfies readonly (keyof MaaRooms)[];
 
 const ALL_MAA_ROOM_KINDS = [
   ...MAA_ROOM_KINDS,
-  "recycle",
   "training",
 ] as const;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+export function isMaaPresetQueue(kind: string, value: unknown): value is 1 | 2 | 3 {
+  return (value === 1 || value === 2 || value === 3)
+    && (kind === "control" || kind === "meeting" || kind === "manufacture"
+      || kind === "trading" || kind === "power" || kind === "hire" || kind === "recycle");
 }
 
 function validCandidates(value: unknown): value is string[] {
@@ -124,23 +130,16 @@ export function sanitizeMaaJson<T extends MaaJson>(maa: T): T {
         delete sanitizedPlan.rooms.training;
       }
     }
-    if (Array.isArray(sourcePlan.rooms.recycle) && Array.isArray(sanitizedPlan.rooms.recycle)) {
-      sourcePlan.rooms.recycle.forEach((room, index) => {
-        if (isRecord(room) && validCandidates(room.candidates) && isRecord(sanitizedPlan.rooms.recycle![index])) {
-          sanitizedPlan.rooms.recycle![index]!.candidates = [...room.candidates];
-        }
-      });
-    }
-
     for (const roomKind of MAA_ROOM_KINDS) {
       const sourceRooms = sourcePlan.rooms[roomKind];
       const sanitizedRooms = sanitizedPlan.rooms[roomKind];
       if (!Array.isArray(sourceRooms) || !Array.isArray(sanitizedRooms)) continue;
 
       sourceRooms.forEach((sourceRoom: MaaRoom, roomIndex) => {
-        if (isRecord(sourceRoom) && validCandidates(sourceRoom.candidates) && sanitizedRooms[roomIndex]) {
-          sanitizedRooms[roomIndex].candidates = [...sourceRoom.candidates];
-        }
+        const room = sanitizedRooms[roomIndex];
+        if (!isRecord(room) || !isRecord(sourceRoom)) return;
+        if (!isMaaPresetQueue(roomKind, room.preset_queue)) delete room.preset_queue;
+        if (validCandidates(sourceRoom.candidates)) room.candidates = [...sourceRoom.candidates];
       });
     }
   });

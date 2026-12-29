@@ -61,6 +61,7 @@ import {
 } from "@riic/contracts/solver-http";
 import type { MoodSimulateV2Response } from "@riic/arknights-domain/mood-v2-contract";
 import type { BaseBlueprint, PlanApiResponse, PublicPlanData } from "@riic/arknights-domain/types";
+import { isMaaPresetQueue } from "@riic/arknights-domain/maa-safety";
 import { decodeRotationKey, isRotationProfile } from "@riic/arknights-domain/rotation-settings";
 import {
   hasExplicitInvalidShiftDuration,
@@ -1182,7 +1183,7 @@ function projectContractMaaOperators(operators: unknown): Array<ContractMaaOpera
   return projected;
 }
 
-function projectContractMaaRoomSlot(slot: unknown): ContractMaaRoomSlot | null {
+function projectContractMaaRoomSlot(slot: unknown, kind: keyof ContractMaaRooms): ContractMaaRoomSlot | null {
   if (!isObjectRecord(slot)) return null;
   const autofill = asBoolean(slot.autofill);
   const autofillSlots = Array.isArray(slot.autofill_slots)
@@ -1198,6 +1199,7 @@ function projectContractMaaRoomSlot(slot: unknown): ContractMaaRoomSlot | null {
     ...(autofillSlots !== undefined ? { autofill_slots: autofillSlots } : {}),
     ...(candidates !== undefined ? { candidates } : {}),
     operators: projectContractMaaOperators(slot.operators),
+    ...(isMaaPresetQueue(kind, slot.preset_queue) ? { preset_queue: slot.preset_queue } : {}),
     ...(product !== undefined ? { product } : slot.product === null ? { product: null } : {}),
     skip: Boolean(skip),
     sort: Boolean(sort),
@@ -1218,6 +1220,7 @@ function projectContractMaaRecycleSlot(slot: unknown): ContractMaaRecycleSlot | 
     ...(autofill !== undefined ? { autofill } : slot.autofill === null ? { autofill: null } : {}),
     ...(candidates !== undefined ? { candidates } : {}),
     operators: projectContractMaaOperators(slot.operators),
+    ...(isMaaPresetQueue("recycle", slot.preset_queue) ? { preset_queue: slot.preset_queue } : {}),
     ...(skip !== undefined ? { skip } : slot.skip === null ? { skip: null } : {}),
     ...(sort !== undefined ? { sort } : slot.sort === null ? { sort: null } : {}),
     ...(useOperatorGroups !== undefined
@@ -1240,19 +1243,19 @@ function projectContractMaaTrainingSlot(slot: unknown): ContractMaaTrainingSlot 
 
 function projectContractMaaRooms(rooms: unknown): ContractMaaRooms {
   if (!isObjectRecord(rooms)) return {};
-  const mapStandard = (value: unknown): ContractMaaRoomSlot[] | undefined => (
-    Array.isArray(value)
-      ? value.map(projectContractMaaRoomSlot).filter((item): item is ContractMaaRoomSlot => item !== null)
+  const mapStandard = (kind: keyof ContractMaaRooms): ContractMaaRoomSlot[] | undefined => (
+    Array.isArray(rooms[kind])
+      ? rooms[kind].map((slot: unknown) => projectContractMaaRoomSlot(slot, kind)).filter((item): item is ContractMaaRoomSlot => item !== null)
       : undefined
   );
-  const control = mapStandard(rooms.control);
-  const dormitory = mapStandard(rooms.dormitory);
-  const hire = mapStandard(rooms.hire);
-  const manufacture = mapStandard(rooms.manufacture);
-  const meeting = mapStandard(rooms.meeting);
-  const power = mapStandard(rooms.power);
-  const processing = mapStandard(rooms.processing);
-  const trading = mapStandard(rooms.trading);
+  const control = mapStandard("control");
+  const dormitory = mapStandard("dormitory");
+  const hire = mapStandard("hire");
+  const manufacture = mapStandard("manufacture");
+  const meeting = mapStandard("meeting");
+  const power = mapStandard("power");
+  const processing = mapStandard("processing");
+  const trading = mapStandard("trading");
   const recycle = Array.isArray(rooms.recycle)
     ? rooms.recycle.map(projectContractMaaRecycleSlot).filter((item): item is ContractMaaRecycleSlot => item !== null)
     : undefined;

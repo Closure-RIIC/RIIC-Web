@@ -93,6 +93,7 @@ export interface MaaOperatorGroup {
 }
 
 export interface MaaRoom {
+  preset_queue?: 1 | 2 | 3;
   operators: (string | MaaOperatorSlot | null)[];
   product?: string;
   skip?: boolean;
