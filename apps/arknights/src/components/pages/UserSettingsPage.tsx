@@ -111,6 +111,23 @@ export function UserSettingsPage({ settings, onSettingsChange, accountSections }
               />
             </div>
             <div className="flex items-center justify-between gap-6 border-t border-white/12 pt-4">
+              <Label htmlFor="generate-maa-preset-queues" className="grid min-w-0 gap-1">
+                <span>{uiText.text(en, "generateMaaPresetQueues")}</span>
+                <span className="font-normal text-sm text-white/64">
+                  {uiText.text(en, "maaPresetQueuesHelp")}
+                </span>
+              </Label>
+              <Switch className={SETTINGS_SWITCH_CLASS}
+                id="generate-maa-preset-queues"
+                checked={settings.generateMaaPresetQueues}
+                onCheckedChange={(checked) => onSettingsChange({
+                  ...settings,
+                  generateMaaPresetQueues: checked,
+                })}
+                aria-label={uiText.text(en, "generateMaaPresetQueues")}
+              />
+            </div>
+            <div className="flex items-center justify-between gap-6 border-t border-white/12 pt-4">
               <Label htmlFor="allow-replacement-operator-sort" className="grid min-w-0 gap-1">
                 <span>{uiText.text(en, "allowReplacementOperatorSorting")}</span>
                 <span className="font-normal text-sm text-white/64">

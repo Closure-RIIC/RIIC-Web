@@ -5136,6 +5136,11 @@ export const references = [
     "source": "apps/arknights/src/components/pages/UserSettingsPage.tsx"
   },
   {
+    "key": "AK_components_pages_UserSettingsPage.generateMaaPresetQueues",
+    "prefix": false,
+    "source": "apps/arknights/src/components/pages/UserSettingsPage.tsx"
+  },
+  {
     "key": "AK_components_pages_UserSettingsPage.highlightOperatorsWithNoUnlockedInfrastructureSkillMatching",
     "prefix": false,
     "source": "apps/arknights/src/components/pages/UserSettingsPage.tsx"
@@ -5172,6 +5177,11 @@ export const references = [
   },
   {
     "key": "AK_components_pages_UserSettingsPage.loadOperatorImages",
+    "prefix": false,
+    "source": "apps/arknights/src/components/pages/UserSettingsPage.tsx"
+  },
+  {
+    "key": "AK_components_pages_UserSettingsPage.maaPresetQueuesHelp",
     "prefix": false,
     "source": "apps/arknights/src/components/pages/UserSettingsPage.tsx"
   },

@@ -31,6 +31,7 @@ import "./poster-fonts.css";
 import "./schedule-poster.css";
 
 type Props = {
+  generateMaaPresetQueues: boolean;
   document: SchedulePosterDocument;
   onChange: (document: SchedulePosterDocument) => void;
   onImport: (document: SchedulePosterDocument) => void;
@@ -50,7 +51,7 @@ function Choice({ label, value, options, onChange }: { label: string; value: str
     <ComboboxContent><ComboboxList>{option => <ComboboxItem key={option.value} value={option}>{option.label}</ComboboxItem>}</ComboboxList></ComboboxContent>
   </Combobox>;
 }
-export default function PosterWorkbench({ document: doc, onChange, onImport, onSelect, result, pending, onCalculate }: Props) {
+export default function PosterWorkbench({ generateMaaPresetQueues, document: doc, onChange, onImport, onSelect, result, pending, onCalculate }: Props) {
   const rawLocale = useRawLocale();
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -366,6 +367,7 @@ export default function PosterWorkbench({ document: doc, onChange, onImport, onS
         draft: exportDraft,
         layout: doc.layout,
         targetFormat: "maa",
+        ...(generateMaaPresetQueues ? { options: { generate_preset_queues: true } } : {}),
         ...(inferredCycles > 1 ? { cycles: inferredCycles } : {}),
       }));
       const baseName = doc.meta.title || rawText.text(rawLocale, "filename");

@@ -7,6 +7,8 @@
   "configureOperatorOrderAndExportedSchedules": "Configure operator order and exported schedules.",
   "strictOperatorOrder": "Strict operator order",
   "exportOperatorsInTheSameOrderShownIn": "Export operators in the same order shown in the schedule. Enabling this can make MAA take longer to fill rooms.",
+  "generateMaaPresetQueues": "Generate MAA preset queues by shift",
+  "maaPresetQueuesHelp": "Assign fixed rosters to queues 1–3 in shift order, replacing existing queue numbers. Supports up to three shifts. Use MAA to write the presets in-game before first use and after roster changes.",
   "allowReplacementOperatorSorting": "Allow replacement operator sorting",
   "onlyAllowsMaaToAdjustOperatorOrderInside": "Only allows MAA to adjust operator order inside the same facility when replacing a schedule. Off by default.",
   "imageExportScope": "Image export scope",

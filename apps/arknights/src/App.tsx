@@ -2290,6 +2290,7 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
         fiammetta_enabled: scheduleResult.schedule.shifts.some((shift) => Boolean(shift.events?.fiammetta_applied || shift.events?.fiammetta_target)),
         ...(scheduleResult.schedule.dorm_locks?.length ? { dorm_locks: scheduleResult.schedule.dorm_locks } : {}),
         options: {
+          ...(userSettings.generateMaaPresetQueues ? { generate_preset_queues: true } : {}),
           strict_operator_order: userSettings.strictMaaOperatorOrder,
           allow_replacement_sort: userSettings.allowReplacementOperatorSort,
         },
@@ -2299,6 +2300,7 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
       }
       const { downloadJson } = await import("./download");
       downloadJson("arknights-infra-schedule-maa.json", response.maa_document);
+      return response.lossy_notes;
     } catch (error) {
       const offline = (typeof navigator !== "undefined" && navigator.onLine === false)
         || (error instanceof ApiClientError && Boolean(error.isNetworkError))
@@ -3817,6 +3819,7 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
       showMower: userSettings.showMower,
       onFiammettaEnabledChange: setManualFiammettaEnabled,
       onOpenSetup: handleManualSetup,
+      generateMaaPresetQueues: userSettings.generateMaaPresetQueues,
       strictMaaOperatorOrder: userSettings.strictMaaOperatorOrder,
       allowReplacementOperatorSort: userSettings.allowReplacementOperatorSort,
       scheduleViewControl: userSettings.scheduleViewControl,
