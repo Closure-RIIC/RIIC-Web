@@ -124,7 +124,7 @@ export interface InfraCalculatorProps {
   droneTargetRoomId?: string | null;
   onDroneTargetChange?: (row: RoomRow) => void;
   onEditManualSchedule: () => void;
-  onDownloadMaa: () => void;
+  onDownloadMaa: () => Promise<string[] | undefined>;
   onDownloadImage: () => Promise<void>;
   showProgressionRecalculate?: boolean;
   showManualScheduleEdit?: boolean;
@@ -142,6 +142,7 @@ export interface InfraCalculatorProps {
 export function InfraCalculator(props: InfraCalculatorProps) {
   const intl = useTranslations();
   const locale = useLocale();
+  const [maaNotice, setMaaNotice] = useState<{ result: PublicPlanData; notes: string[] } | null>(null);
   const [dronePickerOpen, setDronePickerOpen] = useState(false);
   const {
     layout,
@@ -295,7 +296,7 @@ export function InfraCalculator(props: InfraCalculatorProps) {
       {showManualScheduleEdit ? <Button type="button" size="sm" variant="outline" onClick={onEditManualSchedule}>
         <PencilLine />{intl("components_pages_InfraCalculator.editTheCurrentPlan")}<ArrowRight />
       </Button> : null}
-      <Button type="button" size="sm" variant="outline" disabled={!result?.schedule} onClick={onDownloadMaa}>
+      <Button type="button" size="sm" variant="outline" disabled={!result?.schedule} onClick={downloadMaa}>
         <Download />{intl("components_pages_InfraCalculator.exportToMaa")}
       </Button>
       {imageExportAction}
@@ -309,7 +310,7 @@ export function InfraCalculator(props: InfraCalculatorProps) {
       <Button type="button" size="sm" variant="outline" className="h-auto min-h-11 min-w-0 w-full whitespace-normal py-2" onClick={() => setPlanActionsOpen(true)}>
         <SlidersHorizontal />{intl("components_pages_InfraCalculator.adjustPlan")}
       </Button>
-      <Button type="button" size="sm" variant="outline" className="h-auto min-h-11 min-w-0 w-full whitespace-normal py-2" disabled={!result?.schedule} onClick={onDownloadMaa}>
+      <Button type="button" size="sm" variant="outline" className="h-auto min-h-11 min-w-0 w-full whitespace-normal py-2" disabled={!result?.schedule} onClick={downloadMaa}>
         <Download />{intl("components_pages_InfraCalculator.exportMaa")}
       </Button>
       <div className="contents [&>div]:contents [&_button]:h-auto [&_button]:min-h-11 [&_button]:min-w-0 [&_button]:w-full [&_button]:whitespace-normal [&_button]:py-2">
@@ -317,6 +318,11 @@ export function InfraCalculator(props: InfraCalculatorProps) {
       </div>
     </div>
   );
+
+  async function downloadMaa() {
+    const notes = await onDownloadMaa();
+    setMaaNotice(scheduleResult && notes?.length ? { result: scheduleResult, notes } : null);
+  }
 
   const renderSearch = () => (
     <div className={cn("flex min-w-0 items-center gap-2 max-md:col-span-2", !mobileSearchOpen && !operatorQuery && "max-md:hidden")}>
@@ -516,6 +522,9 @@ export function InfraCalculator(props: InfraCalculatorProps) {
               </div>
             )}
           </Panel>
+          {maaNotice && maaNotice.result === scheduleResult && (
+            <p role="status" className="mt-3 whitespace-pre-line text-sm text-amber-300">{maaNotice.notes.join("\n")}</p>
+          )}
           {feedbackResult ? (
             <div className="mt-3 border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-700" role="status">
               {intl("components_pages_InfraCalculator.feedbackSubmittedId")}{feedbackResult.feedbackId}

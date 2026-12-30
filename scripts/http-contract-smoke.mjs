@@ -214,6 +214,44 @@ export async function runConsumerSmoke(baseUrl, { layout, operbox }, cases = [])
     assert.equal(postHealth.ok, true);
   });
 
+  await runCase(cases, "consumer:maa-preset-queues", async () => {
+    const { toPublicScheduleImportData, toPublicScheduleExportData } = await import("../packages/platform-server/src/public-plan.ts");
+    const imported = toPublicScheduleImportData(await client.importSchedule({
+      contract_version: 2,
+      format_hint: "maa",
+      raw_text: JSON.stringify({
+        plans: [1, 2, 3].map(shift => ({
+          name: "Shift " + shift, duration: 8,
+          rooms: {
+            control: [{ operators: ["阿米娅"], preset_queue: 3 }],
+            trading: [{ operators: ["芬"], candidates: ["香草"] }],
+            recycle: [{ operators: ["能天使"] }],
+          },
+        })),
+      }),
+    }));
+    const request = {
+      contract_version: 2, target_format: "maa", source_kind: "manual",
+      layout: imported.layout, shifts: imported.schedule.shifts, import_context: imported.import_context,
+    };
+    const download = async input => toPublicScheduleExportData(await client.exportSchedule(input)).maa_document.plans;
+    const original = await download(request);
+    assert.deepEqual(original.map(plan => plan.rooms.control[0].preset_queue), [3, 3, 3]);
+    const enabled = { ...request, options: { generate_preset_queues: true } };
+    const plans = await download(enabled);
+    for (const kind of ["control", "recycle"]) {
+      assert.deepEqual(plans.map(plan => plan.rooms[kind][0].preset_queue), [1, 2, 3]);
+    }
+    for (const plan of plans) {
+      assert.deepEqual(plan.rooms.trading[0].candidates, ["香草"]);
+      assert.equal(plan.rooms.trading[0].preset_queue, undefined);
+    }
+    await assert.rejects(download({
+      ...enabled, shifts: Array.from({ length: 4 }, () => ({ ...request.shifts[0], duration_hours: 6 })),
+    }), { status: 422, code: "MAA_PRESET_QUEUE_LIMIT" });
+    assert.deepEqual(await download(request), original);
+  });
+
   return { cases, capabilities };
 }
 

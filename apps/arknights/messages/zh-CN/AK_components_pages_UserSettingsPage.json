@@ -7,6 +7,8 @@
   "configureOperatorOrderAndExportedSchedules": "设置干员入驻顺序与排班导出。",
   "strictOperatorOrder": "严格按照顺序入驻",
   "exportOperatorsInTheSameOrderShownIn": "导出到 MAA 时，按前端排班中显示的顺序依次入驻；开启后 MAA 填写时间可能变长。",
+  "generateMaaPresetQueues": "按班次生成 MAA 预设队列",
+  "maaPresetQueuesHelp": "导出时按班次将固定名单编为队列 1～3，替换原队列号。最多支持三班。首次使用或换人后，请先在 MAA 中写入游戏预设队列。",
   "allowReplacementOperatorSorting": "替换排班允许调整干员顺序",
   "onlyAllowsMaaToAdjustOperatorOrderInside": "仅允许替换排班时在同一设施内调整干员顺序；默认关闭。",
   "imageExportScope": "导出图片范围",

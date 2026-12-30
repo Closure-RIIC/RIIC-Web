@@ -1061,6 +1061,12 @@ function httpCapabilitySummary(
   return { observation, solverHealth };
 }
 
+const presetQueueMessages = new Map([
+  ["MAA_PRESET_QUEUE_LIMIT", "MAA 预设队列最多支持三班。请减少班次，或在「设置 → 排班与导出」关闭按班次生成队列。"],
+  ["MAA_PRESET_QUEUE_CONFLICT", "班次或周期之间的预设队列配置冲突。请检查班次对应关系、改为单周期导出，或关闭按班次生成队列。"],
+  ["MAA_PRESET_QUEUE_EMPTY", "没有可写入预设队列的固定名单。请检查编组、自动补人和候补设置，或关闭按班次生成队列。"],
+]);
+
 export function mapSolverHttpErrorToPublicApiError(error: unknown): PublicApiError {
   if (error instanceof PublicApiError) return error;
   if (error instanceof SolverHttpError) {
@@ -1108,6 +1114,12 @@ export function mapSolverHttpErrorToPublicApiError(error: unknown): PublicApiErr
         message: "当前求解器版本不支持此功能，请升级求解器或调整配置后重试。",
         retryable: false,
         cause: error,
+      });
+    }
+    const presetQueueMessage = presetQueueMessages.get(error.code);
+    if (presetQueueMessage) {
+      return new PublicApiError("AIC-REQ-1001", {
+        status: 422, message: presetQueueMessage, retryable: false, cause: error,
       });
     }
     if (error.code === "SOLVE_ERROR" || error.code === "PLAN_FAILED") {

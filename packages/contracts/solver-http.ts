@@ -395,6 +395,7 @@ export type ContractScheduleExportOptions = {
   allow_replacement_sort?: boolean;
   author?: string | null;
   description?: string | null;
+  generate_preset_queues?: boolean;
   strict_operator_order?: boolean;
   title?: string | null;
 };

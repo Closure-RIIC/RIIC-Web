@@ -204,6 +204,7 @@ export interface ManualSchedulePageProps {
   posterWorkingEpoch?: number | null;
   getPosterContextRevision?: () => number;
   onRegisterPosterEvalInvalidator?: (listener: () => void) => () => void;
+  generateMaaPresetQueues: boolean;
   strictMaaOperatorOrder: boolean;
   allowReplacementOperatorSort: boolean;
   scheduleViewControl?: "tabs" | "select";
@@ -331,6 +332,7 @@ export function ManualSchedulePage({
   manualProductChangeRequest,
   onManualProductChangeRequestConsumed,
   posterWorkingEpoch,
+  generateMaaPresetQueues,
   strictMaaOperatorOrder,
   allowReplacementOperatorSort,
   scheduleViewControl = "tabs",
@@ -1217,6 +1219,7 @@ export function ManualSchedulePage({
         targetFormat: "maa",
         ...(effectiveCycles > 1 ? { cycles: effectiveCycles } : {}),
         options: {
+          ...(generateMaaPresetQueues ? { generate_preset_queues: true } : {}),
           strict_operator_order: strictMaaOperatorOrder,
           allow_replacement_sort: allowReplacementOperatorSort,
         },
@@ -1879,6 +1882,7 @@ export function ManualSchedulePage({
           view={view} onViewChange={setView}
           posterContent={posterVisited ? posterSettings && posterDocument
             ? <Suspense fallback={<Skeleton className="h-64 w-full" />}><PosterWorkbench document={posterDocument}
+              generateMaaPresetQueues={generateMaaPresetQueues}
               onChange={updatePoster} onImport={importPoster} onSelect={selectPosterSlot}
               result={resultOutdated ? null : result} pending={evaluationPending || calculationAuthPending} onCalculate={calculateSchedule} /></Suspense>
             : posterLoadError ? <div role="alert" className="space-y-2"><p>{posterLoadError}</p><Button onClick={() => { void ensurePosterReady(); }}>{uiText.text(en, "retry")}</Button></div>

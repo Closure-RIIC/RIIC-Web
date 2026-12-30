@@ -3,6 +3,7 @@ export const USER_SETTINGS_CHANGED_EVENT = "riic-user-settings-change";
 
 export interface UserSettings {
   strictMaaOperatorOrder: boolean;
+  generateMaaPresetQueues: boolean;
   showProgressionRecalculate: boolean;
   showManualScheduleEdit: boolean;
   showMower: boolean;
@@ -21,6 +22,7 @@ export interface UserSettings {
 
 export const DEFAULT_USER_SETTINGS: UserSettings = {
   strictMaaOperatorOrder: true,
+  generateMaaPresetQueues: false,
   showProgressionRecalculate: true,
   showManualScheduleEdit: true,
   showMower: false,
