@@ -54,6 +54,8 @@
   "legacyResultRecalculationRequired": "Previous schedule results are incompatible with this version; your BOX and base layout are preserved. Please recalculate.",
   "cloudLegacyResultRecalculationRequired": "Saved cloud schedule results are incompatible with this version; your BOX and base settings are restored. Please recalculate.",
   "maaExportOffline": "You are offline and cannot export schedule files. Reconnect and try again.",
+  "maaPresetExportFailed": "No valid MAA preset queues were returned. Use the standard export or try again later.",
+  "maaPresetUnsupported": "The scheduling service cannot export MAA presets for this schedule. Cancel and use the standard MAA export.",
   "planTaskNoResult": "The schedule task completed without returning a usable result.",
   "planTaskAlreadyRunning": "A schedule task is already in progress. Wait for it to finish and try again.",
   "planTaskCancelled": "Task cancelled.",

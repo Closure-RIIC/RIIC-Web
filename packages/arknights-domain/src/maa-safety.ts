@@ -26,6 +26,38 @@ function validCandidates(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((candidate) => typeof candidate === "string");
 }
 
+const PRESET_ROOM_KINDS = new Set(["control", "meeting", "manufacture", "trading", "power", "hire", "recycle"]);
+
+// Only the solver assigns queue numbers. Reject a queue if the named roster
+// cannot be preserved verbatim through the public download projection.
+export function isValidMaaPresetSlot(kind: string, slot: unknown): slot is { preset_queue: number } {
+  if (!PRESET_ROOM_KINDS.has(kind) || !isRecord(slot)) return false;
+  const queue = slot.preset_queue;
+  const operators = slot.operators;
+  return typeof queue === "number" && Number.isInteger(queue) && queue >= 1 && queue <= 3
+    && [slot.skip, slot.use_operator_groups, slot.autofill].every((flag) => flag == null || flag === false)
+    && [slot.candidates, slot.autofill_slots].every((list) => list === undefined || (Array.isArray(list) && !list.length))
+    && validCandidates(operators) && operators.length > 0
+    && operators.every((name) => name.trim() === name && name !== "" && name !== "null")
+    && new Set(operators).size === operators.length;
+}
+
+export function hasValidMaaPresetQueues(value: unknown, expectedPlans: number): boolean {
+  if (!hasValidMaaShape(value) || value.plans.length !== expectedPlans) return false;
+  let found = false;
+  for (const plan of value.plans) {
+    for (const [kind, rooms] of Object.entries(plan.rooms)) {
+      if (!Array.isArray(rooms)) continue;
+      for (const slot of rooms) {
+        if (!isRecord(slot) || !("preset_queue" in slot)) continue;
+        if (!isValidMaaPresetSlot(kind, slot)) return false;
+        found = true;
+      }
+    }
+  }
+  return found;
+}
+
 export function isValidMaaOperatorEntry(entry: unknown): boolean {
   if (entry === null || typeof entry === "string") return true;
   if (!isRecord(entry)) return false;

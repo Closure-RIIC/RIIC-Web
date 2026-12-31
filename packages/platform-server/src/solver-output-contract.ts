@@ -15,6 +15,7 @@ import {
   type SolveResponse,
 } from "@riic/contracts/solver-http";
 import { isValidContractScheduleTimingOutput } from "@riic/arknights-domain/rotation-result";
+import { hasValidMaaPresetQueues } from "@riic/arknights-domain/maa-safety";
 import { parseTrainingAdviceReport } from "@riic/arknights-domain/training-advice-contract";
 import type { RotationTiming, SolverObservation } from "@riic/arknights-domain/types";
 
@@ -553,6 +554,7 @@ export function assertValidScheduleImportResponse(value: unknown): asserts value
 export function assertValidScheduleExportResponse(
   value: unknown,
   expectedFormat?: ScheduleExternalFormat,
+  presetPlanCount?: number,
 ): asserts value is ScheduleExportResponse {
   if (!record(value)) {
     throw new Error("Schedule export response must be an object.");
@@ -565,6 +567,16 @@ export function assertValidScheduleExportResponse(
   }
   if (value.lossy_notes !== undefined && !stringArray(value.lossy_notes)) {
     throw new Error("Schedule export response lossy_notes must be a string array.");
+  }
+  if (presetPlanCount !== undefined && (
+    value.target_format !== "maa"
+    || !hasValidMaaPresetQueues(value.maa_document, presetPlanCount)
+    || (value.maa_documents_by_cycle !== undefined && (
+      !Array.isArray(value.maa_documents_by_cycle)
+      || !value.maa_documents_by_cycle.every((doc) => hasValidMaaPresetQueues(doc, presetPlanCount))
+    ))
+  )) {
+    throw new Error("Schedule export response is missing valid MAA preset queues.");
   }
   if (value.target_format === "maa") {
     const hasDoc = record(value.maa_document) && Array.isArray(value.maa_document.plans) && value.maa_document.plans.length > 0;

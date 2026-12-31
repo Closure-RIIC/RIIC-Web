@@ -60,6 +60,7 @@ import {
   type TimedRotationProfile,
 } from "@riic/contracts/solver-http";
 import type { MoodSimulateV2Response } from "@riic/arknights-domain/mood-v2-contract";
+import { isValidMaaPresetSlot } from "@riic/arknights-domain/maa-safety";
 import type { BaseBlueprint, PlanApiResponse, PublicPlanData } from "@riic/arknights-domain/types";
 import { decodeRotationKey, isRotationProfile } from "@riic/arknights-domain/rotation-settings";
 import {
@@ -1182,7 +1183,7 @@ function projectContractMaaOperators(operators: unknown): Array<ContractMaaOpera
   return projected;
 }
 
-function projectContractMaaRoomSlot(slot: unknown): ContractMaaRoomSlot | null {
+function projectContractMaaRoomSlot(slot: unknown, presetKind?: string): ContractMaaRoomSlot | null {
   if (!isObjectRecord(slot)) return null;
   const autofill = asBoolean(slot.autofill);
   const autofillSlots = Array.isArray(slot.autofill_slots)
@@ -1198,6 +1199,7 @@ function projectContractMaaRoomSlot(slot: unknown): ContractMaaRoomSlot | null {
     ...(autofillSlots !== undefined ? { autofill_slots: autofillSlots } : {}),
     ...(candidates !== undefined ? { candidates } : {}),
     operators: projectContractMaaOperators(slot.operators),
+    ...(presetKind && isValidMaaPresetSlot(presetKind, slot) ? { preset_queue: slot.preset_queue } : {}),
     ...(product !== undefined ? { product } : slot.product === null ? { product: null } : {}),
     skip: Boolean(skip),
     sort: Boolean(sort),
@@ -1207,7 +1209,7 @@ function projectContractMaaRoomSlot(slot: unknown): ContractMaaRoomSlot | null {
   };
 }
 
-function projectContractMaaRecycleSlot(slot: unknown): ContractMaaRecycleSlot | null {
+function projectContractMaaRecycleSlot(slot: unknown, includePresetQueue: boolean): ContractMaaRecycleSlot | null {
   if (!isObjectRecord(slot)) return null;
   const autofill = asBoolean(slot.autofill);
   const candidates = asStringArray(slot.candidates);
@@ -1218,6 +1220,7 @@ function projectContractMaaRecycleSlot(slot: unknown): ContractMaaRecycleSlot | 
     ...(autofill !== undefined ? { autofill } : slot.autofill === null ? { autofill: null } : {}),
     ...(candidates !== undefined ? { candidates } : {}),
     operators: projectContractMaaOperators(slot.operators),
+    ...(includePresetQueue && isValidMaaPresetSlot("recycle", slot) ? { preset_queue: slot.preset_queue } : {}),
     ...(skip !== undefined ? { skip } : slot.skip === null ? { skip: null } : {}),
     ...(sort !== undefined ? { sort } : slot.sort === null ? { sort: null } : {}),
     ...(useOperatorGroups !== undefined
@@ -1238,23 +1241,26 @@ function projectContractMaaTrainingSlot(slot: unknown): ContractMaaTrainingSlot 
   };
 }
 
-function projectContractMaaRooms(rooms: unknown): ContractMaaRooms {
+function projectContractMaaRooms(rooms: unknown, includePresetQueue: boolean): ContractMaaRooms {
   if (!isObjectRecord(rooms)) return {};
-  const mapStandard = (value: unknown): ContractMaaRoomSlot[] | undefined => (
-    Array.isArray(value)
-      ? value.map(projectContractMaaRoomSlot).filter((item): item is ContractMaaRoomSlot => item !== null)
-      : undefined
-  );
-  const control = mapStandard(rooms.control);
-  const dormitory = mapStandard(rooms.dormitory);
-  const hire = mapStandard(rooms.hire);
-  const manufacture = mapStandard(rooms.manufacture);
-  const meeting = mapStandard(rooms.meeting);
-  const power = mapStandard(rooms.power);
-  const processing = mapStandard(rooms.processing);
-  const trading = mapStandard(rooms.trading);
+  const mapStandard = (kind: keyof ContractMaaRooms): ContractMaaRoomSlot[] | undefined => {
+    const value = rooms[kind];
+    return Array.isArray(value)
+      ? value.map((slot) => projectContractMaaRoomSlot(slot, includePresetQueue ? kind : undefined))
+        .filter((item): item is ContractMaaRoomSlot => item !== null)
+      : undefined;
+  };
+  const control = mapStandard("control");
+  const dormitory = mapStandard("dormitory");
+  const hire = mapStandard("hire");
+  const manufacture = mapStandard("manufacture");
+  const meeting = mapStandard("meeting");
+  const power = mapStandard("power");
+  const processing = mapStandard("processing");
+  const trading = mapStandard("trading");
   const recycle = Array.isArray(rooms.recycle)
-    ? rooms.recycle.map(projectContractMaaRecycleSlot).filter((item): item is ContractMaaRecycleSlot => item !== null)
+    ? rooms.recycle.map((slot) => projectContractMaaRecycleSlot(slot, includePresetQueue))
+      .filter((item): item is ContractMaaRecycleSlot => item !== null)
     : undefined;
   const training = Array.isArray(rooms.training)
     ? rooms.training.map(projectContractMaaTrainingSlot).filter((item): item is ContractMaaTrainingSlot => item !== null)
@@ -1311,7 +1317,7 @@ function projectContractMaaDrones(value: unknown): ContractMaaDrones | null | un
   };
 }
 
-function projectContractMaaPlan(plan: unknown): ContractMaaPlan | null {
+function projectContractMaaPlan(plan: unknown, includePresetQueue: boolean): ContractMaaPlan | null {
   if (!isObjectRecord(plan)) return null;
   const planDescription = asString(plan.description);
   const period = projectContractMaaPeriod(plan.period);
@@ -1326,7 +1332,7 @@ function projectContractMaaPlan(plan: unknown): ContractMaaPlan | null {
     ...(groups !== undefined ? { groups } : {}),
     name: asString(plan.name) ?? "",
     ...(period !== undefined ? { period } : {}),
-    rooms: projectContractMaaRooms(plan.rooms),
+    rooms: projectContractMaaRooms(plan.rooms, includePresetQueue),
   };
 }
 
@@ -1334,8 +1340,8 @@ function isExportableMaaOperator(entry: ContractMaaOperatorEntry | null): boolea
   return entry !== null && (typeof entry === "string" ? entry : entry.name).trim() !== "null";
 }
 
-function projectExportMaaPlan(value: unknown): ContractMaaPlan | null {
-  const plan = projectContractMaaPlan(value);
+function projectExportMaaPlan(value: unknown, includePresetQueue: boolean): ContractMaaPlan | null {
+  const plan = projectContractMaaPlan(value, includePresetQueue);
   if (!plan) return null;
   // Empty slots are positional in import history and drafts. Only compact the projected download.
   for (const group of plan.groups ?? []) {
@@ -1355,7 +1361,7 @@ function projectExportMaaPlan(value: unknown): ContractMaaPlan | null {
   return plan;
 }
 
-function projectContractMaaSchedule(maa: ContractMaaSchedule): ContractMaaSchedule {
+function projectContractMaaSchedule(maa: ContractMaaSchedule, includePresetQueue: boolean): ContractMaaSchedule {
   const source: Record<string, unknown> = isObjectRecord(maa) ? (maa as unknown as Record<string, unknown>) : {};
   const author = asString(source.author);
   const buildingType = asFiniteNumber(source.buildingType);
@@ -1364,7 +1370,7 @@ function projectContractMaaSchedule(maa: ContractMaaSchedule): ContractMaaSchedu
   const planTimes = asString(source.planTimes) ?? (asFiniteNumber(source.planTimes) !== undefined ? String(source.planTimes) : undefined);
   const title = asString(source.title);
   const plans = Array.isArray(source.plans)
-    ? source.plans.map(projectExportMaaPlan).filter((item): item is ContractMaaPlan => item !== null)
+    ? source.plans.map((plan) => projectExportMaaPlan(plan, includePresetQueue)).filter((item): item is ContractMaaPlan => item !== null)
     : [];
   return {
     ...(author !== undefined ? { author } : source.author === null ? { author: null } : {}),
@@ -1443,7 +1449,7 @@ function projectImportContext(value: unknown): ContractScheduleImportContext | n
   const id = asFiniteNumber(value.id);
   const planTimes = asString(value.plan_times);
   const plans = Array.isArray(value.plans)
-    ? value.plans.map(projectContractMaaPlan).filter((item): item is ContractMaaPlan => item !== null)
+    ? value.plans.map((plan) => projectContractMaaPlan(plan, false)).filter((item): item is ContractMaaPlan => item !== null)
     : undefined;
   const shiftBaselines = Array.isArray(value.shift_baselines)
     ? value.shift_baselines.map(projectImportShiftBaseline).filter((item): item is ContractScheduleImportShiftBaseline => item !== null)
@@ -1574,15 +1580,15 @@ export function toPublicScheduleImportData(response: ScheduleImportResponse): Sc
   };
 }
 
-export function toPublicScheduleExportData(response: ScheduleExportResponse): ScheduleExportResponse {
+export function toPublicScheduleExportData(response: ScheduleExportResponse, includePresetQueue = false): ScheduleExportResponse {
   const lossyNotes = asStringArray(response.lossy_notes)?.map(sanitizePublicMessageText);
   const maaDoc = isObjectRecord(response.maa_document)
-    ? projectContractMaaSchedule(response.maa_document as unknown as ContractMaaSchedule)
+    ? projectContractMaaSchedule(response.maa_document as unknown as ContractMaaSchedule, includePresetQueue)
     : undefined;
   const maaByCycle = Array.isArray(response.maa_documents_by_cycle)
     ? response.maa_documents_by_cycle
       .filter(isObjectRecord)
-      .map((doc) => projectContractMaaSchedule(doc as unknown as ContractMaaSchedule))
+      .map((doc) => projectContractMaaSchedule(doc as unknown as ContractMaaSchedule, includePresetQueue))
     : undefined;
   const mowerDoc = isObjectRecord(response.mower_document)
     ? projectMowerDocument(response.mower_document as unknown as ContractMowerPlanDocument)
