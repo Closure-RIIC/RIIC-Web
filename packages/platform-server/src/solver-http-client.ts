@@ -26,6 +26,7 @@ import { resolveSolverBackendUrl } from "./runtime-data.ts";
 
 export const SOLVER_FEATURE_MOOD_V2 = "mood_v2" as const;
 export const SOLVER_FEATURE_DORM_SLOT_LOCKS_V1 = "dorm_slot_locks_v1" as const;
+export const SOLVER_FEATURE_MAA_PRESET_QUEUE_EXPORT_V1 = "maa_preset_queue_export_v1" as const;
 
 export function prepareDormSlotLocksForSolver<
   T extends {

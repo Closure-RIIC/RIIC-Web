@@ -54,6 +54,8 @@
   "legacyResultRecalculationRequired": "自动排班旧结果已不兼容当前版本，您的 Box 与基建布局已完整保留，请点击重新计算",
   "cloudLegacyResultRecalculationRequired": "云端保存的旧版排班结果已不兼容当前版本，已为您恢复 Box 与基建设置，请点击重新计算",
   "maaExportOffline": "当前处于离线状态，无法导出排班文件，请联网后重试",
+  "maaPresetExportFailed": "未能获取有效的 MAA 预设队列，请使用标准版导出或稍后重试。",
+  "maaPresetUnsupported": "当前排班服务暂不支持为这份排班导出 MAA 预设队列。请取消后使用「导出到 MAA」下载标准版。",
   "planTaskNoResult": "排班任务已完成，但没有返回可用结果。",
   "planTaskAlreadyRunning": "已有排班任务正在查询，请等待完成后再试。",
   "planTaskCancelled": "任务已取消。",

@@ -11371,6 +11371,16 @@ export const references = [
     "source": "apps/arknights/src/App.tsx"
   },
   {
+    "key": "App.maaPresetExportFailed",
+    "prefix": false,
+    "source": "apps/arknights/src/App.tsx"
+  },
+  {
+    "key": "App.maaPresetUnsupported",
+    "prefix": false,
+    "source": "apps/arknights/src/App.tsx"
+  },
+  {
     "key": "App.manuallySelectedBox",
     "prefix": false,
     "source": "apps/arknights/src/App.tsx"
@@ -12844,6 +12854,31 @@ export const references = [
     "key": "components_pages_InfraCalculator.keyboardShortcuts",
     "prefix": false,
     "source": "apps/arknights/src/components/layout/WorkbenchDock.tsx"
+  },
+  {
+    "key": "components_pages_InfraCalculator.maaPresetCancel",
+    "prefix": false,
+    "source": "apps/arknights/src/components/pages/InfraCalculator.tsx"
+  },
+  {
+    "key": "components_pages_InfraCalculator.maaPresetDownload",
+    "prefix": false,
+    "source": "apps/arknights/src/components/pages/InfraCalculator.tsx"
+  },
+  {
+    "key": "components_pages_InfraCalculator.maaPresetSetup",
+    "prefix": false,
+    "source": "apps/arknights/src/components/pages/InfraCalculator.tsx"
+  },
+  {
+    "key": "components_pages_InfraCalculator.maaPresetShort",
+    "prefix": false,
+    "source": "apps/arknights/src/components/pages/InfraCalculator.tsx"
+  },
+  {
+    "key": "components_pages_InfraCalculator.maaPresetTitle",
+    "prefix": false,
+    "source": "apps/arknights/src/components/pages/InfraCalculator.tsx"
   },
   {
     "key": "components_pages_InfraCalculator.modifyProgressionAndRecalculate",

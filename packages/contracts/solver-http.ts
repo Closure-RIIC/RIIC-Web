@@ -230,6 +230,7 @@ export type ContractMaaRecycleSlot = {
   autofill?: boolean | null;
   candidates?: string[];
   operators: Array<ContractMaaOperatorEntry | null>;
+  preset_queue?: number;
   skip?: boolean | null;
   sort?: boolean | null;
   use_operator_groups?: boolean | null;
@@ -240,6 +241,7 @@ export type ContractMaaRoomSlot = {
   autofill_slots?: number[];
   candidates?: string[];
   operators: Array<ContractMaaOperatorEntry | null>;
+  preset_queue?: number;
   product?: string | null;
   skip: boolean;
   sort: boolean;
@@ -393,6 +395,7 @@ export type ContractScheduleExportOptions = {
   allow_replacement_sort?: boolean;
   author?: string | null;
   description?: string | null;
+  include_preset_queue?: boolean;
   strict_operator_order?: boolean;
   title?: string | null;
 };

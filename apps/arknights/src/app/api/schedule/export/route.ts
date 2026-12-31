@@ -351,6 +351,15 @@ export async function POST(request: Request) {
         }],
       });
     }
+    if (body.options?.include_preset_queue !== undefined && typeof body.options.include_preset_queue !== "boolean") {
+      throw new PublicApiError("AIC-REQ-1001", {
+        fieldErrors: [{
+          path: "options.include_preset_queue",
+          code: "invalid_include_preset_queue",
+          message: "include_preset_queue 必须是布尔值。",
+        }],
+      });
+    }
     if (body.profile_key !== undefined && body.profile_key !== null && typeof body.profile_key !== "string") {
       throw new PublicApiError("AIC-REQ-1001", {
         fieldErrors: [{
@@ -386,7 +395,7 @@ export async function POST(request: Request) {
     };
 
     const rawResponse = await exportScheduleWithBackend(requestPayload, { signal: request.signal });
-    return successResponse(toPublicScheduleExportData(rawResponse), requestId);
+    return successResponse(toPublicScheduleExportData(rawResponse, requestPayload.options?.include_preset_queue), requestId);
   } catch (error) {
     return failureResponse(error, requestId, "/api/schedule/export", startedAt, "AIC-SYS-5000", request);
   }
