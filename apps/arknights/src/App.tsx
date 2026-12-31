@@ -60,7 +60,6 @@ import {
   computePlan,
   deleteAllSklandAccountData,
   deleteSklandAccount,
-  exportSchedule,
   getHealth,
   getSampleOperbox,
   getSklandAccounts,
@@ -74,8 +73,8 @@ import {
 import type {
   ContractScheduleModel,
   ContractShiftSlotAssignment,
-  ScheduleExportRequest,
 } from "@riic/contracts/solver-http";
+import { requestCalculatorMaaDownload, type MaaDownloadVariant } from "./calculator-maa-export";
 import {
   buildBlueprint,
   computePowerBudget,
@@ -116,7 +115,6 @@ import {
 import {
   canonicalJsonStringify,
   manualScheduleDraftContentEqual,
-  scheduleModelToExportShifts,
   type ManualScheduleDraft,
   type ManualScheduleMode,
 } from "./manual-schedule";
@@ -2267,42 +2265,30 @@ function WorkbenchAppContent({ children }: { children: ReactNode }) {
     }
   }
 
-  async function handleDownloadMaa() {
+  async function handleDownloadMaa(variant: MaaDownloadVariant = "standard", signal?: AbortSignal) {
     if (!scheduleResult?.schedule) return;
     if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      if (variant === "preset") return { error: intl("App.maaExportOffline") };
       setApiError(displayError("AIC-PLAN-3004", intl("App.maaExportOffline")));
       return;
     }
     try {
-      const response = await exportSchedule({
-        target_format: "maa",
-        source_kind: "calculator",
-        layout: layout as unknown as ScheduleExportRequest["layout"],
-        shifts: scheduleModelToExportShifts(scheduleResult.schedule),
-        rotation_mode: scheduleResult.schedule.rotation_mode,
-        execution_complete: scheduleResult.schedule.execution_complete,
-        ...(scheduleResult.schedule.profile_key ? { profile_key: scheduleResult.schedule.profile_key } : {}),
-        preserve_fresh_candidates: true,
-        ...(scheduleResult.schedule.schedule_mode ? { schedule_mode: scheduleResult.schedule.schedule_mode } : {}),
-        start_time: typeof scheduleResult.schedule.start_time === "string" && scheduleResult.schedule.start_time.trim().length > 0
-          ? scheduleResult.schedule.start_time.trim()
-          : DEFAULT_MANUAL_SHIFT_START_TIME,
-        fiammetta_enabled: scheduleResult.schedule.shifts.some((shift) => Boolean(shift.events?.fiammetta_applied || shift.events?.fiammetta_target)),
-        ...(scheduleResult.schedule.dorm_locks?.length ? { dorm_locks: scheduleResult.schedule.dorm_locks } : {}),
-        options: {
-          strict_operator_order: userSettings.strictMaaOperatorOrder,
-          allow_replacement_sort: userSettings.allowReplacementOperatorSort,
-        },
-      });
-      if (!response.maa_document) {
-        throw new Error("Schedule export response missing MAA document.");
-      }
+      const file = await requestCalculatorMaaDownload(scheduleResult.schedule, layout, userSettings, variant, signal);
       const { downloadJson } = await import("./download");
-      downloadJson("arknights-infra-schedule-maa.json", response.maa_document);
+      if (signal?.aborted) return;
+      downloadJson(file.fileName, file.document);
+      return { notes: file.notes };
     } catch (error) {
+      if (signal?.aborted) return;
       const offline = (typeof navigator !== "undefined" && navigator.onLine === false)
         || (error instanceof ApiClientError && Boolean(error.isNetworkError))
         || (!(error instanceof ApiClientError) && error instanceof TypeError);
+      if (variant === "preset") {
+        if (offline) return { error: intl("App.maaExportOffline") };
+        return { error: error instanceof ApiClientError && error.code === "AIC-REQ-1001"
+          ? intl("App.maaPresetUnsupported")
+          : intl("App.maaPresetExportFailed") };
+      }
       setApiError(
         offline
           ? displayError("AIC-PLAN-3004", intl("App.maaExportOffline"))
