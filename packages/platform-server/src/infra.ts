@@ -82,6 +82,7 @@ import {
   createSolverHttpClient,
   parseClientJobKey,
   prepareDormSlotLocksForSolver,
+  SOLVER_FEATURE_MAA_PRESET_QUEUE_EXPORT_V1,
   SOLVER_FEATURE_MOOD_V2,
   SolverHttpError,
   type SolverResponseIdentity,
@@ -2568,16 +2569,23 @@ export async function exportScheduleWithBackend(
       contract_version: SOLVER_HTTP_CONTRACT_VERSION,
       layout: toContractBlueprint(request.layout as unknown as BaseBlueprint),
     };
-    const sanitizedRequest = baseRequest.dorm_slot_locks?.length
-      ? prepareDormSlotLocksForSolver(
-          baseRequest,
-          await resolveSolverCapabilitiesFeatures(httpClient, options.signal),
-          { stripScheduleModeWhenUnsupported: false },
-        )
+    const includePresetQueue = baseRequest.options?.include_preset_queue === true;
+    const features = includePresetQueue || baseRequest.dorm_slot_locks?.length
+      ? await resolveSolverCapabilitiesFeatures(httpClient, options.signal)
+      : undefined;
+    if (includePresetQueue && !features?.has(SOLVER_FEATURE_MAA_PRESET_QUEUE_EXPORT_V1)) {
+      throw new PublicApiError("AIC-REQ-1001", {
+        status: 422,
+        message: "当前排班服务暂不支持 MAA 预设队列，请使用标准版导出。",
+        retryable: false,
+      });
+    }
+    const sanitizedRequest = features && baseRequest.dorm_slot_locks?.length
+      ? prepareDormSlotLocksForSolver(baseRequest, features, { stripScheduleModeWhenUnsupported: false })
       : baseRequest;
     const response = await httpClient.exportSchedule(sanitizedRequest, { timeoutMs: 30_000, signal: options.signal });
     try {
-      assertValidScheduleExportResponse(response, request.target_format);
+      assertValidScheduleExportResponse(response, request.target_format, includePresetQueue ? request.shifts.length : undefined);
     } catch (validationError) {
       throw new SolverHttpError({
         message: validationError instanceof Error ? validationError.message : "Schedule export response is invalid.",

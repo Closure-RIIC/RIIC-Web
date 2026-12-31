@@ -1,13 +1,14 @@
 "use client";
 
 import { localizedOperationError } from "@/operation-error-presentation";
+import { canExportMaaPresets, type MaaDownloadVariant } from "@/calculator-maa-export";
 
 
 import { lazyWithMessages } from "@/i18n/features-client";
 
 import { useLocale, useTranslations } from "use-intl";
 
-import { ArrowRight, Download, Ellipsis, FlaskConical, PencilLine, RefreshCw, Search, Settings2, SlidersHorizontal, X } from "lucide-react";
+import { ArrowRight, Download, Ellipsis, FlaskConical, Loader2, PencilLine, RefreshCw, Search, Settings2, SlidersHorizontal, X } from "lucide-react";
 import { Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { ScheduleBoard, ShiftTabs } from "@/components";
@@ -124,7 +125,7 @@ export interface InfraCalculatorProps {
   droneTargetRoomId?: string | null;
   onDroneTargetChange?: (row: RoomRow) => void;
   onEditManualSchedule: () => void;
-  onDownloadMaa: () => void;
+  onDownloadMaa: (variant: MaaDownloadVariant, signal?: AbortSignal) => Promise<{ notes: string[] } | { error: string } | undefined>;
   onDownloadImage: () => Promise<void>;
   showProgressionRecalculate?: boolean;
   showManualScheduleEdit?: boolean;
@@ -186,6 +187,11 @@ export function InfraCalculator(props: InfraCalculatorProps) {
   ), [operbox]);
   const [cancelConfirmOpen, setCancelConfirmOpen] = useState(false);
   const [planActionsOpen, setPlanActionsOpen] = useState(false);
+  const [presetDialogOpen, setPresetDialogOpen] = useState(false);
+  const [presetError, setPresetError] = useState<string | null>(null);
+  const presetRequest = useRef<AbortController | null>(null);
+  const [maaExporting, setMaaExporting] = useState(false);
+  const [maaNotes, setMaaNotes] = useState<{ revision: string; notes: string[] } | null>(null);
   const [operatorQuery, setOperatorQuery] = useState("");
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
   const [imageExporting, setImageExporting] = useState(false);
@@ -281,6 +287,55 @@ export function InfraCalculator(props: InfraCalculatorProps) {
     setPlanActionsOpen(false);
     onEditManualSchedule();
   };
+  const offerPresets = canExportMaaPresets(scheduleResult?.schedule);
+  function changePresetDialog(open: boolean) {
+    if (!open) presetRequest.current?.abort();
+    setPresetError(null);
+    setPresetDialogOpen(open);
+  }
+  async function downloadMaa(variant: MaaDownloadVariant) {
+    if (!scheduleResult || maaExporting) return;
+    const controller = variant === "preset" ? new AbortController() : null;
+    presetRequest.current = controller;
+    setMaaExporting(true);
+    setPresetError(null);
+    setMaaNotes(null);
+    try {
+      const download = await onDownloadMaa(variant, controller?.signal);
+      if (!download || controller?.signal.aborted) return;
+      if ("error" in download) {
+        setPresetError(download.error);
+        return;
+      }
+      setPresetDialogOpen(false);
+      if (download.notes.length) setMaaNotes({ revision: scheduleResult.diagnosticId, notes: download.notes });
+    } finally {
+      presetRequest.current = null;
+      setMaaExporting(false);
+    }
+  }
+  const renderMaaDownload = (mobile: boolean) => (
+    <div className={cn("inline-flex min-w-0", mobile && "w-full")}>
+      <Button type="button" size="sm" variant="outline"
+        className={cn(
+          mobile && "h-auto min-h-11 min-w-0 flex-1 whitespace-normal py-2",
+          offerPresets && "rounded-e-none",
+          mobile && offerPresets && "px-1.5",
+        )}
+        disabled={!result?.schedule || maaExporting} onClick={() => void downloadMaa("standard")}>
+        <Download className={mobile && offerPresets ? "max-[359px]:hidden" : undefined} />
+        {mobile ? intl("components_pages_InfraCalculator.exportMaa") : intl("components_pages_InfraCalculator.exportToMaa")}
+      </Button>
+      {offerPresets && (
+        <Button type="button" size="sm" variant="outline"
+          className={cn("rounded-s-none border-s-0", mobile && "h-auto min-h-11 px-2")}
+          disabled={maaExporting} aria-haspopup="dialog" aria-label={intl("components_pages_InfraCalculator.maaPresetTitle")}
+          onClick={() => changePresetDialog(true)}>
+          {intl("components_pages_InfraCalculator.maaPresetShort")}
+        </Button>
+      )}
+    </div>
+  );
   const renderPlanActions = (placement: "desktop" | "mobile") => placement === "desktop" ? (
     <div
       className="hidden flex-wrap items-center justify-end gap-2 md:flex"
@@ -295,9 +350,7 @@ export function InfraCalculator(props: InfraCalculatorProps) {
       {showManualScheduleEdit ? <Button type="button" size="sm" variant="outline" onClick={onEditManualSchedule}>
         <PencilLine />{intl("components_pages_InfraCalculator.editTheCurrentPlan")}<ArrowRight />
       </Button> : null}
-      <Button type="button" size="sm" variant="outline" disabled={!result?.schedule} onClick={onDownloadMaa}>
-        <Download />{intl("components_pages_InfraCalculator.exportToMaa")}
-      </Button>
+      {renderMaaDownload(false)}
       {imageExportAction}
     </div>
   ) : (
@@ -309,9 +362,7 @@ export function InfraCalculator(props: InfraCalculatorProps) {
       <Button type="button" size="sm" variant="outline" className="h-auto min-h-11 min-w-0 w-full whitespace-normal py-2" onClick={() => setPlanActionsOpen(true)}>
         <SlidersHorizontal />{intl("components_pages_InfraCalculator.adjustPlan")}
       </Button>
-      <Button type="button" size="sm" variant="outline" className="h-auto min-h-11 min-w-0 w-full whitespace-normal py-2" disabled={!result?.schedule} onClick={onDownloadMaa}>
-        <Download />{intl("components_pages_InfraCalculator.exportMaa")}
-      </Button>
+      {renderMaaDownload(true)}
       <div className="contents [&>div]:contents [&_button]:h-auto [&_button]:min-h-11 [&_button]:min-w-0 [&_button]:w-full [&_button]:whitespace-normal [&_button]:py-2">
         {imageExportAction}
       </div>
@@ -470,6 +521,11 @@ export function InfraCalculator(props: InfraCalculatorProps) {
             ) : null}
             {rows.length > 0 ? <ScheduleBoard
               rows={rows}
+              toolbarNoticeSlot={maaNotes && maaNotes.revision === scheduleResult?.diagnosticId ? (
+                <ul className="list-inside list-disc text-xs text-muted-foreground" role="status" data-maa-lossy-notes>
+                  {maaNotes.notes.map((note, index) => <li key={index}>{note}</li>)}
+                </ul>
+              ) : undefined}
               layout={layout}
               planRevision={scheduleResult?.diagnosticId}
               eliteByOperator={eliteByOperator}
@@ -562,6 +618,28 @@ export function InfraCalculator(props: InfraCalculatorProps) {
       ) : null}
       {planActionsOpen && <Suspense fallback={null}><PlanActionsDialog hasBox={!!operbox} showProgression={showProgressionRecalculate} showManual={showManualScheduleEdit} visibleVariantLabel={visibleVariantLabel} onOpenChange={setPlanActionsOpen} onProgression={openProgressionAction} onManual={openManualAction} /></Suspense>}
       <Suspense fallback={null}>
+        <Dialog open={offerPresets && presetDialogOpen} onOpenChange={changePresetDialog}>
+          <DialogContent className="sm:max-w-md">
+            <DialogHeader>
+              <DialogTitle>{intl("components_pages_InfraCalculator.maaPresetTitle")}</DialogTitle>
+              <DialogDescription className="text-sm leading-6">
+                {intl("components_pages_InfraCalculator.maaPresetSetup")}
+              </DialogDescription>
+            </DialogHeader>
+            {presetError && (
+              <p role="alert" className="px-5 text-sm leading-6 text-red-700 sm:px-7 dark:text-red-300">{presetError}</p>
+            )}
+            <DialogFooter className="gap-2">
+              <Button type="button" variant="outline" onClick={() => changePresetDialog(false)}>
+                {intl("components_pages_InfraCalculator.maaPresetCancel")}
+              </Button>
+              <Button type="button" disabled={!offerPresets || maaExporting} aria-busy={maaExporting} onClick={() => void downloadMaa("preset")}>
+                {maaExporting ? <Loader2 className="animate-spin" /> : <Download />}
+                {intl("components_pages_InfraCalculator.maaPresetDownload")}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
         <Dialog open={cancelConfirmOpen} onOpenChange={setCancelConfirmOpen}>
           <DialogContent className="gap-5 max-sm:px-4 sm:max-w-sm sm:p-6">
             <DialogHeader className="gap-1.5 px-1 sm:px-2">
