@@ -591,6 +591,11 @@ export const references = [
     "source": "apps/arknights/src/app/admin/billing/billing-console.tsx"
   },
   {
+    "key": "Admin_billing_console.confirmMonthly",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx"
+  },
+  {
     "key": "Admin_billing_console.creditPermanentPoints",
     "prefix": false,
     "source": "apps/arknights/src/app/admin/billing/billing-console.tsx"
@@ -631,6 +636,11 @@ export const references = [
     "source": "apps/arknights/src/app/admin/billing/billing-console.tsx"
   },
   {
+    "key": "Admin_billing_console.grantMonthly",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx"
+  },
+  {
     "key": "Admin_billing_console.knownCost",
     "prefix": false,
     "source": "apps/arknights/src/app/admin/billing/billing-console.tsx"
@@ -647,6 +657,11 @@ export const references = [
   },
   {
     "key": "Admin_billing_console.loading",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/billing/billing-console.tsx"
+  },
+  {
+    "key": "Admin_billing_console.monthlyTerms",
     "prefix": false,
     "source": "apps/arknights/src/app/admin/billing/billing-console.tsx"
   },

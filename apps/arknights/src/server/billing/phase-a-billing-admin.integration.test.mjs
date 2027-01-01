@@ -296,3 +296,177 @@ test("Phase A admin billing (#784): 7-table case-insensitive email search, orpha
   const overview = await admin.billingOverview(range.from);
   assert.ok(overview.runs >= 1);
 });
+
+async function monthlyFixture() {
+  const pool = getDatabasePool();
+  const actor = randomUUID();
+  const userId = randomUUID();
+  await pool.query('INSERT INTO public."user" (id,name,email,role) VALUES ($1,$2,$3,$4),($5,$6,$7,$8)',
+    [actor, "Admin", actor + "@example.test", "admin", userId, "Player", userId + "@example.test", "user"]);
+  const input = { action: "monthly", userId, reason: "private verification", idempotencyKey: randomUUID() };
+  const grant = (overrides = {}) => admin.adjustBilling(actor, { ...input, ...overrides });
+  return { actor, userId, pool, input, grant };
+}
+
+test("Monthly grants preserve active credit, use server terms, audit once and hide private information", async () => {
+  const { userId, pool, grant, actor, input } = await monthlyFixture();
+  await pool.query(`INSERT INTO app.billing_wallet (user_id,paid_points,monthly_points,monthly_expires_at)
+    VALUES ($1,7.5,20.25,now()+interval '1 day')`, [userId]);
+  for (const invalid of [{ points: 1 }, { durationDays: 365 }, { reason: " " }, { providerOrderId: false }]) {
+    await assert.rejects(grant(invalid), admin.BillingAdminError);
+  }
+  const results = await Promise.all([grant(), grant()]);
+  assert.equal(results.filter(r => r.duplicate).length, 1);
+  assert.equal(results[0].ledgerId, results[1].ledgerId);
+  await assert.rejects(grant({ reason: "changed" }), admin.BillingAdminError);
+  const wallet = (await pool.query(`SELECT *,extract(epoch from monthly_expires_at-clock_timestamp()) AS ttl
+    FROM app.billing_wallet WHERE user_id=$1`, [userId])).rows[0];
+  assert.equal(Number(wallet.paid_points), 7.5);
+  assert.equal(Number(wallet.monthly_points), 320.25);
+  assert.ok(Math.abs(Number(wallet.ttl) - 30 * 86400) < 15);
+  const audit = await pool.query("SELECT * FROM app.billing_admin_audit WHERE target=$1", [userId]);
+  assert.equal(audit.rowCount, 1);
+  assert.equal(audit.rows[0].actor_id, actor);
+  assert.equal(audit.rows[0].reason, input.reason);
+  const { listLedger } = await import("./service.ts");
+  const rows = await listLedger(userId);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].kind, "monthly_grant");
+  assert.equal(Number(rows[0].pointsDelta), 300);
+  for (const privateValue of [actor, input.reason, input.idempotencyKey]) assert.ok(!JSON.stringify(rows).includes(privateValue));
+});
+
+test("Monthly grants block unsettled holds, expire old monthly credit and keep permanent points intact", async () => {
+  const { pool, userId, grant } = await monthlyFixture();
+  await pool.query(`INSERT INTO app.billing_wallet (user_id,paid_points,monthly_points,monthly_expires_at,held_monthly_points)
+    VALUES ($1,42,55,now()-interval '1 day',3)`, [userId]);
+  await assert.rejects(grant(), admin.BillingAdminError);
+  assert.equal((await pool.query("SELECT * FROM app.billing_ledger WHERE user_id=$1", [userId])).rowCount, 0);
+  await pool.query("UPDATE app.billing_wallet SET held_monthly_points=0 WHERE user_id=$1", [userId]);
+  await grant();
+  const rows = await pool.query("SELECT * FROM app.billing_ledger WHERE user_id=$1 ORDER BY points_delta", [userId]);
+  assert.deepEqual(rows.rows.map(r => [r.kind, Number(r.points_delta), Number(r.monthly_points_after), Number(r.paid_points_after)]),
+    [["monthly_expiry", -55, 0, 42], ["monthly_grant", 300, 300, 42]]);
+});
+
+test("Verified payment grants are atomic with review and order, reject wrong owners and repeated fulfillment", async () => {
+  const { processAfdianPayment } = await import("./payments.ts");
+  const { pool, userId, grant, actor } = await monthlyFixture();
+  const providerOrderId = randomUUID();
+  const custom = "riic-" + randomUUID().replaceAll("-", "");
+  const order = { out_trade_no: providerOrderId, total_amount: "19.90", custom_order_id: custom, status: 2 };
+  await pool.query(`INSERT INTO app.billing_order (id,user_id,product_id,amount_fen,points,custom_order_id,idempotency_key)
+    VALUES ($1,$2,'monthly_19_9',1990,300,$3,$4)`, [randomUUID(), userId, custom, randomUUID()]);
+  const payment = await processAfdianPayment(order, { source: "reconciliation", fulfillAfter: new Date(Date.now() + 60000) });
+  const state = async () => (await pool.query(`SELECT p.status AS payment,r.status AS review,o.status AS purchase
+    FROM app.billing_payment p JOIN app.billing_review r ON r.id='payment:'||p.id
+    JOIN app.billing_order o ON o.custom_order_id=p.custom_order_id WHERE p.id=$1`, [payment.paymentId])).rows[0];
+  await assert.rejects(grant({ providerOrderId, userId: actor }), admin.BillingAdminError);
+  assert.deepEqual(await state(), { payment: "review", review: "open", purchase: "pending" });
+  const attempts = await Promise.allSettled([grant({ providerOrderId }), grant({ providerOrderId, idempotencyKey: randomUUID() })]);
+  assert.equal(attempts.filter(r => r.status === "fulfilled").length, 1);
+  assert.deepEqual(await state(), { payment: "fulfilled", review: "resolved", purchase: "paid" });
+  assert.equal((await processAfdianPayment(order)).idempotent, true);
+  const { listLedger } = await import("./service.ts");
+  const rows = await listLedger(userId);
+  assert.equal(rows.length, 1);
+  assert.ok(!JSON.stringify(rows).includes(providerOrderId));
+});
+
+test("Missing-reference monthly recovery requires successful exact payment and an open review", async () => {
+  const { processAfdianPayment } = await import("./payments.ts");
+  const { userId, pool, grant } = await monthlyFixture();
+  for (const [status, total_amount] of [[2,"5.00"],[1,"19.90"],[2,"19.90"]]) {
+    const providerOrderId = randomUUID();
+    const order = { out_trade_no: providerOrderId, total_amount, status };
+    await processAfdianPayment(order);
+    if (status === 2 && total_amount === "19.90") {
+      await grant({ providerOrderId });
+      assert.equal((await processAfdianPayment(order)).idempotent, true);
+    } else {
+      await assert.rejects(grant({ providerOrderId }), admin.BillingAdminError);
+      assert.equal((await pool.query("SELECT * FROM app.billing_wallet WHERE user_id=$1", [userId])).rowCount, 0);
+    }
+  }
+});
+
+test("Monthly grant rolls back order, payment and expiry when ledger insertion fails", async () => {
+  const { processAfdianPayment } = await import("./payments.ts");
+  const { pool, userId, grant, input } = await monthlyFixture();
+  const providerOrderId = randomUUID();
+  const custom = "riic-" + randomUUID().replaceAll("-", "");
+  await pool.query(`INSERT INTO app.billing_order (id,user_id,product_id,amount_fen,points,custom_order_id,idempotency_key)
+    VALUES ($1,$2,'monthly_19_9',1990,300,$3,$4)`, [randomUUID(), userId, custom, randomUUID()]);
+  await processAfdianPayment({ out_trade_no: providerOrderId, total_amount: "19.90", custom_order_id: custom, status: 2 },
+    { source: "reconciliation", fulfillAfter: new Date(Date.now() + 60000) });
+  await pool.query(`INSERT INTO app.billing_wallet(user_id, monthly_points, monthly_expires_at)
+    VALUES ($1,5,now()-interval '1 day')`, [userId]);
+  await pool.query(`INSERT INTO app.billing_ledger(id,user_id,kind,points_delta,paid_points_after,monthly_points_after,idempotency_key)
+    VALUES ($1,$2,'monthly_grant',5,0,5,$3)`, [randomUUID(), userId, "admin:" + input.idempotencyKey]);
+  await assert.rejects(grant({ providerOrderId }), { code: "23505" });
+  const result = await pool.query(`SELECT o.status AS purchase,p.status AS payment,r.status AS review,w.monthly_points::int AS balance,
+      (SELECT count(*)::int FROM app.billing_ledger WHERE user_id=w.user_id) AS entries,
+      (SELECT count(*)::int FROM app.billing_admin_audit WHERE target=w.user_id) AS audits
+    FROM app.billing_wallet w JOIN app.billing_order o ON w.user_id=o.user_id
+    JOIN app.billing_payment p ON p.custom_order_id=o.custom_order_id JOIN app.billing_review r ON r.id='payment:'||p.id
+    WHERE w.user_id=$1`, [userId]);
+  assert.deepEqual(result.rows, [{ purchase: "pending", payment: "review", review: "open", balance: 5, entries: 1, audits: 0 }]);
+});
+
+test("Billing API checks admin access, rejects client-supplied terms and issues one card", async t => {
+  const { pool, userId, input } = await monthlyFixture();
+  const { POST } = await import("../../app/api/admin/billing/route.ts");
+  const { localTestSession } = await import("@riic/platform-server/auth/local-test-account");
+  const prior = process.env.APP_DEPLOYMENT_ENV;
+  process.env.APP_DEPLOYMENT_ENV = "local";
+  t.after(() => {
+    if (prior === undefined) delete process.env.APP_DEPLOYMENT_ENV;
+    else process.env.APP_DEPLOYMENT_ENV = prior;
+  });
+  const request = body => new globalThis.Request("http://localhost/api/admin/billing?section=adjust", {
+    method: "POST", headers: { host: "localhost", origin: "http://localhost", cookie: "aic_local_test_account=enabled", "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const actor = localTestSession(request(input)).user;
+  await pool.query('INSERT INTO public."user" (id,name,email,role) VALUES ($1,$2,$3,$4)', [actor.id, "Test fixture", randomUUID()+"@example.test", "user"]);
+  t.after(async () => { await pool.query('DELETE FROM public."user" WHERE id=$1', [actor.id]); });
+  assert.equal((await POST(request(input))).status, 403);
+  await pool.query('UPDATE public."user" SET role=$1 WHERE id=$2', ["admin", actor.id]);
+  const invalid = await POST(request({ ...input, points: 5000 }));
+  assert.equal(invalid.status, 400);
+  assert.equal((await pool.query("SELECT * FROM app.billing_wallet WHERE user_id=$1", [userId])).rowCount, 0);
+  const response = await POST(request(input));
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).data.monthlyPoints, 300);
+  const balance = await pool.query("SELECT monthly_points FROM app.billing_wallet WHERE user_id=$1", [userId]);
+  assert.equal(Number(balance.rows[0].monthly_points), 300);
+});
+
+test("A monthly grant waiting on a wallet lock cannot revive points that expired while waiting", async () => {
+  const { pool, userId, grant } = await monthlyFixture();
+  await pool.query(`INSERT INTO app.billing_wallet(user_id,monthly_points,monthly_expires_at)
+    VALUES ($1,9,clock_timestamp()+interval '1 second')`, [userId]);
+  const blocker = await pool.connect();
+  let pending;
+  try {
+    await blocker.query("BEGIN");
+    await blocker.query("SELECT user_id FROM app.billing_wallet WHERE user_id=$1 FOR UPDATE", [userId]);
+    pending = grant();
+    let blocked = false;
+    for (let attempt = 0; attempt < 40; attempt++) {
+      const result = await blocker.query(`SELECT pg_backend_pid() = ANY(pg_blocking_pids(pid)) AS waiting
+        FROM pg_stat_activity WHERE datname=current_database() AND pid<>pg_backend_pid()`);
+      if (result.rows.some(row => row.waiting)) { blocked = true; break; }
+      await blocker.query("SELECT pg_sleep(0.01)");
+    }
+    assert.ok(blocked);
+    await blocker.query(`SELECT pg_sleep(greatest(0,extract(epoch from monthly_expires_at-clock_timestamp()))+0.02)
+      FROM app.billing_wallet WHERE user_id=$1`, [userId]);
+  } finally {
+    await blocker.query("ROLLBACK");
+    blocker.release();
+  }
+  assert.equal((await pending).expiredPoints, 9);
+  const wallet = await pool.query("SELECT monthly_points FROM app.billing_wallet WHERE user_id=$1", [userId]);
+  assert.equal(Number(wallet.rows[0].monthly_points), 300);
+});
