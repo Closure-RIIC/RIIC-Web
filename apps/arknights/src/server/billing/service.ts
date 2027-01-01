@@ -119,7 +119,11 @@ export async function listLedger(userId: string, limit = 40) {
     .where(eq(billingLedger.userId, userId))
     .orderBy(desc(billingLedger.createdAt))
     .limit(Math.max(1, Math.min(limit, 100)));
-  return rows.map((row) => ({ ...row, createdAt: row.createdAt.toISOString() }));
+  return rows.map((row) => ({
+    ...row,
+    ...(row.kind === "monthly_grant" && row.referenceType === "afdian_order" ? { referenceId: null } : {}),
+    createdAt: row.createdAt.toISOString(),
+  }));
 }
 
 export async function listOrders(userId: string, limit = 20) {

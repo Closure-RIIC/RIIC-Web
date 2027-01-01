@@ -31,6 +31,7 @@
     "check:public-repository": "node scripts/check-public-repository.mjs",
     "check:frozen-legacy": "node scripts/check-frozen-legacy.mjs",
     "check:required-results": "node scripts/check-required-results.mjs",
+    "test:billing-admin": "node --experimental-transform-types --test apps/arknights/src/server/billing/phase-a-billing-admin.integration.test.mjs",
     "test:maa-export": "node --experimental-strip-types --import ./scripts/register-hooks.mjs --test packages/platform-server/src/public-plan.test.ts apps/arknights/src/calculator-maa-export.test.ts",
     "start": "node scripts/start-standalone.mjs",
     "audit:security": "npm audit --audit-level=high",
