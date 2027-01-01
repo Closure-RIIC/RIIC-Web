@@ -16,7 +16,7 @@ import { BillingReferral } from "./billing-referral";
 import { PolicyEditor, type PolicyVersion } from "./policy-editor";
 
 type Row = Record<string, unknown>;
-type Listing = { rows: Row[]; total: number; page: number; pages: number };
+type Listing = { monthlyCard?: { points: number; days: number }; rows: Row[]; total: number; page: number; pages: number };
 const tabs = ["summary","usage","wallets","ledger","orders","rates","reviews","codes","referral","audit"] as const;
 const agentTabs = ["policies","filters","attempts"] as const;
 const columns: Record<string, string[]> = {
@@ -39,6 +39,7 @@ const valueLabels: Record<string, keyof typeof AdminMessages> = {
   "reviews.status.resolved": "reviewResolved",
   "reviews.resolution.platform_absorbed": "platformAbsorbs",
   "reviews.resolution.verified": "verifiedNoDiscrepancy",
+  "audit.action.monthly": "grantMonthly",
   "reviews.resolution.adjusted": "adjusted",
   "reviews.resolution.automatically_fulfilled": "automaticallyFulfilled",
   "reviews.resolution.previously_fulfilled": "previouslyFulfilled",
@@ -56,7 +57,7 @@ export function BillingConsole({ agent = false }: { agent?: boolean }) {
   const [policies, setPolicies] = useState<{ versions: PolicyVersion[]; gateway: Row[] } | null>(null);
   const [loading, setLoading] = useState(false); const [error, setError] = useState(""); const [notice, setNotice] = useState("");
   const [detail, setDetail] = useState<unknown>(null); const sequence = useRef(0);
-  const [adjust, setAdjust] = useState<{ userId: string; action: string; referenceId: string; providerOrderId: string; points: string; reason: string; idempotencyKey: string } | null>(null);
+  const [adjust, setAdjust] = useState<{ userId: string; email?: string; action: string; referenceId: string; providerOrderId: string; points: string; reason: string; idempotencyKey: string } | null>(null);
   const [review, setReview] = useState<{ id: string; resolution: string; reason: string; ledgerId: string } | null>(null); const [saving, setSaving] = useState(false);
   const reload = useCallback(async () => {
     const seq = ++sequence.current; setLoading(true); setError("");
@@ -98,10 +99,11 @@ export function BillingConsole({ agent = false }: { agent?: boolean }) {
   };
   async function mutation(kind: string, body: unknown) {
     setSaving(true); setError("");
-    try { const result = await request<Row>(`/api/admin/billing?section=${kind}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }); setAdjust(null); setReview(null); setNotice(`${adminText.text(locale, "operationRecorded")}${result.ledgerId ? ` · ${result.ledgerId}` : ""}${result.expiredPoints ? ` · ${adminText.text(locale, "originalMonthlyPointsExpired")}: ${result.expiredPoints}` : ""}`); await reload(); }
+    try { const result = await request<Row>(`/api/admin/billing?section=${kind}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }); setAdjust(null); setReview(null); setNotice(`${adminText.text(locale, "operationRecorded")}${monthly && result.monthlyExpiresAt ? ` · ${labelsText.text(locale, "monthly_expires_at")} ${value("monthly_expires_at", result.monthlyExpiresAt)}` : ""}${result.ledgerId ? ` · ${result.ledgerId}` : ""}${result.expiredPoints ? ` · ${adminText.text(locale, "originalMonthlyPointsExpired")}: ${result.expiredPoints}` : ""}`); await reload(); }
     catch (e) { setError(e instanceof Error ? e.message : String(e)); }
     finally { setSaving(false); }
   }
+  const monthly = adjust?.action === "monthly";
   const isTable = !!columns[section];
   return <div className="space-y-5">
     <nav className="flex flex-wrap gap-1" aria-label={adminText.text(locale, "billingManagement")}>{(agent ? agentTabs : tabs).map(id => <Button key={id} size="sm" variant={section === id ? "default" : "ghost"} aria-current={section === id ? "page" : undefined} onClick={() => { setSection(id); setPage(1); setListing(null); setStatus(""); }}>{labelsText.text(locale, id)}</Button>)}</nav>
@@ -120,7 +122,7 @@ export function BillingConsole({ agent = false }: { agent?: boolean }) {
       ["runs", adminText.text(locale, "runs")], ["points", adminText.text(locale, "pointsCharged")], ["known_cost_fen", adminText.text(locale, "knownModelCost")], ["unknown_cost_runs", adminText.text(locale, "unknownCostRuns")], ["paid_fen", adminText.text(locale, "payments")], ["paid_points", adminText.text(locale, "permanentPoints")], ["reserved_points", adminText.text(locale, "reservedPoints")], ["open_reviews", adminText.text(locale, "openReviews")],
     ] as const).map(([key, label]) => <div key={key} className="rounded-xl border bg-card p-4"><p className="text-sm text-muted-foreground">{label}</p><p className="mt-2 text-2xl font-semibold tabular-nums">{value(key, summary[key])}</p></div>)}</div><p className="text-sm text-muted-foreground">{adminText.text(locale, "last30DaysByDefaultUnknownCostsRequire")}</p><div className="overflow-x-auto rounded-xl border"><table className="w-full text-left text-sm"><thead><tr>{[adminText.text(locale, "date"),adminText.text(locale, "runs2"),adminText.text(locale, "points"),adminText.text(locale, "knownCost"),adminText.text(locale, "unknown")].map(label => <th key={label} className="p-3">{label}</th>)}</tr></thead><tbody>{(summary.series as Row[] ?? []).map(row => <tr key={String(row.day)} className="border-t">{["day","runs","points","known_cost_fen","unknown_cost_runs"].map(key => <td key={key} className="p-3 tabular-nums">{value(key,row[key])}</td>)}</tr>)}</tbody></table></div></>}
     {isTable && listing && <><div className="overflow-x-auto rounded-xl border"><table className="w-full text-left text-sm"><thead><tr>{columns[section].map(key => <th className="whitespace-nowrap p-3" key={key}>{labels.includes(key as typeof labels[number]) ? labelsText.text(locale, key as keyof typeof LabelMessages) : key}</th>)}<th className="p-3">{adminText.text(locale, "actions")}</th></tr></thead><tbody>{listing.rows.map((row, index) => <tr key={String(row.id ?? row.user_id ?? index)} className="border-t">{columns[section].map(key => <td key={key} className={key === "provider_order_id" || key === "reference_id" ? "whitespace-nowrap p-3 font-mono tabular-nums select-all" : "max-w-64 truncate p-3 tabular-nums"} title={value(key,row[key])}>{value(key,row[key])}</td>)}<td className="p-3"><div className="flex gap-1"><Button size="sm" variant="ghost" onClick={async () => { try { setDetail(section === "usage" && row.run_id ? await request(`/api/admin/billing?section=run&id=${encodeURIComponent(String(row.run_id))}`) : row); } catch (e) { setError(String(e)); } }}>{adminText.text(locale, "details")}</Button>
-      {section === "wallets" && <Button size="sm" variant="outline" onClick={() => setAdjust({ userId: String(row.user_id), action: "credit", referenceId: "", providerOrderId: "", points: "", reason: "", idempotencyKey: crypto.randomUUID() })}>{adminText.text(locale, "adjust")}</Button>}
+      {section === "wallets" && <Button size="sm" variant="outline" onClick={() => setAdjust({ userId: String(row.user_id), email: String(row.email), action: "credit", referenceId: "", providerOrderId: "", points: "", reason: "", idempotencyKey: crypto.randomUUID() })}>{adminText.text(locale, "adjust")}</Button>}
       {section === "ledger" && Number(row.points_delta) < 0 && <Button size="sm" variant="outline" onClick={() => setAdjust({ userId: String(row.user_id), action: "refund", referenceId: String(row.id), providerOrderId: "", points: "", reason: "", idempotencyKey: crypto.randomUUID() })}>{adminText.text(locale, "refund")}</Button>}
       {section === "reviews" && row.status === "open" && <Button size="sm" variant="outline" onClick={() => setReview({ id: String(row.id), reason: "", resolution: "platform_absorbed", ledgerId: "" })}>{adminText.text(locale, "resolve")}</Button>}
     </div></td></tr>)}</tbody></table>{!listing.rows.length && <p className="p-8 text-center text-sm text-muted-foreground">{adminText.text(locale, "noMatchingRecords")}</p>}</div><div className="flex items-center justify-between"><span className="text-sm">{listing.total} {adminText.text(locale, "records")} · {listing.page}/{listing.pages}</span><div className="flex gap-2"><Button variant="outline" disabled={loading || page <= 1} onClick={() => setPage(page-1)}>{adminText.text(locale, "previous")}</Button><Button variant="outline" disabled={loading || page >= listing.pages} onClick={() => setPage(page+1)}>{adminText.text(locale, "next")}</Button></div></div></>}
@@ -128,7 +130,44 @@ export function BillingConsole({ agent = false }: { agent?: boolean }) {
     {section === "referral" && <BillingReferral />}
     {["rates","policies"].includes(section) && policies && <>{section === "policies" && <div className="rounded-xl border bg-card p-4"><h2 className="font-semibold">{adminText.text(locale, "gatewaySyncStatus")}</h2>{policies.gateway.length ? policies.gateway.map(row => <p key={String(row.id)} className="mt-2 text-sm">{String(row.id)} · {String(row.status)} · {String(row.filter_version)} · {value("updated_at",row.updated_at)}</p>) : <p className="mt-2 text-sm text-muted-foreground">{adminText.text(locale, "waitingForGatewayWorker")}</p>}<p className="mt-2 text-xs text-muted-foreground">{adminText.text(locale, "deepseekFirstGlmOnFailureApplicationFilteringRemains")}</p></div>}<PolicyEditor key={`${section}:${policies.versions.find(v => v.kind === (section === "rates" ? "rates" : "filter") && v.status === "active")?.id}`} kind={section === "rates" ? "rates" : "filter"} versions={policies.versions} refresh={reload} /></>}
     <Dialog open={detail !== null} onOpenChange={open => { if (!open) setDetail(null); }}><DialogContent className="sm:max-w-3xl"><DialogHeader><DialogTitle>{adminText.text(locale, "recordDetails")}</DialogTitle><DialogDescription>{adminText.text(locale, "amountsRetainTheirOriginalPrecisionNullMeansUnknown")}</DialogDescription></DialogHeader><DialogBody><pre className="whitespace-pre-wrap break-all text-xs">{JSON.stringify(detail,null,2)}</pre></DialogBody></DialogContent></Dialog>
-    <Dialog open={!!adjust} onOpenChange={open => { if (!open && !saving) setAdjust(null); }}><DialogContent><DialogHeader><DialogTitle>{adminText.text(locale, "pointAdjustment")}</DialogTitle><DialogDescription>{adminText.text(locale, "pointsOnlyNoCashRefundsRefundsRequireAn")}</DialogDescription></DialogHeader>{adjust && <DialogBody className="space-y-4"><p className="break-all text-xs">{adjust.userId} {adjust.referenceId}</p>{adjust.action !== "refund" && <Label>{adminText.text(locale, "action")}<select className="h-9 rounded-md border bg-background px-2" value={adjust.action} onChange={e => setAdjust({ ...adjust, action: e.target.value, providerOrderId: e.target.value === "credit" ? adjust.providerOrderId : "" })}><option value="credit">{adminText.text(locale, "creditPermanentPoints")}</option><option value="debit">{adminText.text(locale, "debitPermanentPoints")}</option></select></Label>}{adjust.action === "credit" && <Label>{adminText.text(locale, "afdianTradeOptional")}<Input value={adjust.providerOrderId} onChange={e => setAdjust({ ...adjust, providerOrderId: e.target.value })} /></Label>}<Label>{adminText.text(locale, "points2")}<Input type="number" min="0.0001" max="100000" step="0.0001" value={adjust.points} onChange={e => setAdjust({ ...adjust, points: e.target.value })} /></Label><Label>{adminText.text(locale, "reason")}<Input value={adjust.reason} onChange={e => setAdjust({ ...adjust, reason: e.target.value })} /></Label>{error && <p role="alert" className="text-sm text-destructive">{error}</p>}</DialogBody>}<DialogFooter><Button disabled={saving || !adjust?.reason.trim() || !Number(adjust?.points)} onClick={() => void mutation("adjust",adjust)}>{adminText.text(locale, "confirmAdjustment")}</Button></DialogFooter></DialogContent></Dialog>
+    <Dialog open={!!adjust} onOpenChange={open => { if (!open && !saving) setAdjust(null); }}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>{adminText.text(locale, "pointAdjustment")}</DialogTitle>
+          <DialogDescription>{adminText.text(locale, "pointsOnlyNoCashRefundsRefundsRequireAn")}</DialogDescription>
+        </DialogHeader>
+        {adjust && <DialogBody className="space-y-4">
+          <p className="break-all text-xs">{adjust.email} {adjust.userId} {adjust.referenceId}</p>
+          {adjust.action !== "refund" && <Label className="grid gap-2 leading-5">{adminText.text(locale, "action")}
+            <select className="h-9 rounded-md border bg-background px-2" disabled={saving} value={adjust.action}
+              onChange={e => setAdjust({ ...adjust, action: e.target.value, providerOrderId: e.target.value === "debit" ? "" : adjust.providerOrderId })}>
+              <option value="credit">{adminText.text(locale, "creditPermanentPoints")}</option>
+              {listing?.monthlyCard && <option value="monthly">{adminText.text(locale, "grantMonthly")}</option>}
+              <option value="debit">{adminText.text(locale, "debitPermanentPoints")}</option>
+            </select>
+          </Label>}
+          {monthly && listing?.monthlyCard && <p className="border-l-2 border-primary bg-muted/50 p-3 text-sm leading-6">
+            {adminText.text(locale, "monthlyTerms", { points: listing.monthlyCard.points, days: listing.monthlyCard.days })}
+          </p>}
+          {(adjust.action === "credit" || monthly) && <Label className="grid gap-2 leading-5">{adminText.text(locale, "afdianTradeOptional")}
+            <Input disabled={saving} value={adjust.providerOrderId} onChange={e => setAdjust({ ...adjust, providerOrderId: e.target.value })} />
+          </Label>}
+          {!monthly && <Label className="grid gap-2 leading-5">{adminText.text(locale, "points2")}
+            <Input disabled={saving} type="number" min="0.0001" max="100000" step="0.0001" value={adjust.points} onChange={e => setAdjust({ ...adjust, points: e.target.value })} />
+          </Label>}
+          <Label className="grid gap-2 leading-5">{adminText.text(locale, "reason")}
+            <Input disabled={saving} maxLength={500} value={adjust.reason} onChange={e => setAdjust({ ...adjust, reason: e.target.value })} />
+          </Label>
+          {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+        </DialogBody>}
+        <DialogFooter>
+          <Button disabled={saving || !adjust?.reason.trim() || (monthly ? !listing?.monthlyCard : !Number(adjust?.points))}
+            onClick={() => adjust && void mutation("adjust", { ...adjust, email: undefined, points: monthly ? undefined : adjust.points })}>
+            {monthly ? adminText.text(locale, "confirmMonthly") : adminText.text(locale, "confirmAdjustment")}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
     <Dialog open={!!review} onOpenChange={open => { if (!open && !saving) setReview(null); }}><DialogContent><DialogHeader><DialogTitle>{adminText.text(locale, "resolveReview")}</DialogTitle><DialogDescription>{adminText.text(locale, "thisRecordsTheResolutionCompletePointAdjustmentsFirst")}</DialogDescription></DialogHeader>{review && <DialogBody className="space-y-4"><Label>{adminText.text(locale, "resolution")}<select className="h-9 rounded-md border bg-background px-2" value={review.resolution} onChange={e => setReview({ ...review, resolution: e.target.value })}><option value="platform_absorbed">{adminText.text(locale, "platformAbsorbs")}</option><option value="verified">{adminText.text(locale, "verifiedNoDiscrepancy")}</option><option value="adjusted">{adminText.text(locale, "adjusted")}</option></select></Label>{review.resolution === "adjusted" && <Label>{adminText.text(locale, "adjustmentLedgerId")}<Input value={review.ledgerId} onChange={e => setReview({ ...review, ledgerId: e.target.value })} /></Label>}<Label>{adminText.text(locale, "evidenceReason")}<Input value={review.reason} onChange={e => setReview({ ...review, reason: e.target.value })} /></Label>{error && <p role="alert" className="text-sm text-destructive">{error}</p>}</DialogBody>}<DialogFooter><Button disabled={saving || !review?.reason.trim()} onClick={() => void mutation("review",review)}>{adminText.text(locale, "resolve2")}</Button></DialogFooter></DialogContent></Dialog>
   </div>;
 }

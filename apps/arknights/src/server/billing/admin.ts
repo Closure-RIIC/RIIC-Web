@@ -7,6 +7,7 @@ import { activeAgentPolicies, billingTransaction } from "./agent-accounting.ts";
 import { OFFICIAL_DEEPSEEK_MODEL, OFFICIAL_DEEPSEEK_PROVIDER, parseRatePolicy } from "./rate-policy.ts";
 import { parseResourcePolicy } from "../agent/resource-policy.ts";
 import { sumPoints, validPoints } from "./points.ts";
+import { billingProduct } from "./config.ts";
 import { MIN_POINT_AMOUNT } from "../../billing-points.ts";
 
 export class BillingAdminError extends Error {}
@@ -132,7 +133,9 @@ export async function listBilling(section: string, params: URLSearchParams) {
     pool.query(`SELECT ${config.select} FROM ${config.from} ${where} ORDER BY ${config.time} DESC LIMIT 25 OFFSET $7`, [...values, (page - 1) * 25]),
     pool.query(`SELECT count(*)::int AS total FROM ${config.from} ${where}`, values),
   ]);
-  return { rows: rows.rows.map(numericBillingFields), total: count.rows[0].total, page, pages: Math.max(1, Math.ceil(count.rows[0].total / 25)) };
+  const card = section === "wallets" ? billingProduct("monthly_19_9") : null;
+  return { ...(card ? { monthlyCard: { points: card.points, days: card.durationDays } } : {}),
+    rows: rows.rows.map(numericBillingFields), total: count.rows[0].total, page, pages: Math.max(1, Math.ceil(count.rows[0].total / 25)) };
 }
 export async function billingRunDetail(id: string) {
   const pool = getDatabasePool();
@@ -145,15 +148,43 @@ export async function billingRunDetail(id: string) {
   ]);
   return { run: runs.rows[0] ? numericBillingFields(runs.rows[0]) : null, calls: calls.rows.map(numericBillingFields), tools: tools.rows, ledger: ledger.rows.map(numericBillingFields), reviews: reviews.rows };
 }
+async function lockMonthlyOrder(client: PoolClient, paymentId: string, trade: string, userId: string, customOrderId: string | null) {
+  const review = (await client.query(`SELECT evidence->>'reason' AS reason FROM app.billing_review
+    WHERE id=$1 AND kind='afdian_payment' AND status='open' AND evidence->>'paymentId'=$2 FOR UPDATE`,
+    ["payment:" + paymentId, paymentId])).rows[0];
+  if (!review || review.reason !== (customOrderId ? "historical_payment_requires_review" : "missing_reference")) {
+    throw new BillingAdminError("付款缺少待处理对账记录或存在冲突，请先核对付款依据。");
+  }
+  const settled = await client.query(`SELECT id FROM app.billing_order WHERE provider='afdian' AND provider_order_id=$1
+    UNION ALL SELECT id FROM app.billing_ledger WHERE points_delta>0 AND
+    (metadata->>'providerOrderId'=$1 OR (reference_type='afdian_order' AND reference_id=$1)) LIMIT 1`, [trade]);
+  if (settled.rowCount) throw new BillingAdminError("交易已有关联订单或入账记录。");
+  if (!customOrderId) return null;
+  const order = (await client.query(`SELECT id, user_id, product_id, amount_fen, points, status, provider_order_id
+    FROM app.billing_order WHERE provider='afdian' AND custom_order_id=$1 FOR UPDATE`, [customOrderId])).rows[0];
+  const card = billingProduct("monthly_19_9");
+  if (!card || !order || order.user_id !== userId || order.status !== "pending" || order.provider_order_id
+    || order.product_id !== card.id || order.amount_fen !== card.amountFen || Number(order.points) !== card.points) {
+    throw new BillingAdminError("关联订单与用户、月卡商品或待支付状态不符。");
+  }
+  return order.id as string;
+}
+
 export async function adjustBilling(actor: string, input: unknown) {
   const body = input as Record<string, unknown>;
   const userId = field(body?.userId, "用户 ID"); const reason = field(body.reason, "操作原因", 500);
   const key = field(body.idempotencyKey, "操作 ID", 128); const action = field(body.action, "操作");
-  const points = Number(body.points);
-  if (!["credit", "debit", "refund"].includes(action) || !validPoints(points) || points < MIN_POINT_AMOUNT || points > 100_000) throw new BillingAdminError("积分必须在 0.0001–100000 之间，最多保留 4 位小数。");
+  const card = action === "monthly" ? billingProduct("monthly_19_9") : null;
+  if (action === "monthly" && (!card || card.kind !== "monthly" || !card.durationDays || body.points != null
+    || body.durationDays != null || body.monthlyExpiresAt != null || body.referenceId)) {
+    throw new BillingAdminError("补发月卡只能使用当前月卡商品的积分和有效期。");
+  }
+  const points = card?.points ?? Number(body.points);
+  if (!["credit", "debit", "refund", "monthly"].includes(action) || !validPoints(points) || points < MIN_POINT_AMOUNT || points > 100_000) throw new BillingAdminError("积分必须在 0.0001–100000 之间，最多保留 4 位小数。");
   const referenceId = action === "refund" ? field(body.referenceId, "原扣费流水 ID") : null;
-  const providerOrderId = body.providerOrderId ? field(body.providerOrderId, "爱发电交易号", 128) : null;
-  if (providerOrderId && action !== "credit") throw new BillingAdminError("爱发电付款关联仅用于补入永久积分。");
+  const providerOrderId = body.providerOrderId == null || body.providerOrderId === ""
+    ? null : field(body.providerOrderId, "爱发电交易号", 128);
+  if (providerOrderId && action !== "credit" && !card) throw new BillingAdminError("付款关联仅用于补入永久积分或补发月卡。");
   const fingerprint = createHash("sha256").update(JSON.stringify({ userId, reason, action, points, referenceId, ...(providerOrderId ? { providerOrderId } : {}) })).digest("hex");
   return billingTransaction(async client => {
     await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [`admin-billing:${key}`]);
@@ -163,9 +194,14 @@ export async function adjustBilling(actor: string, input: unknown) {
       return { ...prior.rows[0].details, duplicate: true };
     }
     let paymentId: string | null = null;
+    let orderId: string | null = null;
     if (providerOrderId) {
-      const payment = (await client.query("SELECT id,status,provider_status FROM app.billing_payment WHERE provider='afdian' AND provider_order_id=$1 FOR UPDATE", [providerOrderId])).rows[0];
+      const payment = (await client.query("SELECT id,status,provider_status,amount_fen,custom_order_id,order_id FROM app.billing_payment WHERE provider='afdian' AND provider_order_id=$1 FOR UPDATE", [providerOrderId])).rows[0];
       if (!payment || payment.provider_status !== 2 || payment.status !== "review") throw new BillingAdminError("只能补入已核验且待对账的付款，已处理付款不能重复补入。");
+      if (card) {
+        if (payment.amount_fen !== card.amountFen || payment.order_id) throw new BillingAdminError("付款金额与月卡不符或付款已关联订单。");
+        orderId = await lockMonthlyOrder(client, payment.id, providerOrderId, userId, payment.custom_order_id);
+      }
       paymentId = payment.id;
     }
     if (!(await client.query('SELECT id FROM public."user" WHERE id=$1', [userId])).rowCount) throw new BillingAdminError("用户不存在。");
@@ -174,6 +210,27 @@ export async function adjustBilling(actor: string, input: unknown) {
     for (const key of ["paid_points", "monthly_points", "held_paid_points", "held_monthly_points"]) wallet[key] = Number(wallet[key]);
     let paid = action === "debit" ? -points : points; let monthly = 0; let expiredPoints = 0;
     let monthlyExpiresAt = wallet.monthly_expires_at;
+    if (card) {
+      // The SELECT may have waited for another transaction across the expiry boundary.
+      const { now } = (await client.query("SELECT clock_timestamp() AS now")).rows[0];
+      if (wallet.held_monthly_points > 0) throw new BillingAdminError("月卡积分正在结算，请稍后重试。");
+      if (wallet.monthly_points > 0 && !monthlyExpiresAt) throw new BillingAdminError("原月卡有效期缺失，请先对账。");
+      if (wallet.monthly_points > 0 && monthlyExpiresAt <= now) {
+        expiredPoints = wallet.monthly_points;
+        await client.query(`INSERT INTO app.billing_ledger
+          (id,user_id,kind,points_delta,paid_points_after,monthly_points_after,idempotency_key)
+          VALUES ($1,$2,'monthly_expiry',$3,$4,0,$5)`,
+          [randomUUID(), userId, -expiredPoints, wallet.paid_points, `monthly_expiry:${userId}:${monthlyExpiresAt.toISOString()}`]);
+        wallet.monthly_points = 0;
+      }
+      paid = 0;
+      monthly = points;
+      monthlyExpiresAt = new Date(now.getTime() + card.durationDays! * 86_400_000);
+      if (wallet.monthly_expires_at > monthlyExpiresAt) throw new BillingAdminError("补发会缩短原月卡有效期，请先对账。");
+      if (orderId) {
+        await client.query("UPDATE app.billing_order SET status='paid', provider_order_id=$2, paid_at=now(), updated_at=now() WHERE id=$1", [orderId, providerOrderId]);
+      }
+    }
     if (action === "refund") {
       const original = (await client.query("SELECT * FROM app.billing_ledger WHERE id=$1 AND user_id=$2 FOR UPDATE", [referenceId, userId])).rows[0];
       if (!original || original.points_delta >= 0 || !["agent_settlement", "admin_debit", "agent_tool", "agent_token", "token_settlement", "tool_charge"].includes(original.kind)) throw new BillingAdminError("仅支持退还有明确扣费依据的消费流水。");
@@ -192,13 +249,14 @@ export async function adjustBilling(actor: string, input: unknown) {
       }
     }
     if (sumPoints(wallet.paid_points, paid) < wallet.held_paid_points) throw new BillingAdminError("可用永久积分不足；预留积分不能补扣。");
-    await client.query("UPDATE app.billing_wallet SET paid_points=paid_points+$2,monthly_points=monthly_points+$3,monthly_expires_at=$4,updated_at=now() WHERE user_id=$1", [userId, paid, monthly, monthlyExpiresAt]);
+    await client.query("UPDATE app.billing_wallet SET paid_points=paid_points+$2,monthly_points=$3,monthly_expires_at=$4,updated_at=now() WHERE user_id=$1", [userId, paid, sumPoints(wallet.monthly_points, monthly), monthlyExpiresAt]);
     const id = randomUUID();
-    const details = { fingerprint, ledgerId: id, requestedPoints: points, paidPoints: Math.abs(paid), monthlyPoints: monthly, monthlyExpiresAt, expiredPoints, reason, ...(providerOrderId ? { providerOrderId } : {}) };
+    const details = { ...(card ? { productId: card.id, durationDays: card.durationDays, orderId } : {}), fingerprint, ledgerId: id, requestedPoints: points, paidPoints: Math.abs(paid), monthlyPoints: monthly, monthlyExpiresAt, expiredPoints, reason, ...(providerOrderId ? { providerOrderId } : {}) };
+    const metadata = card ? { productId: card.id, monthlyExpiresAt } : details;
     await client.query(`INSERT INTO app.billing_ledger (id,user_id,kind,points_delta,paid_points_after,monthly_points_after,reference_type,reference_id,idempotency_key,metadata)
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, [id,userId,`admin_${action}`,sumPoints(paid,monthly),sumPoints(wallet.paid_points,paid),sumPoints(wallet.monthly_points,monthly),providerOrderId ? "afdian_order" : referenceId ? "billing_ledger" : "admin",providerOrderId ?? referenceId ?? actor,`admin:${key}`,JSON.stringify(details)]);
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, [id,userId,card ? "monthly_grant" : `admin_${action}`,sumPoints(paid,monthly),sumPoints(wallet.paid_points,paid),sumPoints(wallet.monthly_points,monthly),providerOrderId ? "afdian_order" : referenceId ? "billing_ledger" : "admin",providerOrderId ?? referenceId ?? (card ? null : actor),`admin:${key}`,JSON.stringify(metadata)]);
     if (paymentId) {
-      await client.query("UPDATE app.billing_payment SET status='fulfilled',updated_at=now() WHERE id=$1", [paymentId]);
+      await client.query("UPDATE app.billing_payment SET status='fulfilled',order_id=coalesce($2,order_id),updated_at=now() WHERE id=$1", [paymentId,orderId]);
       await client.query("UPDATE app.billing_review SET status='resolved',resolution=$2,actor_id=$3,resolved_at=now() WHERE id=$1 AND status='open'", ["payment:" + paymentId, JSON.stringify({ resolution: "adjusted", reason, ledgerId: id }), actor]);
     }
     await audit(client, actor, action, userId, reason, key, details);
