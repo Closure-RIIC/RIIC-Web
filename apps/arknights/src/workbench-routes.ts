@@ -1,4 +1,4 @@
-export type AppPage = "calculator" | "manual" | "mower" | "training" | "training-planner" | "mastery" | "recruitment" | "inventory" | "gacha" | "skill-query" | "skland" | "account" | "account-health" | "settings" | "billing" | "referral" | "agent" | "changelog";
+export type AppPage = "calculator" | "manual" | "mower" | "training" | "training-planner" | "mastery" | "recruitment" | "inventory" | "gacha" | "skill-query" | "skland" | "account" | "account-health" | "settings" | "billing" | "referral" | "api-keys" | "agent" | "changelog";
 
 export const SKLAND_TABS = ["overview", "inventory", "infrastructure"] as const;
 export type SklandTab = typeof SKLAND_TABS[number];
@@ -34,6 +34,7 @@ export const WORKBENCH_PAGE_PATHS: Record<AppPage, string> = {
   account: "/account",
   billing: "/billing",
   referral: "/referral",
+  "api-keys": "/api-keys",
   agent: "/agent",
   "account-health": "/account-health",
   settings: "/settings",
@@ -54,6 +55,7 @@ export function workbenchPageFromPathname(pathname: string): AppPage {
   if (pathname === WORKBENCH_PAGE_PATHS.account) return "account";
   if (pathname === WORKBENCH_PAGE_PATHS.billing) return "billing";
   if (pathname === WORKBENCH_PAGE_PATHS.referral) return "referral";
+  if (pathname === WORKBENCH_PAGE_PATHS["api-keys"] || pathname.startsWith(`${WORKBENCH_PAGE_PATHS["api-keys"]}/`)) return "api-keys";
   if (pathname === WORKBENCH_PAGE_PATHS.agent) return "agent";
   if (pathname === WORKBENCH_PAGE_PATHS["account-health"]) return "account-health";
   if (pathname === WORKBENCH_PAGE_PATHS.settings) return "settings";

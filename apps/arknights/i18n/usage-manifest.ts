@@ -541,6 +541,806 @@ export const references = [
     "source": "packages/shell/auth/password-strength.tsx"
   },
   {
+    "key": "Admin_api_console.accessMode",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.auditKeyRevoke",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.auditPolicyUpdate",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.batchAppliedClampedNotice",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.batchAppliedNotice",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.batchApply",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.batchClearInputs",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.batchClearSelection",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.batchHint",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.batchInvalidNumberError",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.batchKeepPlaceholder",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.batchNoFieldsError",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.batchNoSelectionError",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.batchPointsToolsOnly",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.batchSelectAll",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.batchSelectAnalysis",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.batchSelectedCount",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.batchSelectEndpoints",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.batchSelectReadonly",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.batchSelectTools",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.batchStatusDisable",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.batchStatusEnable",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.batchStatusKeep",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.batchTitle",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.changeReason",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.changeReasonPlaceholder",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.chartLimitRef",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-metrics-chart.tsx"
+  },
+  {
+    "key": "Admin_api_console.chartLoading",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.chartSeriesPeak",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.chartSeriesRejected",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.chartSeriesRequests",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.colActions",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.colCalls",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.colCreated",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.colEndpoint",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.colGlobalConcurrent",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.colGlobalConcurrentSub",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.colKey",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.colKeyStatus",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.colLastUsed",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.colOwner",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.colPoints",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.colRateCount",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.colRateCountSub",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.colRateWindow",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.colRateWindowSub",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.colSelectAllEndpoints",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.colSelectAllTools",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.colStatus",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.colTool",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.colUserConcurrent",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.colUserConcurrentSub",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.days1",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.days30",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.days7",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.disabledLabel",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.discardChanges",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.emptyAudit",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.emptyKeys",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.enabledLabel",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.explainGlobalConcurrent",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.explainRateCount",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.explainRateWindow",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.explainTitle",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.explainUserConcurrent",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.filterActive",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.filterAll",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.filterRevoked",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.guardIpFallbackEnabled",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.guardIpFallbackPerMin",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.guardZeroFreePerHour",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.guardZeroFreePerMin",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.lastUpdated",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.loading",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.maxConcurrentCapHint",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.metricsAllApis",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.metricsApiFilter",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.metricsLiveActive",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.metricsLiveIdle",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.metricsLiveSlots",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.metricsPeakConcurrent",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.metricsRange1h",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.metricsRange24h",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.metricsRange30d",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.metricsRange7d",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.metricsRefresh",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.metricsTotalRejected",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.metricsTotalRequests",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.modeAdmin",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.modeDisabled",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.modePublic",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.neverExpires",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.neverUpdated",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.neverUsed",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.refresh",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.resetDefaults",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.revokeButton",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.revokedNotice",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.revokeReasonPlaceholder",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.revoking",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.savedNotice",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.savePolicy",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.saving",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.searchButton",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.searchPlaceholder",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.sectionAudit",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.sectionEndpoints",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.sectionEndpointsHint",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.sectionGuards",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.sectionGuardsHint",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.sectionKeys",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.sectionKeysHint",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.sectionMetrics",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.sectionMetricsHint",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.sectionOverview",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.sectionOverviewHint",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.sectionPointsUsage",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.sectionPointsUsageHint",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.sectionTools",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.sectionToolsHint",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.sourceDatabase",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.sourceDefault",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.statActiveKeys",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.statChargedPoints",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.statCompletedCalls",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.statFailedCalls",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.statusActive",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.statusRevoked",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.unsavedHint",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.usageActiveUsers",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.usageAllTools",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.usageCallsUnit",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.usageChartEmpty",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.usageCustomEnd",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.usageCustomInvalid",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.usageCustomStart",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.usageEmptyList",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.usageLifetimePoints",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.usageMetricCalls",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.usageMetricPoints",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.usagePaidTotalCalls",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.usagePeriodPoints",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.usagePointsUnit",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.usageRange30d",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.usageRange7d",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.usageRangeCustom",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.usageRangeLabel",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.usageRangeLastMonth",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.usageRangeThisMonth",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.usageRangeToday",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.usageRangeYesterday",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.usageSearchPlaceholder",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.usageSeriesOther",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.usageToolFilter",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.usageTopToolsTitle",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.usageTopUsersTitle",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.windowDays",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.windowUnitDay",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.windowUnitHour",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
+    "key": "Admin_api_console.windowUnitMin",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/api/api-console.tsx"
+  },
+  {
     "key": "Admin_billing_console.action",
     "prefix": false,
     "source": "apps/arknights/src/app/admin/billing/billing-console.tsx"
@@ -1909,6 +2709,16 @@ export const references = [
     "key": "AdminWorkspace.allStatuses",
     "prefix": false,
     "source": "apps/arknights/src/app/admin/billing/code-history.tsx"
+  },
+  {
+    "key": "AdminWorkspace.api",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/admin-nav.tsx"
+  },
+  {
+    "key": "AdminWorkspace.apiHint",
+    "prefix": false,
+    "source": "apps/arknights/src/app/admin/admin-page.tsx"
   },
   {
     "key": "AdminWorkspace.backOverview",
@@ -3671,6 +4481,1051 @@ export const references = [
     "source": "apps/arknights/src/components/agent/AgentHistoryNavigation.tsx"
   },
   {
+    "key": "AK_components_api_keys_ApiDocsPage.adminOnlyDescription",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiDocsPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiDocsPage.adminOnlyTitle",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiDocsPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiDocsPage.applyApiKeyLink",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiDocsPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiDocsPage.backToKeys",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiDocsPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiDocsPage.badgeDefault",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiDocsPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiDocsPage.badgeRequired",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiDocsPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiDocsPage.callTabFree",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiDocsPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiDocsPage.callTabPaid",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiDocsPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiDocsPage.catAnalysis",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiDocsPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiDocsPage.catCompute",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiDocsPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiDocsPage.catReadonly",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiDocsPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiDocsPage.colCode",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiDocsPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiDocsPage.colDetail",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiDocsPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiDocsPage.colFee",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiDocsPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiDocsPage.colHttp",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiDocsPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiDocsPage.colLimits",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiDocsPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiDocsPage.colMeaning",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiDocsPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiDocsPage.colPurpose",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiDocsPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiDocsPage.colTool",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiDocsPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiDocsPage.copied",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiDocsPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiDocsPage.copy",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiDocsPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiDocsPage.copyMarkdown",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiDocsPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiDocsPage.description",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiDocsPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiDocsPage.disabledDescription",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiDocsPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiDocsPage.disabledTitle",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiDocsPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiDocsPage.envelopeError",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiDocsPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiDocsPage.envelopeSuccess",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiDocsPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiDocsPage.err400",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiDocsPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiDocsPage.err401",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiDocsPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiDocsPage.err402",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiDocsPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiDocsPage.err403",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiDocsPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiDocsPage.err404",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiDocsPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiDocsPage.err409",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiDocsPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiDocsPage.err413",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiDocsPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiDocsPage.err429",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiDocsPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiDocsPage.err5xx",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiDocsPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiDocsPage.feeFree",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiDocsPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiDocsPage.feePoints",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiDocsPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiDocsPage.groupApiRef",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiDocsPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiDocsPage.groupQuickStart",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiDocsPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiDocsPage.headersTitle",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiDocsPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiDocsPage.limitFormat",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiDocsPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiDocsPage.loading",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiDocsPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiDocsPage.markdownCopied",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiDocsPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiDocsPage.mcpHttpNote",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiDocsPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiDocsPage.mcpTabHttp",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiDocsPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiDocsPage.mcpTabStdio",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiDocsPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiDocsPage.navErrors",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiDocsPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiDocsPage.navLimits",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiDocsPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiDocsPage.navPricing",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiDocsPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiDocsPage.navQuickStart",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiDocsPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiDocsPage.nextPage",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiDocsPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiDocsPage.operboxHint",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiDocsPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiDocsPage.operboxTitle",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiDocsPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiDocsPage.paramApiKey",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiDocsPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiDocsPage.paramApiKeyNote",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiDocsPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiDocsPage.paramAuth",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiDocsPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiDocsPage.paramBaseUrl",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiDocsPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiDocsPage.paramCol",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiDocsPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiDocsPage.paramIdempotency",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiDocsPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiDocsPage.paramIdempotencyVal",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiDocsPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiDocsPage.paramMcp",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiDocsPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiDocsPage.paramMcpVal",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiDocsPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiDocsPage.prevPage",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiDocsPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiDocsPage.quickStartNote",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiDocsPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiDocsPage.requestBodyTitle",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiDocsPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiDocsPage.requestExample",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiDocsPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiDocsPage.responseExample",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiDocsPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiDocsPage.responseFieldsTitle",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiDocsPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiDocsPage.sectionAgent",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiDocsPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiDocsPage.sectionAgentBody",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiDocsPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiDocsPage.sectionCallApi",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiDocsPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiDocsPage.sectionCallApiHint",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiDocsPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiDocsPage.sectionEndpointsHint",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiDocsPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiDocsPage.sectionErrors",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiDocsPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiDocsPage.sectionTools",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiDocsPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiDocsPage.sectionToolsHint",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiDocsPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiDocsPage.sidebarAriaLabel",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiDocsPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiDocsPage.title",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiDocsPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiDocsPage.usageLink",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiDocsPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiDocsPage.valueCol",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiDocsPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiDocsPage.viewDetail",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiDocsPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiKeysPage.activeQuota",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiKeysPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiKeysPage.adminOnlyDescription",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiKeysPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiKeysPage.adminOnlyTitle",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiKeysPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiKeysPage.balanceLabel",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiKeysPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiKeysPage.cancel",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiKeysPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiKeysPage.colActions",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiKeysPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiKeysPage.colCreatedExpires",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiKeysPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiKeysPage.colLastUsed",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiKeysPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiKeysPage.colName",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiKeysPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiKeysPage.colStatus",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiKeysPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiKeysPage.confirmRevoke",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiKeysPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiKeysPage.copied",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiKeysPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiKeysPage.copyFailed",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiKeysPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiKeysPage.copyKey",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiKeysPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiKeysPage.createButton",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiKeysPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiKeysPage.createDialogDescription",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiKeysPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiKeysPage.createDialogTitle",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiKeysPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiKeysPage.creating",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiKeysPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiKeysPage.description",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiKeysPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiKeysPage.disabledDescription",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiKeysPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiKeysPage.disabledTitle",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiKeysPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiKeysPage.docsLink",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiKeysPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiKeysPage.doneButton",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiKeysPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiKeysPage.duplicateNameError",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiKeysPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiKeysPage.emailUnverifiedDescription",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiKeysPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiKeysPage.emailUnverifiedTitle",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiKeysPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiKeysPage.emptyKeys",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiKeysPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiKeysPage.expiresAtPrefix",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiKeysPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiKeysPage.expiry180",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiKeysPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiKeysPage.expiry30",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiKeysPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiKeysPage.expiry365",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiKeysPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiKeysPage.expiry90",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiKeysPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiKeysPage.expiryLabel",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiKeysPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiKeysPage.expiryNever",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiKeysPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiKeysPage.goToSettingsVerify",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiKeysPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiKeysPage.loading",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiKeysPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiKeysPage.nameLabel",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiKeysPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiKeysPage.namePlaceholder",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiKeysPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiKeysPage.neverExpires",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiKeysPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiKeysPage.neverUsed",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiKeysPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiKeysPage.quotaReachedHint",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiKeysPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiKeysPage.retry",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiKeysPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiKeysPage.revealTitle",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiKeysPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiKeysPage.revealWarning",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiKeysPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiKeysPage.revokeButton",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiKeysPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiKeysPage.revokeDialogDescription",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiKeysPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiKeysPage.revokeDialogTitle",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiKeysPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiKeysPage.revokedNotice",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiKeysPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiKeysPage.revoking",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiKeysPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiKeysPage.sectionKeys",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiKeysPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiKeysPage.sectionKeysHint",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiKeysPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiKeysPage.signInButton",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiKeysPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiKeysPage.signInDescription",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiKeysPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiKeysPage.signInTitle",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiKeysPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiKeysPage.statusActive",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiKeysPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiKeysPage.statusExpired",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiKeysPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiKeysPage.submitCreate",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiKeysPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiKeysPage.title",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiKeysPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiKeysPage.unavailable",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiKeysPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiKeysPage.usageLink",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiKeysPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiKeysPage.walletLink",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiKeysPage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiUsagePage.adminOnlyDescription",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiUsagePage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiUsagePage.adminOnlyTitle",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiUsagePage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiUsagePage.backToKeys",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiUsagePage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiUsagePage.balanceBreakdown",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiUsagePage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiUsagePage.breakdownByKeyTitle",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiUsagePage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiUsagePage.breakdownByToolTitle",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiUsagePage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiUsagePage.breakdownEmpty",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiUsagePage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiUsagePage.breakdownHint",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiUsagePage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiUsagePage.callsUnit",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiUsagePage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiUsagePage.cardBalanceTitle",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiUsagePage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiUsagePage.cardLifetimeTitle",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiUsagePage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiUsagePage.chartEmpty",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiUsagePage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiUsagePage.chartTitleCalls",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiUsagePage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiUsagePage.chartTitlePoints",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiUsagePage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiUsagePage.clearFilters",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiUsagePage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiUsagePage.colCalls",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiUsagePage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiUsagePage.colKey",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiUsagePage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiUsagePage.colPaidFree",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiUsagePage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiUsagePage.colPoints",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiUsagePage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiUsagePage.colShare",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiUsagePage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiUsagePage.colTool",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiUsagePage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiUsagePage.csvCalls",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiUsagePage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiUsagePage.csvDate",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiUsagePage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiUsagePage.csvDimension",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiUsagePage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiUsagePage.csvPoints",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiUsagePage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiUsagePage.customEndDate",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiUsagePage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiUsagePage.customInvalidRange",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiUsagePage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiUsagePage.customStartDate",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiUsagePage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiUsagePage.deletedTag",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiUsagePage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiUsagePage.disabledDescription",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiUsagePage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiUsagePage.disabledTitle",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiUsagePage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiUsagePage.docsLink",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiUsagePage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiUsagePage.exportCsv",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiUsagePage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiUsagePage.filterAll",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiUsagePage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiUsagePage.filterKey",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiUsagePage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiUsagePage.filterRange",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiUsagePage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiUsagePage.filterTool",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiUsagePage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiUsagePage.freeCallsValue",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiUsagePage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiUsagePage.groupByKey",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiUsagePage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiUsagePage.groupByTool",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiUsagePage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiUsagePage.lifetimeCallsHint",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiUsagePage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiUsagePage.loading",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiUsagePage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiUsagePage.metricCalls",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiUsagePage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiUsagePage.metricPoints",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiUsagePage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiUsagePage.paidCallsValue",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiUsagePage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiUsagePage.paidFreeCell",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiUsagePage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiUsagePage.periodCallsTitle",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiUsagePage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiUsagePage.periodPointsTitle",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiUsagePage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiUsagePage.periodSplitTitle",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiUsagePage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiUsagePage.pointsUnit",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiUsagePage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiUsagePage.range30d",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiUsagePage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiUsagePage.range7d",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiUsagePage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiUsagePage.rangeCustom",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiUsagePage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiUsagePage.rangeLastMonth",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiUsagePage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiUsagePage.rangeThisMonth",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiUsagePage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiUsagePage.rangeToday",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiUsagePage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiUsagePage.rangeYesterday",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiUsagePage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiUsagePage.retry",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiUsagePage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiUsagePage.seriesOther",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiUsagePage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiUsagePage.signInButton",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiUsagePage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiUsagePage.signInDescription",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiUsagePage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiUsagePage.signInTitle",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiUsagePage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiUsagePage.subtitle",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiUsagePage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiUsagePage.title",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiUsagePage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiUsagePage.topUpButton",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiUsagePage.tsx"
+  },
+  {
+    "key": "AK_components_api_keys_ApiUsagePage.unavailable",
+    "prefix": false,
+    "source": "apps/arknights/src/components/api-keys/ApiUsagePage.tsx"
+  },
+  {
     "key": "AK_components_auth_WebsiteAccountDialog.close",
     "prefix": false,
     "source": "apps/arknights/src/components/auth/WebsiteAccountDialog.tsx"
@@ -3737,6 +5592,16 @@ export const references = [
   },
   {
     "key": "AK_components_billing_BillingPrototype.bonusCredits",
+    "prefix": false,
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx"
+  },
+  {
+    "key": "AK_components_billing_BillingPrototype.calculate_mastery",
+    "prefix": false,
+    "source": "apps/arknights/src/components/billing/BillingPrototype.tsx"
+  },
+  {
+    "key": "AK_components_billing_BillingPrototype.calculate_recruitment",
     "prefix": false,
     "source": "apps/arknights/src/components/billing/BillingPrototype.tsx"
   },
@@ -18159,6 +20024,21 @@ export const references = [
     "key": "Metadata.agent",
     "prefix": false,
     "source": "apps/arknights/src/routes/_workbench.agent.tsx"
+  },
+  {
+    "key": "Metadata.apiDocs",
+    "prefix": false,
+    "source": "apps/arknights/src/routes/_workbench.api-keys_.docs.tsx"
+  },
+  {
+    "key": "Metadata.apiKeys",
+    "prefix": false,
+    "source": "apps/arknights/src/routes/_workbench.api-keys.tsx"
+  },
+  {
+    "key": "Metadata.apiUsage",
+    "prefix": false,
+    "source": "apps/arknights/src/routes/_workbench.api-keys_.usage.tsx"
   },
   {
     "key": "Metadata.billing",

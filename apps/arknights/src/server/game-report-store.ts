@@ -30,3 +30,15 @@ export async function saveGameReport(userId: string, sourceType: GameReportSourc
   if (!row) throw new Error("Failed to save game report");
   return { id: row.id, sourceType: row.sourceType, days, createdAt: row.createdAt.toISOString() };
 }
+
+/** 仅读取本地角色（roleKey="local"）保存的三日报表，不依赖浏览器 Cookie 上下文。 */
+export async function latestLocalGameReport(userId: string): Promise<GameReportRecord | null> {
+  const [row] = await getDatabase().select().from(gameReport)
+    .where(and(eq(gameReport.userId, userId), eq(gameReport.roleKey, "local")))
+    .orderBy(desc(gameReport.createdAt), desc(gameReport.id))
+    .limit(1);
+  if (!row) return null;
+  const days = parseGameReportDays(row.days, false, true);
+  if (!days) throw new Error("Stored game report has invalid day data");
+  return { id: row.id, sourceType: row.sourceType, days, createdAt: row.createdAt.toISOString() };
+}

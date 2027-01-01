@@ -5,6 +5,7 @@
   "loading": "正在加载账号",
   "billing": "赞助网站",
   "referral": "邀请好友",
+  "apiKeys": "API 密钥",
   "changelog": "更新日志",
   "signOut": "退出登录",
   "signingOut": "正在退出…",

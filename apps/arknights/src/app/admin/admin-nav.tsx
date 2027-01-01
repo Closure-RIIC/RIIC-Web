@@ -3,7 +3,7 @@
 import { Link } from "@tanstack/react-router";
 import { usePathname } from "@/navigation";
 import { useTranslations } from "use-intl";
-import { ArrowUpRight, BookOpen, Bug, FlaskConical, Gauge, Gift, MessageSquareText, ShieldCheck, Sparkles, UsersRound } from "lucide-react";
+import { ArrowUpRight, BookOpen, Bug, FlaskConical, Gauge, Gift, KeyRound, MessageSquareText, ShieldCheck, Sparkles, UsersRound } from "lucide-react";
 import { Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupLabel, SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/components/ui/sidebar";
 
 export const ADMIN_NAVIGATION = [
@@ -16,10 +16,11 @@ export const ADMIN_NAVIGATION = [
   { path: "/users", title: "users", description: "usersHint", icon: UsersRound, adminOnly: true, group: "management" },
   { path: "/billing", title: "billing", description: "billingHint", icon: Gift, adminOnly: true, group: "management" },
   { path: "/agent", title: "agent", description: "agentHint", icon: ShieldCheck, adminOnly: true, group: "management" },
+  { path: "/api", title: "api", description: "apiHint", icon: KeyRound, adminOnly: true, group: "management" },
 ] as const;
 
 export function adminNavigation(isAdmin: boolean, basePath: string) {
-  return ADMIN_NAVIGATION.filter(item => (isAdmin || !item.adminOnly) && (basePath === "/admin" || !["/billing", "/agent", "/wishes"].includes(item.path)));
+  return ADMIN_NAVIGATION.filter(item => (isAdmin || !item.adminOnly) && (basePath === "/admin" || !["/billing", "/agent", "/wishes", "/api"].includes(item.path)));
 }
 
 export function AdminNav({ isAdmin, name, basePath = "/admin" }: { isAdmin: boolean; name: string; basePath?: string }) {
