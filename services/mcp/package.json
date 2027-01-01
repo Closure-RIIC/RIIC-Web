@@ -1,0 +1,53 @@
+{
+  "name": "@riic/mcp",
+  "version": "0.1.0",
+  "description": "Official MCP protocol adapter (stdio & Streamable HTTP) for RIIC-Web Open API (/api/v1/*).",
+  "type": "module",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "bin": {
+    "riic-mcp": "./dist/entries/stdio.js"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "skills",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "check:types": "tsc --noEmit -p tsconfig.build-check.json",
+    "typecheck": "tsc --noEmit -p tsconfig.build-check.json",
+    "start:stdio": "node dist/entries/stdio.js",
+    "start:http": "node dist/entries/http.js",
+    "test": "node --test --experimental-strip-types test/*.test.ts"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "arknights",
+    "riic",
+    "riic-web"
+  ],
+  "license": "PolyForm-Noncommercial-1.0.0",
+  "dependencies": {
+    "@cfworker/json-schema": "^4.1.1",
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "zod": "^4.3.6"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.5",
+    "typescript": "^6.0.3"
+  }
+}

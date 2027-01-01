@@ -24,6 +24,9 @@
   "agent": "Closure Assistant",
   "billing": "Support the website",
   "referral": "Invite friends",
+  "apiKeys": "API Keys",
+  "apiDocs": "Open API Docs",
+  "apiUsage": "Open API Usage",
   "plush": "Plush companions",
   "plan": "Schedule results"
 }

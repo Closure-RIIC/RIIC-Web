@@ -38,6 +38,8 @@
   "billingHint": "Manage usage, costs, wallets, orders, rates and reconciliation.",
   "agent": "Agent management",
   "agentHint": "Manage personas, prompts, knowledge and skills, and review gateway and filter events.",
+  "api": "API management",
+  "apiHint": "Manage Open API access, per-endpoint switches and pricing, concurrency limits, traffic trends, and user API keys.",
   "cdkCreate": "Create credit codes",
   "cdkGrantHint": "Grant promotional credits without debiting your wallet. Each code can be redeemed once for permanent credits.",
   "cdkCount": "Number of codes (1–100)",

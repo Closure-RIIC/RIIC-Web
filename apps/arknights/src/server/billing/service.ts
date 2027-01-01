@@ -9,7 +9,7 @@ import { getDatabase } from "@riic/platform-server/db";
 import { agentUsage, billingCdk, billingLedger, billingOrder, billingPayment, billingWallet } from "@riic/platform-server/db/schema";
 import { afdianCheckoutUrl, billingProduct, billingTestProductEnabled, POINT_VALUE_RMB, type BillingProduct } from "./config";
 import { cdkAvailability, hashCdk, randomCdk, validCdk } from "./cdk";
-import { roundPoints, sumPoints } from "./points.ts";
+import { roundPoints, sumPoints, validPoints } from "./points.ts";
 
 export type BillingWalletView = {
   paidPoints: number;
@@ -525,5 +525,185 @@ export async function redeemGiftCdk(userId: string, code: string) {
       referenceType: "billing_cdk", referenceId: cdk.id, idempotencyKey: `cdk:redeem:${cdk.id}`,
     });
     return { points: cdk.points, wallet: viewWallet({ ...current, paidPoints }) };
+  });
+}
+
+export class McpIdempotencyConflictError extends Error {
+  constructor(public readonly existingStatus: string, message: string) {
+    super(message);
+    this.name = "McpIdempotencyConflictError";
+  }
+}
+
+/**
+ * MCP 外部工具按次预扣费：复用 billing_wallet（月卡优先、永久兜底），
+ * 与现有 refundFailedAgentTool 兼容，不改动既有站内 Agent 计费函数。
+ */
+export async function chargeMcpTool(input: {
+  userId: string;
+  apiKeyId: string;
+  apiKeyName?: string;
+  apiKeyPrefix?: string;
+  toolName: string;
+  points: number;
+  idempotencyKey: string;
+  requestId: string;
+}): Promise<{ charged: number; wallet: BillingWalletView; usageId: string | null }> {
+  const { userId, apiKeyId, apiKeyName, apiKeyPrefix, toolName, points, idempotencyKey, requestId } = input;
+  if (!validPoints(points)) throw new Error("无效的 MCP 工具积分配置。");
+  if (points <= 0) return { charged: 0, wallet: await getWallet(userId), usageId: null };
+  const db = getDatabase();
+  return db.transaction(async (tx) => {
+    await ensureWallet(tx, userId);
+    let wallet = await lockWallet(tx, userId);
+    wallet = await expireWalletIfNeeded(tx, userId, wallet);
+    const [existingUsage] = await tx.select({ status: agentUsage.status })
+      .from(agentUsage)
+      .where(eq(agentUsage.idempotencyKey, idempotencyKey))
+      .limit(1);
+    if (existingUsage) {
+      throw new McpIdempotencyConflictError(
+        existingUsage.status,
+        existingUsage.status === "reserved"
+          ? "相同幂等键的请求正在处理中，请勿并发重放。"
+          : "该幂等键已被使用，发起新调用请更换 Idempotency-Key。",
+      );
+    }
+    const [existingLedger] = await tx.select({ id: billingLedger.id })
+      .from(billingLedger)
+      .where(eq(billingLedger.idempotencyKey, idempotencyKey))
+      .limit(1);
+    if (existingLedger) {
+      throw new McpIdempotencyConflictError(
+        "completed",
+        "该幂等键已被使用，发起新调用请更换 Idempotency-Key。",
+      );
+    }
+    const currentView = viewWallet(wallet);
+    if (currentView.totalPoints < points) {
+      throw new BillingError("insufficient_points", `积分不足，本次调用 ${toolName} 需要 ${points} 积分。`);
+    }
+    const monthlyAvailable = Math.max(0, sumPoints(currentView.monthlyPoints, -(wallet.heldMonthlyPoints ?? 0)));
+    const monthlyUsed = roundPoints(Math.min(monthlyAvailable, points));
+    const paidUsed = sumPoints(points, -monthlyUsed);
+    const next = {
+      ...wallet,
+      monthlyPoints: sumPoints(wallet.monthlyPoints, -monthlyUsed),
+      paidPoints: sumPoints(wallet.paidPoints, -paidUsed),
+    };
+    await tx.update(billingWallet)
+      .set({ paidPoints: next.paidPoints, monthlyPoints: next.monthlyPoints, updatedAt: new Date() })
+      .where(eq(billingWallet.userId, userId));
+    const usageId = randomUUID();
+    const monthlyExpiresAtIso = wallet.monthlyExpiresAt ? wallet.monthlyExpiresAt.toISOString() : null;
+    await tx.insert(billingLedger).values({
+      id: randomUUID(),
+      userId,
+      kind: "tool_charge",
+      pointsDelta: -points,
+      paidPointsAfter: next.paidPoints,
+      monthlyPointsAfter: next.monthlyPoints,
+      referenceType: "agent_usage",
+      referenceId: usageId,
+      idempotencyKey,
+      metadata: {
+        channel: "api",
+        apiKeyId,
+        ...(apiKeyName ? { apiKeyName } : {}),
+        ...(apiKeyPrefix ? { apiKeyPrefix } : {}),
+        toolName,
+        requestId,
+        paidPoints: paidUsed,
+        monthlyPoints: monthlyUsed,
+        monthlyExpiresAt: monthlyExpiresAtIso,
+      },
+    });
+    await tx.insert(agentUsage).values({
+      id: usageId,
+      userId,
+      runId: requestId,
+      toolName,
+      status: "reserved",
+      points,
+      idempotencyKey,
+      upstreamCostRmbFen: 0,
+      chargedCostRmbFen: new Decimal(points).mul(POINT_VALUE_RMB).mul(100).toNumber(),
+      metadata: {
+        billingVersion: 2,
+        channel: "api",
+        apiKeyId,
+        ...(apiKeyName ? { apiKeyName } : {}),
+        ...(apiKeyPrefix ? { apiKeyPrefix } : {}),
+        requestId,
+        reservation: {
+          monthlyPoints: monthlyUsed,
+          paidPoints: paidUsed,
+          monthlyExpiresAt: monthlyExpiresAtIso,
+        },
+      },
+    });
+    return { charged: points, wallet: viewWallet(next), usageId };
+  });
+}
+
+/** 记录免费（0 积分）开放 API 工具的成功调用，供用户端「用量信息」与管理端统计。 */
+export async function recordFreeMcpToolUsage(input: {
+  userId: string;
+  apiKeyId: string;
+  apiKeyName?: string;
+  apiKeyPrefix?: string;
+  toolName: string;
+  requestId: string;
+}): Promise<void> {
+  const now = new Date();
+  await getDatabase().insert(agentUsage).values({
+    id: randomUUID(),
+    userId: input.userId,
+    runId: input.requestId,
+    toolName: input.toolName,
+    status: "completed",
+    points: 0,
+    upstreamCostRmbFen: 0,
+    chargedCostRmbFen: 0,
+    idempotencyKey: `mcp:free:${input.requestId}`,
+    metadata: {
+      billingVersion: 2,
+      channel: "api",
+      free: true,
+      apiKeyId: input.apiKeyId,
+      ...(input.apiKeyName ? { apiKeyName: input.apiKeyName } : {}),
+      ...(input.apiKeyPrefix ? { apiKeyPrefix: input.apiKeyPrefix } : {}),
+      requestId: input.requestId,
+    },
+    createdAt: now,
+    finalizedAt: now,
+  }).onConflictDoNothing();
+}
+
+/** 标记 MCP 工具调用成功结算，写齐 settlement 字段供账单明细展示。 */
+export async function completeMcpToolCharge(usageId: string): Promise<void> {
+  const db = getDatabase();
+  await db.transaction(async (tx) => {
+    const [usage] = await tx.select().from(agentUsage)
+      .where(eq(agentUsage.id, usageId))
+      .for("update")
+      .limit(1);
+    if (!usage || usage.status !== "reserved") return;
+    const metadata = usage.metadata && typeof usage.metadata === "object"
+      ? (usage.metadata as Record<string, unknown>)
+      : {};
+    await tx.update(agentUsage).set({
+      status: "completed",
+      finalizedAt: new Date(),
+      metadata: {
+        ...metadata,
+        settlement: {
+          toolPoints: usage.points,
+          tokenPoints: 0,
+          settledTokenPoints: 0,
+          settledPoints: usage.points,
+        },
+      },
+    }).where(eq(agentUsage.id, usageId));
   });
 }

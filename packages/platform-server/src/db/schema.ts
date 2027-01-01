@@ -9,6 +9,7 @@ import {
   numeric,
   pgSchema,
   pgTable,
+  primaryKey,
   smallint,
   text,
   timestamp,
@@ -794,4 +795,37 @@ export const billingCdk = appSchema.table("billing_cdk", {
   uniqueIndex("billing_cdk_code_hash_uidx").on(table.codeHash),
   index("billing_cdk_issuer_created_idx").on(table.issuerUserId, table.createdAt),
   index("billing_cdk_batch_idx").on(table.batchId),
+]);
+
+/** 外部 API / MCP 自助密钥：只存 SHA-256 散列，明文仅在创建响应中显示一次。 */
+export const mcpApiKey = appSchema.table("mcp_api_key", {
+  id: text("id").primaryKey(),
+  userId: text("user_id").notNull().references(() => user.id, { onDelete: "cascade" }),
+  name: text("name").notNull(),
+  keyPrefix: text("key_prefix").notNull(),
+  keyHash: text("key_hash").notNull(),
+  scopes: jsonb("scopes").$type<string[]>().notNull().default(["tools:invoke"]),
+  status: text("status").notNull().default("active"),
+  lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
+  expiresAt: timestamp("expires_at", { withTimezone: true }),
+  revokedAt: timestamp("revoked_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+}, (table) => [
+  uniqueIndex("mcp_api_key_hash_uidx").on(table.keyHash),
+  index("mcp_api_key_user_created_idx").on(table.userId, table.createdAt),
+  check("mcp_api_key_status_check", sql`${table.status} IN ('active', 'revoked')`),
+]);
+
+/** 外部 API / MCP 分钟级聚合指标：异步批量写入，用于后台并发与频控折线图。 */
+export const mcpApiMetrics = appSchema.table("mcp_api_metrics", {
+  bucketMinute: timestamp("bucket_minute", { withTimezone: true }).notNull(),
+  apiName: text("api_name").notNull(),
+  peakConcurrent: integer("peak_concurrent").notNull().default(0),
+  requestCount: integer("request_count").notNull().default(0),
+  rejectedCount: integer("rejected_count").notNull().default(0),
+  errorCount: integer("error_count").notNull().default(0),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+}, (table) => [
+  primaryKey({ name: "mcp_api_metrics_pk", columns: [table.bucketMinute, table.apiName] }),
+  index("mcp_api_metrics_api_bucket_idx").on(table.apiName, table.bucketMinute),
 ]);

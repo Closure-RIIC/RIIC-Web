@@ -246,6 +246,20 @@
       "when": 1797590621567,
       "tag": "0034_skland_force_rebind",
       "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "7",
+      "when": 1798723800000,
+      "tag": "0035_mcp_api_keys",
+      "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "7",
+      "when": 1798780000000,
+      "tag": "0036_mcp_api_metrics",
+      "breakpoints": true
     }
   ]
 }

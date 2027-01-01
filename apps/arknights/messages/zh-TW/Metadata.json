@@ -24,6 +24,9 @@
   "agent": "可露希爾助理",
   "billing": "贊助網站營運",
   "referral": "邀請好友",
+  "apiKeys": "API 金鑰管理",
+  "apiDocs": "開放 API 介面文件",
+  "apiUsage": "開放 API 用量資訊",
   "plush": "毛絨小夥伴",
   "plan": "排班結果"
 }
